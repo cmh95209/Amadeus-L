@@ -324,11 +324,16 @@ class InstallerMemoryStepTests(unittest.TestCase):
         self.assertIn('"scripts\\launcher.py"', step5)
 
     def test_mac_installer_runs_the_launchers_setup(self):
-        text = (_ROOT / "scripts" / "install_macos.sh").read_text(encoding="utf-8")
-        step5 = text[text.index('step 5 "'):text.index('step 6 "')]
-        self.assertIn("--setup-memory", step5)
-        self.assertIn('--cm-python "$cm_py"', step5)
-        self.assertIn('cm_py="$CONDA_HOME/envs/amadeus-cm/bin/python"', step5)
+        def assert_memory_setup(name):
+            text = (_ROOT / "scripts" / name).read_text(encoding="utf-8")
+            step5 = text[text.index('step 5 "'):text.index('step 6 "')]
+            setup = text[text.index("\nsetup_memory() {"):].split("\n}", 1)[0]
+            self.assertIn('cm_py="$(env_python amadeus-cm)"', step5, name)
+            self.assertIn("if setup_memory; then", step5, name)
+            self.assertIn('"$PROJ/scripts/launcher.py" --setup-memory --cm-python "$cm_py"', setup, name)
+
+        assert_memory_setup("install_macos.sh")
+        assert_memory_setup("install_linux.sh")
 
     def test_start_scripts_point_to_the_visible_logs(self):
         for name in ("start_windows.bat", "start_macos.command"):

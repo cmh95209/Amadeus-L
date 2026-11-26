@@ -2448,7 +2448,8 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     # ensure_cm_sidecar() only repairs a missing or unfinished install.
     cm = None
     cm_available = False
-    if not (_cm_python().exists() and _cm_marker().exists()) and \
+    cm_venv = _cm_venv()
+    if not (_cm_python(cm_venv).exists() and _cm_marker(cm_venv).exists()) and \
             (CM_DIR / "cm_sidecar.py").exists():
         say("  Her memory needs a one-time setup first (a few minutes).")
     if ensure_cm_sidecar():

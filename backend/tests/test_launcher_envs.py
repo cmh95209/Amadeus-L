@@ -308,3 +308,38 @@ class VoicePythonTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LauncherCallArityTests(unittest.TestCase):
+    """Every call in launcher.py to one of its own module-level functions
+    passes all required arguments (a `_cm_marker()` with no folder crashed
+    every start once her memory was installed, 2026-11-26: no test runs the
+    whole start sequence, so this checks the source instead)."""
+
+    def test_calls_pass_required_arguments(self):
+        import ast
+        tree = ast.parse(_LAUNCHER.read_text(encoding="utf-8"))
+        required = {}
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef):
+                a = node.args
+                pos = a.posonlyargs + a.args
+                need = pos[:len(pos) - len(a.defaults)]
+                kw_need = [k.arg for k, d in zip(a.kwonlyargs, a.kw_defaults) if d is None]
+                required[node.name] = ([p.arg for p in need], kw_need)
+        bad = []
+        for call in ast.walk(tree):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Name)):
+                continue
+            if call.func.id not in required:
+                continue
+            if any(isinstance(x, ast.Starred) for x in call.args) or \
+                    any(k.arg is None for k in call.keywords):
+                continue
+            need, kw_need = required[call.func.id]
+            given = {k.arg for k in call.keywords}
+            missing = [n for n in need[len(call.args):] if n not in given]
+            missing += [n for n in kw_need if n not in given]
+            if missing:
+                bad.append(f"line {call.lineno}: {call.func.id}() missing {missing}")
+        self.assertEqual(bad, [])

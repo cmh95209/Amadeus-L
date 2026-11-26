@@ -52,6 +52,7 @@ class LayoutStructureTests(unittest.TestCase):
                                 code.index('$(runtime_value app_python)'))
                 self.assertIn('python -c \'import sys; print(sys.executable)\'', code)
                 self.assertIn('bash "$UPDATER" "$INSTALL_DIR" --from-launcher', code)
+                self.assertIn('rm -f "$PENDING" "$PENDING_ARGS" "$UPDATER"', code)
         self.assertIn('/start_linux.sh" --no-model "$@"', script_text(STARTS[1]))
         self.assertIn('/start_macos.command" --no-model "$@"', script_text(STARTS[3]))
 
@@ -65,6 +66,38 @@ class LayoutShellTests(unittest.TestCase):
                     [_BASH, "-n"], input=script_text(path).encode("utf-8"), capture_output=True,
                 )
                 self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+
+    def assert_update_arguments(self, path, record, extra_args):
+        code = script_text(path)
+        start = code.index("\nrun_updater() {\n")
+        end = code.index("\n}\n", start) + len("\n}\n")
+        script = r'''
+set -u
+PENDING_ARGS="$1"; START_PATH="$PATH"; UPDATER=staged-installer; INSTALL_DIR="install folder"
+bash() { printf '%s\n' "$@"; }
+''' + code[start:end] + "run_updater\n"
+        with tempfile.TemporaryDirectory(dir=ROOT, prefix="update-args-test-") as folder:
+            handoff = Path(folder) / "pending_update_args.txt"
+            if record is not None:
+                handoff.write_bytes(record.encode("utf-8"))
+            result = subprocess.run([_BASH, "-s", "--", _posix(handoff)], input=script.encode("utf-8"),
+                                    capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr.decode("utf-8", errors="replace"))
+        self.assertEqual(result.stdout.decode("utf-8").splitlines(),
+                         ["staged-installer", "install folder", "--from-launcher", *extra_args])
+
+    def test_start_update_arguments_keep_default_and_forward_safe_overrides(self):
+        self.assert_update_arguments(STARTS[0], None, [])
+        self.assert_update_arguments(STARTS[2], None, [])
+        self.assert_update_arguments(STARTS[0], "release/test\t", ["--branch", "release/test"])
+        self.assert_update_arguments(STARTS[2], "release/test\t/local source (test)",
+                                     ["--branch", "release/test", "--source", "/local source (test)"])
+
+    def test_start_update_arguments_reject_entire_unsafe_record(self):
+        self.assert_update_arguments(STARTS[0], "release/test\t/local\nsource", [])
+        self.assert_update_arguments(STARTS[2], "release/test\t/local;source", [])
+        self.assert_update_arguments(STARTS[2], "release/test\t/local\0source", [])
+        self.assert_update_arguments(STARTS[0], "-test\t/local source", [])
 
     def run_layout(self, body):
         with tempfile.TemporaryDirectory(prefix="amadeus_unix_layout_") as folder:

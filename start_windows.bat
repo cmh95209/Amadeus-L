@@ -11,6 +11,7 @@ set "INSTALL_DIR=%CD%"
 popd
 set "UPDATE_INSTALLER=%INSTALL_DIR%\downloads\updater\install_windows.ps1"
 set "PENDING_UPDATE=%CD%\.runtime\pending_update.txt"
+set "PENDING_UPDATE_ARGS=%CD%\.runtime\pending_update_args.txt"
 
 call :find_python
 if not defined AMADEUS_PY goto :missing_python
@@ -48,13 +49,19 @@ if defined UPDATE_TAG (
 rem cmd reads this block before the installer can replace this batch file.
 set "UPDATE_FAILED="
 (
-    powershell -NoProfile -ExecutionPolicy RemoteSigned -File "%UPDATE_INSTALLER%" -InstallDir "%INSTALL_DIR%" -Branch main -FromLauncher
+    if exist "%PENDING_UPDATE_ARGS%" (
+        rem Read the entire record as data and keep its values out of cmd expansion.
+        powershell -NoProfile -ExecutionPolicy RemoteSigned -Command "try { $record = [IO.File]::ReadAllText($env:PENDING_UPDATE_ARGS, [Text.UTF8Encoding]::new($false, $true)) } catch { $record = '' }; $options = @{ InstallDir = $env:INSTALL_DIR; Branch = 'main'; FromLauncher = $true }; if ($record -cmatch '\A([A-Za-z0-9_][A-Za-z0-9._/-]*)\t([^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\x22\x27&|\x25!^<>`$;*?]*)\z') { $options.Branch = $Matches[1]; if ($Matches[2]) { $options.Source = $Matches[2] } }; $LASTEXITCODE = 1; & $env:UPDATE_INSTALLER @options; exit $LASTEXITCODE"
+    ) else (
+        powershell -NoProfile -ExecutionPolicy RemoteSigned -File "%UPDATE_INSTALLER%" -InstallDir "%INSTALL_DIR%" -Branch main -FromLauncher
+    )
     if errorlevel 1 (
         set "UPDATE_FAILED=1"
     ) else if not errorlevel 0 (
         set "UPDATE_FAILED=1"
     )
     if exist "%PENDING_UPDATE%" del /q "%PENDING_UPDATE%"
+    if exist "%PENDING_UPDATE_ARGS%" del /q "%PENDING_UPDATE_ARGS%"
     if exist "%UPDATE_INSTALLER%" del /q "%UPDATE_INSTALLER%"
     goto :resume_after_update
 )

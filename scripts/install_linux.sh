@@ -33,6 +33,7 @@
 #  TEST OPTIONS (for the project's own test installs; nobody else needs
 #  them - they change only where the code comes from, never the steps):
 #     --branch NAME             install that branch of the fork (default: main)
+#     --source DIR              get the project files from a local Git checkout
 #     --simulate-gpu nvidia|nvidia-nodriver|amd|intel|none   pretend the card
 #     --simulate-vram-gb N      pretend the card has N GB of graphics memory
 #     --simulate-driver X.Y     pretend the NVIDIA driver version
@@ -313,9 +314,11 @@ JSON_OUT=0
 SKIP_LLM_DOWNLOAD=0
 LLM_SCREENS_ONLY=0
 FROM_LAUNCHER=0
+SOURCE_DIR=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --branch)          BRANCH="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+        --source)          SOURCE_DIR="${2:?Missing --source directory}"; shift 2 ;;
         --simulate-ram-gb) SIM_RAM_GB="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
         --simulate-gpu)    SIM_GPU="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
         --simulate-vram-gb) SIM_VRAM_GB="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
@@ -342,8 +345,13 @@ case "$SIM_CUDA" in *[!0-9.]*) printf 'Invalid --simulate-cuda: %s\n' "$SIM_CUDA
 case "$SIM_CC" in ''|[0-9]*) ;; *) printf 'Invalid --simulate-cc: %s\n' "$SIM_CC"; exit 2 ;; esac
 case "$SIM_CC" in *[!0-9.]*) printf 'Invalid --simulate-cc: %s\n' "$SIM_CC"; exit 2 ;; esac
 if [ "$FROM_LAUNCHER" = 1 ]; then
-    BRANCH=main
     export GIT_TERMINAL_PROMPT=0 PIP_NO_INPUT=1
+fi
+if [ -n "$SOURCE_DIR" ]; then
+    SOURCE_DIR="$(cd -- "$SOURCE_DIR" && pwd -P)" && [ -e "$SOURCE_DIR/.git" ] || {
+        printf 'Invalid --source: expected a local Git project folder.\n' >&2
+        exit 2
+    }
 fi
 INSTALL_DIR="${INSTALL_DIR:-$HOME/Amadeus}"
 case "$INSTALL_DIR" in /*) ;; *) INSTALL_DIR="$PWD/$INSTALL_DIR" ;; esac
@@ -1455,19 +1463,24 @@ new_default_text() {
 # personality and her voice rules"). "" when there is no install yet, it is
 # already the newest version, the check failed (offline), or nothing differs.
 defaults_to_offer() {
-    local head newest f user label tmp
+    local head newest target="origin/$BRANCH" f user label tmp
     DEFAULTS_OFFER=""
     [ -d "$PROJ/.git" ] || return 0
     command -v git >/dev/null 2>&1 || return 0
     # The project moved from cmh95209/Amadeus-Project to cmh95209/Amadeus-L
     # (2026-11-21): installs made before that switch to the new address.
-    case "$(git -C "$PROJ" remote get-url origin 2>/dev/null)" in
-        https://github.com/cmh95209/Amadeus-Project|https://github.com/cmh95209/Amadeus-Project.git|https://github.com/cmh95209/Amadeus-Project/)
-            git -C "$PROJ" remote set-url origin "$REPO_URL" >/dev/null 2>&1 || true ;;
-    esac
-    git -C "$PROJ" fetch --quiet origin "$BRANCH" >/dev/null 2>&1 || return 0
+    if [ -n "${SOURCE_DIR:-}" ]; then
+        git -C "$PROJ" fetch --quiet "$SOURCE_DIR" "refs/heads/$BRANCH" >/dev/null 2>&1 || return 0
+        target=FETCH_HEAD
+    else
+        case "$(git -C "$PROJ" remote get-url origin 2>/dev/null)" in
+            https://github.com/cmh95209/Amadeus-Project|https://github.com/cmh95209/Amadeus-Project.git|https://github.com/cmh95209/Amadeus-Project/)
+                git -C "$PROJ" remote set-url origin "$REPO_URL" >/dev/null 2>&1 || true ;;
+        esac
+        git -C "$PROJ" fetch --quiet origin "$BRANCH" >/dev/null 2>&1 || return 0
+    fi
     head="$(git -C "$PROJ" rev-parse HEAD 2>/dev/null || true)"
-    newest="$(git -C "$PROJ" rev-parse --verify --quiet "origin/$BRANCH" 2>/dev/null || true)"
+    newest="$(git -C "$PROJ" rev-parse --verify --quiet "$target" 2>/dev/null || true)"
     if [ -z "$newest" ] || [ "$head" = "$newest" ]; then return 0; fi
     tmp="${TMP:-/tmp}/amadeus_defaults_$$"
     for f in personality voice; do
@@ -2927,10 +2940,12 @@ if [ -d "$PROJ/.git" ]; then
     log "  Found an existing Amadeus at $PROJ - updating it..."
     # The project moved from cmh95209/Amadeus-Project to cmh95209/Amadeus-L
     # (2026-11-21): installs made before that switch to the new address.
-    case "$(git -C "$PROJ" remote get-url origin 2>/dev/null)" in
-        https://github.com/cmh95209/Amadeus-Project|https://github.com/cmh95209/Amadeus-Project.git|https://github.com/cmh95209/Amadeus-Project/)
-            git -C "$PROJ" remote set-url origin "$REPO_URL" >/dev/null 2>&1 || true ;;
-    esac
+    if [ -z "${SOURCE_DIR:-}" ]; then
+        case "$(git -C "$PROJ" remote get-url origin 2>/dev/null)" in
+            https://github.com/cmh95209/Amadeus-Project|https://github.com/cmh95209/Amadeus-Project.git|https://github.com/cmh95209/Amadeus-Project/)
+                git -C "$PROJ" remote set-url origin "$REPO_URL" >/dev/null 2>&1 || true ;;
+        esac
+    fi
     # Personal live-value files (her saved connection, personality) are kept
     # out of the update - the same rule as the Windows installer. Only files
     # that are actually changed are shelved, and only a shelf made here is
@@ -2956,19 +2971,24 @@ if [ -d "$PROJ/.git" ]; then
         fi
         stashed=""
     }
-    git -C "$PROJ" fetch --quiet origin \
-        || { restore_personal; defaults_not_replaced; die "Could not reach the project repository." \
-               "Check your internet connection, then re-run the installer."; }
+    update_target="origin/$BRANCH"
+    if [ -n "${SOURCE_DIR:-}" ] || { [ "${FROM_LAUNCHER:-0}" = 1 ] && [ "$BRANCH" != main ]; }; then
+        update_target=FETCH_HEAD
+        git -C "$PROJ" fetch --quiet "${SOURCE_DIR:-origin}" "refs/heads/$BRANCH"
+    else
+        git -C "$PROJ" fetch --quiet origin
+    fi || { restore_personal; defaults_not_replaced; die "Could not reach the project repository." \
+            "Check your internet connection, then re-run the installer."; }
     # Move onto origin/$BRANCH ONLY when this copy holds nothing of the user's
     # own (the same rule as the other installers).
     only_project_commits() {
-        own="$(git -C "$PROJ" log --format=%an "origin/$BRANCH..HEAD" 2>/dev/null \
+        own="$(git -C "$PROJ" log --format=%an "$update_target..HEAD" 2>/dev/null \
                | grep -v -x -e 'cmh95209' -e 'Amadeus Local Build' || true)"
-        git -C "$PROJ" merge-base HEAD "origin/$BRANCH" >/dev/null 2>&1 && [ -z "$own" ]
+        git -C "$PROJ" merge-base HEAD "$update_target" >/dev/null 2>&1 && [ -z "$own" ]
     }
     current="$(git -C "$PROJ" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
     if [ "$current" = "$LEGACY_BRANCH" ]; then
-        if only_project_commits && git -C "$PROJ" checkout --quiet -B "$BRANCH" "origin/$BRANCH"; then
+        if only_project_commits && git -C "$PROJ" checkout --quiet -B "$BRANCH" "$update_target"; then
             git -C "$PROJ" branch --quiet --set-upstream-to "origin/$BRANCH" "$BRANCH" >/dev/null 2>&1 || true
             git -C "$PROJ" branch --quiet -D "$LEGACY_BRANCH" >/dev/null 2>&1 || true
             log "  (moved this copy from the old feature branch to main)"
@@ -2979,11 +2999,12 @@ if [ -d "$PROJ/.git" ]; then
                 "Easiest fix: delete the folder $PROJ and re-run this installer (a fresh copy is created)."
         fi
     else
-        if ! git -C "$PROJ" checkout --quiet "$BRANCH" 2>/dev/null; then
+        # Test updates can use another branch's revision while the install stays on main.
+        if [ "$update_target" != FETCH_HEAD ] && ! git -C "$PROJ" checkout --quiet "$BRANCH" 2>/dev/null; then
             log "  (note: the local copy is not on the expected branch - continuing on what it has)"
         fi
-        if ! git -C "$PROJ" merge --ff-only --quiet "origin/$BRANCH" 2>/dev/null; then
-            if only_project_commits && git -C "$PROJ" reset --quiet --keep "origin/$BRANCH"; then
+        if ! git -C "$PROJ" merge --ff-only --quiet "$update_target" 2>/dev/null; then
+            if only_project_commits && git -C "$PROJ" reset --quiet --keep "$update_target"; then
                 log "  (the project's history was cleaned up - moved this copy onto it)"
             else
                 restore_personal
@@ -2994,8 +3015,11 @@ if [ -d "$PROJ/.git" ]; then
         fi
     fi
     restore_personal
+    if [ "$update_target" = FETCH_HEAD ] && [ "$(git -C "$PROJ" rev-parse HEAD)" != "$(git -C "$PROJ" rev-parse "$update_target")" ]; then
+        die "The installed project could not be updated to the requested revision."
+    fi
     if [ "${REPLACE_DEFAULTS:-0}" = 1 ]; then
-        if [ "$(git -C "$PROJ" rev-parse HEAD 2>/dev/null)" = "$(git -C "$PROJ" rev-parse "origin/$BRANCH" 2>/dev/null)" ]; then
+        if [ "$(git -C "$PROJ" rev-parse HEAD 2>/dev/null)" = "$(git -C "$PROJ" rev-parse "$update_target" 2>/dev/null)" ]; then
             apply_new_defaults
         else
             defaults_not_replaced
@@ -3004,7 +3028,7 @@ if [ -d "$PROJ/.git" ]; then
     log "  Updated to the latest version on the $BRANCH branch."
 else
     log "  Downloading the project (a few dozen MB)..."
-    clone_or_update "$REPO_URL" "$PROJ" "$BRANCH"
+    clone_or_update "${SOURCE_DIR:-$REPO_URL}" "$PROJ" "$BRANCH"
     log "  Project files ready."
 fi
 chmod +x "$PROJ/start_linux.sh" "$PROJ/start_linux_no_model.sh" 2>/dev/null || true

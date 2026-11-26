@@ -896,12 +896,18 @@ function Get-DefaultsToOffer($proj){
     Refresh-Path   # Amadeus' own portable git, when that is the one this PC has
     if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) { return @() }
     $git = Resolve-Exe "git"
-    & $git -C $proj remote add fork $ForkUrl 2>$null | Out-Null
-    Update-MovedRemotes $git $proj
-    & $git -C $proj fetch fork $Branch 2>$null | Out-Null
+    $target = "fork/$Branch"
+    if ($Source) {
+        $target = "FETCH_HEAD"
+        & $git -C $proj fetch $ForkUrl "refs/heads/$Branch" 2>$null | Out-Null
+    } else {
+        & $git -C $proj remote add fork $ForkUrl 2>$null | Out-Null
+        Update-MovedRemotes $git $proj
+        & $git -C $proj fetch fork $Branch 2>$null | Out-Null
+    }
     if ($LASTEXITCODE -ne 0) { return @() }
     $head = (& $git -C $proj rev-parse HEAD 2>$null | Out-String).Trim()
-    $newest = (& $git -C $proj rev-parse ("fork/" + $Branch) 2>$null | Out-String).Trim()
+    $newest = (& $git -C $proj rev-parse $target 2>$null | Out-String).Trim()
     if (-not $newest -or $head -eq $newest) { return @() }
     $offer = @()
     foreach ($f in $DefaultsFiles) {
@@ -3357,10 +3363,22 @@ try {
         if (Test-Path (Join-Path $proj ".git")) {
             Push-Location $proj
             try {
-                & git remote add fork $ForkUrl 2>$null | Out-Null   # no-op if already present
-                Update-MovedRemotes "git" $proj                     # old Amadeus-Project address -> Amadeus-L
-                & git fetch fork $Branch 2>$null | Out-Null
-                if ($LASTEXITCODE -ne 0 -and $FromLauncher) { throw "Could not fetch the Amadeus update." }
+                $testRevision = $Source -or ($FromLauncher -and $Branch -ne "main")
+                $target = "fork/$Branch"
+                $remote = "fork"
+                if ($Source) {
+                    $remote = $ForkUrl
+                } else {
+                    & git remote add fork $ForkUrl 2>$null | Out-Null   # no-op if already present
+                    Update-MovedRemotes "git" $proj                     # old Amadeus-Project address -> Amadeus-L
+                }
+                if ($testRevision) {
+                    $target = "FETCH_HEAD"
+                    & git fetch $remote "refs/heads/$Branch" 2>$null | Out-Null
+                } else {
+                    & git fetch fork $Branch 2>$null | Out-Null
+                }
+                if ($LASTEXITCODE -ne 0 -and ($FromLauncher -or $Source)) { throw "Could not fetch the Amadeus update." }
                 $current = (& git rev-parse --abbrev-ref HEAD).Trim()
                 # The app writes these personal files at runtime (her saved
                 # connection, her personality notes). On any machine that has
@@ -3379,19 +3397,20 @@ try {
                 # deletes them; one it would overwrite makes git refuse.
                 $personal = "llm_server\.txt|llm_model\.txt|personality\.txt|api_key\.txt|chatgpt_auth\.json|chatgpt_settings\.json|chatgpt_model\.txt|chatgpt_reasoning\.txt|memory_bridge\.secret"
                 $status   = & git status --porcelain --untracked-files=no | Where-Object { $_ -notmatch $personal }
-                if ($current -eq $Branch -and -not $status) {
-                    & git merge --ff-only "fork/$Branch" 2>$null | Out-Null
+                # Allow a launcher test update from another branch while keeping the install on main.
+                if (($current -eq $Branch -or ($testRevision -and $FromLauncher -and $current -eq "main")) -and -not $status) {
+                    & git merge --ff-only $target 2>$null | Out-Null
                     if ($LASTEXITCODE -eq 0) { Log "  Updated to the latest version." "Green" }
-                    elseif (Move-ToRewrittenHistory "fork/$Branch" $personal) { Log "  Updated to the latest version (your own settings and personality were kept)." "Green" }
+                    elseif (Move-ToRewrittenHistory $target $personal) { Log "  Updated to the latest version (your own settings and personality were kept)." "Green" }
                     else { Log "  Could not fast-forward (local commits present?) - leaving it as is." "Yellow" }
                 } elseif (($current -eq $LegacyBranch -or ($current -eq "HEAD" -and $Branch -eq "main" -and (& git describe --tags --exact-match HEAD 2>$null) -match '^v\d')) -and -not $status) {
                     # An install from an older installer (feature branch), or
                     # one made by a PINNED installer (v3.1.1: it sits on a
                     # release tag, not on a branch): move it to main - only
                     # when it holds nothing of the user's own.
-                    if (Move-ToRewrittenHistory "fork/$Branch" $personal) {
+                    if (Move-ToRewrittenHistory $target $personal) {
                         & git checkout -q -B $Branch 2>$null | Out-Null
-                        & git branch -q --set-upstream-to "fork/$Branch" $Branch 2>$null | Out-Null
+                        if (-not $testRevision) { & git branch -q --set-upstream-to $target $Branch 2>$null | Out-Null }
                         & git branch -q -D $LegacyBranch 2>$null | Out-Null
                         Log "  Updated to the latest version (now following the main branch)." "Green"
                     } else {
@@ -3407,13 +3426,13 @@ try {
                 # update above really brought the newest version.
                 if ($ReplaceDefaults) {
                     $head = (& git rev-parse HEAD 2>$null | Out-String).Trim()
-                    $newest = (& git rev-parse "fork/$Branch" 2>$null | Out-String).Trim()
+                    $newest = (& git rev-parse $target 2>$null | Out-String).Trim()
                     if ($head -and $head -eq $newest) { Apply-NewDefaults $proj }
                     else { Log "  Her personality and voice rules were NOT replaced: this copy could not be updated (see above)." "Yellow" }
                 }
                 if ($FromLauncher) {
                     $head = (& git rev-parse HEAD 2>$null | Out-String).Trim()
-                    $newest = (& git rev-parse "fork/$Branch" 2>$null | Out-String).Trim()
+                    $newest = (& git rev-parse $target 2>$null | Out-String).Trim()
                     if (-not $head -or $head -ne $newest) { throw "The installed project could not be updated to the requested revision." }
                 }
             } finally { Pop-Location }

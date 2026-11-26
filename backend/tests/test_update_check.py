@@ -86,6 +86,16 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertEqual(dict(request.header_items()), {"User-agent": "Amadeus-update-check"})
         self.assertEqual(kwargs, {"timeout": 3})
 
+    def test_fetch_accepts_release_json_from_a_local_file_url(self):
+        fixture = self.root / "release fixture.json"
+        fixture.write_text(json.dumps(RELEASE), encoding="utf-8")
+        with patch.dict(os.environ, {update_check.SOURCE_OVERRIDE: fixture.as_uri()}):
+            self.assertEqual(update_check.fetch_latest(), self.release)
+
+    def test_release_links_stay_web_only(self):
+        with self.assertRaises(ValueError):
+            update_check.parse_release({**RELEASE, "html_url": (self.root / "release.json").as_uri()})
+
     def test_dev_checkout_skips_even_with_version_and_cache(self):
         with patch.object(update_check, "fetch_latest", return_value=self.release):
             self.assertTrue(self.updates.check()["unseen"])
@@ -249,21 +259,57 @@ class RuntimePathTests(unittest.TestCase):
         self.assertEqual([call[0] for call in order.mock_calls], ["run", "cleanup"])
 
     def test_download_sets_handoff_markers_and_consumes_settings_resume(self):
-        with patch.object(launcher_update, "urlopen", return_value=io.BytesIO(b"installer")) as download:
+        args = self.runtime / "pending_update_args.txt"
+        args.write_text("old-test-branch\told-source", encoding="utf-8")
+        with patch.dict(os.environ), \
+                patch.object(launcher_update, "urlopen", return_value=io.BytesIO(b"installer")) as download:
+            os.environ.pop(launcher_update.UPDATE_SOURCE, None)
+            os.environ.pop(launcher_update.UPDATE_BRANCH, None)
             self.assertTrue(launcher_update.stage_update(
                 self.runtime, "v3.3.2", from_settings=True, say=Mock()))
         name = launcher_update.installer_name()
         self.assertEqual(download.call_args.args[0], f"{launcher_update.INSTALLER_BASE}/{name}")
         self.assertEqual((self.root / "downloads" / "updater" / name).read_bytes(), b"installer")
         self.assertEqual((self.runtime / "pending_update.txt").read_text().strip(), "v3.3.2")
+        self.assertFalse(args.exists())
         self.assertTrue(launcher_update.take_update_resume(self.runtime))
         self.assertFalse(launcher_update.take_update_resume(self.runtime))
 
+    def test_local_source_stages_installer_and_default_branch(self):
+        source = self.root / "local checkout"
+        (source / "scripts").mkdir(parents=True)
+        (source / ".git").write_text("gitdir: worktree metadata", encoding="utf-8")
+        name = launcher_update.installer_name()
+        (source / "scripts" / name).write_bytes(b"local installer")
+        with patch.dict(os.environ, {launcher_update.UPDATE_SOURCE: str(source)}), \
+                patch.object(launcher_update, "urlopen") as download:
+            os.environ.pop(launcher_update.UPDATE_BRANCH, None)
+            self.assertTrue(launcher_update.stage_update(
+                self.runtime, "v3.3.2", from_settings=False, say=Mock()))
+        download.assert_not_called()
+        self.assertEqual((self.root / "downloads" / "updater" / name).read_bytes(), b"local installer")
+        self.assertEqual((self.runtime / "pending_update_args.txt").read_text(encoding="utf-8"),
+                         f"main\t{source}")
+        self.assertEqual((self.runtime / update_check.UPDATE_RESUME_NAME).read_text(), "console")
+
+    def test_branch_without_source_keeps_the_installer_download(self):
+        with patch.dict(os.environ, {launcher_update.UPDATE_BRANCH: "release/test"}), \
+                patch.object(launcher_update, "urlopen", return_value=io.BytesIO(b"installer")) as download:
+            os.environ.pop(launcher_update.UPDATE_SOURCE, None)
+            self.assertTrue(launcher_update.stage_update(
+                self.runtime, "v3.3.2", from_settings=True, say=Mock()))
+        name = launcher_update.installer_name()
+        self.assertEqual(download.call_args.args[0], f"{launcher_update.INSTALLER_BASE}/{name}")
+        self.assertEqual((self.runtime / "pending_update_args.txt").read_text(encoding="utf-8"),
+                         "release/test\t")
+
     def test_failed_download_leaves_no_handoff(self):
-        with patch.object(launcher_update, "urlopen", side_effect=OSError):
+        with patch.dict(os.environ, {launcher_update.UPDATE_SOURCE: "", launcher_update.UPDATE_BRANCH: ""}), \
+                patch.object(launcher_update, "urlopen", side_effect=OSError):
             self.assertFalse(launcher_update.stage_update(
                 self.runtime, "v3.3.2", from_settings=False, say=Mock()))
         self.assertFalse((self.runtime / "pending_update.txt").exists())
+        self.assertFalse((self.runtime / "pending_update_args.txt").exists())
         self.assertFalse((self.runtime / update_check.UPDATE_RESUME_NAME).exists())
 
     def test_local_paths_win_over_existing_records(self):

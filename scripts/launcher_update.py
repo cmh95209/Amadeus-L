@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import sys
 import time
 import webbrowser
@@ -22,6 +23,12 @@ DOWNLOAD_TIMEOUT_SECONDS = 20
 MAX_INSTALLER_BYTES = 8 * 1024 * 1024
 UPDATE_EXIT_CODE = 75
 PENDING_UPDATE_NAME = "pending_update.txt"
+PENDING_UPDATE_ARGS_NAME = "pending_update_args.txt"
+UPDATE_SOURCE = "AMADEUS_UPDATE_SOURCE"
+UPDATE_BRANCH = "AMADEUS_UPDATE_BRANCH"
+
+_BRANCH = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._/-]*")
+_UNSAFE_SOURCE_CHARS = frozenset('"\'&|%!^<>`$;*?')
 
 
 @contextmanager
@@ -128,18 +135,39 @@ def installer_name() -> str:
     return "install_macos.sh" if sys.platform == "darwin" else "install_linux.sh"
 
 
+def _local_source(value: str) -> Path:
+    source = Path(value).absolute()
+    if (not value.isprintable() or not str(source).isprintable()
+            or _UNSAFE_SOURCE_CHARS.intersection(value + str(source))):
+        raise OSError(f"Invalid {UPDATE_SOURCE} path")
+    if not (source / ".git").exists():
+        raise OSError(f"{UPDATE_SOURCE} must contain .git")
+    return source
+
+
 def stage_update(runtime_dir: Path, tag: str, *, from_settings: bool, say) -> bool:
-    """Download the installer before asking the start script to take over."""
+    """Stage the installer before asking the start script to take over."""
     if version_key(tag) is None:
         return False
     name = installer_name()
     installer = runtime_dir.parent.parent / "downloads" / "updater" / name
     pending = runtime_dir / PENDING_UPDATE_NAME
+    pending_args = runtime_dir / PENDING_UPDATE_ARGS_NAME
     resume = runtime_dir / UPDATE_RESUME_NAME
-    say("Downloading the Amadeus installer...")
+    source_override = os.environ.get(UPDATE_SOURCE)
+    branch_override = os.environ.get(UPDATE_BRANCH)
     try:
-        with urlopen(f"{INSTALLER_BASE}/{name}", timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
-            data = response.read(MAX_INSTALLER_BYTES + 1)
+        branch = branch_override or "main"
+        if not _BRANCH.fullmatch(branch):
+            raise OSError(f"Invalid {UPDATE_BRANCH} name")
+        source = _local_source(source_override) if source_override else None
+        if source is None:
+            say("Downloading the Amadeus installer...")
+            with urlopen(f"{INSTALLER_BASE}/{name}", timeout=DOWNLOAD_TIMEOUT_SECONDS) as response:
+                data = response.read(MAX_INSTALLER_BYTES + 1)
+        else:
+            with (source / "scripts" / name).open("rb") as file:
+                data = file.read(MAX_INSTALLER_BYTES + 1)
         if not data or len(data) > MAX_INSTALLER_BYTES:
             raise OSError("Invalid installer download size")
         installer.parent.mkdir(parents=True, exist_ok=True)
@@ -147,12 +175,18 @@ def stage_update(runtime_dir: Path, tag: str, *, from_settings: bool, say) -> bo
         temp = installer.with_suffix(".part")
         try:
             temp.write_bytes(data)
+            if source is not None or branch_override:
+                # One tab separates branch and source. There is no trailing newline.
+                pending_args.write_text(f"{branch}\t{source or ''}", encoding="utf-8")
+            else:
+                pending_args.unlink(missing_ok=True)
             pending.write_text(tag + "\n", encoding="ascii")
             resume.write_text("settings" if from_settings else "console", encoding="ascii")
             temp.replace(installer)
         except OSError:
             temp.unlink(missing_ok=True)
             pending.unlink(missing_ok=True)
+            pending_args.unlink(missing_ok=True)
             resume.unlink(missing_ok=True)
             raise
     except (OSError, HTTPException) as exc:

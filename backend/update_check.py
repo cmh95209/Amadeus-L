@@ -12,7 +12,7 @@ from http.client import HTTPException
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from runtime_paths import RUNTIME_DIR
@@ -85,6 +85,20 @@ def _web_url(value: str) -> str | None:
     return None
 
 
+def _release_source_url(value: str) -> str | None:
+    if value.startswith("file:///") and value.isprintable():
+        try:
+            url = urlsplit(value)
+            path = unquote(url.path)
+            if (path.startswith("/") and not path.startswith("//") and "\\" not in path
+                    and not url.query and not url.fragment
+                    and path.isprintable()):
+                return value
+        except ValueError:
+            return None
+    return _web_url(value)
+
+
 class _FirstImage(HTMLParser):
     src: str | None = None
     found = False
@@ -131,7 +145,7 @@ def fetch_latest() -> dict:
 
     def get():
         try:
-            url = _web_url(os.environ.get(SOURCE_OVERRIDE) or LATEST_URL)
+            url = _release_source_url(os.environ.get(SOURCE_OVERRIDE) or LATEST_URL)
             if url is None:
                 raise ValueError("Invalid update source")
             request = Request(url, headers={"User-Agent": "Amadeus-update-check"})

@@ -13,6 +13,7 @@ INSTALL_DIR="$(dirname "$PROJECT_ROOT")"
 RUNTIME_ROOT="$INSTALL_DIR/runtime"
 UPDATER="$INSTALL_DIR/downloads/updater/install_linux.sh"
 PENDING="$PROJECT_ROOT/.runtime/pending_update.txt"
+PENDING_ARGS="$PROJECT_ROOT/.runtime/pending_update_args.txt"
 INSTALL_LOG="$INSTALL_DIR/install_linux.log"
 START_PATH="$HOME/.local/bin:$PATH"
 export PATH="$START_PATH"
@@ -115,6 +116,21 @@ run_launcher() (
     exec "$python" "$PROJECT_ROOT/scripts/launcher.py" "$@"
 )
 
+run_updater() {
+    local record="" branch source
+    local unsafe_source="[[:cntrl:]\"'&|%!^<>\`$;*?]"
+    # Read to EOF without stripping newlines. A NUL delimiter also invalidates the record.
+    if [ -f "$PENDING_ARGS" ] && ! IFS= read -r -d '' record < "$PENDING_ARGS" && [[ "$record" == *$'\t'* ]]; then
+        branch="${record%%$'\t'*}"
+        source="${record#*$'\t'}"
+        if [[ "$branch" =~ ^[A-Za-z0-9_][A-Za-z0-9._/-]*$ && ! "$source" =~ $unsafe_source ]]; then
+            set -- --branch "$branch"
+            if [ -n "$source" ]; then set -- "$@" --source "$source"; fi
+        fi
+    fi
+    PATH="$START_PATH" bash "$UPDATER" "$INSTALL_DIR" --from-launcher "$@"
+}
+
 while :; do
     APP_PYTHON="$(find_app_python)" || {
         echo "Amadeus's app Python could not be found. See $INSTALL_LOG."
@@ -127,9 +143,9 @@ while :; do
     TAG=""
     if [ -f "$PENDING" ]; then TAG="$(cat "$PENDING")"; fi
     printf 'Updating Amadeus to %s...\n' "${TAG:-the latest version}"
-    PATH="$START_PATH" bash "$UPDATER" "$INSTALL_DIR" --from-launcher
+    run_updater
     UPDATE_RESULT=$?
-    rm -f "$PENDING" "$UPDATER"
+    rm -f "$PENDING" "$PENDING_ARGS" "$UPDATER"
     if [ "$UPDATE_RESULT" = 0 ]; then
         echo "Update finished. Starting Amadeus..."
     else

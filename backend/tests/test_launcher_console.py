@@ -22,6 +22,7 @@ import importlib.util
 import io
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -342,6 +343,82 @@ class InstallerMemoryStepTests(unittest.TestCase):
                 self.assertNotIn(".runtime\\logs", text)
                 self.assertNotIn(".runtime/logs", text)
                 self.assertIn("logs", text)
+
+
+@unittest.skipUnless(os.name == "nt" and shutil.which("powershell.exe"), "Windows PowerShell required")
+def _remote_signed_runs_local_scripts() -> bool:
+    """start_windows.bat runs the installer with -ExecutionPolicy RemoteSigned.
+    Some shells (e.g. an agent's sandboxed shell) refuse even a local unsigned
+    script under that policy; there the behaviour can't be exercised."""
+    with tempfile.TemporaryDirectory(dir=_ROOT, prefix="ps-probe-") as folder:
+        probe = Path(folder) / "probe.ps1"
+        probe.write_text("exit 7\n", encoding="ascii")
+        result = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "RemoteSigned",
+                                 "-File", str(probe)], capture_output=True,
+                                stdin=subprocess.DEVNULL, timeout=60)
+        return result.returncode == 7
+
+
+class WindowsStartUpdateTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if os.name != "nt":
+            raise unittest.SkipTest("start_windows.bat runs on Windows only")
+        if not _remote_signed_runs_local_scripts():
+            raise unittest.SkipTest("this shell blocks local scripts under RemoteSigned")
+
+    def assert_update_arguments(self, record, branch="main", source=""):
+        code = (_ROOT / "start_windows.bat").read_text(encoding="utf-8")
+        block = code.split("\n:update\n", 1)[1].split("\n:resume_after_update\n", 1)[0]
+        self.assertIn('\n(\n    if exist "%PENDING_UPDATE_ARGS%" (\n', block)
+        self.assertIn("    goto :resume_after_update\n)", block)
+        with tempfile.TemporaryDirectory(dir=_ROOT, prefix="update-args-test-") as folder:
+            root = Path(folder)
+            pending = root / "pending_update.txt"
+            pending_args = root / "pending_update_args.txt"
+            installer = root / "stub.ps1"
+            pending.write_text("v3.3.2", encoding="ascii")
+            if record is not None:
+                pending_args.write_bytes(record.encode("utf-8"))
+            installer.write_text(r'''
+param([string]$InstallDir, [string]$Branch, [string]$Source, [switch]$FromLauncher)
+[IO.File]::WriteAllLines($env:TEST_CAPTURE, [string[]]@($InstallDir, $Branch, $Source, $FromLauncher.IsPresent))
+exit 0
+''', encoding="ascii")
+            batch = root / "update.bat"
+            batch.write_text("@echo off\nsetlocal EnableExtensions DisableDelayedExpansion\n" + block
+                             + "\n:resume_after_update\nif defined UPDATE_FAILED exit /b 1\nexit /b 0\n",
+                             encoding="ascii")
+            capture = root / "arguments.txt"
+            env = dict(os.environ, INSTALL_DIR=str(root), PENDING_UPDATE=str(pending),
+                       PENDING_UPDATE_ARGS=str(pending_args), UPDATE_INSTALLER=str(installer),
+                       TEST_CAPTURE=str(capture))
+            result = subprocess.run(["cmd.exe", "/d", "/c", str(batch)], capture_output=True, env=env,
+                                    stdin=subprocess.DEVNULL, timeout=30)
+            self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+            self.assertEqual(capture.read_text(encoding="utf-8").splitlines(),
+                             [str(root), branch, source, "True"])
+            self.assertFalse(pending.exists())
+            self.assertFalse(pending_args.exists())
+            self.assertFalse(installer.exists())
+
+    def test_default_and_overridden_installer_arguments(self):
+        self.assert_update_arguments(None)
+        self.assert_update_arguments("release/test\t", branch="release/test")
+        source = r"C:\local checkout (test)"
+        self.assert_update_arguments(f"release/test\t{source}", branch="release/test", source=source)
+
+    def test_unsafe_handoff_falls_back_to_main(self):
+        self.assert_update_arguments('release/test\tC:\\local"source')
+        self.assert_update_arguments("release/test\tC:\\local&source")
+        self.assert_update_arguments("release/test\tC:\\local|source")
+        self.assert_update_arguments("release/test\tC:\\local%source")
+        self.assert_update_arguments("release/test\tC:\\local!source")
+        self.assert_update_arguments("release/test\tC:\\local^source")
+        self.assert_update_arguments("release/test\tC:\\local<source")
+        self.assert_update_arguments("release/test\tC:\\local>source")
+        self.assert_update_arguments("release/test\tC:\\local\r\nsource")
+        self.assert_update_arguments("invalid&branch\tC:\\local source")
 
 
 if __name__ == "__main__":

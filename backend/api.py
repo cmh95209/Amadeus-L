@@ -49,6 +49,7 @@ import memory
 import memory_plan_bridge
 import remote_access
 import restart_control
+from update_routes import routes as update_routes
 import speech_text
 import stats
 import timing
@@ -85,6 +86,7 @@ application.config["BACKEND_PORT"] = 5050
 # Only her own page (this PC, or the user's own Tailscale name) may call the
 # backend from a browser; see origin_guard.py (was an open CORS(application)).
 origin_guard.install(application)
+application.register_blueprint(update_routes)
 
 
 class _QuietChatGPTCallback(logging.Filter):

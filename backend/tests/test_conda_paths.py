@@ -150,7 +150,8 @@ class BatLookupTests(unittest.TestCase):
         block = _lookup_block(bat, start, end)
         test_bat = self.proj / "lookup.bat"
         test_bat.write_bytes(("@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\n"
-                              'cd /d "%~dp0"\r\n' + block + f"\r\necho FOUND=[%{var}%]\r\n").encode(_oem()))
+                              'cd /d "%~dp0"\r\npushd ".."\r\nset "INSTALL_DIR=%CD%"\r\npopd\r\n'
+                              + block + f"\r\necho FOUND=[%{var}%]\r\n").encode(_oem()))
         env = {k: v for k, v in os.environ.items()
                if k.upper() not in ("CONDA_PREFIX", "USERPROFILE", "LOCALAPPDATA", "PROGRAMDATA")}
         env.update(USERPROFILE=str(self.home), LOCALAPPDATA=str(self.local), ProgramData=str(self.pdata))
@@ -171,6 +172,14 @@ class BatLookupTests(unittest.TestCase):
         self.fake_python(self.home / "miniconda3" / "envs")  # would be found otherwise
         (self.proj / ".runtime" / "app_python.txt").write_bytes(str(recorded).encode(_oem()))
         self.check_all(recorded)
+
+    def test_only_launcher_chooses_runtime_python_ahead_of_the_record(self):
+        local = self.fake_python(self.tmp / "runtime" / "envs")
+        recorded = self.fake_python(self.home / "miniconda3" / "envs")
+        (self.proj / ".runtime" / "app_python.txt").write_bytes(str(recorded).encode(_oem()))
+        start, check = self.CASES
+        self.assertEqual(self.found(*start[:4]), str(local))
+        self.assertEqual(self.found(*check[:4]), str(recorded))
 
     def test_all_users_programdata_miniconda(self):
         self.check_all(self.fake_python(self.pdata / "miniconda3" / "envs"))
@@ -208,6 +217,8 @@ class LauncherCondaTests(unittest.TestCase):
     def setUp(self):
         self.launcher = _load_launcher()
         self.tmp = Path(tempfile.mkdtemp(prefix="amadeus_lconda_"))
+        self.launcher.RUNTIME_DIR = self.tmp / "Amadeus-Project" / ".runtime"
+        self.launcher.RUNTIME_DIR.mkdir(parents=True)
 
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -215,15 +226,13 @@ class LauncherCondaTests(unittest.TestCase):
     def test_recorded_conda_comes_first(self):
         conda = self.tmp / "conda.exe"
         conda.write_text("", encoding="ascii")
-        rec = self.tmp / "conda_exe.txt"
+        rec = self.launcher.RUNTIME_DIR / "conda_exe.txt"
         rec.write_text(str(conda), encoding="utf-8")
-        self.launcher.RECORDED_CONDA_FILE = rec
         with mock.patch.object(self.launcher.shutil, "which", return_value=r"C:\other\conda.exe"):
             self.assertEqual(self.launcher.find_conda(), str(conda))
 
     def test_missing_record_changes_nothing(self):
-        self.launcher.RECORDED_CONDA_FILE = self.tmp / "none.txt"
-        self.assertIsNone(self.launcher._recorded_conda())
+        self.assertIsNone(self.launcher._installed_conda())
 
     def test_memory_env_found_beside_the_app_env(self):
         envs = self.tmp / ".conda" / "envs"

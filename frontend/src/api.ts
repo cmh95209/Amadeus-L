@@ -514,6 +514,39 @@ export async function setGreetingCooldown(seconds: number): Promise<number> {
 }
 
 // Settings -> System (2026-11-01): her parts' live state and the restart.
+export type UpdateStatus = {
+  version: string | null;
+  release: { tag: string; title: string; url: string; body: string; banner: string | null } | null;
+  unseen: boolean;
+  checked_at: string | null;
+  check_error: boolean;
+  check_at_start: boolean;
+  can_update: boolean;
+  update_session: string;
+  update_restarting: boolean;
+  update_download_failed: boolean;
+};
+
+const UPDATE_API = `${API_BASE}/system/update`;
+
+export async function getUpdateStatus(signal?: AbortSignal): Promise<UpdateStatus> {
+  return parseResponse(await fetch(UPDATE_API, { cache: "no-store", signal }));
+}
+
+async function postUpdate(path: string, body: object = {}) {
+  return parseResponse(await fetch(`${UPDATE_API}/${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  }));
+}
+
+export const checkForUpdates = (): Promise<UpdateStatus> => postUpdate("check");
+export const markUpdateSeen = (tag: string): Promise<UpdateStatus> => postUpdate("seen", { tag });
+export const setCheckAtStart = (enabled: boolean): Promise<UpdateStatus> =>
+  postUpdate("preferences", { check_at_start: enabled });
+export const startUpdate = (): Promise<{ ok: true; update_session: string }> => postUpdate("start");
+
 export type PartState =
   "ready" | "offline" | "waiting" | "stopping" | "starting" | "failed" | "off";
 

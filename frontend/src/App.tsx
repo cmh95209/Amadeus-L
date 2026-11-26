@@ -5,6 +5,8 @@ import SamplingSettings from "./components/SamplingSettings";
 import ChatGPTConnection, { REASONING_HELP, useChatGPTConnection } from "./components/ChatGPTConnection";
 import MoodPanel from "./components/MoodPanel";
 import { SystemPanel } from "./components/SystemPanel";
+import { UpdateDot } from "./components/UpdatePanel";
+import { useUpdates } from "./useUpdates";
 import MobileAccess from "./components/MobileAccess";
 import { QuitPanel } from "./components/QuitPanel";
 import { useSystemStatus, RESTART_GREET_KEY } from "./useSystemStatus";
@@ -458,6 +460,7 @@ export default function App() {
   // Settings -> System: live status + Restart (polls only while that section
   // is open or a restart is under way).
   const sys = useSystemStatus(settingsOpen && settingsSection === "system");
+  const updates = useUpdates(settingsOpen && settingsSection === "system");
   const footer = deriveFooter({
     status,
     backendDown,
@@ -2798,6 +2801,14 @@ export default function App() {
     }
   }
 
+  if (updates.updating) {
+    return (
+      <main className="update-wait">
+        <p role="status">Updating... this page comes back when she is ready</p>
+      </main>
+    );
+  }
+
   return (
     <main className={`shell${railOpen ? " rail-open" : ""}`}>
       {/* Character Panel */}
@@ -3023,7 +3034,7 @@ export default function App() {
                 setSettingsOpen(true);
               }}
             >
-              Settings
+              Settings<UpdateDot unseen={updates.status?.unseen} />
             </button>
 
             <button
@@ -3503,7 +3514,8 @@ export default function App() {
               </button>
               <button type="button" aria-pressed={settingsSection === "system"}
                 onClick={() => setSettingsSection("system")}>
-                System{sys.restarting && <span className="unsaved-dot" aria-label="Restarting" />}
+                System<UpdateDot unseen={updates.status?.unseen} />
+                {sys.restarting && <span className="unsaved-dot" aria-label="Restarting" />}
               </button>
             </nav>
 
@@ -4503,7 +4515,7 @@ export default function App() {
             </section>
 
             <section hidden={settingsSection !== "system"} aria-label="System">
-              <SystemPanel sys={sys} />
+              {settingsSection === "system" && <SystemPanel sys={sys} updates={updates} />}
             </section>
           </div>
         </div>

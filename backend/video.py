@@ -46,6 +46,7 @@ import chatgpt_llm
 from context_window import RenderedVideo, RenderedVideoFrame
 import memory as store
 import transcribe
+from runtime_paths import recorded_tool
 
 try:
     from PIL import Image, ImageChops, ImageStat
@@ -90,10 +91,13 @@ class Gone(Exception):
 # ---------- Tools ----------
 
 def _tool(name: str):
+    exe = name + (".exe" if os.name == "nt" else "")
+    recorded = recorded_tool("ffmpeg", "bin", exe)
+    if recorded is not None:
+        return str(recorded)
     found = shutil.which(name)
     if found:
         return found
-    exe = name + (".exe" if os.name == "nt" else "")
     own = Path.home() / ".amadeus-tools" / "ffmpeg" / "bin" / exe
     return str(own) if own.is_file() else None
 

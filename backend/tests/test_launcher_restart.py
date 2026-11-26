@@ -242,7 +242,7 @@ class ConsoleKeyTests(unittest.TestCase):
         src = _LAUNCHER.read_text(encoding="utf-8")
         online = src[src.index('say(" Amadeus is online")'):][:400]
         self.assertIn("CONSOLE_KEYS_LINE", online)
-        loop = src[src.index("    while True:\n        if take_restart_request(SHUTDOWN_REQUEST):"):]
+        loop = src[src.index("    while True:\n        if take_restart_request(UPDATE_REQUEST):"):]
         loop = loop[:loop.index("time.sleep(1)")]
         self.assertIn("read_console_key()", loop)
         self.assertIn("brain_only=brain_only", loop)
@@ -301,7 +301,7 @@ class RequestFileTests(unittest.TestCase):
         # stops every part, and only a launcher that knows tells the backend.
         src = _LAUNCHER.read_text(encoding="utf-8")
         self.assertIn('"AMADEUS_LAUNCHER_SHUTDOWN": "1"', src)
-        loop = src[src.index("    while True:\n        if take_restart_request(SHUTDOWN_REQUEST):"):]
+        loop = src[src.index("    while True:\n        if take_restart_request(UPDATE_REQUEST):"):]
         self.assertIn("return", loop[:loop.index('("all" if take_restart_request() else None)')])
         self.assertIn("SHUTDOWN_REQUEST", src[src.index("def clear_restart_files"):][:400])
 

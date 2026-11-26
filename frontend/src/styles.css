@@ -1513,6 +1513,21 @@ button {
   vertical-align: middle;
 }
 
+.update-dot { background: #fa626c; }
+.release-banner { display: block; max-width: 100%; height: auto; border-radius: 8px; }
+.system-update { overflow-wrap: anywhere; }
+.system-update .settings-toggle-row { flex-wrap: wrap; margin-block: 12px; }
+.update-wait {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  text-align: center;
+}
+.release-markdown p, .release-markdown blockquote { white-space: pre-line; }
+.release-markdown pre { overflow-x: auto; }
+.release-markdown h6 { font-size: 1em; margin-block: 0.75em; }
+
 .personality-text {
   display: block;
   width: 100%;

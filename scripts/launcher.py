@@ -18,6 +18,14 @@ from typing import IO
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 BACKEND_DIR = PROJECT_ROOT / "backend"
+sys.path[:0] = [str(BACKEND_DIR), str(PROJECT_ROOT / "scripts")]
+
+import launcher_update
+from runtime_paths import (env_suffix as read_env_suffix, install_runtime,
+                           installed_voice_python, recorded_tool, runtime_path)
+from update_check import (REQUEST_NAME as UPDATE_REQUEST_NAME, UPDATE_DOWNLOAD_FAILED_NAME,
+                          UPDATE_RESUME_NAME, UpdateCheck)
+
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
 GPT_DIR = PROJECT_ROOT / "GPT-SoVITS"
 RUNTIME_DIR = PROJECT_ROOT / ".runtime"
@@ -63,6 +71,7 @@ RESTART_STATUS = RUNTIME_DIR / "restart_status.json"
 # Quit from Settings on the PC (2026-11-06): the same kind of request file;
 # the launcher then stops everything and its window closes.
 SHUTDOWN_REQUEST = RUNTIME_DIR / "shutdown.request"
+UPDATE_REQUEST = RUNTIME_DIR / UPDATE_REQUEST_NAME
 
 
 # ---------------------------------------------------------------------------
@@ -323,13 +332,7 @@ def run_tool(label: str, command: list[str], cwd: Path | None = None,
 def env_suffix() -> str:
     """The recorded environment suffix ("-test"), or "" for a normal install.
     A malformed file is ignored rather than turned into a bad env name."""
-    try:
-        text = ENV_SUFFIX_FILE.read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
-    ok = text.startswith("-") and len(text) > 1 and \
-        all(c.isalnum() or c in "_-" for c in text[1:])
-    return text if ok else ""
+    return read_env_suffix(ENV_SUFFIX_FILE)
 
 
 def env_name(base: str) -> str:
@@ -609,22 +612,38 @@ def voice_speed_env(cfg: dict | None) -> dict:
     return {"OMP_NUM_THREADS": n, "MKL_NUM_THREADS": n, "AMADEUS_VOICE_THREADS": n}
 
 
-def _cm_python() -> Path:
-    rel = Path("venv") / "Scripts" / "python.exe" if os.name == "nt" \
-        else Path("venv") / "bin" / "python"
-    return CM_DIR / rel
+def _cm_venv() -> Path:
+    envs = install_runtime(RUNTIME_DIR) / "envs"
+    local = envs / f"{env_name('amadeus-cm')}-venv"
+    venv = runtime_path("envs", local.name, record="cm_venv.txt",
+                        runtime_dir=RUNTIME_DIR, directory=True)
+    if venv is not None:
+        return venv
+    legacy = CM_DIR / "venv"
+    if legacy.is_dir() or not (envs / env_name("amadeus")).is_dir():
+        return legacy
+    return local
 
 
-def _cm_marker() -> Path:
+def _cm_python(venv: Path | None = None) -> Path:
+    rel = "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    return (venv or _cm_venv()) / rel
+
+
+def _cm_marker(venv: Path) -> Path:
     """Install-complete marker: its existence means the venv holds ALL the
     pinned packages (it is written only after a fully successful pip run)."""
-    return CM_DIR / ".venv_installed"
+    folder = CM_DIR if venv == CM_DIR / "venv" else venv
+    return folder / ".venv_installed"
 
 
+# ---- TUNABLES ----
 CM_SETUP_LABEL = "Setting up her memory (one time, about 1.3 GB)"
+CM_CPU_TORCH = "torch==2.14.1"
+CM_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
 
 
-def _pip_install_sidecar(passthrough: bool = False) -> bool:
+def _pip_install_sidecar(passthrough: bool = False, *, venv: Path | None = None) -> bool:
     """pip-install the sidecar's pinned requirements into its venv.
     Returns True on success (the marker is written by the caller only then).
     pip's "raw" progress mode feeds the progress line; a pip too old to know
@@ -633,26 +652,47 @@ def _pip_install_sidecar(passthrough: bool = False) -> bool:
     # uv (installer v4.13 puts it in the app environment): the same pinned
     # versions as pip (checked package by package, 2026-10-24) in ~50 s
     # instead of ~140 s. pip stays the fallback when uv is missing or fails.
+    extra_env = memory_env()
+    python = str(_cm_python(venv))
+    cpu_torch = ["--index-url", CM_CPU_INDEX, CM_CPU_TORCH]
+    linux = sys.platform.startswith("linux")
     if importlib.util.find_spec("uv") is not None:
-        code = run_tool(CM_SETUP_LABEL, [sys.executable, "-m", "uv", "pip", "install",
-                                         "--no-cache", "--python", str(_cm_python()),
-                                         "-r", str(req)], passthrough=passthrough)
-        if code == 0:
+        uv = [sys.executable, "-m", "uv", "pip", "install",
+              "--no-cache", "--python", python]
+        if ((not linux or run_tool(CM_SETUP_LABEL, uv + cpu_torch,
+                                   passthrough=passthrough, extra_env=extra_env) == 0)
+                and run_tool(CM_SETUP_LABEL, uv + ["-r", str(req)],
+                             passthrough=passthrough, extra_env=extra_env) == 0):
             return True
         note("uv could not install her memory packages - trying pip instead.")
-    base = [str(_cm_python()), "-m", "pip", "install"]
-    rest = ["--no-cache-dir", "-r", str(req)]
-    code = run_tool(CM_SETUP_LABEL, base + ["--progress-bar", "raw"] + rest,
-                    passthrough=passthrough)
-    if code not in (0, 127) and any(
-            "no such option" in t or "invalid choice" in t for t in _last_tail):
-        code = run_tool(CM_SETUP_LABEL, base + rest, passthrough=passthrough)
-    if code != 0:
+    pip = [python, "-m", "pip", "install", "--no-cache-dir"]
+
+    def pip_install(args: list[str]) -> bool:
+        code = run_tool(CM_SETUP_LABEL, pip + ["--progress-bar", "raw"] + args,
+                        passthrough=passthrough, extra_env=extra_env)
+        if code not in (0, 127) and any(
+                "no such option" in t or "invalid choice" in t for t in _last_tail):
+            code = run_tool(CM_SETUP_LABEL, pip + args, passthrough=passthrough,
+                            extra_env=extra_env)
+        return code == 0
+
+    if (linux and not pip_install(cpu_torch)) or not pip_install(["-r", str(req)]):
         say("  WARNING: her memory could not be set up (details: "
             f"{LAUNCHER_LOG}). She works without long-term memory for now; "
             "Amadeus tries again at the next start.")
         return False
     return True
+
+
+def memory_env() -> dict:
+    cache = runtime_path("cache", "huggingface", record="hf_home.txt",
+                         runtime_dir=RUNTIME_DIR, directory=True)
+    return {"HF_HOME": str(cache)} if cache is not None else {}
+
+
+def start_memory_sidecar() -> subprocess.Popen:
+    return start_process("cm-sidecar", [str(_cm_python()), str(CM_DIR / "cm_sidecar.py")],
+                         CM_DIR, memory_env())
 
 
 def _cm_base_python() -> Path | None:
@@ -666,9 +706,14 @@ def _cm_base_python() -> Path | None:
     such environment is present (falls back to this launcher's interpreter,
     which is fine on machines whose sidecar venv is already installed)."""
     name = env_name("amadeus-cm")
+    executable = "python.exe" if os.name == "nt" else "bin/python"
+    installed = runtime_path("envs", name, executable, record="cm_python.txt",
+                             runtime_dir=RUNTIME_DIR)
+    if installed is not None:
+        return installed
     for env_dir in _conda_env_dirs():
-        candidate = env_dir / name / ("python.exe" if os.name == "nt" else "bin/python")
-        if candidate.exists():
+        candidate = env_dir / name / executable
+        if candidate.is_file():
             return candidate
     return None
 
@@ -716,12 +761,56 @@ def conda_home(conda: str) -> Path | None:
 CM_MIN_PYTHON = (3, 12)
 
 
-def _cm_venv_python_ok() -> bool:
+def _rebase_cm_venv(venv: Path) -> bool:
+    """Repair the base interpreter references after moving an entire install."""
+    runtime = install_runtime(RUNTIME_DIR)
+    executable = "python.exe" if os.name == "nt" else "bin/python"
+    base = runtime / "envs" / env_name("amadeus-cm") / executable
+    if not base.is_file() or not (
+            venv.is_relative_to(RUNTIME_DIR.parent) or venv.is_relative_to(runtime)):
+        return True
+    cfg = venv / "pyvenv.cfg"
+    if not cfg.is_file():
+        return True
+    try:
+        text = cfg.read_text(encoding="utf-8-sig")
+        home = re.search(r"^home\s*=[ \t]*(.+)$", text, re.M)
+        if home is None:
+            return True
+        previous = Path(home[1].strip())
+        current = base.parent
+        relative = current.relative_to(runtime.parent)
+        if Path(*previous.parts[-len(relative.parts):]) != relative:
+            return True
+        if os.name != "nt":
+            for link in (venv / "bin").glob("python*"):
+                if link.is_symlink():
+                    target = link.readlink()
+                    moved = target.parent == previous and previous != current
+                    if moved or (target.is_absolute() and not link.exists()):
+                        replacement = link.with_suffix(link.suffix + ".relocated")
+                        destination = current / target.name
+                        if not destination.is_file():
+                            destination = base
+                        replacement.unlink(missing_ok=True)
+                        replacement.symlink_to(destination)
+                        replacement.replace(link)
+        if previous != current:
+            updated = cfg.with_suffix(".relocated")
+            updated.write_text(text[:home.start(1)] + str(current) + text[home.end(1):],
+                               encoding="utf-8")
+            updated.replace(cfg)
+    except (OSError, ValueError) as exc:
+        note(f"Could not relocate her memory venv: {exc}")
+        return False
+    return True
+
+
+def _cm_venv_python_ok(venv: Path | None = None) -> bool:
     """Does the sidecar venv's Python meet CM_MIN_PYTHON? (Read from the
     venv's pyvenv.cfg; unreadable = assume fine, as before.)"""
-    import re
     try:
-        text = (CM_DIR / "venv" / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
+        text = ((venv or _cm_venv()) / "pyvenv.cfg").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return True
     m = re.search(r"^\s*version(?:_info)?\s*=\s*(\d+)\.(\d+)", text, re.M)
@@ -747,20 +836,23 @@ def ensure_cm_sidecar(base_python: Path | None = None,
     req = CM_DIR / "requirements.txt"
     if not req.exists():
         return False
-    if _cm_python().exists() and _cm_marker().exists():
+    venv = _cm_venv()
+    python = _cm_python(venv)
+    marker = _cm_marker(venv)
+    if not _rebase_cm_venv(venv):
+        return False
+    if python.is_file() and marker.is_file():
         return True
-    if _cm_python().exists() and not _cm_venv_python_ok():
+    if python.is_file() and not _cm_venv_python_ok(venv):
         # An unfinished venv built from a Python too old for the pinned
         # packages (numpy 2.5 needs 3.12+) would fail on every start: start
         # it over from the right interpreter instead of retrying forever.
         note("Memory sidecar venv was built from a Python older than "
              f"{CM_MIN_PYTHON[0]}.{CM_MIN_PYTHON[1]} - rebuilding it.")
-        shutil.rmtree(CM_DIR / "venv", ignore_errors=True)
-    if _cm_python().exists():
+        shutil.rmtree(venv, ignore_errors=True)
+    if python.is_file():
         note("Memory sidecar venv exists but its install is unverified (an "
              "earlier run was interrupted?) - re-running its pip install.")
-        if not _pip_install_sidecar(passthrough):
-            return False
     else:
         base = base_python if base_python is not None else _cm_base_python()
         if base is None and sys.version_info[:2] < CM_MIN_PYTHON:
@@ -772,15 +864,15 @@ def ensure_cm_sidecar(base_python: Path | None = None,
         interpreter = str(base) if base is not None else sys.executable
         note(f"Memory sidecar not installed yet - building its venv from {interpreter}.")
         code = run_tool("Preparing her memory", [interpreter, "-m", "venv",
-                                                 str(CM_DIR / "venv")],
-                        passthrough=passthrough)
+                                                 str(venv)],
+                        passthrough=passthrough, extra_env=memory_env())
         if code != 0:
             say(f"  WARNING: her memory could not be set up (details: {LAUNCHER_LOG}). "
                 "She works without long-term memory for now.")
             return False
-        if not _pip_install_sidecar(passthrough):
-            return False
-    _cm_marker().write_text(
+    if not _pip_install_sidecar(passthrough, venv=venv):
+        return False
+    marker.write_text(
         "installed " + time.strftime("%Y-%m-%dT%H:%M:%S") + "\n",
         encoding="utf-8")
     note("Memory sidecar installed.")
@@ -796,7 +888,7 @@ def find_conda() -> str | None:
     candidates = [
         # The conda the installer used (v4.13.3+ records it): her voice
         # engine's environment was made by that one.
-        _recorded_conda(),
+        _installed_conda(),
         # Amadeus' own Miniconda (Windows installer v4.13.4+, set up when the
         # PC's was too old): when it is there, it is the one in use.
         str(Path.home() / ".amadeus-tools" / "miniconda3" / "Scripts" / "conda.exe") if os.name == "nt" else None,
@@ -830,16 +922,11 @@ def find_conda() -> str | None:
     return None
 
 
-RECORDED_CONDA_FILE = RUNTIME_DIR / "conda_exe.txt"
-
-
-def _recorded_conda() -> str | None:
-    """The conda path the Windows installer wrote down, or None."""
-    try:
-        text = RECORDED_CONDA_FILE.read_text(encoding="utf-8-sig").strip()
-    except OSError:
-        return None
-    return text or None
+def _installed_conda() -> str | None:
+    executable = "Scripts/conda.exe" if os.name == "nt" else "bin/conda"
+    path = runtime_path("miniconda3", executable, record="conda_exe.txt",
+                        runtime_dir=RUNTIME_DIR)
+    return str(path) if path is not None else None
 
 
 # Amadeus' own Node.js (Windows installer v4.13+): set up when the PC has no
@@ -856,10 +943,13 @@ def use_own_node() -> None:
     """Windows: put Amadeus' own Node.js first on PATH when it exists, so
     npm, her web page and everything they start use it - not an older
     Node.js the PC may also have. Nothing changes when there is none."""
-    if os.name != "nt" or not (OWN_NODE_DIR / "node.exe").is_file():
+    if os.name != "nt":
+        return
+    node = recorded_tool("node", "node.exe", runtime_dir=RUNTIME_DIR) or OWN_NODE_DIR / "node.exe"
+    if not node.is_file():
         return
     path = os.environ.get("PATH", "")
-    own = str(OWN_NODE_DIR)
+    own = str(node.parent)
     first = path.split(os.pathsep, 1)[0] if path else ""
     if os.path.normcase(first.rstrip("\\/")) != os.path.normcase(own):
         os.environ["PATH"] = own + (os.pathsep + path if path else "")
@@ -899,6 +989,10 @@ def node_problem(found: tuple[str, str] | None) -> str | None:
 
 
 def find_npm() -> str | None:
+    parts = ("node", "npm.cmd") if os.name == "nt" else ("node", "bin", "npm")
+    recorded = recorded_tool(*parts, runtime_dir=RUNTIME_DIR)
+    if recorded is not None:
+        return str(recorded)
     names = ("npm.cmd", "npm") if os.name == "nt" else ("npm",)
 
     for name in names:
@@ -1914,6 +2008,9 @@ def voice_python(conda: str) -> Path | None:
     while the voice environment itself was perfectly fine. None when that
     interpreter file does not exist (a half-made install): the engine then
     runs the old way, through `conda run -n <voice env>`."""
+    installed = installed_voice_python(RUNTIME_DIR, env_suffix(), windows=os.name == "nt")
+    if installed is not None:
+        return installed
     if not conda:
         return None
     home = conda_home(conda)
@@ -2122,7 +2219,8 @@ def take_restart_request(path: Path | None = None) -> bool:
 def clear_restart_files() -> None:
     """A new launcher run starts with no restart pending (a crashed earlier
     run may have left one half-done)."""
-    for target in (RESTART_REQUEST, RESTART_STATUS, SHUTDOWN_REQUEST):
+    for target in (RESTART_REQUEST, RESTART_STATUS, SHUTDOWN_REQUEST, UPDATE_REQUEST,
+                   RUNTIME_DIR / UPDATE_DOWNLOAD_FAILED_NAME):
         try:
             target.unlink()
         except OSError:
@@ -2220,8 +2318,8 @@ def restart_services(parts: dict, starters: dict, *, status_path: Path | None = 
 
 
 def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
-        no_model: bool = False) -> None:
-    conda = find_conda()
+        no_model: bool = False) -> bool | None:
+    conda = find_conda() or ""
     use_own_node()
     npm = find_npm()
     builtin = load_builtin_config()
@@ -2233,7 +2331,7 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
         if builtin is None:
             say("  TEST: such a card gets no local model - starting without it.")
 
-    if not conda:
+    if not conda and voice_python(conda) is None:
         raise RuntimeError(
             "Conda was not found. Install Anaconda/Miniconda or make conda available on PATH."
         )
@@ -2247,8 +2345,12 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     # The same for her own portable FFmpeg (the voice engine reads audio
     # with it) - installer v4.13 puts it there when Windows has none.
     tool_dirs = [str(Path(npm).parent)]
+    ffmpeg = recorded_tool("ffmpeg", "bin", "ffmpeg.exe" if os.name == "nt" else "ffmpeg",
+                           runtime_dir=RUNTIME_DIR)
     ffmpeg_dir = Path.home() / ".amadeus-tools" / "ffmpeg" / "bin"
-    if not shutil.which("ffmpeg") and ffmpeg_dir.is_dir():
+    if ffmpeg is not None:
+        tool_dirs.append(str(ffmpeg.parent))
+    elif not shutil.which("ffmpeg") and ffmpeg_dir.is_dir():
         tool_dirs.append(str(ffmpeg_dir))
     os.environ["PATH"] = os.pathsep.join(tool_dirs + [os.environ.get("PATH", "")])
 
@@ -2295,7 +2397,8 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     clear_restart_files()
     backend_env = {"AMADEUS_LOAD_MODEL": "1" if load_model else "0",
                    "AMADEUS_LAUNCHER_DIR": str(RUNTIME_DIR),
-                   "AMADEUS_LAUNCHER_SHUTDOWN": "1"}
+                   "AMADEUS_LAUNCHER_SHUTDOWN": "1",
+                   "AMADEUS_LAUNCHER_UPDATE": "1"}
     voice_extra = voice_speed_env(builtin)
     if voice_on_processor(builtin):
         # Background model work waits while she speaks (backend/voice_gate.py).
@@ -2307,10 +2410,6 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     def start_voice() -> subprocess.Popen:
         return start_process("gptsovits", gptsovits_command(conda), PROJECT_ROOT,
                              {**voice_env(builtin), **voice_extra, **gptsovits_env(conda)})
-
-    def start_memory() -> subprocess.Popen:
-        return start_process("cm-sidecar", [str(_cm_python()), str(CM_DIR / "cm_sidecar.py")],
-                             CM_DIR)
 
     def start_brain() -> subprocess.Popen:
         return start_process("backend", [sys.executable, "main.py"], BACKEND_DIR, backend_env)
@@ -2355,7 +2454,7 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     if ensure_cm_sidecar():
         begin("Her memory")
         cm_started = time.monotonic()
-        cm = start_memory()
+        cm = start_memory_sidecar()
         end("starting in the background")
         cm_available = True
     else:
@@ -2405,7 +2504,7 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
                     note(f"The memory sidecar did not come up on attempt {attempt} "
                          f"({e}) - trying again in 30 s.")
                     time.sleep(30)
-                    cm = start_memory()
+                    cm = start_memory_sidecar()
                 else:
                     end("did not start")
                     say("  WARNING: her memory did not start after 3 tries - she "
@@ -2423,7 +2522,8 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     say(" Press Ctrl+C to shut everything down.")
     say("========================================\n")
 
-    if not no_browser:
+    page_already_open = launcher_update.take_update_resume(RUNTIME_DIR)
+    if not no_browser and not page_already_open:
         _open_browser(url)
 
     cm_warned = False
@@ -2431,6 +2531,15 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     watch_model = BUILTIN_CONFIG.is_file()   # a built-in model is set up (either mode)
     next_model_check = 0.0
     while True:
+        if take_restart_request(UPDATE_REQUEST):
+            release = UpdateCheck(RUNTIME_DIR).status()["release"]
+            if release and launcher_update.stage_update(RUNTIME_DIR, release["tag"],
+                                                        from_settings=True, say=say):
+                return True  # main() stops the services before exiting with 75.
+            try:
+                (RUNTIME_DIR / UPDATE_DOWNLOAD_FAILED_NAME).touch()
+            except OSError as exc:
+                note(f"Could not report the update download failure to Settings: {exc}")
         if take_restart_request(SHUTDOWN_REQUEST):
             say("\n  Shutting down from Settings...")
             note("Shutdown requested from Settings.")
@@ -2446,7 +2555,7 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
             parts = restart_services(
                 {"brain": backend, "voice": gpt, "memory": cm},
                 {"brain": start_brain, "voice": start_voice,
-                 "memory": start_memory if cm_available else None},
+                 "memory": start_memory_sidecar if cm_available else None},
                 brain_only=brain_only, source=source)
             backend, gpt, cm = parts["brain"], parts["voice"], parts["memory"]
             cm_warned = cm_warned and brain_only
@@ -2617,9 +2726,13 @@ def main() -> int:
     open_launcher_log()
     install_close_handler()
     try:
-        run(no_browser=args.no_browser, simulate_vram_gb=args.simulate_vram_gb,
-            no_model=args.no_model)
-        return 0
+        if not (RUNTIME_DIR / UPDATE_RESUME_NAME).is_file():
+            tag = launcher_update.check_at_start(RUNTIME_DIR, say)
+            if tag and launcher_update.stage_update(RUNTIME_DIR, tag, from_settings=False, say=say):
+                return launcher_update.UPDATE_EXIT_CODE
+        if run(no_browser=args.no_browser, simulate_vram_gb=args.simulate_vram_gb,
+               no_model=args.no_model):
+            return launcher_update.UPDATE_EXIT_CODE
     except KeyboardInterrupt:
         return 0
     except Exception as error:
@@ -2633,6 +2746,8 @@ def main() -> int:
         return 1
     finally:
         cleanup()
+
+    return 0
 
 
 if __name__ == "__main__":

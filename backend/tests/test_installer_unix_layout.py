@@ -121,7 +121,7 @@ die() { printf 'ERROR %s\n' "$1"; exit 1; }
             # Windows text-mode subprocess stdin turns LF back into CRLF.
             result = subprocess.run(
                 [_BASH, "-s", "--", _posix(folder), _posix(sys.executable)],
-                input=script.encode("utf-8"), capture_output=True, timeout=30,
+                input=script.encode("utf-8"), capture_output=True, timeout=120,  # 15 s alone; slower under the 4-core full suite
             )
         output = result.stdout.decode("utf-8", errors="replace")
         self.assertEqual(result.returncode, 0, output + result.stderr.decode("utf-8", errors="replace"))

@@ -17,7 +17,7 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Env-Python', 'Ensure-Env', 'Invoke-CondaCreate', 'Invoke-PipInEnv', 'Get-ToolTail',
     'Get-EnvMoves', 'Read-RuntimePath', 'Find-LegacyEnvPath', 'Find-EnvPathIn', 'Get-SpaceItem',
     'Get-InstallDrive', 'Measure-InstallSpace', 'Get-VoiceSpace', 'Assert-InstallSpace',
-    'Save-RuntimePaths', 'Start-InstallScratch', 'Stop-InstallRun', 'Find-CorruptPackageDirs',
+    'Save-RuntimePaths', 'Start-InstallScratch', 'Stop-InstallRun', 'Clear-InstallScratchDirectory', 'Find-CorruptPackageDirs',
     'Get-MoveSpace', 'Get-TreeManifest', 'Copy-VerifiedTree', 'Test-PathUnder', 'Assert-OrdinaryPath',
     'Set-AtomicBytes', 'New-RuntimeMove', 'Save-MoveJournal', 'Assert-MovePaths', 'Remove-MoveDirectory',
     'Complete-RuntimeMove', 'Repair-MoveJournal', 'Invoke-RuntimeMove', 'Restore-MoveFiles',
@@ -27,13 +27,15 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Test-SharedAmadeusTools', 'Get-ToolMoves', 'Get-CondaMove', 'Show-InstallSummary', 'Measure-TreeGb',
     'Test-ExternalCleanupPath', 'Get-LegacyInstallEvidence', 'Get-LegacyCondaRoots', 'Get-LegacyWingetFfmpeg',
     'Invoke-LegacyCleanupStep', 'Remove-LegacyEmbedCache', 'Test-EmbedModelFolder', 'Clear-LegacyCondaCache',
-    'Clear-LegacyPipCache', 'Test-CondaEnvsEmpty', 'Remove-LegacyMiniconda', 'Remove-LegacyWingetFfmpeg',
+    'Clear-LegacyPipCache', 'Test-CondaEnvsEmpty', 'Test-LegacyMinicondaRemoved', 'Wait-LegacyMinicondaUninstall',
+    'Remove-LegacyMiniconda', 'Remove-LegacyWingetFfmpeg',
     'Invoke-LegacyCleanup',
     'Select-AppLanguage', 'Invoke-LlmChoice', 'Update-KeptChoice', 'Confirm-NewDefaults', 'Offer-StartAmadeus')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
     $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw 'Installer helpers missing' }
-$variables = @('$InstallGb', '$DiskDisplayScale', '$WingetNoApplicationsFound')
+$variables = @('$InstallGb', '$DiskDisplayScale', '$WingetNoApplicationsFound',
+    '$MinicondaUninstallTimeoutSeconds', '$MinicondaUninstallPollMilliseconds', '$TempCleanupAttempts', '$TempCleanupRetrySeconds')
 $setup = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
     $variables -contains $n.Left.Extent.Text }, $true)
 if (@($setup).Count -ne $variables.Count) { throw 'Installer setup assignments missing' }
@@ -125,6 +127,7 @@ $condaHome = $Layout.Conda
 $updated = @(Show-InstallSummary $proj $null $null $null $true)
 $ffmpeg = Join-Path $Fixture 'Gyan.FFmpeg_Test'
 New-Item -ItemType Directory -Path $ffmpeg | Out-Null
+[IO.File]::WriteAllText((Join-Path $ffmpeg 'ffmpeg.exe'), 'retained')
 $retained = @(Show-InstallSummary $proj $null $null $null $true @() @($ffmpeg) 1.25)
 @{ Default = $default; Active = $active; Updated = $updated; Retained = $retained;
    Preserved = (Test-Path -LiteralPath (Join-Path $DefaultCondaDir 'Scripts\conda.exe')) } |
@@ -214,6 +217,8 @@ function Invoke-Tool($label, $exe, $arguments, [switch]$LogOnly) {
         Remove-Item -LiteralPath $wingetDir -Recurse
     } elseif ($arguments[2] -in @('Anaconda.Miniconda3', 'ContinuumAnalytics.Miniconda3')) {
         $script:ops += $arguments[2]
+        $global:LASTEXITCODE = $WingetNoApplicationsFound
+        return
     } else { throw 'Unexpected tool call' }
     $global:LASTEXITCODE = 0
 }
@@ -560,6 +565,79 @@ Remove-LegacyMiniconda $proj $DefaultCondaDir
             "Old": False, "New": True,
         })
 
+    def test_miniconda_uninstall_waits_before_measuring_and_reporting_space(self):
+        for scenario in ("winget", "registered", "timeout"):
+            with self.subTest(scenario=scenario):
+                found = self.run_helpers(f"$scenario = '{scenario}'\n" + r"""
+$env:AMADEUS_SHARED_TOOLS = '0'
+$proj = Join-Path $InstallDir 'Amadeus-Project'
+$ModelsDir = Join-Path $InstallDir 'models'
+$TierTable = '{"models":{}}' | ConvertFrom-Json
+$EmbedCacheFolder = 'hub\embedder'
+$oldConda = Join-Path $DefaultCondaDir 'Scripts\conda.exe'
+$oldPython = Join-Path $DefaultCondaDir 'python.exe'
+$uninstaller = Join-Path $DefaultCondaDir 'Uninstall-Miniconda3.exe'
+$own = Join-Path $Layout.Conda 'Scripts\conda.exe'
+$emptyFfmpeg = Join-Path $Fixture 'empty-ffmpeg'
+New-Item -ItemType Directory -Force -Path (Split-Path $oldConda), (Split-Path $own), $emptyFfmpeg | Out-Null
+[IO.File]::WriteAllText($oldConda, 'old conda')
+[IO.File]::WriteAllText($oldPython, 'old python')
+[IO.File]::WriteAllText($uninstaller, 'old uninstaller')
+[IO.File]::WriteAllText($own, 'own conda')
+$before = Measure-TreeGb $DefaultCondaDir
+$script:calls = @()
+$script:messages = @()
+$script:polls = 0
+if ($scenario -eq 'timeout') { $MinicondaUninstallTimeoutSeconds = 0 }
+function Get-HfHome { return $Layout.HfHome }
+function Log($message, $color) { $script:messages += $message }
+function Get-CondaVersion($exe) { if (Test-Path -LiteralPath $exe) { return [version]'25.1' } }
+function Get-WingetExe { if ($scenario -ne 'registered') { 'winget-stub' } }
+function Test-WingetMinicondaTarget($path) { return $path -eq $uninstaller }
+function Invoke-Tool($label, $exe, $arguments, [switch]$LogOnly) {
+    $script:calls += $arguments[2]
+    $global:LASTEXITCODE = if ($arguments[2] -eq 'Anaconda.Miniconda3') { 0 } else { $WingetNoApplicationsFound }
+}
+function Start-Process($FilePath, $ArgumentList, $WindowStyle, [switch]$Wait, [switch]$PassThru) {
+    if ($FilePath -ne $uninstaller) { throw 'Unexpected uninstall target' }
+    $script:calls += 'registered uninstaller'
+    if ($scenario -eq 'timeout') { [IO.Directory]::Delete($DefaultCondaDir, $true) }
+    return @{ ExitCode = 0 }
+}
+function Start-Sleep($Milliseconds) {
+    $script:polls++
+    switch ($script:polls) {
+        1 { [IO.File]::Delete($oldConda) }
+        2 { [IO.File]::Delete($oldPython) }
+        3 {
+            [IO.Directory]::Delete($DefaultCondaDir, $true)
+            if ($scenario -eq 'registered') { [IO.Directory]::CreateDirectory($DefaultCondaDir) | Out-Null }
+        }
+        default { throw 'Unexpected additional poll' }
+    }
+}
+$freed = Invoke-LegacyCleanupStep 'Old Miniconda' @($DefaultCondaDir) { Remove-LegacyMiniconda $proj $DefaultCondaDir }
+$cleanupMessages = @($messages)
+$script:messages = @()
+Show-InstallSummary $proj $null $null $null $true @($DefaultCondaDir) @($emptyFfmpeg) $freed
+@{ Calls = $calls; Polls = $polls; ReleasedAll = ($freed -eq $before -and $freed -gt 0);
+   RootExists = (Test-Path -LiteralPath $DefaultCondaDir); Cleanup = $cleanupMessages; Summary = $messages } |
+   ConvertTo-Json -Compress
+""")
+                expected = {
+                    "winget": ["Anaconda.Miniconda3"],
+                    "registered": ["registered uninstaller"],
+                    "timeout": ["Anaconda.Miniconda3", "ContinuumAnalytics.Miniconda3", "registered uninstaller"],
+                }[scenario]
+                self.assertEqual(found["Calls"], expected)
+                self.assertEqual(found["Polls"], 0 if scenario == "timeout" else 3)
+                self.assertEqual(found["RootExists"], scenario == "registered")
+                self.assertTrue(found["ReleasedAll"])
+                self.assertIn("  Waiting for the old Miniconda uninstaller to finish...", found["Cleanup"])
+                self.assertNotIn("Note:", "\n".join(found["Cleanup"]))
+                self.assertNotIn("GB is outside it", "\n".join(found["Summary"]))
+                self.assertNotIn("Windows Settings > Apps", "\n".join(found["Summary"]))
+
     def test_create_and_pip_fallback_use_the_prefix(self):
         found = self.run_helpers(r"""
 $conda = 'fake-conda'
@@ -750,6 +828,40 @@ Stop-InstallRun
         self.assertEqual(found["RestoredConda"], str(self.tmp / "existing conda pkgs"))
         self.assertFalse(found["TempExists"])
         self.assertFalse(found["CacheExists"])
+
+    def test_temp_cleanup_retries_a_locked_directory_before_warning(self):
+        for locked in (False, True):
+            with self.subTest(locked=locked):
+                found = self.run_helpers(f"$staysLocked = ${str(locked).lower()}\n" + r"""
+$TempCleanupAttempts = 3
+$TempCleanupRetrySeconds = 7
+$script:attempts = 0
+$script:delays = @()
+$script:notes = @()
+function Start-Sleep($Seconds) { $script:delays += $Seconds }
+function Log($message, $color) { if ($color -eq 'Yellow') { $script:notes += $message } }
+function Remove-Item($LiteralPath, [switch]$Recurse, [switch]$Force, $ErrorAction) {
+    if ($LiteralPath -eq $Layout.Temp) {
+        $script:attempts++
+        if ($staysLocked -or $script:attempts -eq 1) { throw 'File is still in use' }
+    }
+    Microsoft.PowerShell.Management\Remove-Item @PSBoundParameters
+}
+Start-InstallScratch $Layout
+Stop-InstallRun
+@{ Attempts = $attempts; Delays = $delays; Notes = $notes;
+   TempExists = (Test-Path -LiteralPath $Layout.Temp); CacheExists = (Test-Path -LiteralPath $Layout.Cache) } |
+   ConvertTo-Json -Compress
+""")
+                self.assertEqual(found["Attempts"], 3 if locked else 2)
+                self.assertEqual(found["Delays"], [7, 7] if locked else [7])
+                self.assertEqual(found["TempExists"], locked)
+                self.assertFalse(found["CacheExists"])
+                if locked:
+                    self.assertEqual(len(found["Notes"]), 1)
+                    self.assertIn("Could not clear temporary files", found["Notes"][0])
+                else:
+                    self.assertEqual(found["Notes"], [])
 
     def test_conda_repair_matches_only_the_redirected_package_folder(self):
         found = self.run_helpers(r"""

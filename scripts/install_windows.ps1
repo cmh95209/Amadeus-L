@@ -310,6 +310,10 @@ $InstallGb = @{
 }
 $MinicondaDownloadAttempts = 3
 $MinicondaDownloadTimeoutSeconds = 3600
+$MinicondaUninstallTimeoutSeconds = 180
+$MinicondaUninstallPollMilliseconds = 2000
+$TempCleanupAttempts = 4
+$TempCleanupRetrySeconds = 10
 $DiskDisplayScale = 10
 $WingetNoApplicationsFound = -1978335212  # APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND
 # Set in step 2 when the PC's own Node.js could not run her web page and
@@ -663,10 +667,25 @@ function Stop-InstallRun {
         [Environment]::SetEnvironmentVariable($name, $script:ScratchEnvironment[$name], "Process")
     }
     $script:ScratchEnvironment = $null
-    foreach ($dir in @($Layout.Temp, $Layout.Cache)) {
+    Clear-InstallScratchDirectory $Layout.Temp $TempCleanupAttempts
+    Clear-InstallScratchDirectory $Layout.Cache 1
+}
+
+function Clear-InstallScratchDirectory($dir, [int]$attempts){
+    for ($attempt = 1; $attempt -le $attempts; $attempt++) {
         try {
-            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
-        } catch { Log ("  Could not clear temporary files in " + $dir + ".") "Yellow" }
+            Assert-OrdinaryPath $dir
+            if (Test-Path -LiteralPath $dir -ErrorAction Stop) {
+                Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop
+            }
+            return
+        } catch {
+            if ($attempt -eq $attempts) {
+                Log ("  Could not clear temporary files in " + $dir + ".") "Yellow"
+                return
+            }
+            Start-Sleep -Seconds $TempCleanupRetrySeconds
+        }
     }
 }
 
@@ -3217,6 +3236,30 @@ function Get-WingetExe {
     return (Get-Command 'winget.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
 }
 
+function Test-LegacyMinicondaRemoved($root){
+    try {
+        Assert-OrdinaryPath $root
+        if (-not (Test-Path -LiteralPath $root -ErrorAction Stop)) { return $true }
+        if ((Test-Path -LiteralPath (Join-Path $root 'Scripts\conda.exe') -ErrorAction Stop) -or
+            (Test-Path -LiteralPath (Join-Path $root 'python.exe') -ErrorAction Stop)) { return $false }
+        return ((Test-Path -LiteralPath $root -PathType Container -ErrorAction Stop) -and
+            -not (Get-ChildItem -LiteralPath $root -Force -ErrorAction Stop | Select-Object -First 1))
+    } catch { return $false }
+}
+
+function Wait-LegacyMinicondaUninstall($root){
+    if (Test-LegacyMinicondaRemoved $root) { return $true }
+    Log '  Waiting for the old Miniconda uninstaller to finish...'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $timeout = $MinicondaUninstallTimeoutSeconds * 1000
+    while ($true) {
+        $remaining = $timeout - $timer.ElapsedMilliseconds
+        if ($remaining -le 0) { return $false }
+        Start-Sleep -Milliseconds ([Math]::Min($MinicondaUninstallPollMilliseconds, $remaining))
+        if (Test-LegacyMinicondaRemoved $root) { return $true }
+    }
+}
+
 function Remove-LegacyMiniconda($proj, $root){
     if (Test-SharedAmadeusTools) { throw 'Shared Amadeus tools are enabled.' }
     Assert-OrdinaryPath $root
@@ -3239,19 +3282,23 @@ function Remove-LegacyMiniconda($proj, $root){
     $script:condaHome = $Layout.Conda
     $uninstaller = Join-Path $root 'Uninstall-Miniconda3.exe'
     Assert-OrdinaryPath $uninstaller
-    $oldExe = Join-Path $root 'Scripts\conda.exe'
     $winget = Get-WingetExe
-    if ($winget -and (Test-WingetMinicondaTarget $uninstaller)) {
+    if ($winget) {
         foreach ($id in @('Anaconda.Miniconda3', 'ContinuumAnalytics.Miniconda3')) {
+            if (Test-LegacyMinicondaRemoved $root) { return }
+            if (-not (Test-WingetMinicondaTarget $uninstaller)) { break }
             if ((Test-SharedAmadeusTools) -or -not (Test-CondaEnvsEmpty $root)) { throw 'The old Conda base is now in use.' }
             Invoke-Tool 'Uninstalling old Miniconda' $winget @('uninstall', '--id', $id, '-e', '--silent') -LogOnly
-            if (-not (Test-Path -LiteralPath $oldExe)) { return }
+            if ($LASTEXITCODE -eq 0 -and (Wait-LegacyMinicondaUninstall $root)) { return }
         }
     }
-    if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) { throw 'The old Miniconda uninstaller is unavailable.' }
+    if (Test-LegacyMinicondaRemoved $root) { return }
+    if (-not (Test-Path -LiteralPath $uninstaller -PathType Leaf)) {
+        throw 'The old Miniconda uninstall did not finish. Its registered uninstaller is unavailable.'
+    }
     if ((Test-SharedAmadeusTools) -or -not (Test-CondaEnvsEmpty $root)) { throw 'The old Conda base is now in use.' }
     $process = Start-Process -FilePath $uninstaller -ArgumentList '/S' -WindowStyle Hidden -Wait -PassThru -ErrorAction Stop
-    if ($process.ExitCode -ne 0 -or (Test-Path -LiteralPath $oldExe)) { throw 'The old Miniconda uninstaller did not finish.' }
+    if ($process.ExitCode -ne 0 -or -not (Wait-LegacyMinicondaUninstall $root)) { throw 'The old Miniconda uninstaller did not finish.' }
 }
 
 function Install-OwnFfmpeg($dir){
@@ -3330,7 +3377,8 @@ function Show-InstallSummary($proj, $appPy, $voicePy, $cmPy, $checkLegacyConda, 
     $legacyConda = @((@($legacyCondaRoots) + $condaHome) | Where-Object { $_ -and
         (Test-Path -LiteralPath (Join-Path $_ "Scripts\conda.exe") -PathType Leaf) -and
         -not (Test-SamePath $_ $InstallDir) -and -not (Test-PathUnder $_ $InstallDir) } | Select-Object -Unique)
-    $legacyFfmpeg = @($legacyFfmpeg | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) })
+    $legacyFfmpeg = @($legacyFfmpeg | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) -and
+        (Get-ChildItem -LiteralPath $_ -Force -ErrorAction SilentlyContinue | Select-Object -First 1) })
     $trees = @($Layout.Conda)
     if ($condaHome) { $trees += $condaHome }
     $trees += $legacyConda + $legacyFfmpeg

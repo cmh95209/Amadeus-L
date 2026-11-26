@@ -3,8 +3,8 @@
 
 2026-11-06: an ffmpeg that another program had put on the PATH (without its
 ffprobe) counted as "FFmpeg already present", and videos then failed. The
-real block is taken out of the installer and run with stand-ins for winget
-and the download (fake, empty .exe files - only their names are looked up).
+real block is taken out of the installer and run with a stand-in for the
+portable download (fake, empty .exe files - only their names are looked up).
 """
 import os
 import shutil
@@ -19,9 +19,10 @@ _POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
 
 def _ffmpeg_block() -> str:
     text = _WIN.read_text(encoding="utf-8").replace("\r\n", "\n")
+    pair = next(line for line in text.splitlines() if line.startswith("function Test-FfmpegPair "))
     start = text.index("    # FFmpeg (her voice engine reads audio with it")
     end = text.index("    # Speech model for videos", start)
-    return text[start:end]
+    return pair + "\n" + text[start:end]
 
 
 @unittest.skipUnless(_POWERSHELL, "Windows PowerShell needed")
@@ -33,20 +34,24 @@ class FfmpegStepTests(unittest.TestCase):
         self.other.mkdir()
         self.tools = self.tmp / "tools" / "ffmpeg"
 
-    def run_step(self, on_path):
+    def run_step(self, on_path, fail_portable=False):
         for name in on_path:
             (self.other / name).write_bytes(b"")
         script = self.tmp / "run.ps1"
         script.write_text(
             "function Log($m, $c) { Write-Output (\"LOG \" + $m) }\n"
-            "function Install-Pkg($n, $id) { Write-Output \"WINGET $id\" }\n"
-            # The portable zip holds both programs.
-            "function Install-PortableZip($label, $url, $b, $sha, $inner, $dest) {\n"
-            "  Write-Output \"PORTABLE $label\"\n"
+            "function Add-Ffmpeg($dest) {\n"
             "  New-Item -ItemType Directory -Force -Path (Join-Path $dest 'bin') | Out-Null\n"
             "  foreach ($n in 'ffmpeg.exe', 'ffprobe.exe') { Set-Content -Path (Join-Path $dest ('bin\\' + $n)) -Value '' }\n"
             "}\n"
+            "function Install-PortableZip($label, $url, $b, $sha, $inner, $dest) {\n"
+            "  Write-Output \"PORTABLE $label\"\n"
+            "  if ($failPortable) { throw 'portable download interrupted' }\n"
+            "  Add-Ffmpeg $dest\n"
+            "}\n"
             "function Refresh-Path { $env:PATH = (Join-Path $FfmpegDir 'bin') + ';' + $env:PATH }\n"
+            f"$failPortable = ${str(fail_portable).lower()}\n"
+            "$failedMoves = @{}\n"
             f"$env:PATH = '{self.other}' + ';' + $env:SystemRoot + '\\System32'\n"
             f"$FfmpegDir = '{self.tools}'\n"
             + _ffmpeg_block() + "Write-Output 'RESULT=OK'\n",
@@ -58,25 +63,28 @@ class FfmpegStepTests(unittest.TestCase):
     def test_both_present_installs_nothing(self):
         out = self.run_step(["ffmpeg.exe", "ffprobe.exe"])
         self.assertIn("FFmpeg already present", out)
-        self.assertNotIn("WINGET", out)
         self.assertNotIn("PORTABLE", out)
 
     def test_ffmpeg_without_ffprobe_gets_her_own_copy(self):
         out = self.run_step(["ffmpeg.exe"])
         self.assertIn("RESULT=OK", out, out)
         self.assertNotIn("already present", out)
-        self.assertNotIn("WINGET", out)          # winget would add a second ffmpeg to the PATH
         self.assertIn("PORTABLE", out)
         self.assertIn("FFmpeg ready", out)
         self.assertTrue((self.tools / "bin" / "ffprobe.exe").is_file())
 
-    def test_none_tries_winget_then_the_portable_copy(self):
+    def test_none_installs_the_portable_copy(self):
         out = self.run_step([])
         self.assertIn("RESULT=OK", out, out)
-        self.assertIn("WINGET Gyan.FFmpeg", out)
         self.assertIn("PORTABLE", out)
         self.assertIn("FFmpeg ready", out)
-        self.assertNotIn("WARNING", out)
+        self.assertTrue((self.tools / "bin" / "ffprobe.exe").is_file())
+
+    def test_failed_portable_download_reports_the_failure(self):
+        out = self.run_step([], fail_portable=True)
+        self.assertIn("FFmpeg could not be set up", out)
+        self.assertIn("RESULT=OK", out, out)
+        self.assertFalse((self.tools / "bin" / "ffprobe.exe").exists())
 
 
 if __name__ == "__main__":

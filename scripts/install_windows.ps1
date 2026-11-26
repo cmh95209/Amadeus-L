@@ -311,6 +311,7 @@ $InstallGb = @{
 $MinicondaDownloadAttempts = 3
 $MinicondaDownloadTimeoutSeconds = 3600
 $DiskDisplayScale = 10
+$WingetNoApplicationsFound = -1978335212  # APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND
 # Set in step 2 when the PC's own Node.js could not run her web page and
 # Amadeus' own copy is used instead (step 9 then sets the web page's parts up
 # again with it).
@@ -2537,6 +2538,7 @@ function Assert-MovePaths($move){
         throw "The runtime move journal points to an unexpected Miniconda folder."
     }
     if ($move.Part -eq "conda" -and $move.Mode -ne "repair" -and (Test-SamePath $move.From $DefaultCondaDir) -and
+        $move.From -notin $legacyEvidence.CondaRoots -and
         -not (Test-SamePath (Read-RuntimePath $proj "conda_owned.txt") (Join-Path $DefaultCondaDir "Scripts\conda.exe"))) {
         throw "The runtime move journal has no record of who installed Miniconda."
     }
@@ -2684,6 +2686,10 @@ function Repair-MoveJournal {
 function Invoke-RuntimeMove($move){
     try {
         Assert-MovePaths $move
+        if ($move.Part -eq 'conda' -and $move.Mode -ne 'repair' -and
+            ((Test-SharedAmadeusTools) -or -not (Test-CondaEnvsEmpty $move.From))) {
+            throw 'The old Conda base is in use.'
+        }
         $stage = $move.To + ".amadeus-moving"
         $previous = $move.To + ".amadeus-previous"
         if ((Test-Path -LiteralPath $MoveJournal) -or (Test-Path -LiteralPath $MoveBackups) -or
@@ -2918,21 +2924,15 @@ function Get-CondaMove($provenRoots){
     if ($old -and (Test-Path -LiteralPath $existingExe) -and -not (Test-SamePath $old $Layout.Conda)) {
         return (New-RuntimeMove "conda" $old $Layout.Conda "repair")
     }
-    if (Get-CondaVersion $existingExe) { return }
-    $roots = @()
-    if (-not (Test-SharedAmadeusTools) -and $LegacyCondaDir -notin $provenRoots) { $roots += $LegacyCondaDir }
+    if ((Test-SharedAmadeusTools) -or (Get-CondaVersion $existingExe)) { return }
+    $roots = @($LegacyCondaDir)
+    if ($DefaultCondaDir -in $provenRoots) { $roots += $DefaultCondaDir }
     foreach ($source in $roots) {
         if (-not (Test-Path -LiteralPath (Join-Path $source "Scripts\conda.exe") -PathType Leaf)) { continue }
-        # A base can hold environments belonging to other installs or users.
-        # The three environments for this install have already been handled.
-        try {
-            $envs = Join-Path $source "envs"
-            Assert-OrdinaryPath $envs
-            if (Test-Path -LiteralPath $envs -ErrorAction Stop) {
-                if (Get-ChildItem -LiteralPath $envs -Directory -Force -ErrorAction Stop) { continue }
-            }
-        } catch { continue }
-        return (New-RuntimeMove "conda" $source $Layout.Conda)
+        if (-not (Test-CondaEnvsEmpty $source)) { continue }
+        # Keep the old uninstaller at its registered path until full checks pass.
+        $mode = if ($source -in $provenRoots) { 'shared' }
+        return (New-RuntimeMove 'conda' $source $Layout.Conda $mode)
     }
 }
 
@@ -2976,12 +2976,16 @@ function Assert-InstallSpace($paths, $items){
         $free = Get-FreeDiskGb ($row.Drive + "\")
         $need = [math]::Ceiling($row.Gb * $DiskDisplayScale) / $DiskDisplayScale
         $available = if ($free -ge 0) { "{0:N1} GB" -f $free } else { "unknown" }
+        if ($need -eq 0) {
+            Log ("No extra space needed on {0} (free: {1})." -f $row.Drive, $available) "Cyan"
+            continue
+        }
         $lines += ("{0:N1} GB on {1} (free: {2})" -f $need, $row.Drive, $available)
         if ($free -ge 0 -and $free -lt $need) {
             $shortfalls += ("free about {0:N1} GB more on {1}" -f ($need - $free), $row.Drive)
         }
     }
-    Log ("Amadeus needs about " + ($lines -join " and ") + ".") "Cyan"
+    if ($lines) { Log ("Amadeus needs about " + ($lines -join " and ") + ".") "Cyan" }
     if ($shortfalls) { Die ("Not enough disk space. Please " + ($shortfalls -join " and ") + " and run this again, or use -InstallDir on a drive with more space.") }
 }
 
@@ -3190,7 +3194,10 @@ function Test-CondaEnvsEmpty($root){
         Assert-OrdinaryPath $envs
         if (-not (Test-Path -LiteralPath $envs -ErrorAction Stop)) { return $true }
         return ((Test-Path -LiteralPath $envs -PathType Container -ErrorAction Stop) -and
-            -not (Get-ChildItem -LiteralPath $envs -Force -ErrorAction Stop | Select-Object -First 1))
+            -not (Get-ChildItem -LiteralPath $envs -Force -ErrorAction Stop | Where-Object {
+                $_.Name -cne '.conda_envs_dir_test' -or $_.PSIsContainer -or $_.Length -ne 0 -or
+                    ($_.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            } | Select-Object -First 1))
     } catch { return $false }
 }
 
@@ -3211,12 +3218,20 @@ function Get-WingetExe {
 }
 
 function Remove-LegacyMiniconda($proj, $root){
+    if (Test-SharedAmadeusTools) { throw 'Shared Amadeus tools are enabled.' }
     Assert-OrdinaryPath $root
     if (-not (Test-CondaEnvsEmpty $root)) { throw 'The old envs folder still contains files or environments, or could not be checked.' }
     $own = Join-Path $Layout.Conda 'Scripts\conda.exe'
     Assert-OrdinaryPath $own
-    if (-not (Get-CondaVersion $own) -and -not (Install-MinicondaDirect $Layout.Conda 'Yellow')) {
-        throw 'Amadeus could not prepare its own Miniconda.'
+    if (-not (Get-CondaVersion $own)) {
+        if ((Test-SamePath $root $DefaultCondaDir) -or (Test-SamePath $root $LegacyCondaDir)) {
+            # A rebuilt environment can leave the old base empty only at this point.
+            if (-not (Invoke-RuntimeMove (New-RuntimeMove 'conda' $root $Layout.Conda 'shared'))) {
+                throw 'Amadeus could not verify the copied Miniconda.'
+            }
+        } elseif (-not (Install-MinicondaDirect $Layout.Conda 'Yellow')) {
+            throw 'Amadeus could not prepare its own Miniconda.'
+        }
     }
     Save-RuntimePaths $proj $null $own $null $null $null $null ''
     if (-not (Test-SamePath (Read-RuntimePath $proj 'conda_exe.txt') $own)) { throw 'The new Conda path could not be saved.' }
@@ -3245,6 +3260,7 @@ function Install-OwnFfmpeg($dir){
 }
 
 function Remove-LegacyWingetFfmpeg($proj, $paths){
+    if (Test-SharedAmadeusTools) { throw 'Shared Amadeus tools are enabled.' }
     $winget = Get-WingetExe
     if (-not $winget) { throw 'WinGet is unavailable.' }
     $dir = Join-Path $ToolsDir 'ffmpeg'
@@ -3258,7 +3274,21 @@ function Remove-LegacyWingetFfmpeg($proj, $paths){
         }
     }
     if (-not (Test-SamePath (Read-RuntimePath $proj 'tools_dir.txt') $ToolsDir)) { throw 'The new tools path could not be verified.' }
+    Invoke-Tool 'Checking whether WinGet still lists Gyan FFmpeg' $winget @('list', '--id', 'Gyan.FFmpeg', '-e', '--disable-interactivity') -LogOnly
+    $listExit = $LASTEXITCODE
     if (Test-SharedAmadeusTools) { throw 'Shared Amadeus tools are enabled.' }
+    if ($listExit -eq $WingetNoApplicationsFound) {
+        $orphan = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe'
+        if (-not (Test-ExternalCleanupPath $orphan) -or -not ($paths | Where-Object { Test-SamePath $_ $orphan })) {
+            throw 'The unlisted FFmpeg folder does not match the old WinGet package path.'
+        }
+        Assert-OrdinaryPath $orphan
+        if ([IO.Directory]::Exists($orphan)) { Get-TreeManifest $orphan | Out-Null }
+        if (Test-SharedAmadeusTools) { throw 'Shared Amadeus tools are enabled.' }
+        Remove-MoveDirectory $orphan
+        return
+    }
+    if ($listExit -ne 0) { throw 'WinGet could not check whether Gyan FFmpeg is installed.' }
     Invoke-Tool 'Uninstalling old Gyan FFmpeg' $winget @('uninstall', '--id', 'Gyan.FFmpeg', '-e', '--silent') -LogOnly
     if ($LASTEXITCODE -ne 0 -or ($paths | Where-Object { Test-Path -LiteralPath $_ })) {
         throw 'WinGet did not finish uninstalling the old Gyan FFmpeg.'
@@ -3351,7 +3381,7 @@ function Show-InstallSummary($proj, $appPy, $voicePy, $cmPy, $checkLegacyConda, 
         Log ("  " + $condaText) "Cyan"
     }
     if ($legacyFfmpeg.Count) { Log "  If you no longer use the old Gyan FFmpeg, you can uninstall it from Windows Settings > Apps." "Cyan" }
-    if ($null -ne $freedGb) { Log ("  Legacy cleanup freed about {0:N2} GB." -f $freedGb) "Cyan" }
+    if ($freedGb -gt 0) { Log ("  Legacy cleanup freed about {0:N2} GB." -f $freedGb) "Cyan" }
 }
 
 if ($HardwareCheckOnly) {
@@ -3531,8 +3561,8 @@ try {
     }
     Refresh-Path
     $candidates = @(Get-CondaCandidates $Layout.Conda $LegacyCondaDir $proj | Where-Object {
-        -not $failedMoves.conda -or (-not (Test-PathUnder $_ $failedMoves.conda.From) -and
-            -not (Test-PathUnder $_ $failedMoves.conda.To))
+        -not $failedMoves.conda -or (-not (Test-PathUnder $_ $failedMoves.conda.To) -and
+            ($failedMoves.conda.Mode -eq 'shared' -or -not (Test-PathUnder $_ $failedMoves.conda.From)))
     })
     $conda = Find-UsableConda $candidates
     $sysNode = Get-Command node -ErrorAction SilentlyContinue
@@ -4124,7 +4154,6 @@ try {
                 $legacyCondaRoots = @($legacyCondaRoots + @(Get-LegacyCondaRoots $replaced $legacyEvidence) | Select-Object -Unique)
                 if ($moved.conda -and $condaMove.From -in $legacyCondaRoots) {
                     $freedGb = Clear-LegacyCondaCache $Layout.Conda
-                    $legacyCondaRoots = @($legacyCondaRoots | Where-Object { -not (Test-SamePath $_ $condaMove.From) })
                 }
                 $freedGb += Invoke-LegacyCleanup $proj $legacyEmbed $legacyCondaRoots $legacyFfmpeg $legacyEvidence $amPy ($legacyLayoutMigrated -or $replaced.Count)
             } catch { Log ("  Could not finish legacy cleanup: " + $_.Exception.Message) "Yellow" }

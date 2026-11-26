@@ -16,7 +16,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [re
 $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPath', 'Get-EnvSelector',
     'Env-Python', 'Ensure-Env', 'Invoke-CondaCreate', 'Invoke-PipInEnv', 'Get-ToolTail',
     'Get-EnvMoves', 'Read-RuntimePath', 'Find-LegacyEnvPath', 'Find-EnvPathIn', 'Get-SpaceItem',
-    'Get-InstallDrive', 'Measure-InstallSpace', 'Get-VoiceSpace',
+    'Get-InstallDrive', 'Measure-InstallSpace', 'Get-VoiceSpace', 'Assert-InstallSpace',
     'Save-RuntimePaths', 'Start-InstallScratch', 'Stop-InstallRun', 'Find-CorruptPackageDirs',
     'Get-MoveSpace', 'Get-TreeManifest', 'Copy-VerifiedTree', 'Test-PathUnder', 'Assert-OrdinaryPath',
     'Set-AtomicBytes', 'New-RuntimeMove', 'Save-MoveJournal', 'Assert-MovePaths', 'Remove-MoveDirectory',
@@ -33,9 +33,11 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
     $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw 'Installer helpers missing' }
-$sizes = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
-    $n.Left.Extent.Text -eq '$InstallGb' }, $true)
-$helpers = @($sizes.Extent.Text) + @($defs | ForEach-Object { $_.Extent.Text })
+$variables = @('$InstallGb', '$DiskDisplayScale', '$WingetNoApplicationsFound')
+$setup = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+    $variables -contains $n.Left.Extent.Text }, $true)
+if (@($setup).Count -ne $variables.Count) { throw 'Installer setup assignments missing' }
+$helpers = @($setup | ForEach-Object { $_.Extent.Text }) + @($defs | ForEach-Object { $_.Extent.Text })
 . ([scriptblock]::Create($helpers -join "`n"))
 function Log($message, $color) { }
 function Write-LogOnly($message) { }
@@ -115,7 +117,7 @@ $condaScripts = Join-Path $DefaultCondaDir 'Scripts'
 New-Item -ItemType Directory -Path $condaScripts, $Layout.LegacyTools -Force | Out-Null
 New-Item -ItemType File -Path (Join-Path $condaScripts 'conda.exe') | Out-Null
 $env:AMADEUS_SHARED_TOOLS = '0'
-$default = @(Show-InstallSummary $proj $null $null $null $false)
+$default = @(Show-InstallSummary $proj $null $null $null $false @() @() 0.0)
 New-Item -ItemType File -Path (Join-Path $Layout.LegacyTools '.shared') | Out-Null
 $condaHome = $DefaultCondaDir
 $active = @(Show-InstallSummary $proj $null $null $null $true)
@@ -131,6 +133,7 @@ $retained = @(Show-InstallSummary $proj $null $null $null $true @() @($ffmpeg) 1
         default = "\n".join(found["Default"])
         self.assertRegex(default, r"Amadeus uses about 2[.,]3 GB in .*\\Amadeus\.")
         self.assertNotIn("GB is outside it", default)
+        self.assertNotIn("Legacy cleanup freed", default)
         for case in ("Active", "Updated"):
             with self.subTest(case=case):
                 output = "\n".join(found[case])
@@ -205,7 +208,8 @@ function Test-WingetMinicondaTarget($uninstaller) { return $state -eq 'owned' }
 function Invoke-Tool($label, $exe, $arguments, [switch]$LogOnly) {
     if ($arguments[0] -eq 'clean' -and $env:CONDA_PKGS_DIRS -eq $pkgs) { $script:ops += ($arguments -join ' ') }
     elseif ($arguments[-1] -eq 'purge' -and $arguments[-3] -eq $pip) { $script:ops += 'pip cache purge' }
-    elseif ($arguments[2] -eq 'Gyan.FFmpeg') {
+    elseif ($arguments[0] -eq 'list' -and $arguments[2] -eq 'Gyan.FFmpeg') { $script:ops += 'list ffmpeg' }
+    elseif ($arguments[0] -eq 'uninstall' -and $arguments[2] -eq 'Gyan.FFmpeg') {
         $script:ops += 'uninstall ffmpeg'
         Remove-Item -LiteralPath $wingetDir -Recurse
     } elseif ($arguments[2] -in @('Anaconda.Miniconda3', 'ContinuumAnalytics.Miniconda3')) {
@@ -235,10 +239,10 @@ $freed = Invoke-LegacyCleanup $proj $null @($root) @(Get-LegacyWingetFfmpeg) $ev
 """)
                 expected = {
                     "unproven": ["clean --all -y"],
-                    "busy": ["clean --all -y", "pip cache purge", "own ffmpeg", "uninstall ffmpeg"],
-                    "became-busy": ["clean --all -y", "pip cache purge", "own conda", "own ffmpeg", "uninstall ffmpeg"],
+                    "busy": ["clean --all -y", "pip cache purge", "own ffmpeg", "list ffmpeg", "uninstall ffmpeg"],
+                    "became-busy": ["clean --all -y", "pip cache purge", "own conda", "own ffmpeg", "list ffmpeg", "uninstall ffmpeg"],
                     "owned": ["clean --all -y", "pip cache purge", "own conda", "Anaconda.Miniconda3",
-                              "ContinuumAnalytics.Miniconda3", "uninstall conda", "own ffmpeg", "uninstall ffmpeg"],
+                              "ContinuumAnalytics.Miniconda3", "uninstall conda", "own ffmpeg", "list ffmpeg", "uninstall ffmpeg"],
                     "shared-env": [], "shared-file": [],
                 }[state]
                 self.assertEqual(found["Ops"], expected)
@@ -281,6 +285,48 @@ $freed = Remove-LegacyEmbedCache $source
         self.assertFalse(found["Lock"])
         self.assertTrue(found["Other"])
         self.assertGreater(found["Freed"], 0)
+
+    def test_winget_ffmpeg_only_deletes_the_exact_unlisted_folder(self):
+        for state in ("unlisted", "similar-name", "listed", "lookup-failed", "broken-runtime", "shared"):
+            with self.subTest(state=state):
+                found = self.run_helpers(f"$state = '{state}'\n" + r"""
+$env:AMADEUS_SHARED_TOOLS = if ($state -eq 'shared') { '1' } else { '0' }
+$env:LOCALAPPDATA = Join-Path $Fixture $state
+$packages = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages'
+$orphan = Join-Path $packages 'Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe'
+$similar = $orphan + '_other'
+$ffBin = Join-Path $ToolsDir 'ffmpeg\bin'
+New-Item -ItemType Directory -Path $similar, $ffBin -Force | Out-Null
+if ($state -ne 'similar-name') {
+    New-Item -ItemType Directory -Path $orphan | Out-Null
+    [IO.File]::WriteAllText((Join-Path $orphan 'ffmpeg.exe'), 'old ffmpeg')
+}
+[IO.File]::WriteAllText((Join-Path $similar 'ffmpeg.exe'), 'keep')
+$script:calls = @()
+function Get-WingetExe { 'winget-stub' }
+function Test-ToolPart($base, $part) { return $true }
+function Refresh-Path { }
+function Resolve-Exe($name) { Join-Path $ffBin $name }
+function Test-VersionCommand($exe, $argument) { return $state -ne 'broken-runtime' }
+function Invoke-Tool($label, $exe, $arguments, [switch]$LogOnly) {
+    if ($arguments[2] -ne 'Gyan.FFmpeg' -or $arguments[3] -ne '-e') { throw 'Expected an exact ID query' }
+    $script:calls += $arguments[0]
+    $global:LASTEXITCODE = if ($state -eq 'lookup-failed') { 1 }
+        elseif ($state -eq 'listed' -and $arguments[0] -eq 'list') { 0 }
+        else { -1978335212 }
+}
+Save-RuntimePaths $proj $null $null $null $null $ToolsDir $null ''
+$freed = Invoke-LegacyCleanup $proj $null @() @(Get-LegacyWingetFfmpeg) @{ Ffmpeg = $true } $null $false
+@{ Calls = $calls; Kept = (Test-Path -LiteralPath $orphan); Similar = (Test-Path -LiteralPath $similar);
+   Freed = ($freed -gt 0) } | ConvertTo-Json -Compress
+""")
+                self.assertTrue(found["Similar"])
+                self.assertEqual(found["Kept"], state not in ("unlisted", "similar-name"))
+                self.assertEqual(found["Freed"], state == "unlisted")
+                expected_calls = [] if state in ("broken-runtime", "shared") else ["list"]
+                if state == "listed":
+                    expected_calls.append("uninstall")
+                self.assertEqual(found["Calls"], expected_calls)
 
     def test_memory_venv_uses_the_launcher_record_with_legacy_fallback(self):
         found = self.run_helpers(r"""
@@ -458,6 +504,62 @@ $foreign = Get-CondaMove $false
         self.assertFalse(found["Foreign"])
         self.assertTrue(found["EnvExists"])
 
+    def test_owned_default_conda_with_probe_file_is_copied_then_uninstalled(self):
+        found = self.run_helpers(r"""
+$env:AMADEUS_SHARED_TOOLS = '0'
+$scripts = Join-Path $DefaultCondaDir 'Scripts'
+$envs = Join-Path $DefaultCondaDir 'envs'
+$probe = Join-Path $envs '.conda_envs_dir_test'
+$oldExe = Join-Path $scripts 'conda.exe'
+$own = Join-Path $Layout.Conda 'Scripts\conda.exe'
+$uninstaller = Join-Path $DefaultCondaDir 'Uninstall-Miniconda3.exe'
+New-Item -ItemType Directory -Path $scripts, $envs, $Layout.Runtime -Force | Out-Null
+[IO.File]::WriteAllText($oldExe, 'original base')
+[IO.File]::WriteAllText($uninstaller, 'original uninstaller')
+[IO.File]::WriteAllBytes($probe, [byte[]]@())
+Save-RuntimePaths $proj $null $oldExe $null $null $null $null ''
+function Get-CondaVersion($exe) { if (Test-Path -LiteralPath $exe) { return '25.1' } }
+function Test-MovedPart($move, $repairMemory) {
+    return ([IO.File]::ReadAllText($own) -eq 'original base')
+}
+function Install-MinicondaDirect { throw 'The old base should be reused' }
+function Get-WingetExe { }
+function Start-Process($FilePath, $ArgumentList, $WindowStyle, [switch]$Wait, [switch]$PassThru) {
+    if ($FilePath -ne $uninstaller -or $ArgumentList -ne '/S' -or (Read-RuntimePath $proj 'conda_exe.txt') -ne $own) {
+        throw 'The old base must be uninstalled after recording the runtime copy'
+    }
+    [IO.Directory]::Delete($DefaultCondaDir, $true)
+    return @{ ExitCode = 0 }
+}
+$legacyEvidence = @{ CondaRoots = @($DefaultCondaDir) }
+$unproven = [bool](Get-CondaMove @())
+$env:AMADEUS_SHARED_TOOLS = '1'
+$shared = [bool](Get-CondaMove $legacyEvidence.CondaRoots)
+$env:AMADEUS_SHARED_TOOLS = '0'
+$foreign = Join-Path $envs 'other-file.txt'
+[IO.File]::WriteAllText($foreign, 'keep')
+$fileKept = -not (Test-CondaEnvsEmpty $DefaultCondaDir) -and -not (Get-CondaMove $legacyEvidence.CondaRoots)
+[IO.File]::Delete($foreign)
+[IO.File]::WriteAllText($probe, 'not a zero-byte probe')
+$nonemptyProbeKept = -not (Test-CondaEnvsEmpty $DefaultCondaDir) -and -not (Get-CondaMove $legacyEvidence.CondaRoots)
+[IO.File]::WriteAllBytes($probe, [byte[]]@())
+$move = Get-CondaMove $legacyEvidence.CondaRoots
+$copied = Invoke-RuntimeMove $move
+$oldStillRegistered = Test-Path -LiteralPath $uninstaller -PathType Leaf
+$recorded = Read-RuntimePath $proj 'conda_exe.txt'
+Remove-LegacyMiniconda $proj $DefaultCondaDir
+@{ Shared = $shared; Unproven = $unproven; FileKept = $fileKept; NonemptyProbeKept = $nonemptyProbeKept;
+   Mode = $move.Mode; Copied = $copied; OldStillRegistered = $oldStillRegistered;
+   Recorded = $recorded; Old = (Test-Path -LiteralPath $DefaultCondaDir); New = (Test-Path -LiteralPath $own) } |
+   ConvertTo-Json -Compress
+""")
+        self.assertEqual(found, {
+            "Shared": False, "Unproven": False, "FileKept": True, "NonemptyProbeKept": True,
+            "Mode": "shared", "Copied": True, "OldStillRegistered": True,
+            "Recorded": str(self.tmp / "Chosen folder" / "runtime" / "miniconda3" / "Scripts" / "conda.exe"),
+            "Old": False, "New": True,
+        })
+
     def test_create_and_pip_fallback_use_the_prefix(self):
         found = self.run_helpers(r"""
 $conda = 'fake-conda'
@@ -492,6 +594,19 @@ $cpu = @(Get-VoiceSpace 'D:\Amadeus\runtime\envs' 'D:\Amadeus\downloads\cache' '
         self.assertEqual(len(found["Combined"]), 1)
         self.assertAlmostEqual(found["Combined"][0]["Gb"], 2.09)
         self.assertEqual([row["Gb"] for row in found["Ready"]], [0, 0])
+
+    def test_space_message_for_a_drive_with_no_extra_space_needed(self):
+        found = self.run_helpers(r"""
+function Log($message, $color) { $message }
+function Get-FreeDiskGb($path) { return 55.3 }
+$empty = @(Assert-InstallSpace @('E:\Amadeus') @())
+$mixed = @(Assert-InstallSpace @('E:\Amadeus') @(Get-SpaceItem 'C:\model' 1))
+@{ Empty = $empty; Mixed = $mixed } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(len(found["Empty"]), 1)
+        self.assertRegex(found["Empty"][0], r"No extra space needed on E: \(free: 55[.,]3 GB\)\.")
+        self.assertEqual(found["Mixed"][0], found["Empty"][0])
+        self.assertRegex(found["Mixed"][1], r"Amadeus needs about 1[.,]1 GB on C: \(free: 55[.,]3 GB\)\.")
 
     def test_runtime_records_utf8_with_no_bom_or_newline(self):
         found = self.run_helpers(r"""

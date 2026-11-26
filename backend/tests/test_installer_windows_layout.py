@@ -14,7 +14,7 @@ param($Installer, $Fixture)
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
 $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPath', 'Get-EnvSelector',
-    'Env-Python', 'Invoke-CondaCreate', 'Invoke-PipInEnv', 'Get-ToolTail',
+    'Env-Python', 'Ensure-Env', 'Invoke-CondaCreate', 'Invoke-PipInEnv', 'Get-ToolTail',
     'Get-EnvMoves', 'Read-RuntimePath', 'Find-LegacyEnvPath', 'Find-EnvPathIn', 'Get-SpaceItem',
     'Get-InstallDrive', 'Measure-InstallSpace', 'Get-VoiceSpace',
     'Save-RuntimePaths', 'Start-InstallScratch', 'Stop-InstallRun', 'Find-CorruptPackageDirs',
@@ -23,7 +23,12 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Complete-RuntimeMove', 'Repair-MoveJournal', 'Invoke-RuntimeMove', 'Restore-MoveFiles',
     'Get-MemoryVenvPaths', 'Get-ActiveMemoryVenvPaths', 'Get-MemoryVenvHome',
     'Update-PrefixFile', 'Quote-PythonShebang', 'Update-PythonPrefix',
-    'Test-SharedAmadeusTools', 'Get-ToolMoves', 'Get-CondaMove',
+    'Test-MovedPart', 'Test-ReplacedEnvSource', 'Save-ReplacedEnv', 'Remove-ReplacedEnv',
+    'Test-SharedAmadeusTools', 'Get-ToolMoves', 'Get-CondaMove', 'Show-InstallSummary', 'Measure-TreeGb',
+    'Test-ExternalCleanupPath', 'Get-LegacyInstallEvidence', 'Get-LegacyCondaRoots', 'Get-LegacyWingetFfmpeg',
+    'Invoke-LegacyCleanupStep', 'Remove-LegacyEmbedCache', 'Test-EmbedModelFolder', 'Clear-LegacyCondaCache',
+    'Clear-LegacyPipCache', 'Test-CondaEnvsEmpty', 'Remove-LegacyMiniconda', 'Remove-LegacyWingetFfmpeg',
+    'Invoke-LegacyCleanup',
     'Select-AppLanguage', 'Invoke-LlmChoice', 'Update-KeptChoice', 'Confirm-NewDefaults', 'Offer-StartAmadeus')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
     $names -contains $n.Name }, $true)
@@ -46,6 +51,7 @@ $MoveBackups = Join-Path $Layout.Runtime '.move-backups'
 $ToolsDir = $Layout.Tools
 $LegacyCondaDir = Join-Path $Layout.LegacyTools 'miniconda3'
 $DefaultCondaDir = Join-Path $Fixture 'miniconda3'
+$InstallDir = Join-Path $Fixture 'Chosen folder'
 """
 
 
@@ -85,6 +91,196 @@ $defaultLayout = Get-InstallLayout (Join-Path $Fixture 'other\..\amadeus\') $Fix
                 self.assertEqual(Path(layout["HfHome"]), root / "runtime" / "cache" / "huggingface")
                 self.assertEqual(Path(layout["Temp"]), root / "downloads" / "temp")
                 self.assertEqual(Path(layout["Cache"]), root / "downloads" / "cache")
+
+    def test_storage_summary_counts_inside_and_reports_retained_miniconda_and_shared_tools(self):
+        found = self.run_helpers(r"""
+$InstallDir = Join-Path $Fixture 'Amadeus'
+$Layout = Get-InstallLayout $InstallDir $Fixture
+$proj = Join-Path $InstallDir 'Amadeus-Project'
+$ToolsDir = $Layout.Tools
+$ModelsDir = Join-Path $InstallDir 'models'
+$EmbedCacheFolder = 'hub\embedder'
+$condaHome = $Layout.Conda
+$TierTable = '{"models":{}}' | ConvertFrom-Json
+function Get-HfHome { return $Layout.HfHome }
+function Log($message, $color) { $message }
+function Measure-TreeGb($path, $exclude) {
+    if ($path -eq $Layout.Conda) { return 0.5 }
+    if ($path -eq $DefaultCondaDir) { return 1.0 }
+    if ($path -eq $Layout.LegacyTools) { return 2.0 }
+    if ($path -eq $ffmpeg) { return 0.7 }
+    return 0
+}
+$condaScripts = Join-Path $DefaultCondaDir 'Scripts'
+New-Item -ItemType Directory -Path $condaScripts, $Layout.LegacyTools -Force | Out-Null
+New-Item -ItemType File -Path (Join-Path $condaScripts 'conda.exe') | Out-Null
+$env:AMADEUS_SHARED_TOOLS = '0'
+$default = @(Show-InstallSummary $proj $null $null $null $false)
+New-Item -ItemType File -Path (Join-Path $Layout.LegacyTools '.shared') | Out-Null
+$condaHome = $DefaultCondaDir
+$active = @(Show-InstallSummary $proj $null $null $null $true)
+$condaHome = $Layout.Conda
+$updated = @(Show-InstallSummary $proj $null $null $null $true)
+$ffmpeg = Join-Path $Fixture 'Gyan.FFmpeg_Test'
+New-Item -ItemType Directory -Path $ffmpeg | Out-Null
+$retained = @(Show-InstallSummary $proj $null $null $null $true @() @($ffmpeg) 1.25)
+@{ Default = $default; Active = $active; Updated = $updated; Retained = $retained;
+   Preserved = (Test-Path -LiteralPath (Join-Path $DefaultCondaDir 'Scripts\conda.exe')) } |
+    ConvertTo-Json -Compress
+""")
+        default = "\n".join(found["Default"])
+        self.assertRegex(default, r"Amadeus uses about 2[.,]3 GB in .*\\Amadeus\.")
+        self.assertNotIn("GB is outside it", default)
+        for case in ("Active", "Updated"):
+            with self.subTest(case=case):
+                output = "\n".join(found[case])
+                outside = next(line for line in found[case] if "GB is outside it" in line)
+                self.assertRegex(outside, r"About 3[.,]0 GB is outside it: ")
+                self.assertRegex(outside, r"miniconda3 \(1[.,]0 GB\)")
+                self.assertEqual(outside.count("miniconda3"), 1)
+                self.assertRegex(outside, r"\.amadeus-tools \(2[.,]0 GB\)")
+                self.assertIn("Windows Settings > Apps", output)
+        retained = "\n".join(found["Retained"])
+        self.assertRegex(retained, r"Gyan\.FFmpeg_Test \(0[.,]7 GB\)")
+        self.assertIn("Gyan FFmpeg, you can uninstall it from Windows Settings > Apps", retained)
+        self.assertRegex(retained, r"Legacy cleanup freed about 1[.,]25 GB")
+        self.assertTrue(found["Preserved"])
+
+    def test_legacy_proof_reads_both_log_locations_and_survives_a_rerun(self):
+        found = self.run_helpers(r"""
+$logs = Join-Path $proj 'logs'
+New-Item -ItemType Directory -Path $InstallDir, $logs -Force | Out-Null
+$custom = Join-Path $Fixture 'Custom Miniconda'
+$old = Join-Path $InstallDir 'install_log.txt'
+$older = Join-Path $logs 'install_log_2025.txt'
+[IO.File]::WriteAllText($old, "12:00:00  Installed Miniconda.`n12:00:01  Installed FFmpeg.")
+[IO.File]::WriteAllText($older, "  Installing Miniconda into $custom ...")
+$first = Get-LegacyInstallEvidence $proj
+[IO.File]::WriteAllText($old, "12:00:00  Installing Miniconda into $($Layout.Conda) ...")
+$again = Get-LegacyInstallEvidence $proj
+@{ First = $first; Again = $again } | ConvertTo-Json -Compress -Depth 4
+""")
+        for key in ("First", "Again"):
+            self.assertTrue(found[key]["Ffmpeg"])
+            self.assertCountEqual(found[key]["CondaRoots"], [
+                str(self.tmp / "miniconda3"), str(self.tmp / "Custom Miniconda"),
+            ])
+
+    def test_cleanup_requires_proof_for_programs_and_never_touches_shared_tools(self):
+        for state in ("unproven", "busy", "became-busy", "owned", "shared-env", "shared-file"):
+            with self.subTest(state=state):
+                found = self.run_helpers(f"$state = '{state}'\n" + r"""
+$env:AMADEUS_SHARED_TOOLS = '0'
+$InstallDir = Join-Path $Fixture ('install-' + $state)
+$Layout = Get-InstallLayout $InstallDir $Fixture
+$ToolsDir = $Layout.Tools
+$proj = Join-Path $InstallDir 'Amadeus-Project'
+$env:LOCALAPPDATA = Join-Path $Fixture ('local-' + $state)
+$root = Join-Path $Fixture ('Miniconda-' + $state)
+$pkgs = Join-Path $root 'pkgs'
+$pip = Join-Path $env:LOCALAPPDATA 'pip\cache'
+$wingetDir = Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages\Gyan.FFmpeg_Test'
+$ffBin = Join-Path $ToolsDir 'ffmpeg\bin'
+New-Item -ItemType Directory -Force -Path (Join-Path $root 'Scripts'), (Join-Path $root 'envs'),
+    $pkgs, $pip, $wingetDir, $ffBin, $Layout.LegacyTools | Out-Null
+[IO.File]::WriteAllText((Join-Path $root 'Scripts\conda.exe'), 'old conda')
+[IO.File]::WriteAllText((Join-Path $root 'Uninstall-Miniconda3.exe'), 'old uninstaller')
+[IO.File]::WriteAllText((Join-Path $wingetDir 'ffmpeg.exe'), 'old ffmpeg')
+if ($state -eq 'busy') { [IO.File]::WriteAllText((Join-Path $root 'envs\.foreign'), 'keep') }
+if ($state -eq 'shared-env') { $env:AMADEUS_SHARED_TOOLS = '1' }
+if ($state -eq 'shared-file') { [IO.File]::WriteAllText((Join-Path $Layout.LegacyTools '.shared'), '') }
+$script:ops = @()
+$script:notes = @()
+function Log($message, $color) { if ($color -eq 'Yellow') { $script:notes += $message } }
+function Get-CondaVersion($exe) { if (Test-Path -LiteralPath $exe) { return [version]'25.1' } }
+function Install-MinicondaDirect($dest, $color) {
+    $script:ops += 'own conda'
+    New-Item -ItemType Directory -Force -Path (Join-Path $dest 'Scripts') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $dest 'Scripts\conda.exe'), 'own conda')
+    if ($state -eq 'became-busy') { [IO.File]::WriteAllText((Join-Path $root 'envs\.foreign'), 'keep') }
+    return $true
+}
+function Get-WingetExe { 'winget-stub' }
+function Test-WingetMinicondaTarget($uninstaller) { return $state -eq 'owned' }
+function Invoke-Tool($label, $exe, $arguments, [switch]$LogOnly) {
+    if ($arguments[0] -eq 'clean' -and $env:CONDA_PKGS_DIRS -eq $pkgs) { $script:ops += ($arguments -join ' ') }
+    elseif ($arguments[-1] -eq 'purge' -and $arguments[-3] -eq $pip) { $script:ops += 'pip cache purge' }
+    elseif ($arguments[2] -eq 'Gyan.FFmpeg') {
+        $script:ops += 'uninstall ffmpeg'
+        Remove-Item -LiteralPath $wingetDir -Recurse
+    } elseif ($arguments[2] -in @('Anaconda.Miniconda3', 'ContinuumAnalytics.Miniconda3')) {
+        $script:ops += $arguments[2]
+    } else { throw 'Unexpected tool call' }
+    $global:LASTEXITCODE = 0
+}
+function Start-Process($FilePath, $ArgumentList, $WindowStyle, [switch]$Wait, [switch]$PassThru) {
+    $own = Join-Path $Layout.Conda 'Scripts\conda.exe'
+    if ($FilePath -ne (Join-Path $root 'Uninstall-Miniconda3.exe') -or $ArgumentList -ne '/S' -or
+        (Read-RuntimePath $proj 'conda_exe.txt') -ne $own) { throw 'Unsafe uninstall' }
+    $script:ops += 'uninstall conda'
+    Remove-Item -LiteralPath $root -Recurse
+    return @{ ExitCode = 0 }
+}
+function Test-ToolPart($base, $part) { return $false }
+function Install-OwnFfmpeg($dir) { $script:ops += 'own ffmpeg' }
+function Refresh-Path { }
+function Resolve-Exe($name) { Join-Path $ffBin $name }
+function Test-VersionCommand($exe, $argument) { return $argument -eq '-version' }
+Save-RuntimePaths $proj $null $null $null $null $ToolsDir $null ''
+$evidence = @{ CondaRoots = @(); Ffmpeg = $false }
+if ($state -ne 'unproven') { $evidence = @{ CondaRoots = @($root); Ffmpeg = $true } }
+$freed = Invoke-LegacyCleanup $proj $null @($root) @(Get-LegacyWingetFfmpeg) $evidence 'app-python' ($state -ne 'unproven')
+@{ Ops = $ops; Notes = $notes; Conda = (Test-Path -LiteralPath $root); Ffmpeg = (Test-Path -LiteralPath $wingetDir) } |
+    ConvertTo-Json -Compress
+""")
+                expected = {
+                    "unproven": ["clean --all -y"],
+                    "busy": ["clean --all -y", "pip cache purge", "own ffmpeg", "uninstall ffmpeg"],
+                    "became-busy": ["clean --all -y", "pip cache purge", "own conda", "own ffmpeg", "uninstall ffmpeg"],
+                    "owned": ["clean --all -y", "pip cache purge", "own conda", "Anaconda.Miniconda3",
+                              "ContinuumAnalytics.Miniconda3", "uninstall conda", "own ffmpeg", "uninstall ffmpeg"],
+                    "shared-env": [], "shared-file": [],
+                }[state]
+                self.assertEqual(found["Ops"], expected)
+                self.assertEqual(found["Conda"], state != "owned")
+                self.assertEqual(found["Ffmpeg"], state not in ("busy", "became-busy", "owned"))
+                if state == "busy":
+                    self.assertIn("still contains", "\n".join(found["Notes"]))
+                if state == "became-busy":
+                    self.assertIn("now in use", "\n".join(found["Notes"]))
+
+    def test_embedder_cleanup_requires_a_matching_copy_and_leaves_other_models(self):
+        found = self.run_helpers(r"""
+$env:AMADEUS_SHARED_TOOLS = '0'
+$EmbedCacheFolder = 'hub\models--Qwen--Qwen3-Embedding-0.6B'
+function Get-HfHome { return $Layout.HfHome }
+$homeDir = Join-Path $Fixture '.cache\huggingface'
+$source = Join-Path $homeDir $EmbedCacheFolder
+$target = Join-Path $Layout.HfHome $EmbedCacheFolder
+$lock = Join-Path $homeDir 'hub\.locks\models--Qwen--Qwen3-Embedding-0.6B'
+$other = Join-Path $homeDir 'hub\models--other'
+$sourceSnap = Join-Path $source 'snapshots\abc'
+$targetSnap = Join-Path $target 'snapshots\abc'
+New-Item -ItemType Directory -Path $sourceSnap, $targetSnap, $lock, $other -Force | Out-Null
+foreach ($name in @('model.safetensors', 'config.json', 'tokenizer.json')) {
+    [IO.File]::WriteAllText((Join-Path $sourceSnap $name), 'complete')
+    [IO.File]::WriteAllText((Join-Path $targetSnap $name), 'complete')
+}
+$model = Join-Path $targetSnap 'model.safetensors'
+[IO.File]::WriteAllText($model, 'different')
+$null = Remove-LegacyEmbedCache $source
+$kept = Test-Path -LiteralPath $source
+[IO.File]::WriteAllText($model, 'complete')
+$freed = Remove-LegacyEmbedCache $source
+@{ KeptWhenDifferent = $kept; Source = (Test-Path -LiteralPath $source);
+   Lock = (Test-Path -LiteralPath $lock); Other = (Test-Path -LiteralPath $other); Freed = $freed } |
+   ConvertTo-Json -Compress
+""")
+        self.assertTrue(found["KeptWhenDifferent"])
+        self.assertFalse(found["Source"])
+        self.assertFalse(found["Lock"])
+        self.assertTrue(found["Other"])
+        self.assertGreater(found["Freed"], 0)
 
     def test_memory_venv_uses_the_launcher_record_with_legacy_fallback(self):
         found = self.run_helpers(r"""
@@ -137,6 +333,55 @@ $again = @(Get-EnvMoves @())
         self.assertEqual(Path(found["Python"]), new / "python.exe")
         self.assertEqual(found["Again"], 0)
         self.assertFalse(found["Journal"])
+
+    def test_old_env_moves_and_broken_env_is_retired_only_after_rebuild(self):
+        found = self.run_helpers(r"""
+$base = Join-Path $Fixture 'miniconda3'
+$oldApp = Join-Path $base "envs\$EnvApp"
+$oldVoice = Join-Path $base "envs\$EnvVoice"
+$newApp = Join-Path $Layout.Envs $EnvApp
+$newVoice = Join-Path $Layout.Envs $EnvVoice
+New-Item -ItemType Directory -Force -Path $Layout.Runtime, (Join-Path $base 'Scripts'),
+    (Join-Path $oldApp 'conda-meta'), (Join-Path $oldVoice 'conda-meta') | Out-Null
+[IO.File]::WriteAllText((Join-Path $base 'Scripts\conda.exe'), '')
+[IO.File]::WriteAllText((Join-Path $oldApp 'conda-meta\history'), '')
+[IO.File]::WriteAllText((Join-Path $oldVoice 'conda-meta\history'), '')
+[IO.File]::WriteAllText((Join-Path $oldApp 'python.exe'), 'working')
+[IO.File]::WriteAllText((Join-Path $oldVoice 'python.exe'), 'broken')
+function Test-PythonPrefix($python, $prefix) {
+    return ((Split-Path $python -Parent) -eq $prefix -and [IO.File]::ReadAllText($python) -eq 'working')
+}
+function Test-EnvWorks($path) { return (Test-Path -LiteralPath (Join-Path $path 'python.exe')) }
+function Test-AppSmoke($python, $project) { return $false }
+function Get-TorchStatus($python, $build) { return @{ Ready = $false } }
+function Test-PythonModules($python, $modules) { return ([IO.File]::ReadAllText($python) -eq 'voice-ready') }
+function Invoke-CondaCreate($name, $py) {
+    $target = Join-Path $Layout.Envs $name
+    New-Item -ItemType Directory -Force -Path $target | Out-Null
+    [IO.File]::WriteAllText((Join-Path $target 'python.exe'), 'working')
+    $global:LASTEXITCODE = 0
+}
+$appMoved = Invoke-RuntimeMove (New-RuntimeMove 'app' $oldApp $newApp)
+$move = New-RuntimeMove 'voice' $oldVoice $newVoice
+$voiceMoved = Invoke-RuntimeMove $move
+$rolledBack = (Test-Path -LiteralPath $oldVoice) -and -not (Test-Path -LiteralPath $newVoice)
+Save-ReplacedEnv $move
+Ensure-Env $EnvVoice
+$voicePython = Env-Python $EnvVoice
+Remove-ReplacedEnv voice (Test-PythonModules $voicePython @())
+$keptBeforeSmoke = Test-Path -LiteralPath $oldVoice
+[IO.File]::WriteAllText($voicePython, 'voice-ready')
+Remove-ReplacedEnv voice (Test-PythonModules $voicePython @())
+@{ AppMoved = $appMoved; AppReady = (Test-AppSmoke (Join-Path $newApp 'python.exe') $proj);
+    AppSource = (Test-Path -LiteralPath $oldApp); VoiceMoved = $voiceMoved; RolledBack = $rolledBack;
+    KeptBeforeSmoke = $keptBeforeSmoke; VoiceSource = (Test-Path -LiteralPath $oldVoice);
+    CondaBase = (Test-Path -LiteralPath (Join-Path $base 'Scripts\conda.exe')) } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(found, {
+            "AppMoved": True, "AppReady": False, "AppSource": False,
+            "VoiceMoved": False, "RolledBack": True, "KeptBeforeSmoke": True,
+            "VoiceSource": False, "CondaBase": True,
+        })
 
     def check_legacy_tools(self, switch, shared):
         found = self.run_helpers("$scenario = '" + switch + "'\n" + r"""

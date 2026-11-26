@@ -20,9 +20,10 @@ _POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
 def _ffmpeg_block() -> str:
     text = _WIN.read_text(encoding="utf-8").replace("\r\n", "\n")
     pair = next(line for line in text.splitlines() if line.startswith("function Test-FfmpegPair "))
+    portable = text.split("\nfunction Install-OwnFfmpeg(", 1)[1].split("\n}\n", 1)[0]
     start = text.index("    # FFmpeg (her voice engine reads audio with it")
     end = text.index("    # Speech model for videos", start)
-    return pair + "\n" + text[start:end]
+    return pair + "\nfunction Install-OwnFfmpeg(" + portable + "\n}\n" + text[start:end]
 
 
 @unittest.skipUnless(_POWERSHELL, "Windows PowerShell needed")

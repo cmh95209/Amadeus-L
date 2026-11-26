@@ -140,7 +140,7 @@ _EXTRACT = r"""
 param($Installer, $Out)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
 $names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRewrittenHistory',
-           'Update-MovedRemotes')
+           'Join-ProcessArgs', 'Resolve-Exe', 'Invoke-Tool', 'Update-MovedRemotes')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw ('expected ' + $names.Count + ' functions, found ' + @($defs).Count) }
 Set-Content -Path $Out -Value ((@($defs) | ForEach-Object { $_.Extent.Text }) -join "`n`n") -Encoding utf8
@@ -233,13 +233,15 @@ _EXTRACT_DEFAULTS = r"""
 param($Installer, $Out)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
 $names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRewrittenHistory',
-           'Join-ProcessArgs', 'Resolve-Exe', 'Read-Answer', 'Die', 'Write-Utf8File',
+           'Join-ProcessArgs', 'Resolve-Exe', 'Invoke-Tool', 'Read-Answer', 'Die', 'Write-Utf8File',
            'ConvertTo-NormalText', 'Get-GitFileText', 'Get-NewDefaultText', 'Get-DefaultsToOffer',
            'Confirm-NewDefaults', 'Apply-NewDefaults', 'Update-MovedRemotes')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw ('expected ' + $names.Count + ' functions, found ' + @($defs).Count) }
-$table = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$DefaultsFiles' }, $true) | Select-Object -First 1
-$parts = @($defs | ForEach-Object { $_.Extent.Text }) + $table.Extent.Text
+$variables = @('$DefaultsFiles', '$Utf8NoBom')
+$setup = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $variables -contains $n.Left.Extent.Text }, $true)
+if (@($setup).Count -ne $variables.Count) { throw 'Installer setup assignments missing' }
+$parts = @($defs | ForEach-Object { $_.Extent.Text }) + @($setup | ForEach-Object { $_.Extent.Text })
 Set-Content -Path $Out -Value ($parts -join "`n`n") -Encoding utf8
 """
 
@@ -261,8 +263,9 @@ class WindowsNewDefaultsTests(_FakeRelease):
             self.assertEqual(ran.returncode, 0, ran.stderr)
         return out
 
-    def run_installer(self, dest: Path, answer: str, publish_new: bool = True) -> str:
+    def run_installer(self, dest: Path, answer: str, publish_new: bool = True, local_source: bool = False) -> str:
         fork_main = self.new if publish_new else self.old
+        source_arg = "$Source = $ForkUrl\n" if local_source else ""
         run = self.tmp / "run_defaults.ps1"
         run.write_text(
             f"$LogPath = '{self.tmp / 'log.txt'}'\n"
@@ -270,6 +273,7 @@ class WindowsNewDefaultsTests(_FakeRelease):
             f". '{self.defs()}'\n"
             "function Refresh-Path { }\n"          # the test's PATH stays as it is
             f"$proj = '{dest}'\n$ForkUrl = '{self.fork}'\n$Branch = 'main'\n"
+            f"{source_arg}"
             "$LegacyBranch = 'feature/character-memory-spike'\n"
             f"git -C '{self.fork}' branch -q -f main '{fork_main}'\n"
             "$ReplaceDefaults = Confirm-NewDefaults $proj\n"
@@ -308,6 +312,17 @@ class WindowsNewDefaultsTests(_FakeRelease):
         self.check_updated(dest)                                    # updated, own personality kept
         self.assertEqual(_read(dest, VOICE), self.MY_VOICE)
         self.assertEqual(self.backups(dest), [])
+
+    def test_local_source_fetches_log_stderr_without_a_console_error(self):
+        dest = self.make_install(shallow=True, voice=self.MY_VOICE)
+        output = self.run_installer(dest, "N", local_source=True)
+        self.assertIn("ASKED=True", output, output)
+        self.assertIn("Updated to the latest version", output, output)
+        self.assertNotIn("NativeCommandError", output)
+        self.assertNotIn("FETCH_HEAD", output)
+        log = (self.tmp / "log.txt").read_bytes()
+        self.assertEqual(log.count(b"-> FETCH_HEAD"), 2, log)
+        self.assertEqual(_git("rev-parse", "HEAD", cwd=dest), self.new)
 
     def test_untouched_old_defaults_are_offered_too(self):
         dest = self.make_install(shallow=True, edited=False, voice=OLD_VOICE.strip())

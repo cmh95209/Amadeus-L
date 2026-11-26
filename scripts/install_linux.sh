@@ -1728,15 +1728,19 @@ embedder_repo_cached() {
 }
 
 find_embedder_repo() {
-    local candidate recorded
+    local candidate recorded resolved
     recorded="$(runtime_value hf_home)"
     for candidate in "$EMBED_HOME/$EMBED_MODEL_DIR" "${recorded:+$recorded/$EMBED_MODEL_DIR}" \
             "${HF_HUB_CACHE:+$HF_HUB_CACHE/${EMBED_MODEL_DIR#hub/}}" \
             "${HUGGINGFACE_HUB_CACHE:+$HUGGINGFACE_HUB_CACHE/${EMBED_MODEL_DIR#hub/}}" \
             "${HF_HOME:-${XDG_CACHE_HOME:-$HOME_ROOT/.cache}/huggingface}/$EMBED_MODEL_DIR" \
             "$HOME_ROOT/.cache/huggingface/$EMBED_MODEL_DIR"; do
-        if [ -n "$candidate" ] && embedder_repo_cached "$candidate"; then
-            (cd "$candidate" && pwd -P)
+        if [ -n "$candidate" ] && [ ! -L "$candidate" ] && embedder_repo_cached "$candidate"; then
+            resolved="$(cd "$candidate" && pwd -P)" || continue
+            if [ "${1:-}" = external ]; then
+                case "$resolved" in "${RUNTIME_ROOT%/runtime}"/*) continue ;; esac
+            fi
+            printf '%s' "$resolved"
             return
         fi
     done
@@ -1806,6 +1810,25 @@ plan_install_layout() {
     OLD_CONDA_HOME="$(managed_conda_source)"
 
     OLD_EMBED_REPO="$(find_embedder_repo)"
+    LEGACY_EMBED_REPO="$(find_embedder_repo external)"
+    LEGACY_LAYOUT_MIGRATED=0
+    MOVED_CONDA_HOME=""
+    LEGACY_CONDA_ROOTS=()
+    local prefix
+    for prefix in "$OLD_APP_PREFIX" "$OLD_CM_PREFIX" "$OLD_VOICE_PREFIX"; do
+        remember_legacy_conda_root "$prefix"
+    done
+}
+
+remember_legacy_conda_root() {
+    local prefix="$1" root known
+    case "$prefix" in "$RUNTIME_ROOT/"*) return 0 ;; esac
+    case "$prefix" in /*/envs/*) root="${prefix%/envs/*}" ;; *) return 0 ;; esac
+    [ "$prefix" = "$root/envs/${prefix##*/}" ] && [ -x "$root/bin/conda" ] || return 0
+    for known in ${LEGACY_CONDA_ROOTS[@]+"${LEGACY_CONDA_ROOTS[@]}"}; do
+        [ "$known" != "$root" ] || return 0
+    done
+    LEGACY_CONDA_ROOTS+=("$root")
 }
 
 shared_amadeus_tools() {
@@ -2023,6 +2046,112 @@ voice_models_space() {
     LC_ALL=C awk -v missing="$missing" -v total="$total" -v gb="$SPACE_VOICE_MODELS" 'BEGIN { print gb*missing/total }'
 }
 
+cleanup_kib() {
+    [ -d "$1" ] && [ ! -L "$1" ] || { printf '0'; return; }
+    du -sk "$1" 2>/dev/null | awk '{print $1} END {if (!NR) print 0}'
+}
+
+cleanup_step() {
+    local label="$1" path="$2" extra="$3" before after freed note="" line
+    shift 3
+    shared_amadeus_tools && return 0
+    before=$(( $(cleanup_kib "$path") + $(cleanup_kib "$extra") ))
+    "$@" >>"$INSTALL_LOG" 2>&1 || note=" Note: see the install log."
+    after=$(( $(cleanup_kib "$path") + $(cleanup_kib "$extra") ))
+    freed=$(( before > after ? before - after : 0 ))
+    LEGACY_FREED_KIB=$(( LEGACY_FREED_KIB + freed ))
+    line="  $label freed about $(LC_ALL=C awk -v n="$freed" -v k="$BYTES_PER_KIB" -v g="$BYTES_PER_GB" 'BEGIN {printf "%.2f GB", n*k/g}').$note"
+    if [ -n "$note" ]; then printf '%s%s%s\n' "$C_YEL" "$line" "$C_RESET"; printf '%s\n' "$line" >>"$INSTALL_LOG"
+    else log "$line"; fi
+}
+
+run_legacy_conda_clean() {
+    [ "$(cd "$2" && pwd -P)" = "$2" ] || return 1
+    CONDA_PKGS_DIRS="$2" "$1/bin/conda" clean --all -y
+}
+
+run_legacy_pip_purge() {
+    [ "$(cd "$2" && pwd -P)" = "$2" ] || return 1
+    "$1" -m pip --isolated --cache-dir "$2" cache purge
+}
+
+cleanup_legacy_install() {
+    shared_amadeus_tools && return 0
+    local source="${LEGACY_EMBED_REPO:-}" root pkgs target="$EMBED_HOME/$EMBED_MODEL_DIR" lock pip_cache
+    LEGACY_FREED_KIB=0
+    if [ -n "$source" ] && embedder_repo_cached "$source" && embedder_repo_cached "$target"; then
+        lock="${source%/*}/.locks/${EMBED_MODEL_DIR##*/}"
+        cleanup_step "Old Hugging Face embedder cache" "$source" "$lock" \
+            move_python cleanup-embedder "$source" "$target" "$lock" "$HOME_ROOT/.amadeus-tools/.shared" ""
+    fi
+    for root in ${LEGACY_CONDA_ROOTS[@]+"${LEGACY_CONDA_ROOTS[@]}"}; do
+        if [ "$root" = "${MOVED_CONDA_HOME:-}" ]; then root="$OWN_CONDA_HOME"; fi
+        pkgs="$root/pkgs"
+        if [ -d "$pkgs" ]; then
+            cleanup_step "Old Conda cache in $root" "$pkgs" "" run_legacy_conda_clean "$root" "$pkgs"
+        fi
+    done
+    if [ "${LEGACY_LAYOUT_MIGRATED:-0}" = 1 ]; then
+        case "$INSTALL_OS" in
+            Darwin) pip_cache="$HOME_ROOT/Library/Caches/pip" ;;
+            *) pip_cache="${XDG_CACHE_HOME:-$HOME_ROOT/.cache}/pip" ;;
+        esac
+        case "$pip_cache" in
+            "${RUNTIME_ROOT%/runtime}"/*) ;;
+            /*) if [ -d "$pip_cache" ]; then
+                    cleanup_step "Old pip download cache" "$pip_cache" "" run_legacy_pip_purge "$app_py" "$pip_cache"
+                fi ;;
+        esac
+    fi
+}
+
+show_install_storage() {
+    local python="${app_py:-}" shared_tools=""
+    if [ ! -x "$python" ]; then python="$CONDA_HOME/bin/python"; fi
+    if [ ! -x "$python" ]; then return 0; fi
+    if shared_amadeus_tools; then shared_tools="$HOME_ROOT/.amadeus-tools"; fi
+    "$python" -IS - "$INSTALL_DIR" "$BYTES_PER_KIB" "$BYTES_PER_GB" "${LEGACY_FREED_KIB:-}" \
+        "$CONDA_HOME" "$shared_tools" <<'PY_STORAGE' | tee_to
+from pathlib import Path
+import subprocess
+import sys
+
+install, kib, gb, freed, *external_paths = sys.argv[1:]
+root = Path(install).resolve()
+
+def size(path):
+    try:
+        result = subprocess.run(["du", "-sk", str(path)], capture_output=True, check=True)
+        return int(result.stdout.split()[0]) * int(kib) / int(gb)
+    except (OSError, subprocess.CalledProcessError, ValueError, IndexError):
+        return None
+
+inside = size(root)
+if inside is None:
+    sys.exit(0)
+
+print(f"  Amadeus uses about {inside:.1f} GB in {install}.")
+paths = {Path(path).resolve() for path in external_paths if path and Path(path).is_dir()}
+outside = 0.0
+places = []
+for path in sorted(paths):
+    if path == root or root in path.parents or any(parent in paths for parent in path.parents):
+        continue
+    amount = size(path)
+    if amount is None:
+        continue
+    if path in root.parents:
+        amount = max(0, amount - inside)
+    if amount > 0:
+        outside += amount
+        places.append(f"{path} ({amount:.1f} GB)")
+if places:
+    print(f"  About {outside:.1f} GB is outside it: {', '.join(places)}.")
+if freed:
+    print(f"  Legacy cleanup freed about {int(freed) * int(kib) / int(gb):.2f} GB.")
+PY_STORAGE
+}
+
 check_tools_space() {
     local node_major rest speech
     speech="$(tool_source speech)/faster-whisper-small"
@@ -2059,11 +2188,13 @@ move_python() {
     done
     [ -n "${py:-}" ] || return 1
     "$py" -IS - "$@" <<'PY_MOVE'
+import filecmp
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
 import sys
 
@@ -2186,7 +2317,26 @@ def repair_prefix():
             edit(path, data.replace(old + b"/", new + b"/"))
 
 
-if action == "size":
+if action == "cleanup-embedder":
+    locks = journal
+    if source != source.resolve() or target != target.resolve() or locks != locks.resolve():
+        sys.exit("The old model, its lock directory, or its runtime copy points elsewhere.")
+    if source == target or source.name != target.name or locks != source.parent / ".locks" / source.name:
+        sys.exit("Unexpected model cache paths.")
+    for entry, (kind, _) in inventory(source).items():
+        if kind == stat.S_IFDIR:
+            continue
+        old = (source / entry).resolve()
+        new = (target / entry).resolve()
+        if (source not in old.parents or target not in new.parents or
+                not old.is_file() or not new.is_file() or not filecmp.cmp(old, new, shallow=False)):
+            sys.exit(f"The old model has a file that differs from its runtime copy: {entry}")
+    if os.environ.get("AMADEUS_SHARED_TOOLS") == "1" or Path(role).is_file():
+        sys.exit("Shared Amadeus tools are enabled.")
+    shutil.rmtree(source)
+    if locks.is_dir():
+        shutil.rmtree(locks)
+elif action == "size":
     print(sum(value for kind, value in inventory(source).values() if kind == stat.S_IFREG))
 elif action == "verify":
     sys.exit(inventory(source) != inventory(target))
@@ -2295,7 +2445,7 @@ move_part() {
         from_device="$(device_id "$from")" && to_device="$(device_id "$(dirname "$to")")" || return 1
         if [ "$from_device" = "$to_device" ]; then mode=rename; else mode=transfer; fi
     fi
-    if [ "$role" = cm ] && [ -f "$CM_DIR/.venv_installed" ]; then venv="$CM_DIR/venv"; fi
+    if [ "$role" = cm ] && [ "$(memory_base_path)" = "$from" ]; then venv="$CM_DIR/venv"; fi
     begin_move "$mode" "$from" "$to" || die "Could not journal the move of $role."
     log "  Moving $role into $to..."
     if {
@@ -2306,13 +2456,71 @@ move_part() {
                 move_python verify "$from" "$stage" "$MOVE_JOURNAL" "" "" && mv "$stage" "$to"
         fi
     } && repair_moved_part "$role" "$from" "$to" "$venv" \
-        && validate_part "$role" "$to" >>"$INSTALL_LOG" 2>&1; then
+        && validate_part "$role" "$to" "$venv" >>"$INSTALL_LOG" 2>&1; then
         commit_move
+        LEGACY_LAYOUT_MIGRATED=1
         return 0
     fi
     recover_move || die "Could not restore $role after its move failed." "See $MOVE_JOURNAL and $INSTALL_LOG."
+    remember_replaced_env "$role" "$from" "$to" || die "Could not journal the move of $role."
     log "  The move of $role failed its checks. Its original files were kept."
     return 1
+}
+
+is_replaced_env_path() {
+    local role="$1" from="$2" target="$3" name="${2##*/}" expected="${3##*/}"
+    case "$role:$target" in
+        "app:$APP_PREFIX"|"cm:$CM_PREFIX"|"voice:$VOICE_PREFIX") ;;
+        *) return 1 ;;
+    esac
+    if [ "$name" != "$expected" ]; then
+        case "$role:$expected:$name" in
+            "voice:GPTSoVITS$ENV_SUFFIX:GPTSoVits$ENV_SUFFIX"|"voice:GPTSoVits$ENV_SUFFIX:GPTSoVITS$ENV_SUFFIX") ;;
+            *) return 1 ;;
+        esac
+    fi
+    case "$from/" in "$target/"*|"$PROJ/"*|*$'\n'*) return 1 ;; /*) ;; *) return 1 ;; esac
+    case "$target/" in "$from/"*) return 1 ;; esac
+    [ "$from" != "$CONDA_HOME" ] && [ "$(cd "${from%/*}" && pwd -P)" = "${from%/*}" ] && [ ! -L "$from" ]
+}
+
+is_conda_env_dir() {
+    [ -f "$1/conda-meta/history" ] && ! path_exists "$1/bin/conda" &&
+        ! path_exists "$1/condabin/conda" && ! path_exists "$1/envs"
+}
+
+# Keep the rollback source on record across retries until its replacement passes.
+remember_replaced_env() {
+    local role="$1" from="$2" target="$3" record stage
+    case "$role" in app|cm|voice) ;; *) return 0 ;; esac
+    if path_exists "$target" || path_exists "$from.amadeus-replaced" ||
+            ! is_replaced_env_path "$role" "$from" "$target" || ! is_conda_env_dir "$from"; then return 0; fi
+    record="$RUNTIME_ROOT/.replace-$role"
+    check_owned_path "$record"
+    stage="$(mktemp "$record.XXXXXX")" || return 1
+    printf '%s\n' "$from" >"$stage" && mv -f "$stage" "$record"
+}
+
+remove_replaced_env() {
+    local role="$1" target="$2" ready="$3" from retired record="$RUNTIME_ROOT/.replace-$1"
+    [ "$ready" = 1 ] && [ -f "$record" ] || return 0
+    check_owned_path "$record"
+    check_owned_path "$target"
+    IFS= read -r from <"$record" || return 1
+    is_replaced_env_path "$role" "$from" "$target" || return 0
+    case "$from" in "$HOME_ROOT/.amadeus-tools/"*) if shared_amadeus_tools; then return 0; fi ;; esac
+    retired="$from.amadeus-replaced"
+    if path_exists "$from"; then
+        if ! is_conda_env_dir "$from" || path_exists "$retired"; then return 0; fi
+        mv "$from" "$retired" || return 1
+    fi
+    if path_exists "$retired"; then
+        [ -d "$retired" ] && [ ! -L "$retired" ] && rm -rf "$retired" || return 1
+        LEGACY_LAYOUT_MIGRATED=1
+        remember_legacy_conda_root "$from"
+        printf '  Removed the old Amadeus environment at %s\n' "$from" >>"$INSTALL_LOG"
+    fi
+    rm -f "$record"
 }
 
 repair_moved_part() {
@@ -2369,18 +2577,26 @@ memory_smoke() {
         'import numpy, torch, sentence_transformers' >/dev/null
 }
 
+python_prefix_works() {
+    "$1" -I -B -c 'import sys, site, encodings, os; sys.exit(os.path.abspath(sys.prefix) != os.path.abspath(sys.argv[1]))' "$2"
+}
+
+voice_packages_work() {
+    PYTHONDONTWRITEBYTECODE=1 "$1" -c \
+        'import torch, torchaudio, torchvision, librosa, transformers, gradio, soundfile'
+}
+
+validate_voice() {
+    voice_torch_ready "$1" && voice_packages_work "$1" && voice_hardware_works "$1"
+}
+
 validate_part() {
-    local role="$1" prefix="$2" tool
+    local role="$1" prefix="$2" venv="${3:-}" tool
     case "$role" in
-        app) app_smoke "$prefix" ;;
-        cm)
-            "$prefix/bin/python" -IS -c 'import venv' && \
-                { [ ! -f "$CM_DIR/.venv_installed" ] || memory_smoke; } ;;
-        voice)
-            voice_torch_ready "$prefix/bin/python" && \
-                PYTHONDONTWRITEBYTECODE=1 "$prefix/bin/python" -c \
-                    'import torch, torchaudio, torchvision, librosa, transformers, gradio, soundfile' && \
-                voice_hardware_works "$prefix/bin/python" ;;
+        app|cm|voice)
+            python_prefix_works "$prefix/bin/python" "$prefix" && \
+                "$prefix/bin/python" -I -B -m pip --version && \
+                { [ -z "$venv" ] || python_prefix_works "$venv/bin/python" "$venv"; } ;;
         node) "$prefix/bin/node" --version && PATH="$prefix/bin:$PATH" "$prefix/bin/npm" --version ;;
         ffmpeg) "$prefix/bin/ffmpeg" -version && "$prefix/bin/ffprobe" -version ;;
         git-lfs)
@@ -2569,6 +2785,7 @@ migrate_managed_conda() {
         return
     fi
     if move_part conda "$OLD_CONDA_HOME" "$OWN_CONDA_HOME"; then
+        MOVED_CONDA_HOME="$OLD_CONDA_HOME"
         CONDA_HOME="$OWN_CONDA_HOME"
         CONDA="$CONDA_HOME/bin/conda"
         : >"$CONDA_HOME/.amadeus-managed" || return 1
@@ -2688,6 +2905,8 @@ fi
 INSTALL_OS="$(uname -s)"
 begin_install_scratch
 recover_memory_rebuild || die "Could not restore the memory toolbox after an interrupted update."
+existing_install=0
+if [ -f "$PROJ/backend/main.py" ]; then existing_install=1; fi
 plan_install_layout
 choose_voice_build
 check_install_space
@@ -3099,14 +3318,14 @@ if ! move_part cm "$OLD_CM_PREFIX" "$CM_PREFIX" && [ ! -x "$CM_PREFIX/bin/python
 fi
 ensure_env amadeus
 ensure_env amadeus-cm 3.13
-if [ "$app_moved" = 0 ]; then
+if [ "$app_moved" = 0 ] || ! app_smoke "$APP_PREFIX" >>"$INSTALL_LOG" 2>&1; then
     pip_in_env amadeus install Flask flask-cors requests tqdm langchain langchain-openai pydantic ddgs e2k pillow pypdf python-docx \
         || die "Could not install the app's packages." "See the install log for details: $INSTALL_LOG"
-    if ! app_smoke "$APP_PREFIX" >>"$INSTALL_LOG" 2>&1; then
-        app_ok=0
-        log "  WARNING: the app startup smoke test failed. See $INSTALL_LOG."
-        [ "$FROM_LAUNCHER" = 0 ] || die "The app toolbox did not pass its startup test."
-    fi
+fi
+if ! app_smoke "$APP_PREFIX" >>"$INSTALL_LOG" 2>&1; then
+    app_ok=0
+    log "  WARNING: the app startup smoke test failed. See $INSTALL_LOG."
+    [ "$FROM_LAUNCHER" = 0 ] || die "The app toolbox did not pass its startup test."
 fi
 log "  App toolbox checked."
 
@@ -3199,7 +3418,7 @@ else
     log "  PyTorch installed."
 fi
 
-if [ "$voice_moved" = 0 ]; then
+if [ "$voice_moved" = 0 ] || ! voice_packages_work "$VOICE_PREFIX/bin/python" >>"$INSTALL_LOG" 2>&1; then
     # --- 6b. The rest of the voice engine's packages (from its list, already
     #         carrying Amadeus' voice patches).
     log "  Installing the voice engine's remaining packages..."
@@ -3258,7 +3477,7 @@ else
 fi
 
 voice_ok=1
-if [ "$voice_moved" = 0 ] && ! validate_part voice "$VOICE_PREFIX" >>"$INSTALL_LOG" 2>&1; then
+if ! validate_voice "$VOICE_PREFIX/bin/python" >>"$INSTALL_LOG" 2>&1; then
     voice_ok=0
     if [ "$FROM_LAUNCHER" = 1 ]; then
         die "The voice toolbox did not pass its startup test." "See $PIP_LOG and $INSTALL_LOG."
@@ -3358,6 +3577,7 @@ if install_local_llm "$PROJ"; then LLM_READY=1; fi
 # ----------------------------------------------------------------------------
 step 10 "Preparing the web page"
 
+frontend_ok=1
 if [ -d "$PROJ/frontend/node_modules" ]; then
     log "  Web page already prepared - skipping."
 else
@@ -3365,6 +3585,7 @@ else
     if ( cd "$PROJ/frontend" && PATH="$NODE_BIN_DIR:$PATH" "$NPM" install --no-audit --no-fund ); then
         log "  Web page ready."
     else
+        frontend_ok=0
         [ "$FROM_LAUNCHER" = 0 ] || die "Could not finish preparing the web page." "See $INSTALL_LOG."
         log "  WARNING: the web page's package download did not finish."
         log "  (If the page does not open later, re-run this installer - it resumes where it stopped.)"
@@ -3381,9 +3602,22 @@ fi
 # ----------------------------------------------------------------------------
 migrate_managed_conda || die "Could not finish migrating Amadeus Conda."
 write_runtime || die "Could not save the Amadeus runtime paths." "Check that you can write to $PROJ/.runtime."
+remove_replaced_env app "$APP_PREFIX" "$app_ok" && \
+    remove_replaced_env cm "$CM_PREFIX" "$memory_ok" && \
+    remove_replaced_env voice "$VOICE_PREFIX" "$voice_ok" || die "Could not finish the runtime move." "See $INSTALL_LOG."
 write_layout_marker || die "Could not save the runtime layout marker."
 
+if [ "$existing_install" = 1 ] && [ "$app_ok" = 1 ] && [ "$memory_ok" = 1 ] &&
+        [ "$voice_ok" = 1 ] && [ "$speech_ok" = 1 ] && [ "$frontend_ok" = 1 ] &&
+        embedder_cached "$EMBED_HOME" && ! path_exists "$MOVE_JOURNAL" &&
+        { ffmpeg_works "$FFMPEG_BIN" || { ffmpeg -version >/dev/null 2>&1 && ffprobe -version >/dev/null 2>&1; }; } &&
+        { [ "$CHOICE_MODE" != builtin ] || [ "$LLM_READY" = 1 ]; }; then
+    cleanup_legacy_install
+fi
+
 step 11 "All done"
+
+show_install_storage
 
 printf '%s\n' "" | tee_to
 printf '%s%s AMADEUS IS READY! %s%s\n' "$C_BOLD" "$C_GRN" "$C_BOLD" "$C_RESET" | tee_to

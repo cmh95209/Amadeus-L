@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The installer's "safe to update?" check (Step 3, existing install).
 
-Windows only (skipped elsewhere). The real check lines are taken out of
+Windows only (skipped elsewhere). The real update decision is loaded from
 install_windows.ps1 and run in Windows PowerShell inside a throwaway git
 copy - nothing is downloaded. Covers (VM test 2026-10-25: the .bat saved
 install_windows.ps1 into the project folder and every update was refused):
@@ -13,7 +13,6 @@ install_windows.ps1 into the project folder and every update was refused):
      user's file stays as it was.
 """
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -25,19 +24,27 @@ _POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
 _GIT = shutil.which("git")
 
 
-def _check_lines() -> str:
-    text = _INSTALLER.read_text(encoding="utf-8")
-    personal = re.search(r"^\s*\$personal\s*=.*$", text, re.M)
-    status = re.search(r"^\s*\$status\s*=\s*& git status.*$", text, re.M)
-    if not personal or not status:
-        raise AssertionError("update check lines not found in install_windows.ps1")
-    return personal.group(0).strip() + "\n" + status.group(0).strip() + "\n"
+_CHECK = r"""
+param($Installer)
+$ErrorActionPreference = 'Stop'
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
+$names = @('Get-ProjectUpdateDecision', 'Resolve-Exe', 'Test-RewrittenHistory')
+$defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
+    $names -contains $n.Name }, $true)
+if (@($defs).Count -ne $names.Count) { throw 'Installer update helpers missing' }
+. ([scriptblock]::Create((($defs | ForEach-Object { $_.Extent.Text }) -join "`n")))
+$Branch = 'main'
+$LegacyBranch = 'feature/character-memory-spike'
+$FromLauncher = $false
+(Get-ProjectUpdateDecision (Get-Location).ProviderPath 'origin/main').Action
+"""
 
 
 @unittest.skipUnless(_POWERSHELL and _GIT, "Windows PowerShell or git not available")
 class InstallerUpdateCheckTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="amadeus_upd_"))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
         self.src = self.tmp / "src"
         self.proj = self.tmp / "proj"
         self.git(self.tmp, "init", "-q", "-b", "main", str(self.src))
@@ -51,11 +58,7 @@ class InstallerUpdateCheckTests(unittest.TestCase):
         self.git(self.src, "add", ".")
         self.commit(self.src, "v2")
         self.git(self.proj, "fetch", "-q", "origin")
-        (self.tmp / "check.ps1").write_text(
-            _check_lines() + "if ($status) { 'BLOCK' } else { 'OK' }\n", encoding="utf-8")
-
-    def tearDown(self):
-        shutil.rmtree(self.tmp, ignore_errors=True)
+        (self.tmp / "check.ps1").write_text(_CHECK, encoding="utf-8-sig")
 
     def git(self, cwd, *args):
         out = subprocess.run([_GIT, *args], cwd=cwd, capture_output=True, text=True)
@@ -69,25 +72,34 @@ class InstallerUpdateCheckTests(unittest.TestCase):
     def check(self) -> str:
         env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
         out = subprocess.run([_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass",
-                              "-File", str(self.tmp / "check.ps1")],
+                              "-File", str(self.tmp / "check.ps1"), str(_INSTALLER)],
                              cwd=self.proj, capture_output=True, text=True, env=env)
         self.assertEqual(out.returncode, 0, out.stderr)
         return out.stdout.strip()
 
     def test_extra_files_do_not_block_and_survive(self):
-        (self.proj / "install_windows.ps1").write_text("# downloaded\n", encoding="utf-8")
-        (self.proj / "Reset Amadeus (test).bat").write_text("rem tool\n", encoding="utf-8")
-        (self.proj / "backend" / "llm_server.txt").write_text("http://x\n", encoding="utf-8")
-        self.assertEqual(self.check(), "OK")
+        installer = self.proj / "install_windows.ps1"
+        tool = self.proj / "Reset Amadeus (test).bat"
+        installer.write_text("# downloaded\n", encoding="utf-8")
+        tool.write_text("rem tool\n", encoding="utf-8")
+        self.assertEqual(self.check(), "fast-forward")
         merge = self.git(self.proj, "merge", "--ff-only", "origin/main")
         self.assertEqual(merge.returncode, 0, merge.stderr)
         self.assertEqual((self.proj / "backend" / "main.py").read_text(encoding="utf-8"), "v2\n")
-        self.assertTrue((self.proj / "install_windows.ps1").exists())
-        self.assertTrue((self.proj / "Reset Amadeus (test).bat").exists())
+        self.assertEqual(installer.read_text(encoding="utf-8"), "# downloaded\n")
+        self.assertEqual(tool.read_text(encoding="utf-8"), "rem tool\n")
+
+    def test_personal_settings_do_not_block(self):
+        settings = self.proj / "backend" / "llm_server.txt"
+        settings.write_text("http://x\n", encoding="utf-8")
+        self.assertEqual(self.check(), "fast-forward")
+        merge = self.git(self.proj, "merge", "--ff-only", "origin/main")
+        self.assertEqual(merge.returncode, 0, merge.stderr)
+        self.assertEqual(settings.read_text(encoding="utf-8"), "http://x\n")
 
     def test_changed_project_file_still_blocks(self):
         (self.proj / "backend" / "main.py").write_text("my edit\n", encoding="utf-8")
-        self.assertEqual(self.check(), "BLOCK")
+        self.assertEqual(self.check(), "skip")
 
     def test_update_never_overwrites_an_extra_file(self):
         (self.src / "install_windows.ps1").write_text("# from the project\n", encoding="utf-8")
@@ -95,12 +107,13 @@ class InstallerUpdateCheckTests(unittest.TestCase):
         self.commit(self.src, "v3")
         self.git(self.proj, "fetch", "-q", "origin")
         (self.proj / "install_windows.ps1").write_text("# mine\n", encoding="utf-8")
-        self.assertEqual(self.check(), "OK")
+        self.assertEqual(self.check(), "fast-forward")
         merge = self.git(self.proj, "merge", "--ff-only", "origin/main")
         self.assertNotEqual(merge.returncode, 0)
         keep = self.git(self.proj, "reset", "--keep", "origin/main")  # the installer's fallback
         self.assertNotEqual(keep.returncode, 0)
         self.assertEqual((self.proj / "install_windows.ps1").read_text(encoding="utf-8"), "# mine\n")
+        self.assertEqual((self.proj / "backend" / "main.py").read_text(encoding="utf-8"), "v1\n")
 
 
 if __name__ == "__main__":

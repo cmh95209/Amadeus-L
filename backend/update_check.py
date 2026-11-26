@@ -197,7 +197,9 @@ class UpdateCheck:
             tag = (self.runtime_dir / "version.txt").read_text(encoding="utf-8").strip()
         except (OSError, ValueError):
             return None
-        return tag if version_key(tag) and _on_main_or_packaged(self.runtime_dir.parent) else None
+        # The test-only source switch also lets a test copy on another branch check.
+        on_release = bool(os.environ.get(SOURCE_OVERRIDE)) or _on_main_or_packaged(self.runtime_dir.parent)
+        return tag if version_key(tag) and on_release else None
 
     def _read(self) -> dict:
         try:

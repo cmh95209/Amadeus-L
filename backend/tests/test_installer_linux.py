@@ -182,8 +182,13 @@ class ScriptTextTests(unittest.TestCase):
         self.assertNotIn("DONE", out)
 
     def test_same_app_packages_as_the_mac_installer(self):
-        pat = r'pip_in_env "amadeus" install (Flask[^\\\n]*)'
-        self.assertEqual(re.search(pat, _text()).group(1), re.search(pat, _text(_MAC)).group(1))
+        def packages(path):
+            text = _text(path).replace("\\\n", " ")
+            match = re.search(r'^\s*pip_in_env\s+(?:amadeus|"amadeus")\s+install\s+([^|\n]+)', text, re.M)
+            self.assertIsNotNone(match, f"Missing app package install in {path.name}")
+            return match.group(1).split()
+
+        self.assertCountEqual(packages(_LINUX), packages(_MAC))
 
     def test_update_step_is_the_macs(self):
         def update(text):
@@ -242,7 +247,18 @@ class ScriptTextTests(unittest.TestCase):
                 self.assertTrue(raw.startswith(b"#!/usr/bin/env bash\n"))
         main = (_ROOT / "start_linux.sh").read_text(encoding="utf-8")
         self.assertIn("scripts/launcher.py", main)
-        self.assertIn(".amadeus-tools/node/bin", main)
+
+        def assert_node_path(name):
+            text = (_ROOT / name).read_text(encoding="utf-8")
+            helper = text.split("add_tools_path() {\n", 1)[1].split("\n}", 1)[0]
+            self.assertIn('local tools="$1"', helper, name)
+            self.assertIn('export PATH="$tools/node/bin:', helper, name)
+            launch = text.split("run_launcher() (\n", 1)[1].split('exec "$python"', 1)[0]
+            self.assertIn('add_tools_path "$HOME/.amadeus-tools"', launch, name)
+            self.assertIn('add_tools_path "$RUNTIME_ROOT/tools"', launch, name)
+
+        assert_node_path("start_linux.sh")
+        assert_node_path("start_macos.command")
         self.assertIn("logs", main)
         self.assertNotIn(".runtime/logs", main)
         self.assertIn("--no-model", (_ROOT / "start_linux_no_model.sh").read_text(encoding="utf-8"))

@@ -1677,7 +1677,7 @@ find_named_env() {
 }
 
 existing_env() {
-    local name="$1" role="$2" python target="$RUNTIME_ROOT/envs/$1" alternate=""
+    local name="$1" role="$2" python prefix target="$RUNTIME_ROOT/envs/$1" alternate=""
     if [ "$role" = voice ]; then
         case "$name" in GPTSoVITS*) alternate="GPTSoVits${name#GPTSoVITS}" ;;
                         GPTSoVits*) alternate="GPTSoVITS${name#GPTSoVits}" ;; esac
@@ -1689,7 +1689,11 @@ existing_env() {
     fi
     python="$(runtime_value "${role}_python")"
     case "$python" in
-        /*/bin/python) if [ -x "$python" ]; then printf '%s' "${python%/bin/python}"; return; fi ;;
+        /*/bin/python)
+            prefix="${python%/bin/python}"
+            case "${prefix##*/}" in
+                "$name"|"$alternate") if [ -x "$python" ]; then printf '%s' "$prefix"; return; fi ;;
+            esac ;;
     esac
     python="$(find_named_env "$name")"
     if [ -n "$python" ]; then printf '%s' "$python"
@@ -1791,12 +1795,17 @@ plan_install_layout() {
     OLD_EMBED_REPO="$(find_embedder_repo)"
 }
 
+shared_amadeus_tools() {
+    [ "${AMADEUS_SHARED_TOOLS:-}" = 1 ] || [ -f "$HOME_ROOT/.amadeus-tools/.shared" ]
+}
+
 managed_conda_source() {
     local candidate
     [ ! -e "$OWN_CONDA_HOME" ] || return 0
     for candidate in "$RUNTIME_ROOT/miniforge3" "$HOME_ROOT/.amadeus-tools/miniconda3" \
             "$CONDA_HOME" "$HOME_ROOT/miniconda3" "$HOME_ROOT/miniforge3"; do
         [ -x "$candidate/bin/conda" ] && [ ! -L "$candidate" ] || continue
+        if shared_amadeus_tools && [ "$candidate" -ef "$HOME_ROOT/.amadeus-tools/miniconda3" ]; then continue; fi
         case "$candidate" in
             "$HOME_ROOT/.amadeus-tools/miniconda3") ;;
             "$HOME_ROOT/miniconda3")
@@ -1947,8 +1956,10 @@ check_install_space() {
     elif [ -z "$CONDA" ]; then
         space_add "$OWN_CONDA_HOME" "$SPACE_CONDA" "$OWN_CONDA_HOME"
     fi
+    local tool_from
     for folder in node git git-lfs ffmpeg speech basics libs; do
-        check_move_space "$(tool_source "$folder")" "$TOOLS_DIR/$folder"
+        tool_from="$(tool_source "$folder")"
+        check_move_space "$tool_from" "$TOOLS_DIR/$folder" "$(tool_move_mode "$tool_from")"
     done
     check_tools_space
 
@@ -2212,11 +2223,18 @@ recover_move() {
     if [ -f "$MOVE_JOURNAL/committed" ]; then
         path_exists "$to" || return 1
         if [ "$mode" = transfer ]; then
-            if path_exists "$from"; then
-                if path_exists "$retired"; then return 1; fi
-                mv "$from" "$retired" || return 1
+            if [ "${from%/*}" = "$HOME_ROOT/.amadeus-tools" ] && shared_amadeus_tools; then
+                # This journal can predate the shared-tools switch.
+                if ! path_exists "$from" && path_exists "$retired"; then
+                    mv "$retired" "$from" || return 1
+                fi
+            else
+                if path_exists "$from"; then
+                    if path_exists "$retired"; then return 1; fi
+                    mv "$from" "$retired" || return 1
+                fi
+                rm -rf "$retired" || return 1
             fi
-            rm -rf "$retired" || return 1
         fi
     else
         if compgen -G "$MOVE_JOURNAL/undo/*.json" >/dev/null; then
@@ -2323,6 +2341,11 @@ tool_source() {
     done
 }
 
+tool_move_mode() {
+    if [ "${1%/*}" = "$HOME_ROOT/.amadeus-tools" ] && shared_amadeus_tools; then printf copy
+    else printf move; fi
+}
+
 app_smoke() {
     (cd "$PROJ/backend" && PYTHONDONTWRITEBYTECODE=1 "$1/bin/python" -c \
         "import api; import ddgs; import e2k; import PIL; import pypdf; import docx; print('SMOKE_OK')")
@@ -2381,12 +2404,18 @@ remove_legacy_tools_from_path() {
 }
 
 move_tool_files() {
-    local folder from
+    local folder from mode copied_shared=0
     remove_legacy_tools_from_path
     for folder in node git git-lfs ffmpeg speech basics libs; do
         from="$(tool_source "$folder")"
-        move_part "$folder" "$from" "$TOOLS_DIR/$folder" || true
+        mode="$(tool_move_mode "$from")"
+        if move_part "$folder" "$from" "$TOOLS_DIR/$folder" "$mode" && [ "$mode" = copy ]; then
+            copied_shared=1
+        fi
     done
+    if [ "$copied_shared" = 1 ]; then
+        log "Shared Amadeus tools found (developer PC) - copied, the originals stay."
+    fi
     for folder in git curl git-lfs; do
         [ ! -x "$TOOLS_DIR/basics/bin/$folder" ] || write_tool_wrapper "$TOOLS_DIR/basics" "$TOOLS_DIR/bin" "$folder"
     done
@@ -2506,19 +2535,26 @@ setup_memory() {
     return 1
 }
 
+conda_has_envs() (
+    local envs="$1/envs"
+    [ ! -L "$envs" ] || return 0
+    [ -e "$envs" ] || return 1
+    [ -d "$envs" ] && [ -r "$envs" ] && [ -x "$envs" ] || return 0
+    shopt -s dotglob nullglob
+    set -- "$envs/"*/
+    [ "$#" -gt 0 ]
+)
+
 migrate_managed_conda() {
-    local entry
     [ -n "$OLD_CONDA_HOME" ] && [ ! -e "$OWN_CONDA_HOME" ] || return 0
     # Preserve any unrelated environments in a managed base. They may be
     # using its original path even though Amadeus' environments have moved.
-    for entry in "$OLD_CONDA_HOME"/envs/*; do
-        if [ -d "$entry" ]; then
-            log "  Keeping the old Conda base because it still contains environments."
-            check_rebuild_space "$OWN_CONDA_HOME" "$SPACE_CONDA" "the Conda base"
-            install_managed_conda
-            return
-        fi
-    done
+    if conda_has_envs "$OLD_CONDA_HOME"; then
+        log "  Keeping the old Conda base because it still contains environments."
+        check_rebuild_space "$OWN_CONDA_HOME" "$SPACE_CONDA" "the Conda base"
+        install_managed_conda
+        return
+    fi
     if move_part conda "$OLD_CONDA_HOME" "$OWN_CONDA_HOME"; then
         CONDA_HOME="$OWN_CONDA_HOME"
         CONDA="$CONDA_HOME/bin/conda"

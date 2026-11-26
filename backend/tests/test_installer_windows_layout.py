@@ -23,6 +23,7 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Complete-RuntimeMove', 'Repair-MoveJournal', 'Invoke-RuntimeMove', 'Restore-MoveFiles',
     'Get-MemoryVenvPaths', 'Get-ActiveMemoryVenvPaths', 'Get-MemoryVenvHome',
     'Update-PrefixFile', 'Quote-PythonShebang', 'Update-PythonPrefix',
+    'Test-SharedAmadeusTools', 'Get-ToolMoves', 'Get-CondaMove',
     'Select-AppLanguage', 'Invoke-LlmChoice', 'Update-KeptChoice', 'Confirm-NewDefaults', 'Offer-StartAmadeus')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
     $names -contains $n.Name }, $true)
@@ -42,6 +43,9 @@ $EnvNames = @{ app = $EnvApp; cm = $EnvCm; voice = $EnvVoice }
 $memoryPaths = @(Get-MemoryVenvPaths $proj)
 $MoveJournal = Join-Path $Layout.Runtime '.move-journal'
 $MoveBackups = Join-Path $Layout.Runtime '.move-backups'
+$ToolsDir = $Layout.Tools
+$LegacyCondaDir = Join-Path $Layout.LegacyTools 'miniconda3'
+$DefaultCondaDir = Join-Path $Fixture 'miniconda3'
 """
 
 
@@ -133,6 +137,81 @@ $again = @(Get-EnvMoves @())
         self.assertEqual(Path(found["Python"]), new / "python.exe")
         self.assertEqual(found["Again"], 0)
         self.assertFalse(found["Journal"])
+
+    def check_legacy_tools(self, switch, shared):
+        found = self.run_helpers("$scenario = '" + switch + "'\n" + r"""
+$env:AMADEUS_SHARED_TOOLS = ''
+$ToolMarkers = [ordered]@{ node = 'node.exe' }
+function Test-ToolPart($base, $part) {
+    return (Test-Path -LiteralPath (Join-Path $base "$part\node.exe"))
+}
+function Test-MovedPart($move, $repairMemory) { return $true }
+function Get-CondaVersion($exe) {
+    if (Test-Path -LiteralPath $exe) { return '25.1' }
+}
+$source = Join-Path $Layout.LegacyTools 'node'
+$condaScripts = Join-Path $LegacyCondaDir 'Scripts'
+New-Item -ItemType Directory -Force -Path $Layout.Runtime, $source, $condaScripts | Out-Null
+[IO.File]::WriteAllText((Join-Path $source 'node.exe'), 'original')
+[IO.File]::WriteAllText((Join-Path $condaScripts 'conda.exe'), '')
+if ($scenario -eq 'marker') { New-Item -ItemType File -Path (Join-Path $Layout.LegacyTools '.shared') | Out-Null }
+if ($scenario -eq 'env') { $env:AMADEUS_SHARED_TOOLS = '1' }
+$move = Get-ToolMoves $null
+$space = Get-MoveSpace $move
+$ok = Invoke-RuntimeMove $move
+$condaMove = Get-CondaMove $false
+if ($scenario -eq 'marker') {
+    [IO.Directory]::Move($source, ($source + '.amadeus-moved'))
+    Save-MoveJournal (New-RuntimeMove 'node' $source $move.To 'copy') 'committed'
+    Repair-MoveJournal
+}
+@{ Mode = $move.Mode; Ok = $ok; Old = (Test-Path -LiteralPath $source);
+   New = [IO.File]::ReadAllText((Join-Path $move.To 'node.exe'));
+   OldContent = if (Test-Path -LiteralPath $source) {
+       [IO.File]::ReadAllText((Join-Path $source 'node.exe'))
+   } else { $null };
+   CopyBytes = if ($space) { $space.Gb * 1GB } else { 0 };
+   CondaMove = [bool]$condaMove; CondaExists = (Test-Path -LiteralPath $LegacyCondaDir);
+   Again = @(Get-ToolMoves $null).Count; Journal = (Test-Path -LiteralPath $MoveJournal) } |
+    ConvertTo-Json -Compress
+""")
+        self.assertTrue(found["Ok"])
+        self.assertEqual(found["Mode"], "shared" if shared else "rename")
+        self.assertEqual(found["Old"], shared)
+        self.assertEqual(found["OldContent"], "original" if shared else None)
+        self.assertEqual(found["New"], "original")
+        self.assertEqual(found["CopyBytes"], len("original") if shared else 0)
+        self.assertEqual(found["CondaMove"], not shared)
+        self.assertTrue(found["CondaExists"])
+        self.assertEqual(found["Again"], 0)
+        self.assertFalse(found["Journal"])
+
+    def test_shared_marker_copies_legacy_tools_and_keeps_the_base(self):
+        self.check_legacy_tools("marker", shared=True)
+
+    def test_shared_env_var_copies_legacy_tools_and_keeps_the_base(self):
+        self.check_legacy_tools("env", shared=True)
+
+    def test_without_shared_switch_legacy_tools_are_moved(self):
+        self.check_legacy_tools("none", shared=False)
+
+    def test_conda_base_with_foreign_env_is_kept(self):
+        found = self.run_helpers(r"""
+$env:AMADEUS_SHARED_TOOLS = ''
+function Get-CondaVersion($exe) {}
+$condaScripts = Join-Path $LegacyCondaDir 'Scripts'
+$foreignEnv = Join-Path $LegacyCondaDir 'envs\GPTSoVits-other'
+New-Item -ItemType Directory -Force -Path $condaScripts | Out-Null
+[IO.File]::WriteAllText((Join-Path $condaScripts 'conda.exe'), '')
+$empty = Get-CondaMove $false
+New-Item -ItemType Directory -Force -Path $foreignEnv | Out-Null
+$foreign = Get-CondaMove $false
+@{ Empty = $empty.From; Foreign = [bool]$foreign;
+   EnvExists = (Test-Path -LiteralPath $foreignEnv) } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(Path(found["Empty"]), self.tmp / ".amadeus-tools" / "miniconda3")
+        self.assertFalse(found["Foreign"])
+        self.assertTrue(found["EnvExists"])
 
     def test_create_and_pip_fallback_use_the_prefix(self):
         found = self.run_helpers(r"""

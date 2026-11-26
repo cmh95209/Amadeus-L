@@ -8,6 +8,7 @@ from pathlib import Path
 from test_installer_macos_llm import _BASH, _posix
 
 ROOT = Path(__file__).resolve().parents[2]
+SHARED_TOOLS_NOTICE = "Shared Amadeus tools found (developer PC) - copied, the originals stay."
 INSTALLERS = (ROOT / "scripts/install_linux.sh", ROOT / "scripts/install_macos.sh")
 STARTS = tuple(ROOT / name for name in (
     "start_linux.sh", "start_linux_no_model.sh", "start_macos.command", "start_macos_no_model.command",
@@ -67,19 +68,21 @@ class LayoutShellTests(unittest.TestCase):
 
     def run_layout(self, body):
         with tempfile.TemporaryDirectory(prefix="amadeus_unix_layout_") as folder:
+            source = script_text(INSTALLERS[0])
+            tunables = source.split("# TUNABLES  One-time installation space in GB (decimal).\n", 1)[1]
+            tunables = tunables.split("\n\n", 1)[0] + "\n"
             script = r"""
 set -uo pipefail
 HOME="$1/home"; INSTALL_DIR="$1/install folder"
 PROJ="$INSTALL_DIR/Amadeus-Project"; INSTALL_LOG="$INSTALL_DIR/install.log"
 CM_DIR="$PROJ/memory_sidecar"; CM_BACKUP="$CM_DIR/.amadeus-venv-backup"
-VOICE_ENV=GPTSoVITS; INSTALL_OS=Linux
-BYTES_PER_KIB=1024; BYTES_PER_GB=1000000000
+VOICE_ENV=GPTSoVITS; INSTALL_OS="$(uname -s)"
 EMBED_MODEL_DIR=hub/models--Qwen--Qwen3-Embedding-0.6B
 mkdir -p "$HOME" "$INSTALL_DIR"
-unset HF_HOME HF_HUB_CACHE HUGGINGFACE_HUB_CACHE XDG_CACHE_HOME
+unset HF_HOME HF_HUB_CACHE HUGGINGFACE_HUB_CACHE XDG_CACHE_HOME AMADEUS_SHARED_TOOLS
 log() { printf '%s\n' "$1"; }
 die() { printf 'ERROR %s\n' "$1"; exit 1; }
-""" + layout(INSTALLERS[0]) + body
+""" + tunables + layout(INSTALLERS[0]) + body
             # Windows text-mode subprocess stdin turns LF back into CRLF.
             result = subprocess.run(
                 [_BASH, "-s", "--", _posix(folder)],
@@ -126,6 +129,84 @@ printf 'relative=%s|%s\n' "$OLD_APP_PREFIX" "$(tool_source node)"
         self.assertRegex(fresh, r"fresh=.*/home/Amadeus/runtime/envs/amadeus\|.*/runtime/tools\|.*/runtime/cache/huggingface")
         self.assertRegex(sources, r"sources=.*/miniconda3/envs/amadeus-test\|.*/home/\.amadeus-tools/node\|.*/home/\.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-0.6B")
         self.assertRegex(relative, r"relative=.*/runtime/envs/amadeus-test\|.*/runtime/tools/node")
+
+    def check_legacy_tools(self, switch, shared):
+        output = self.run_layout("switch=" + switch + "\n" + r"""
+legacy_tools="$HOME/.amadeus-tools"
+legacy_conda="$legacy_tools/miniconda3"
+mkdir -p "$legacy_tools/node/bin" "$legacy_tools/speech/faster-whisper-small" "$legacy_conda/bin"
+printf '#!/bin/sh\nexit 0\n' >"$legacy_tools/node/bin/node"
+cp "$legacy_tools/node/bin/node" "$legacy_tools/node/bin/npm"
+chmod +x "$legacy_tools/node/bin/node" "$legacy_tools/node/bin/npm"
+printf speech >"$legacy_tools/speech/faster-whisper-small/.verified"
+printf '#!/bin/sh\nexit 0\n' >"$legacy_conda/bin/conda"
+chmod +x "$legacy_conda/bin/conda"
+if [ "$switch" = marker ]; then : >"$legacy_tools/.shared"; fi
+if [ "$switch" = env ]; then export AMADEUS_SHARED_TOOLS=1; fi
+CONDA_EXE="$legacy_conda/bin/conda"
+CONDA_CANDIDATES=("$CONDA_EXE")
+plan_install_layout
+printf 'planned=%s|%s\n' "$(tool_move_mode "$(tool_source node)")" "$OLD_CONDA_HOME"
+move_tool_files || exit 2
+[ -x "$TOOLS_DIR/node/bin/node" ] || exit 2
+[ "$(cat "$TOOLS_DIR/speech/faster-whisper-small/.verified")" = speech ] || exit 2
+if [ "$switch" = marker ]; then
+    begin_move transfer "$legacy_tools/node" "$TOOLS_DIR/node" || exit 2
+    mv "$legacy_tools/node" "$legacy_tools/node.amadeus-moved" || exit 2
+    : >"$MOVE_JOURNAL/committed"
+    recover_move || exit 2
+fi
+if [ "$switch" = none ]; then
+    [ ! -e "$legacy_tools/node" ] && [ ! -e "$legacy_tools/speech" ] || exit 2
+else
+    [ -x "$legacy_tools/node/bin/node" ] || exit 2
+    [ "$(cat "$legacy_tools/speech/faster-whisper-small/.verified")" = speech ] || exit 2
+    migrate_managed_conda || exit 2
+    [ ! -e "$OWN_CONDA_HOME" ] || exit 2
+fi
+[ -x "$legacy_conda/bin/conda" ] && [ ! -e "$MOVE_JOURNAL" ] || exit 2
+move_tool_files
+""")
+        self.assertEqual(output.splitlines().count(SHARED_TOOLS_NOTICE), int(shared))
+        if shared:
+            self.assertIn("planned=copy|", output.splitlines())
+        else:
+            self.assertRegex(output.splitlines()[0], r"planned=move\|.*/home/\.amadeus-tools/miniconda3$")
+
+    def test_shared_marker_copies_legacy_tools_and_keeps_the_base(self):
+        self.check_legacy_tools("marker", shared=True)
+
+    def test_shared_env_var_copies_legacy_tools_and_keeps_the_base(self):
+        self.check_legacy_tools("env", shared=True)
+
+    def test_without_shared_switch_legacy_tools_are_moved(self):
+        self.check_legacy_tools("none", shared=False)
+
+    def test_only_this_install_env_moves_out_of_a_conda_base_with_foreign_envs(self):
+        self.run_layout(r"""
+legacy="$HOME/.amadeus-tools/miniconda3"
+own_env="$legacy/envs/amadeus-test"
+foreign_env="$legacy/envs/.other"
+mkdir -p "$PROJ/.runtime" "$legacy/bin" "$own_env/bin" "$own_env/conda-meta" "$foreign_env/bin"
+printf '#!/bin/sh\nexit 0\n' >"$legacy/bin/conda"
+cp "$legacy/bin/conda" "$own_env/bin/python"
+cp "$legacy/bin/conda" "$foreign_env/bin/python"
+chmod +x "$legacy/bin/conda" "$own_env/bin/python" "$foreign_env/bin/python"
+: >"$own_env/conda-meta/history"
+printf '%s' '-test' >"$PROJ/.runtime/env_suffix.txt"
+printf '%s' "$foreign_env/bin/python" >"$PROJ/.runtime/app_python.txt"
+CONDA_EXE="$legacy/bin/conda"
+CONDA_CANDIDATES=("$CONDA_EXE")
+plan_install_layout
+[ "$OLD_CONDA_HOME" = "$legacy" ] && [ "$OLD_APP_PREFIX" = "$own_env" ] || exit 2
+app_smoke() { [ -x "$1/bin/python" ]; }
+move_part app "$OLD_APP_PREFIX" "$APP_PREFIX" || exit 2
+[ ! -e "$own_env" ] && [ -x "$APP_PREFIX/bin/python" ] || exit 2
+check_rebuild_space() { :; }
+install_managed_conda() { mkdir -p "$OWN_CONDA_HOME"; }
+migrate_managed_conda || exit 2
+[ -x "$foreign_env/bin/python" ] && [ -x "$legacy/bin/conda" ] && [ -d "$OWN_CONDA_HOME" ]
+""")
 
     def test_scratch_cleanup_runtime_and_interrupted_move(self):
         self.run_layout(r"""

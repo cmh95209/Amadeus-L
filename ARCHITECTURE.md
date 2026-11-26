@@ -232,6 +232,7 @@ Runtime readers look for environments, tools and the Hugging Face cache under
 `.runtime/`, then use the legacy locations. Fresh one-folder setups put the
 memory venv in `runtime/envs/amadeus-cm<suffix>-venv`. The launcher also supports
 a recorded `cm_venv.txt` directory and the existing `memory_sidecar/venv`.
+Developer PCs can set `AMADEUS_SHARED_TOOLS=1` or create `~/.amadeus-tools/.shared` (`%USERPROFILE%\.amadeus-tools\.shared` on Windows) to copy shared tools into `<install>/runtime/tools` and keep the original tools and Miniconda.
 The test-only `AMADEUS_UPDATE_CHECK_URL` changes the release source.
 
 ## 9. Want to change X? Look here

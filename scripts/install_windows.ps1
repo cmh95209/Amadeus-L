@@ -2478,6 +2478,11 @@ function New-RuntimeMove($part, $from, $to, $mode){
         To = [IO.Path]::GetFullPath($to).TrimEnd('\'); Mode = $mode; Phase = "prepare" }
 }
 
+function Test-SharedAmadeusTools {
+    return ($env:AMADEUS_SHARED_TOOLS -eq "1" -or
+        (Test-Path -LiteralPath (Join-Path $Layout.LegacyTools ".shared") -PathType Leaf))
+}
+
 function Save-MoveJournal($move, $phase){
     $move.Phase = $phase
     Set-AtomicBytes $MoveJournal ($Utf8NoBom.GetBytes(($move | ConvertTo-Json -Compress)))
@@ -2612,8 +2617,15 @@ function Complete-RuntimeMove($move){
         # cannot leave the old prefix looking like a usable installation.
         $retired = $move.From + ".amadeus-moved"
         Assert-OrdinaryPath $retired
-        if ([IO.Directory]::Exists($move.From)) { [IO.Directory]::Move($move.From, $retired) }
-        Remove-MoveDirectory $retired
+        if ((Test-SamePath (Split-Path $move.From -Parent) $Layout.LegacyTools) -and (Test-SharedAmadeusTools)) {
+            # This journal can predate the shared-tools switch.
+            if (-not [IO.Directory]::Exists($move.From) -and [IO.Directory]::Exists($retired)) {
+                [IO.Directory]::Move($retired, $move.From)
+            }
+        } else {
+            if ([IO.Directory]::Exists($move.From)) { [IO.Directory]::Move($move.From, $retired) }
+            Remove-MoveDirectory $retired
+        }
     }
     if ($move.Mode -ne "repair") { Remove-MoveDirectory ($move.To + ".amadeus-previous") }
 }
@@ -2669,7 +2681,7 @@ function Invoke-RuntimeMove($move){
         Save-MoveJournal $move "moving"
         if ($move.Mode -eq "rename") { [IO.Directory]::Move($move.From, $move.To) }
         elseif ($move.Mode -ne "repair") {
-            $manifest = @(Get-TreeManifest $move.From $move.From ($move.Mode -eq "shared"))
+            $manifest = @(Get-TreeManifest $move.From $move.From ($move.Part -eq "embed"))
             Copy-VerifiedTree $stage $manifest
             [IO.Directory]::Move($stage, $move.To)
         }
@@ -2842,11 +2854,13 @@ function Get-EnvMoves($candidates){
 }
 
 function Get-ToolMoves($recordedTools){
+    $sharedTools = Test-SharedAmadeusTools
     foreach ($part in $ToolMarkers.Keys) {
         if (Test-ToolPart $Layout.Tools $part) { continue }
         foreach ($base in (@($recordedTools, $Layout.LegacyTools) | Where-Object { $_ } | Select-Object -Unique)) {
             if (-not (Test-SamePath $base $Layout.Tools) -and (Test-ToolPart $base $part)) {
-                New-RuntimeMove $part (Join-Path $base $part) (Join-Path $ToolsDir $part)
+                $mode = if ($sharedTools -and (Test-SamePath $base $Layout.LegacyTools)) { "shared" }
+                New-RuntimeMove $part (Join-Path $base $part) (Join-Path $ToolsDir $part) $mode
                 break
             }
         }
@@ -2863,13 +2877,20 @@ function Get-CondaMove($ownedDefaultConda){
         return (New-RuntimeMove "conda" $old $Layout.Conda "repair")
     }
     if (Get-CondaVersion $existingExe) { return }
-    $roots = @($LegacyCondaDir)
+    $roots = @()
+    if (-not (Test-SharedAmadeusTools)) { $roots += $LegacyCondaDir }
     if ($ownedDefaultConda) { $roots += $DefaultCondaDir }
     foreach ($source in $roots) {
         if (-not (Test-Path -LiteralPath (Join-Path $source "Scripts\conda.exe") -PathType Leaf)) { continue }
         # A base can hold environments belonging to other installs or users.
         # The three environments for this install have already been handled.
-        if (Get-ChildItem -LiteralPath (Join-Path $source "envs") -Force -ErrorAction SilentlyContinue) { continue }
+        try {
+            $envs = Join-Path $source "envs"
+            Assert-OrdinaryPath $envs
+            if (Test-Path -LiteralPath $envs -ErrorAction Stop) {
+                if (Get-ChildItem -LiteralPath $envs -Directory -Force -ErrorAction Stop) { continue }
+            }
+        } catch { continue }
         return (New-RuntimeMove "conda" $source $Layout.Conda)
     }
 }
@@ -2878,7 +2899,7 @@ function Get-MoveSpace($move){
     if ($move.Mode -notin @("copy", "shared")) { return }
     try {
         Assert-MovePaths $move
-        $bytes = (Get-TreeManifest $move.From $move.From ($move.Mode -eq "shared") | Measure-Object Bytes -Sum).Sum
+        $bytes = (Get-TreeManifest $move.From $move.From ($move.Part -eq "embed") | Measure-Object Bytes -Sum).Sum
         Get-SpaceItem $move.To ($bytes / 1GB)
     } catch { Write-LogOnly ("  Could not measure the migration source " + $move.From + ": " + $_.Exception.Message) }
 }
@@ -3157,9 +3178,12 @@ try {
     $failedMoves = @{}
     $candidates = @(Get-CondaCandidates $Layout.Conda $LegacyCondaDir $proj)
     $moves = @()
-    if (Test-Complete $proj @("backend\main.py", "start_windows.bat")) {
-        $moves += @(Get-EnvMoves $candidates)
+    $existingInstall = Test-Complete $proj @("backend\main.py", "start_windows.bat")
+    if ($existingInstall) { $moves += @(Get-EnvMoves $candidates) }
+    if ($existingInstall -or (Test-SharedAmadeusTools)) {
         $moves += @(Get-ToolMoves $recordedTools)
+    }
+    if ($existingInstall) {
         if (-not (Test-EmbedModelCached)) {
             $legacyEmbed = Find-CachedEmbedFolder (Read-RuntimePath $proj "hf_home.txt")
             if ($legacyEmbed) {
@@ -3172,12 +3196,16 @@ try {
     if (-not $FromLauncher) { Read-Host "Press Enter to begin" | Out-Null }
     $moveSpace = @($moves | ForEach-Object { Get-MoveSpace $_ })
     if ($moveSpace) { Assert-InstallSpace @($InstallDir) $moveSpace }
+    $copiedSharedTools = $false
     foreach ($move in $moves) {
-        if (Invoke-RuntimeMove $move) { $moved[$move.Part] = $true }
-        else { $failedMoves[$move.Part] = $move }
+        if (Invoke-RuntimeMove $move) {
+            $moved[$move.Part] = $true
+            if ($move.Mode -eq "shared" -and $ToolMarkers.Contains($move.Part)) { $copiedSharedTools = $true }
+        } else { $failedMoves[$move.Part] = $move }
     }
+    if ($copiedSharedTools) { Log "Shared Amadeus tools found (developer PC) - copied, the originals stay." }
     $condaMove = $null
-    if (Test-Complete $proj @("backend\main.py", "start_windows.bat")) { $condaMove = Get-CondaMove $ownedDefaultConda }
+    if ($existingInstall) { $condaMove = Get-CondaMove $ownedDefaultConda }
     if ($condaMove) {
         $moveSpace = @(Get-MoveSpace $condaMove)
         if ($moveSpace) { Assert-InstallSpace @($InstallDir) $moveSpace }
@@ -3700,7 +3728,7 @@ try {
         if (Test-Path -LiteralPath $nodeRecord) { $nodeBefore = ([IO.File]::ReadAllText($nodeRecord)).Trim() }
         if (($nodeBefore -and $nodeNow -and $nodeBefore -ne $nodeNow) -or (-not $nodeBefore -and $NodeSwitched)) {
             Log "  Her web page's parts were set up with a different Node.js - setting them up again." "Yellow"
-            Remove-MoveDirectory $nodeModules
+            & (Join-Path $env:SystemRoot "System32\cmd.exe") /d /c rmdir /s /q "$nodeModules" 2>$null | Out-Null
         }
     }
     # --no-audit --no-fund: skip npm's background registry checks - they

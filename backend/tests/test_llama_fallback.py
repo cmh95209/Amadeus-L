@@ -27,7 +27,8 @@ _POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
 _EXTRACT = r"""
 param($Installer, $Out)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
-$names = @('Install-LlamaBuild', 'Install-LlamaWithFallback', 'Update-KeptChoice')
+$names = @('Install-LlamaBuild', 'Install-LlamaWithFallback', 'Update-KeptChoice',
+    'Get-InstalledLlamaExe', 'Test-InstallDirOk', 'Test-PathUnder')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw ('expected ' + $names.Count + ' functions, found ' + @($defs).Count) }
 Set-Content -Path $Out -Value ((@($defs) | ForEach-Object { $_.Extent.Text }) -join "`n`n") -Encoding utf8

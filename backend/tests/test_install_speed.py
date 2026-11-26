@@ -7,7 +7,6 @@
      (%USERPROFILE%\\.amadeus-tools\\node\\npm.cmd) when none is on PATH.
 """
 import importlib.util
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,19 +28,21 @@ class MemorySetupTests(unittest.TestCase):
         self.l = _launcher()
         self.calls = []
 
-    def _run(self, codes, uv_present):
+    def _run(self, codes, uv_present, *, platform="win32"):
         codes = list(codes)
 
-        def fake_run_tool(label, cmd, passthrough=False):
+        def fake_run_tool(label, cmd, passthrough=False, *, extra_env=None):
             self.calls.append(cmd)
             return codes.pop(0)
         real_find = importlib.util.find_spec
         with patch.object(self.l, "run_tool", side_effect=fake_run_tool), \
+             patch.object(self.l.sys, "platform", platform), \
+             patch.object(self.l, "memory_env", return_value={}), \
              patch.object(self.l, "say", lambda *a, **k: None), \
              patch.object(self.l, "note", lambda *a, **k: None), \
              patch.object(self.l.importlib.util, "find_spec",
                           side_effect=lambda name: (object() if uv_present else None) if name == "uv" else real_find(name)):
-            return self.l._pip_install_sidecar()
+            return self.l._pip_install_sidecar(venv=SCRIPTS / "test-venv")
 
     def test_uv_first(self):
         self.assertTrue(self._run([0], uv_present=True))
@@ -56,6 +57,16 @@ class MemorySetupTests(unittest.TestCase):
     def test_pip_without_uv(self):
         self.assertTrue(self._run([0], uv_present=False))
         self.assertEqual(self.calls[0][1:4], ["-m", "pip", "install"])
+
+    def test_linux_installs_cpu_torch_before_requirements(self):
+        self.assertTrue(self._run([0, 0], uv_present=False, platform="linux"))
+        self.assertEqual(
+            (self.calls[0][-3:], self.calls[1][-2:]),
+            (
+                ["--index-url", "https://download.pytorch.org/whl/cpu", self.l.CM_CPU_TORCH],
+                ["-r", str(self.l.CM_DIR / "requirements.txt")],
+            ),
+        )
 
 
 class PortableNodeTests(unittest.TestCase):

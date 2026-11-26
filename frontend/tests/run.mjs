@@ -27,6 +27,7 @@ try {
   await server.ssrLoadModule("/tests/attachments.test.ts");
   await server.ssrLoadModule("/tests/picker.test.ts");
   await server.ssrLoadModule("/tests/systemStatus.test.ts");
+  await server.ssrLoadModule("/tests/updateCheck.test.ts");
   await server.ssrLoadModule("/tests/voicePacing.test.ts");
   await server.ssrLoadModule("/tests/pagePerf.test.ts");
   await server.ssrLoadModule("/tests/motions.test.ts");

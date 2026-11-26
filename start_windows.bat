@@ -6,7 +6,85 @@ rem below ends with this line + the exact folder to send.
 set "DISCORD_URL=https://discord.gg/YxYkZPSVf3"
 
 cd /d "%~dp0"
+pushd ".."
+set "INSTALL_DIR=%CD%"
+popd
+set "UPDATE_INSTALLER=%INSTALL_DIR%\downloads\updater\install_windows.ps1"
+set "PENDING_UPDATE=%CD%\.runtime\pending_update.txt"
 
+call :find_python
+if not defined AMADEUS_PY goto :missing_python
+
+rem ---- WebUI fix (added by your helper) ------------------------------------
+rem Windows is set to block PowerShell from running local scripts, which stops
+rem the web interface (vite) from starting. These two lines fix it:
+rem   1) tell npm to start vite with cmd.exe instead of PowerShell (instant fix)
+rem   2) relax your user's PowerShell script policy as a backup
+set "npm_config_script_shell=cmd.exe"
+powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned" >nul 2>&1
+
+:launch
+"%AMADEUS_PY%" "%CD%\scripts\launcher.py" %*
+set "EXIT_CODE=%errorlevel%"
+if "%EXIT_CODE%"=="75" if exist "%UPDATE_INSTALLER%" goto :update
+
+if not "%EXIT_CODE%"=="0" (
+    echo.
+    echo Amadeus launcher exited with an error.
+    echo The details are in the logs folder: %CD%\logs
+    echo Need help? Ask on our Discord: %DISCORD_URL% - and send the logs folder %CD%\logs.
+    pause
+)
+exit /b %EXIT_CODE%
+
+:update
+set "UPDATE_TAG="
+if exist "%PENDING_UPDATE%" set /p UPDATE_TAG=<"%PENDING_UPDATE%"
+if defined UPDATE_TAG (
+    echo Updating Amadeus to %UPDATE_TAG%...
+) else (
+    echo Updating Amadeus...
+)
+rem cmd reads this block before the installer can replace this batch file.
+set "UPDATE_FAILED="
+(
+    powershell -NoProfile -ExecutionPolicy RemoteSigned -File "%UPDATE_INSTALLER%" -InstallDir "%INSTALL_DIR%" -Branch main -FromLauncher
+    if errorlevel 1 (
+        set "UPDATE_FAILED=1"
+    ) else if not errorlevel 0 (
+        set "UPDATE_FAILED=1"
+    )
+    if exist "%PENDING_UPDATE%" del /q "%PENDING_UPDATE%"
+    if exist "%UPDATE_INSTALLER%" del /q "%UPDATE_INSTALLER%"
+    goto :resume_after_update
+)
+
+:resume_after_update
+call :find_python
+if not defined UPDATE_FAILED (
+    echo Update finished. Starting Amadeus...
+    if defined AMADEUS_PY goto :launch
+    goto :missing_python
+)
+if defined AMADEUS_PY (
+    echo The update did not finish - starting the version you had.
+    goto :launch
+)
+echo The update did not finish. See "%INSTALL_DIR%\install_log.txt".
+pause
+exit /b 1
+
+:missing_python
+echo ERROR: Amadeus's Python (conda env "%AMADEUS_ENV%") could not be found.
+echo Most often the install did not finish. Run the Amadeus installer again
+echo (Update Amadeus.bat in this folder, or Install Amadeus.bat) - it continues
+echo where it stopped.
+echo If this message comes back, send your helper the file install_log.txt
+echo from the folder that holds Amadeus-Project.
+pause
+exit /b 1
+
+:find_python
 rem ---- Amadeus Python -------------------------------------------------------
 rem Locate Amadeus's Python (its conda environment) without hardcoding a
 rem profile path. The launcher is run with THIS python directly instead of
@@ -22,11 +100,13 @@ set "ENV_SUFFIX="
 if exist ".runtime\env_suffix.txt" set /p ENV_SUFFIX=<".runtime\env_suffix.txt"
 set "AMADEUS_ENV=amadeus%ENV_SUFFIX%"
 set "AMADEUS_PY="
-rem 1) Where the installer (v4.13.3+) recorded it - no guessing.
+rem 1) The runtime next to the project still works if the install was moved.
+if exist "%INSTALL_DIR%\runtime\envs\%AMADEUS_ENV%\python.exe" set "AMADEUS_PY=%INSTALL_DIR%\runtime\envs\%AMADEUS_ENV%\python.exe"
+rem 2) Where the installer (v4.13.3+) recorded it.
 set "RECORDED_PY="
-if exist ".runtime\app_python.txt" set /p RECORDED_PY=<".runtime\app_python.txt"
-if defined RECORDED_PY if exist "%RECORDED_PY%" set "AMADEUS_PY=%RECORDED_PY%"
-rem 2) Every place the installer accepts a Miniconda/Anaconda, plus the
+if not defined AMADEUS_PY if exist ".runtime\app_python.txt" set /p RECORDED_PY=<".runtime\app_python.txt"
+if not defined AMADEUS_PY if defined RECORDED_PY if exist "%RECORDED_PY%" set "AMADEUS_PY=%RECORDED_PY%"
+rem 3) Every place the installer accepts a Miniconda/Anaconda, plus the
 rem    per-user folder conda uses when its own folder is not writable
 rem    (an all-users install in C:\ProgramData - 2026-11-08 tester report).
 if not defined AMADEUS_PY if exist "%USERPROFILE%\.amadeus-tools\miniconda3\envs\%AMADEUS_ENV%\python.exe" set "AMADEUS_PY=%USERPROFILE%\.amadeus-tools\miniconda3\envs\%AMADEUS_ENV%\python.exe"
@@ -39,36 +119,4 @@ if not defined AMADEUS_PY if exist "%ProgramData%\miniconda3\envs\%AMADEUS_ENV%\
 if not defined AMADEUS_PY if exist "%ProgramData%\anaconda3\envs\%AMADEUS_ENV%\python.exe" set "AMADEUS_PY=%ProgramData%\anaconda3\envs\%AMADEUS_ENV%\python.exe"
 if not defined AMADEUS_PY if exist "%USERPROFILE%\.conda\envs\%AMADEUS_ENV%\python.exe" set "AMADEUS_PY=%USERPROFILE%\.conda\envs\%AMADEUS_ENV%\python.exe"
 if not defined ENV_SUFFIX if not defined AMADEUS_PY if defined CONDA_PREFIX if exist "%CONDA_PREFIX%\python.exe" set "AMADEUS_PY=%CONDA_PREFIX%\python.exe"
-if defined AMADEUS_PY goto :found_python
-
-echo ERROR: Amadeus's Python (conda env "%AMADEUS_ENV%") could not be found.
-echo Most often the install did not finish. Run the Amadeus installer again
-echo (Update Amadeus.bat in this folder, or Install Amadeus.bat) - it continues
-echo where it stopped.
-echo If this message comes back, send your helper the file install_log.txt
-echo from the folder that holds Amadeus-Project.
-pause
-exit /b 1
-:found_python
-
-rem ---- WebUI fix (added by your helper) ------------------------------------
-rem Windows is set to block PowerShell from running local scripts, which stops
-rem the web interface (vite) from starting. These two lines fix it:
-rem   1) tell npm to start vite with cmd.exe instead of PowerShell (instant fix)
-rem   2) relax your user's PowerShell script policy as a backup
-set "npm_config_script_shell=cmd.exe"
-powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned" >nul 2>&1
-
-"%AMADEUS_PY%" "%CD%\scripts\launcher.py" %*
-
-set "EXIT_CODE=%errorlevel%"
-
-if not "%EXIT_CODE%"=="0" (
-    echo.
-    echo Amadeus launcher exited with an error.
-    echo The details are in the logs folder: %CD%\logs
-    echo Need help? Ask on our Discord: %DISCORD_URL% - and send the logs folder %CD%\logs.
-    pause
-)
-
-exit /b %EXIT_CODE%
+exit /b

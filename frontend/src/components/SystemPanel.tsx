@@ -1,5 +1,7 @@
 import { useState } from "react";
 import type { SystemStatusHook } from "../useSystemStatus";
+import type { UpdatesHook } from "../useUpdates";
+import { UpdatePanel } from "./UpdatePanel";
 import {
   PART_TITLES,
   describePart,
@@ -10,7 +12,16 @@ import {
 
 /** Settings -> System (2026-11-01): the live state of her parts and the
  *  Restart button (so a restart needs no remote desktop). */
-export function SystemPanel({ sys }: { sys: SystemStatusHook }) {
+export function SystemPanel({ sys, updates }: { sys: SystemStatusHook; updates: UpdatesHook }) {
+  return (
+    <>
+      <UpdatePanel updates={updates} />
+      <LiveStatusPanel sys={sys} />
+    </>
+  );
+}
+
+function LiveStatusPanel({ sys }: { sys: SystemStatusHook }) {
   const [confirming, setConfirming] = useState(false);
   const states = partStates(sys.status, sys.restarting, sys.unreachable);
   const canRestart = !!sys.status?.launcher && !sys.restarting && !sys.unreachable;

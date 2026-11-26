@@ -125,7 +125,7 @@ class ConsoleTests(unittest.TestCase):
                                      (["ERROR: Could not find a version"], 1)):
             calls = []
 
-            def fake(label, cmd, passthrough=False, _tail=tail):
+            def fake(label, cmd, passthrough=False, extra_env=None, _tail=tail):
                 calls.append(cmd)
                 self.launcher._last_tail[:] = _tail
                 return 1
@@ -148,7 +148,8 @@ class ConsoleTests(unittest.TestCase):
         calls = []
         with patch.object(self.launcher, "_cm_base_python") as lookup, \
                 patch.object(self.launcher, "run_tool",
-                             side_effect=lambda label, cmd, passthrough=False: calls.append((cmd, passthrough)) or 0), \
+                             side_effect=lambda label, cmd, passthrough=False, extra_env=None:
+                             calls.append((cmd, passthrough)) or 0), \
                 patch.object(self.launcher, "_pip_install_sidecar", return_value=True):
             self.assertTrue(self.launcher.ensure_cm_sidecar(base_python=given, passthrough=True))
             lookup.assert_not_called()

@@ -88,6 +88,7 @@ text labels. With consent, ChatGPT attachment reactions can also use media previ
 | **Trust and other stats** | `backend/data/stats.db` (`stats.py`) | user data |
 | **Long-term memory** | `backend/data/character_memory/` (owned by the sidecar) | user data |
 | Launcher state, page mode | `.runtime/` | internal |
+| Installer paths, installed version and update state | `.runtime/` | installer records tool and Python paths, `hf_home.txt` and `version.txt`. Launcher and backend share `update_state.json` |
 
 Personal files that git tracks with a default show as "modified" on a
 user's PC: that is normal. Never commit them, and never put keys, chats or
@@ -152,6 +153,9 @@ memory data in an issue, log paste or test fixture.
 | `display_lang.py` | the "Your language" setting |
 | `start_gptsovits.py` | starts the voice engine with Windows audio fixes |
 | `restart_control.py` | restart from Settings and the parts' live status (via the launcher) |
+| `runtime_paths.py` | existing paths recorded by the installers and per-tool lookups |
+| `update_check.py` | anonymous GitHub release check, version comparison and shared state |
+| `update_routes.py` | origin-guarded Settings update routes and launcher handoff |
 | `remote_access.py` | phone access through Tailscale and ChatGPT's device-owner check (`docs/remote-access.md`) |
 | `defaults_refresh.py` | updates untouched old default files after an update |
 | `console_encoding.py` | forces a UTF-8 console |
@@ -170,6 +174,7 @@ memory data in an issue, log paste or test fixture.
 | `providers.ts`, `components/ModelPicker.tsx` | Settings: model provider and model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
+| `components/SystemPanel.tsx`, `components/UpdatePanel.tsx`, `components/ReleaseMarkdown.tsx`, `useUpdates.ts` | Settings → System, release notes, manual check and shared update indicator |
 | `picker/` | resizable emoji, GIF and sticker picker below the composer, appearance preferences and inline chat media |
 | `../public/icons/amadeus-logo.png` | logo in the desktop header |
 | `scripts/build_emoji_data.mjs` (under `frontend/`) | builds the picker's Unicode emoji data and localized search names |
@@ -194,6 +199,7 @@ ChatGPT bridge when the user has signed in and enabled background use.
 | File | Owns |
 |---|---|
 | `scripts/launcher.py` | starts, watches and stops every part; builds the page; sidecar venv |
+| `scripts/launcher_update.py` | startup prompt, installer download and handoff markers |
 | `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers (follow `main`) |
 | `scripts/make_pinned_installers.py` | each release's pinned installers |
 | `scripts/llm_tiers.py` | built-in model tiers by graphics memory (`local_llm_tiers.json`) |
@@ -207,6 +213,26 @@ then `scripts/lang_her.py` and `scripts/lang_fill.py`.
 
 Root start files: `start_windows.bat`, `start_linux.sh`, `start_macos.command`
 (plus "no model" variants), `Update Amadeus.bat`, `check_amadeus.bat`.
+
+Installer builds on `main` with `.runtime/version.txt` check at launch unless
+the user turns off **Check at start**. The startup reminder and Settings'
+seen version are stored independently. The System panel reads cached state
+with `GET /system/update`. Its POSTs check GitHub, mark the displayed version
+seen, save the startup preference or leave `update.request` for the launcher.
+The launcher downloads the platform installer to `<install>/downloads/updater/`,
+writes `.runtime/pending_update.txt` with the release tag and exits with code
+75 after stopping its services. The start script runs the installer in the
+same window, cleans up the handoff files and relaunches Amadeus. Settings
+keeps the current page open and waits for the relaunched app. The launcher
+uses `.runtime/update_resume.txt` to skip its startup update prompt and reuse
+the open page after a Settings-initiated update.
+
+Runtime readers look for environments, tools and the Hugging Face cache under
+`<install>/runtime/`, then use valid paths recorded in the project's
+`.runtime/`, then use the legacy locations. Fresh one-folder setups put the
+memory venv in `runtime/envs/amadeus-cm<suffix>-venv`. The launcher also supports
+a recorded `cm_venv.txt` directory and the existing `memory_sidecar/venv`.
+The test-only `AMADEUS_UPDATE_CHECK_URL` changes the release source.
 
 ## 9. Want to change X? Look here
 

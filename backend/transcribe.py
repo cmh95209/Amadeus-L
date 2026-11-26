@@ -6,8 +6,8 @@ already comes with her voice engine's Python, so the backend runs a small
 helper there (transcribe_helper.py) instead of adding packages to its own.
 The speech model ("small", ~0.5 GB, MH P2 a) is downloaded by the installers
 (MH 2026-11-03: no question); when it is missing the app downloads it itself
-(at start and when a video needs it). It lives in ~/.amadeus-tools/speech,
-next to her portable FFmpeg, so a reinstall of the app keeps it.
+(at start and when a video needs it). It lives in the install's runtime tools,
+the recorded tools folder or ~/.amadeus-tools/speech.
 
 On the graphics card when it has room (a 3-minute clip: ~13 s), else on the
 processor (~30 s) - never squeezed next to her model on a full card.
@@ -24,6 +24,7 @@ from pathlib import Path
 import requests
 
 import timing
+from runtime_paths import RUNTIME_DIR, env_suffix, install_runtime, installed_voice_python, recorded_tool
 
 MODEL = {
     "name": "small",
@@ -51,7 +52,14 @@ def model_dir() -> Path:
     override = os.environ.get("AMADEUS_SPEECH_MODEL_DIR", "").strip()
     if override:
         return Path(override)
-    return Path.home() / ".amadeus-tools" / "speech" / f"faster-whisper-{MODEL['name']}"
+    name = f"faster-whisper-{MODEL['name']}"
+    model = recorded_tool("speech", name, directory=True)
+    if model is not None:
+        return model
+    if (RUNTIME_DIR / "layout.txt").is_file():
+        return install_runtime(RUNTIME_DIR) / "tools" / "speech" / name
+    speech = recorded_tool("speech", directory=True)
+    return (speech or Path.home() / ".amadeus-tools" / "speech") / name
 
 
 def model_ready() -> bool:
@@ -75,6 +83,10 @@ def voice_python():
     override = os.environ.get("AMADEUS_SPEECH_PYTHON", "").strip()
     if override:
         return override if os.path.isfile(override) else None
+    installed = installed_voice_python(RUNTIME_DIR, env_suffix(RUNTIME_DIR / "env_suffix.txt"),
+                                       windows=os.name == "nt")
+    if installed is not None:
+        return str(installed)
     own_env = Path(sys.executable).resolve().parent
     if own_env.name in ("bin", "Scripts"):
         own_env = own_env.parent

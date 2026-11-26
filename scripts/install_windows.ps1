@@ -618,15 +618,17 @@ function Copy-InstallLogToProject($proj){
         Log ("  Install log also copied to: " + (Join-Path $logsDir "install_log.txt"))
     } catch { }
 }
-function Refresh-Path {
+function Refresh-Path($legacyTools = @()){
     $m = [Environment]::GetEnvironmentVariable("Path","Machine")
     $u = [Environment]::GetEnvironmentVariable("Path","User")
     $env:Path = "$m;$u;$InitialPath"
     # Amadeus' own portable programs (v4.13) are on no saved PATH: add them.
     $toolPaths = @()
-    foreach ($sub in @("node", "git\cmd", "git-lfs", "ffmpeg\bin")) {
-        $dir = Join-Path $ToolsDir $sub
-        if (Test-Path -LiteralPath $dir) { $toolPaths += $dir }
+    foreach ($base in (@($ToolsDir) + @($legacyTools) | Where-Object { $_ } | Select-Object -Unique)) {
+        foreach ($sub in @("node", "git\cmd", "git-lfs", "ffmpeg\bin")) {
+            $dir = Join-Path $base $sub
+            if (Test-Path -LiteralPath $dir) { $toolPaths += $dir }
+        }
     }
     $systemPath = $env:Path -split ';' | Where-Object { $_ -and $_ -notin $ExcludedToolPaths }
     $env:Path = ($toolPaths + @($systemPath)) -join ";"
@@ -829,12 +831,16 @@ function Test-Complete($dest, $markers){
 # was published by this project, and the two still share the original
 # project's history. The personal settings files (pattern $personalRx) keep
 # the user's version. Returns $true when moved. Run inside the project folder.
-function Move-ToRewrittenHistory($target, $personalRx){
-    & git merge-base HEAD $target 2>$null | Out-Null
+function Test-RewrittenHistory($proj, $target){
+    $git = Resolve-Exe 'git'
+    & $git -C $proj merge-base HEAD $target 2>$null | Out-Null
     if ($LASTEXITCODE -ne 0) { return $false }
-    $authors = & git log --format=%an "$target..HEAD" 2>$null
-    $own = $authors | Where-Object { $_ -notin @("cmh95209", "Amadeus Local Build") }
-    if ($own) { return $false }
+    $authors = & $git -C $proj log --format=%an "$target..HEAD" 2>$null
+    return ($LASTEXITCODE -eq 0 -and -not ($authors | Where-Object { $_ -notin @("cmh95209", "Amadeus Local Build") }))
+}
+
+function Move-ToRewrittenHistory($target, $personalRx){
+    if (-not (Test-RewrittenHistory (Get-Location).ProviderPath $target)) { return $false }
     $saved = @{}
     foreach ($f in (& git diff --name-only HEAD 2>$null | Where-Object { $_ -match $personalRx })) {
         $saved[$f] = [IO.File]::ReadAllBytes((Join-Path (Get-Location) $f))
@@ -909,23 +915,89 @@ function Update-MovedRemotes($gitExe, $proj){
     }
 }
 
+function Get-ProjectUpdateTarget($proj){
+    $git = Resolve-Exe 'git'
+    if ($git -eq 'git') { return }
+    if (-not $Source) {
+        Invoke-Tool 'Adding the Amadeus Git remote' $git @('-C', $proj, 'remote', 'add', 'fork', $ForkUrl) -LogOnly
+        Update-MovedRemotes $git $proj
+    }
+    if ($Source -or ($FromLauncher -and $Branch -ne 'main')) {
+        $remote = if ($Source) { $ForkUrl } else { 'fork' }
+        $target = 'FETCH_HEAD'
+        Invoke-Tool 'Fetching the Amadeus update' $git @('-C', $proj, 'fetch', $remote, "refs/heads/$Branch") -LogOnly
+    } else {
+        $target = "fork/$Branch"
+        Invoke-Tool 'Fetching the Amadeus update' $git @('-C', $proj, 'fetch', 'fork', $Branch) -LogOnly
+    }
+    if ($LASTEXITCODE -eq 0) { return $target }
+}
+
+function Get-ProjectUpdateDecision($proj, $target){
+    # App settings may be dirty. Other tracked edits must stay with their checkout.
+    $personal = "(^|/)((llm_server|llm_model|personality|api_key|chatgpt_model|chatgpt_reasoning)\.txt|chatgpt_(auth|settings)\.json|memory_bridge\.secret)$"
+    $decision = @{ Action = 'skip'; Reason = 'Could not check the existing Amadeus checkout.'; Personal = $personal }
+    if (-not (Test-Path -LiteralPath (Join-Path $proj '.git'))) {
+        $decision.Reason = 'This project has no Git checkout to update.'
+        return $decision
+    }
+    $git = Resolve-Exe 'git'
+    if ($git -eq 'git') {
+        $decision.Reason = 'Git is needed to check this existing project before updating it.'
+        return $decision
+    }
+    $current = (& $git -C $proj rev-parse --abbrev-ref HEAD 2>$null | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or -not $current) { return $decision }
+    $sameBranch = $current -eq $Branch -or ($FromLauncher -and $Branch -ne 'main' -and $current -eq 'main')
+    $switchBranch = -not $sameBranch -and ($current -eq $LegacyBranch -or
+        ($current -eq 'HEAD' -and $Branch -eq 'main' -and (& $git -C $proj describe --tags --exact-match HEAD 2>$null) -match '^v\d'))
+    if (-not ($sameBranch -or $switchBranch)) {
+        $decision.Reason = "This folder is on branch '$current'. The requested update is on '$Branch'."
+        return $decision
+    }
+    $status = & $git -C $proj status --porcelain --untracked-files=no 2>$null
+    if ($LASTEXITCODE -ne 0) { return $decision }
+    if ($status | Where-Object { $_ -notmatch '^[ MADT][ MADT] ' -or $_ -match '^AA|^DD' -or $_.Substring(3).Trim('"') -notmatch $personal }) {
+        $decision.Reason = 'This folder has unsaved local changes.'
+        return $decision
+    }
+    if (-not $target) {
+        $decision.Reason = 'Could not fetch the Amadeus update.'
+        return $decision
+    }
+    if (-not $switchBranch) {
+        & $git -C $proj merge-base --is-ancestor HEAD $target 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) { $decision.Action = 'fast-forward'; return $decision }
+        & $git -C $proj merge-base --is-ancestor $target HEAD 2>$null | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            $decision.Reason = 'This folder is ahead of the requested revision.'
+            return $decision
+        }
+    }
+    if (Test-RewrittenHistory $proj $target) {
+        $decision.Action = if ($switchBranch) { 'switch' } else { 'rewritten-history' }
+    } else { $decision.Reason = 'Could not fast-forward this project. It has commits of its own or no shared history.' }
+    return $decision
+}
+
+function Test-ProjectUpdateBeforeMigration($proj, $target){
+    $decision = Get-ProjectUpdateDecision $proj $target
+    if ($decision.Action -ne 'skip') { return $true }
+    Step 3 "Checking the Amadeus project"
+    Log ("  " + $decision.Reason) "Yellow"
+    Log "Her program files stay where they are, because this folder's code is not being updated (see step 3)."
+    Copy-InstallLogToProject $proj
+    return $false
+}
+
 # The labels of the files a coming update would change, or @() (no install
 # yet, already the newest version, the check failed, or nothing differs).
-function Get-DefaultsToOffer($proj){
+function Get-DefaultsToOffer($proj, $target){
     if (-not (Test-Path (Join-Path $proj ".git"))) { return @() }
     Refresh-Path   # Amadeus' own portable git, when that is the one this PC has
-    if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) { return @() }
+    if (-not $target) { $target = Get-ProjectUpdateTarget $proj }
+    if (-not $target) { return @() }
     $git = Resolve-Exe "git"
-    $target = "fork/$Branch"
-    if ($Source) {
-        $target = "FETCH_HEAD"
-        Invoke-Tool "Fetching the Amadeus update" $git @("-C", $proj, "fetch", $ForkUrl, "refs/heads/$Branch") -LogOnly
-    } else {
-        Invoke-Tool "Adding the Amadeus Git remote" $git @("-C", $proj, "remote", "add", "fork", $ForkUrl) -LogOnly
-        Update-MovedRemotes $git $proj
-        Invoke-Tool "Fetching the Amadeus update" $git @("-C", $proj, "fetch", "fork", $Branch) -LogOnly
-    }
-    if ($LASTEXITCODE -ne 0) { return @() }
     $head = (& $git -C $proj rev-parse HEAD 2>$null | Out-String).Trim()
     $newest = (& $git -C $proj rev-parse $target 2>$null | Out-String).Trim()
     if (-not $newest -or $head -eq $newest) { return @() }
@@ -942,9 +1014,9 @@ function Get-DefaultsToOffer($proj){
 }
 
 # The question (after the A/B one). $true = replace them in step 3.
-function Confirm-NewDefaults($proj){
+function Confirm-NewDefaults($proj, $target){
     if ($FromLauncher) { return $false }
-    $offer = @(Get-DefaultsToOffer $proj)
+    $offer = @(Get-DefaultsToOffer $proj $target)
     if ($offer.Count -eq 0) { return $false }
     Log ""
     Log "  ============================================================" "Cyan"
@@ -3489,6 +3561,22 @@ try {
     if ($EnvSuffix -and $EnvSuffix -notmatch '^-?[A-Za-z0-9_]+$') {
         Die ("-EnvSuffix may contain only letters, digits and _ (got: " + $EnvSuffix + ")")
     }
+    $hasCheckout = Test-Path -LiteralPath (Join-Path $proj '.git')
+    $existingInstall = $hasCheckout -or (Test-Complete $proj @("backend\main.py", "start_windows.bat"))
+    $recordedTools = Read-RuntimePath $proj "tools_dir.txt"
+    if (-not (Test-SamePath $recordedTools $Layout.LegacyTools) -and $recordedTools -notmatch '\\runtime\\tools$') {
+        $recordedTools = $null
+    }
+    $updateTarget = $null
+    if (-not $LlmScreensOnly -and $existingInstall) {
+        # Git may be in the legacy tools directory and must still work before we move it.
+        Refresh-Path @($recordedTools, $Layout.LegacyTools)
+        if ($hasCheckout) { $updateTarget = Get-ProjectUpdateTarget $proj }
+        if (-not (Test-ProjectUpdateBeforeMigration $proj $updateTarget)) {
+            if ($FromLauncher) { exit 1 }
+            exit 0
+        }
+    }
     if (-not $LlmScreensOnly) { Start-InstallScratch $Layout }
     # The very first question, before anything is downloaded.
     Select-AppLanguage
@@ -3539,10 +3627,6 @@ try {
         Restore-MemoryVenv @($runtimeMemoryVenv) (Test-MemorySmoke $runtimeMemoryVenv)
     }
     $SpeechDir = Join-Path $ToolsDir $SpeechSubdir
-    $recordedTools = Read-RuntimePath $proj "tools_dir.txt"
-    if (-not (Test-SamePath $recordedTools $Layout.LegacyTools) -and $recordedTools -notmatch '\\runtime\\tools$') {
-        $recordedTools = $null
-    }
     $ExcludedToolPaths = @()
     foreach ($base in (@($recordedTools, $Layout.LegacyTools) | Where-Object { $_ -and -not (Test-SamePath $_ $ToolsDir) })) {
         $ExcludedToolPaths += @("node", "git\cmd", "git-lfs", "ffmpeg\bin" | ForEach-Object { Join-Path $base $_ })
@@ -3558,7 +3642,6 @@ try {
     $failedMoves = @{}
     $candidates = @(Get-CondaCandidates $Layout.Conda $LegacyCondaDir $proj)
     $moves = @()
-    $existingInstall = Test-Complete $proj @("backend\main.py", "start_windows.bat")
     $legacyEmbed = $null
     $legacyFfmpeg = @()
     $legacyCondaRoots = @()
@@ -3622,8 +3705,7 @@ try {
     $NodeModulesNeedSetup = $NodeNeedsSetup -or ($nodeBefore -and $nodeIdAtStart -and $nodeBefore -ne $nodeIdAtStart)
     Assert-InstallSpace @($InstallDir) @(Get-InstallSpace $proj $llmChoice $hw $voiceBuild)
 
-    # Checking the new defaults fetches the current revision of the app.
-    $ReplaceDefaults = Confirm-NewDefaults $proj
+    $ReplaceDefaults = Confirm-NewDefaults $proj $updateTarget
     $script:DownloadsStarted = $true
     Start-BackgroundDownloads $llmChoice $hw
 
@@ -3747,88 +3829,52 @@ try {
     # ---------- STEP 3: Amadeus project ----------
     Step 3 "Downloading the Amadeus project"
     $proj = Join-Path $InstallDir "Amadeus-Project"
-    if (Test-Complete $proj @("backend\main.py","start_windows.bat")) {
+    if ($existingInstall -or (Test-Complete $proj @("backend\main.py","start_windows.bat"))) {
         Log "  Already have Amadeus-Project - checking for updates." "Yellow"
+        $updated = $false
         if (Test-Path (Join-Path $proj ".git")) {
             Push-Location $proj
             try {
-                $git = Resolve-Exe "git"
-                $testRevision = $Source -or ($FromLauncher -and $Branch -ne "main")
-                $target = "fork/$Branch"
-                $remote = "fork"
-                if ($Source) {
-                    $remote = $ForkUrl
-                } else {
-                    Invoke-Tool "Adding the Amadeus Git remote" $git @("remote", "add", "fork", $ForkUrl) -LogOnly
-                    Update-MovedRemotes $git $proj                     # old Amadeus-Project address -> Amadeus-L
-                }
-                if ($testRevision) {
-                    $target = "FETCH_HEAD"
-                    Invoke-Tool "Fetching the Amadeus update" $git @("fetch", $remote, "refs/heads/$Branch") -LogOnly
-                } else {
-                    Invoke-Tool "Fetching the Amadeus update" $git @("fetch", "fork", $Branch) -LogOnly
-                }
-                if ($LASTEXITCODE -ne 0 -and ($FromLauncher -or $Source)) { throw "Could not fetch the Amadeus update." }
-                $current = (& git rev-parse --abbrev-ref HEAD).Trim()
-                # The app writes these personal files at runtime (her saved
-                # connection, her personality notes). On any machine that has
-                # USED the app they show as "locally changed" - expected, and
-                # they must not block updates (v4.7: the fresh-VM test found
-                # the old check made the installer refuse to update every
-                # existing install that had ever saved settings). Everything
-                # else still blocks, so genuine local work is never touched.
-                # (Git's own fast-forward safety still applies: if an update
-                # ever needed to rewrite one of these files, the merge fails
-                # and the files stay exactly as the user left them.)
-                # Extra files nobody committed do not block either (v4.13,
-                # VM test 2026-10-25: "Install Amadeus.bat" saves
-                # install_windows.ps1 next to itself, and testers drop tools
-                # into the folder - every update was refused). An update never
-                # deletes them; one it would overwrite makes git refuse.
-                $personal = "llm_server\.txt|llm_model\.txt|personality\.txt|api_key\.txt|chatgpt_auth\.json|chatgpt_settings\.json|chatgpt_model\.txt|chatgpt_reasoning\.txt|memory_bridge\.secret"
-                $status   = & git status --porcelain --untracked-files=no | Where-Object { $_ -notmatch $personal }
-                # Allow a launcher test update from another branch while keeping the install on main.
-                if (($current -eq $Branch -or ($testRevision -and $FromLauncher -and $current -eq "main")) -and -not $status) {
+                $target = $updateTarget
+                if (-not $target) { $target = Get-ProjectUpdateTarget $proj }
+                $decision = Get-ProjectUpdateDecision $proj $target
+                if ($decision.Action -eq 'fast-forward') {
                     & git merge --ff-only $target 2>$null | Out-Null
-                    if ($LASTEXITCODE -eq 0) { Log "  Updated to the latest version." "Green" }
-                    elseif (Move-ToRewrittenHistory $target $personal) { Log "  Updated to the latest version (your own settings and personality were kept)." "Green" }
-                    else { Log "  Could not fast-forward (local commits present?) - leaving it as is." "Yellow" }
-                } elseif (($current -eq $LegacyBranch -or ($current -eq "HEAD" -and $Branch -eq "main" -and (& git describe --tags --exact-match HEAD 2>$null) -match '^v\d')) -and -not $status) {
-                    # An install from an older installer (feature branch), or
-                    # one made by a PINNED installer (v3.1.1: it sits on a
-                    # release tag, not on a branch): move it to main - only
-                    # when it holds nothing of the user's own.
-                    if (Move-ToRewrittenHistory $target $personal) {
-                        & git checkout -q -B $Branch 2>$null | Out-Null
-                        if (-not $testRevision) { & git branch -q --set-upstream-to $target $Branch 2>$null | Out-Null }
-                        & git branch -q -D $LegacyBranch 2>$null | Out-Null
-                        Log "  Updated to the latest version (now following the main branch)." "Green"
-                    } else {
-                        Log ("  This folder has changes of its own on branch '" + $current + "', so I did NOT touch it.") "Yellow"
+                    $updated = $LASTEXITCODE -eq 0 -or (Move-ToRewrittenHistory $target $decision.Personal)
+                } elseif ($decision.Action -in @('rewritten-history', 'switch')) {
+                    $updated = Move-ToRewrittenHistory $target $decision.Personal
+                }
+                if ($updated -and $decision.Action -eq 'switch') {
+                    & git checkout -q -B $Branch 2>$null | Out-Null
+                    $updated = $LASTEXITCODE -eq 0
+                    if ($updated) {
+                        if ($target -ne 'FETCH_HEAD') { & git branch -q --set-upstream-to $target $Branch 2>$null | Out-Null }
+                        if ($Branch -ne $LegacyBranch) { & git branch -q -D $LegacyBranch 2>$null | Out-Null }
                     }
-                } elseif ($current -ne $Branch) {
-                    Log ("  This folder is on branch '" + $current + "', so I did NOT touch it.") "Yellow"
-                    Log ("  The new features live on branch '" + $Branch + "'.") "Yellow"
+                }
+                if ($updated) {
+                    $head = (& git rev-parse HEAD 2>$null | Out-String).Trim()
+                    $newest = (& git rev-parse $target 2>$null | Out-String).Trim()
+                    $updated = $head -and $head -eq $newest
+                }
+                if ($updated) {
+                    Log "  Updated to the latest version." "Green"
+                    if ($ReplaceDefaults) { Apply-NewDefaults $proj }
                 } else {
-                    Log "  It has unsaved local changes - not updating, so nothing of yours is lost." "Yellow"
-                }
-                # Her new defaults (the answer from the start): only when the
-                # update above really brought the newest version.
-                if ($ReplaceDefaults) {
-                    $head = (& git rev-parse HEAD 2>$null | Out-String).Trim()
-                    $newest = (& git rev-parse $target 2>$null | Out-String).Trim()
-                    if ($head -and $head -eq $newest) { Apply-NewDefaults $proj }
-                    else { Log "  Her personality and voice rules were NOT replaced: this copy could not be updated (see above)." "Yellow" }
-                }
-                if ($FromLauncher) {
-                    $head = (& git rev-parse HEAD 2>$null | Out-String).Trim()
-                    $newest = (& git rev-parse $target 2>$null | Out-String).Trim()
-                    if (-not $head -or $head -ne $newest) { throw "The installed project could not be updated to the requested revision." }
+                    if ($decision.Action -eq 'skip') { Log ("  " + $decision.Reason) "Yellow" }
+                    else { Log "  Could not update the project to the requested revision." "Yellow" }
                 }
             } finally { Pop-Location }
         } else {
-            if ($FromLauncher) { throw "The installed project has no Git checkout to update." }
-            Log "  (Not a git folder - cannot update it; using it as is.)" "Yellow"
+            Log "  The installed project has no Git checkout to update." "Yellow"
+        }
+        if (-not $updated) {
+            if ($ReplaceDefaults) { Log "  Her personality and voice rules were NOT replaced: this copy could not be updated (see above)." "Yellow" }
+            if ($moved.Count) {
+                Log ("  WARNING: Her program files moved, but her code update did not finish. She may not start. Run the installer again or ask on Discord: " + $DiscordHelpUrl) "Yellow"
+            }
+            Copy-InstallLogToProject $proj
+            exit 1
         }
     } else {
         Ensure-Clone $ForkUrl $proj $Branch @("backend\main.py","start_windows.bat") $true

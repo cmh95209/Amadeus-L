@@ -30,6 +30,7 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Clear-LegacyPipCache', 'Test-CondaEnvsEmpty', 'Test-LegacyMinicondaRemoved', 'Wait-LegacyMinicondaUninstall',
     'Remove-LegacyMiniconda', 'Remove-LegacyWingetFfmpeg',
     'Invoke-LegacyCleanup',
+    'Get-ProjectUpdateDecision', 'Test-ProjectUpdateBeforeMigration', 'Test-RewrittenHistory',
     'Select-AppLanguage', 'Invoke-LlmChoice', 'Update-KeptChoice', 'Confirm-NewDefaults', 'Offer-StartAmadeus')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and
     $names -contains $n.Name }, $true)
@@ -384,6 +385,72 @@ $again = @(Get-EnvMoves @())
         self.assertEqual(Path(found["Python"]), new / "python.exe")
         self.assertEqual(found["Again"], 0)
         self.assertFalse(found["Journal"])
+
+    def test_project_update_preflight_keeps_old_runtime_when_code_is_skipped(self):
+        source = _INSTALLER.read_text(encoding="utf-8").split("\nif ($HardwareCheckOnly) {", 1)[1]
+        gate = source.index("if (-not (Test-ProjectUpdateBeforeMigration $proj $updateTarget))")
+        self.assertLess(gate, source.index("\n    Repair-MoveJournal"))
+        self.assertLess(gate, source.index("\n    $moves = @()"))
+        self.assertLess(gate, source.index("\n    Save-RuntimePaths $proj $amPy"))
+        self.assertLess(gate, source.index("\n                $freedGb += Invoke-LegacyCleanup"))
+        self.assertIn("$decision = Get-ProjectUpdateDecision $proj $target", source)
+        for scenario in ("other-branch", "dirty", "diverged", "main", "launcher", "legacy", "pinned"):
+            with self.subTest(scenario=scenario):
+                found = self.run_helpers(f"$scenario = '{scenario}'\n" + r"""
+$EnvApp = "amadeus-$scenario"
+$EnvNames.app = $EnvApp
+$proj = Join-Path $InstallDir ('Project-' + $scenario)
+$old = Join-Path $Fixture "legacy-$scenario\$EnvApp"
+$new = Join-Path $Layout.Envs $EnvApp
+$oldPython = Join-Path $old 'python.exe'
+$newPython = Join-Path $new 'python.exe'
+New-Item -ItemType Directory -Force -Path (Join-Path $proj '.git'), $old, $Layout.Runtime | Out-Null
+[IO.File]::WriteAllText($oldPython, 'legacy python')
+Save-RuntimePaths $proj $oldPython $null $null $null $null $null ''
+$Branch = if ($scenario -eq 'launcher') { 'release/test' } else { 'main' }
+$LegacyBranch = 'feature/character-memory-spike'
+$FromLauncher = $scenario -eq 'launcher'
+$script:notes = @()
+function Step($n, $title) { }
+function Log($message, $color) { $script:notes += $message }
+function Copy-InstallLogToProject($project) { }
+function Resolve-Exe($name) { 'Invoke-FakeGit' }
+function Invoke-FakeGit {
+    $global:LASTEXITCODE = 0
+    switch ($args[2]) {
+        'rev-parse' {
+            if ($scenario -eq 'other-branch') { 'release/old' }
+            elseif ($scenario -eq 'legacy') { $LegacyBranch }
+            elseif ($scenario -eq 'pinned') { 'HEAD' }
+            else { 'main' }
+        }
+        'describe' { 'v3.3.0' }
+        'status' { if ($scenario -eq 'dirty') { ' M backend/main.py' } else { ' M backend/data/personality.txt' } }
+        'merge-base' { if ($args[3] -eq '--is-ancestor' -and $scenario -eq 'diverged') { $global:LASTEXITCODE = 1 } }
+        'log' { if ($scenario -eq 'diverged') { 'Someone Else' } }
+        default { throw 'Unexpected Git command' }
+    }
+}
+function Test-MovedPart($move, $repairMemory) { return $true }
+$target = if ($FromLauncher) { 'FETCH_HEAD' } else { 'fork/main' }
+$allowed = Test-ProjectUpdateBeforeMigration $proj $target
+$migrated = $false
+if ($allowed) {
+    $migrated = Invoke-RuntimeMove (New-RuntimeMove 'app' $old $new)
+}
+$record = Read-RuntimePath $proj 'app_python.txt'
+$expectedPython = if ($allowed) { $newPython } else { $oldPython }
+@{ Allowed = $allowed; Moved = $migrated; OldExists = (Test-Path -LiteralPath $old);
+   NewExists = (Test-Path -LiteralPath $newPython -PathType Leaf);
+   RecordMatches = ($record -eq $expectedPython); Notes = $notes } | ConvertTo-Json -Compress
+""")
+                allowed = scenario in ("main", "launcher", "legacy", "pinned")
+                self.assertEqual(found["Allowed"], allowed)
+                self.assertEqual(found["Moved"], allowed, found["Notes"])
+                self.assertEqual(found["OldExists"], not allowed)
+                self.assertEqual(found["NewExists"], allowed)
+                self.assertTrue(found["RecordMatches"])
+                self.assertEqual(any("program files stay" in line for line in found["Notes"]), not allowed)
 
     def test_old_env_moves_and_broken_env_is_retired_only_after_rebuild(self):
         found = self.run_helpers(r"""

@@ -35,6 +35,10 @@ class LayoutStructureTests(unittest.TestCase):
                 preflight = code.index("\ncheck_install_space\n")
                 self.assertLess(preflight, code.index("\nstart_background_downloads\n"))
                 self.assertLess(preflight, code.index("\nstep 2 "))
+                project_check = code.index('! preflight_project_update; then exit')
+                self.assertLess(project_check, code.index("\nplan_install_layout\n"))
+                self.assertLess(project_check, code.index("\nmove_tool_files ||"))
+                self.assertIn('check_project_update || project_update_failed', code)
                 self.assertIn('create -p "$prefix"', code)
                 self.assertIn('HF_HOME="$EMBED_HOME" HF_HUB_CACHE="$EMBED_HOME/hub"', code)
                 self.assertNotIn("--move-to-install-dir", code)
@@ -147,6 +151,59 @@ show_install_storage
         self.assertIn("About 0.0 GB is outside it: ", outside)
         self.assertIn("miniconda3 (0.0 GB)", outside)
         self.assertIn(".amadeus-tools (0.0 GB)", outside)
+
+    def test_project_update_preflight_keeps_old_tools_and_runtime_records_when_code_is_skipped(self):
+        for scenario in ("other-branch", "dirty", "diverged", "main", "launcher", "legacy", "pinned"):
+            with self.subTest(scenario=scenario):
+                output = self.run_layout(f"scenario={scenario}\n" + r"""
+BRANCH=main LEGACY_BRANCH=feature/character-memory-spike FROM_LAUNCHER=0
+if [ "$scenario" = launcher ]; then BRANCH=release/test FROM_LAUNCHER=1; fi
+HOME_ROOT="$(cd "$HOME" && pwd -P)"
+RUNTIME_ROOT="$(cd "$INSTALL_DIR" && pwd -P)/runtime"
+TOOLS_DIR="$RUNTIME_ROOT/tools"
+OLD_TOOLS_DIR="$HOME_ROOT/.amadeus-tools"
+MOVE_JOURNAL="$RUNTIME_ROOT/.move-journal"
+record="$PROJ/.runtime/tools_dir.txt"
+mkdir -p "$PROJ/.git" "$PROJ/.runtime" "$OLD_TOOLS_DIR/node/bin"
+printf '%s' "$OLD_TOOLS_DIR" >"$record"
+printf '#!/bin/sh\nexit 0\n' > "$OLD_TOOLS_DIR/node/bin/node"
+cp "$OLD_TOOLS_DIR/node/bin/node" "$OLD_TOOLS_DIR/node/bin/npm"
+chmod +x "$OLD_TOOLS_DIR/node/bin/node" "$OLD_TOOLS_DIR/node/bin/npm"
+step() { :; }
+copy_install_log() { :; }
+git() {
+    shift 2
+    case "$1:$scenario" in
+        fetch:*|remote:*) return 0 ;;
+        rev-parse:other-branch) printf 'release/old\n' ;;
+        rev-parse:legacy) printf '%s\n' "$LEGACY_BRANCH" ;;
+        rev-parse:pinned) printf 'HEAD\n' ;;
+        rev-parse:*) printf 'main\n' ;;
+        describe:*) printf 'v3.3.0\n' ;;
+        status:dirty) printf ' M backend/main.py\n' ;;
+        status:*) printf ' M backend/data/personality.txt\n' ;;
+        merge-base:diverged) [ "$2" != --is-ancestor ] ;;
+        merge-base:*) return 0 ;;
+        log:diverged) printf 'Someone Else\n' ;;
+        log:*) return 0 ;;
+        *) return 2 ;;
+    esac
+}
+if preflight_project_update; then
+    move_tool_files || exit 2
+    app_py=app-python cm_py=cm-python CONDA=conda EMBED_HOME="$RUNTIME_ROOT/cache/huggingface" INSTALLER_VERSION=v3.3.1
+    env_python() { printf voice-python; }
+    write_runtime || exit 3
+fi
+printf 'record=%s\n' "$(cat "$record")"
+if [ -x "$TOOLS_DIR/node/bin/node" ]; then printf 'moved\n'; fi
+if [ -x "$OLD_TOOLS_DIR/node/bin/node" ]; then printf 'kept\n'; fi
+""")
+                allowed = scenario in ("main", "launcher", "legacy", "pinned")
+                self.assertEqual("moved" in output.splitlines(), allowed)
+                self.assertEqual("kept" in output.splitlines(), not allowed)
+                self.assertEqual("program files stay" in output, not allowed)
+                self.assertRegex(output, r"record=.*/runtime/tools\n" if allowed else r"record=.*/\.amadeus-tools\n")
 
     def test_cleanup_keeps_shared_caches_and_purges_pip_only_on_migration(self):
         output = self.run_layout(r"""

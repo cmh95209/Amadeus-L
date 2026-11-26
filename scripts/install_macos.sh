@@ -1190,7 +1190,9 @@ defaults_to_offer() {
     command -v git >/dev/null 2>&1 || return 0
     # The project moved from cmh95209/Amadeus-Project to cmh95209/Amadeus-L
     # (2026-11-21): installs made before that switch to the new address.
-    if [ -n "${SOURCE_DIR:-}" ]; then
+    if [ -n "${update_target:-}" ]; then
+        target="$update_target"
+    elif [ -n "${SOURCE_DIR:-}" ]; then
         git -C "$PROJ" fetch --quiet "$SOURCE_DIR" "refs/heads/$BRANCH" >/dev/null 2>&1 || return 0
         target=FETCH_HEAD
     else
@@ -1306,6 +1308,105 @@ if torch.backends.mps.is_available():
 }
 
 # >>> INSTALL LAYOUT FUNCTIONS (keep in sync with the other Unix installer)
+
+# >>> PROJECT UPDATE FUNCTIONS
+project_personal_paths() {
+    printf '%s\n' '((llm_server|llm_model|personality|api_key|chatgpt_model|chatgpt_reasoning)\.txt|chatgpt_(auth|settings)\.json|memory_bridge\.secret)'
+}
+
+fetch_project_update() {
+    if [ -z "${SOURCE_DIR:-}" ]; then
+        # Existing installs may still use the project's previous address.
+        case "$(git -C "$PROJ" remote get-url origin 2>/dev/null)" in
+            https://github.com/cmh95209/Amadeus-Project|https://github.com/cmh95209/Amadeus-Project.git|https://github.com/cmh95209/Amadeus-Project/)
+                git -C "$PROJ" remote set-url origin "$REPO_URL" >/dev/null 2>&1 || true ;;
+        esac
+    fi
+    if [ -n "${SOURCE_DIR:-}" ] || { [ "${FROM_LAUNCHER:-0}" = 1 ] && [ "$BRANCH" != main ]; }; then
+        update_target=FETCH_HEAD
+        git -C "$PROJ" fetch --quiet "${SOURCE_DIR:-origin}" "refs/heads/$BRANCH"
+    else
+        update_target="origin/$BRANCH"
+        git -C "$PROJ" fetch --quiet origin
+    fi
+}
+
+only_project_commits() {
+    local authors
+    git -C "$PROJ" merge-base HEAD "$update_target" >/dev/null 2>&1 || return 1
+    authors="$(git -C "$PROJ" log --format=%an "$update_target..HEAD" 2>/dev/null)" || return 1
+    ! grep -q -v -x -e '' -e 'cmh95209' -e 'Amadeus Local Build' <<< "$authors"
+}
+
+check_project_update() {
+    local current status tag switch=0
+    project_update_action=fast-forward
+    project_update_reason="Could not check the existing Amadeus checkout."
+    current="$(git -C "$PROJ" rev-parse --abbrev-ref HEAD 2>/dev/null)" || return 1
+    if [ "$current" = HEAD ] && [ "$BRANCH" = main ]; then
+        tag="$(git -C "$PROJ" describe --tags --exact-match HEAD 2>/dev/null)"
+    else
+        tag=""
+    fi
+    if { [ "$current" = "$LEGACY_BRANCH" ] && [ "$current" != "$BRANCH" ]; } || [[ "$tag" =~ ^v[0-9] ]]; then
+        switch=1
+    elif [ "$current" != "$BRANCH" ] &&
+            ! { [ "${FROM_LAUNCHER:-0}" = 1 ] && [ "$BRANCH" != main ] && [ "$current" = main ]; }; then
+        project_update_reason="This folder is on branch '$current'. The requested update is on '$BRANCH'."
+        return 1
+    fi
+    status="$(git -C "$PROJ" status --porcelain --untracked-files=no 2>/dev/null)" || return 1
+    if [ -n "$status" ] && { grep -Eq '^(AA|DD) ' <<< "$status" ||
+            grep -Eqv "^[ MADT][ MADT] (.*\/)?$(project_personal_paths)\"?$" <<< "$status"; }; then
+        project_update_reason="This folder has unsaved local changes."
+        return 1
+    fi
+    if [ -z "${update_target:-}" ]; then
+        project_update_reason="Could not fetch the Amadeus update."
+        return 1
+    fi
+    if [ "$switch" = 0 ]; then
+        if git -C "$PROJ" merge-base --is-ancestor HEAD "$update_target" >/dev/null 2>&1; then return 0; fi
+        if git -C "$PROJ" merge-base --is-ancestor "$update_target" HEAD >/dev/null 2>&1; then
+            project_update_reason="This folder is ahead of the requested revision."
+            return 1
+        fi
+    fi
+    if ! only_project_commits; then
+        project_update_reason="Your existing Amadeus copy has diverged and cannot be updated automatically."
+        return 1
+    fi
+    if [ "$switch" = 1 ]; then project_update_action=switch; else project_update_action=rewritten-history; fi
+}
+
+preflight_project_update() {
+    if [ -e "$PROJ/.git" ]; then
+        local recorded legacy="$HOME/.amadeus-tools" own="$INSTALL_DIR/runtime/tools"
+        recorded="$(runtime_value tools_dir)"
+        case "$recorded" in "$legacy"|/*/runtime/tools) ;; *) recorded="$legacy" ;; esac
+        local PATH="$own/git/bin:$own/bin:$recorded/git/bin:$recorded/bin:$legacy/git/bin:$legacy/bin:$PATH"
+        fetch_project_update >>"$INSTALL_LOG" 2>&1 || update_target=""
+        if check_project_update; then return 0; fi
+    elif [ -f "$PROJ/backend/main.py" ]; then
+        project_update_reason="This project has no Git checkout to update."
+    else
+        return 0
+    fi
+    step 3 "Checking the Amadeus project"
+    log "  $project_update_reason"
+    log "Her program files stay where they are, because this folder's code is not being updated (see step 3)."
+    copy_install_log
+    return 1
+}
+
+project_update_failed() {
+    if [ "${LEGACY_LAYOUT_MIGRATED:-0}" = 1 ]; then
+        log "  WARNING: Her program files moved, but her code update did not finish. She may not start. Run the installer again or ask on Discord."
+    fi
+    defaults_not_replaced
+    die "$1" "Run the installer again after the project can be updated."
+}
+# <<< PROJECT UPDATE FUNCTIONS
 runtime_value() {
     local path="$PROJ/.runtime/$1.txt"
     if [ -f "$path" ]; then cat "$path"; fi
@@ -2545,6 +2646,7 @@ fi
 # ----------------------------------------------------------------------------
 #  STEP 0: how should she think? (before anything is downloaded)
 # ----------------------------------------------------------------------------
+if [ "$LLM_SCREENS_ONLY" != 1 ] && ! preflight_project_update; then exit "$FROM_LAUNCHER"; fi
 if [ "$FROM_LAUNCHER" = 0 ]; then select_app_language; fi
 hardware_check
 llm_choice_step
@@ -2879,22 +2981,18 @@ fi
 # ----------------------------------------------------------------------------
 step 3 "Getting Amadeus (the project files)"
 
-if [ -d "$PROJ/.git" ]; then
+if [ -e "$PROJ/.git" ]; then
     log "  Found an existing Amadeus at $PROJ - updating it..."
-    # The project moved from cmh95209/Amadeus-Project to cmh95209/Amadeus-L
-    # (2026-11-21): installs made before that switch to the new address.
-    if [ -z "${SOURCE_DIR:-}" ]; then
-        case "$(git -C "$PROJ" remote get-url origin 2>/dev/null)" in
-            https://github.com/cmh95209/Amadeus-Project|https://github.com/cmh95209/Amadeus-Project.git|https://github.com/cmh95209/Amadeus-Project/)
-                git -C "$PROJ" remote set-url origin "$REPO_URL" >/dev/null 2>&1 || true ;;
-        esac
+    if [ -z "${update_target:-}" ]; then
+        fetch_project_update || project_update_failed "Could not reach the project repository."
     fi
+    check_project_update || project_update_failed "$project_update_reason"
     # Personal live-value files (her saved connection, personality) are kept
     # out of the update - the same rule as the Windows installer. Only files
     # that are actually changed are shelved, and only a shelf made here is
     # put back afterwards.
-    personal="$(git -C "$PROJ" diff --name-only 2>/dev/null \
-                | grep -E '(^|/)((llm_server|llm_model|personality|chatgpt_model|chatgpt_reasoning)\.txt|chatgpt_(auth|settings)\.json|memory_bridge\.secret)$' || true)"
+    personal="$(git -C "$PROJ" diff --name-only HEAD 2>/dev/null \
+                | grep -E "(^|/)$(project_personal_paths)$" || true)"
     stashed=""
     if [ -n "$personal" ] && git -C "$PROJ" stash push --quiet -m "amadeus-installer-personal" -- $personal; then
         stashed="$(git -C "$PROJ" rev-parse --verify --quiet 'stash@{0}' || true)"
@@ -2916,55 +3014,32 @@ if [ -d "$PROJ/.git" ]; then
         fi
         stashed=""
     }
-    update_target="origin/$BRANCH"
-    if [ -n "${SOURCE_DIR:-}" ] || { [ "${FROM_LAUNCHER:-0}" = 1 ] && [ "$BRANCH" != main ]; }; then
-        update_target=FETCH_HEAD
-        git -C "$PROJ" fetch --quiet "${SOURCE_DIR:-origin}" "refs/heads/$BRANCH"
-    else
-        git -C "$PROJ" fetch --quiet origin
-    fi || { restore_personal; defaults_not_replaced; die "Could not reach the project repository." \
-            "Check your internet connection, then re-run the installer."; }
-    # Move onto origin/$BRANCH ONLY when this copy holds nothing of the user's
-    # own: every commit the target lacks was published by this project, and
-    # both share the original project's history. Covers (a) an install made
-    # by an older installer on the old feature branch and (b) the one-time
-    # history clean-up of v2.1 (old commits no longer fast-forward).
-    only_project_commits() {
-        own="$(git -C "$PROJ" log --format=%an "$update_target..HEAD" 2>/dev/null \
-               | grep -v -x -e 'cmh95209' -e 'Amadeus Local Build' || true)"
-        git -C "$PROJ" merge-base HEAD "$update_target" >/dev/null 2>&1 && [ -z "$own" ]
-    }
-    current="$(git -C "$PROJ" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
-    if [ "$current" = "$LEGACY_BRANCH" ]; then
-        if only_project_commits && git -C "$PROJ" checkout --quiet -B "$BRANCH" "$update_target"; then
-            git -C "$PROJ" branch --quiet --set-upstream-to "origin/$BRANCH" "$BRANCH" >/dev/null 2>&1 || true
-            git -C "$PROJ" branch --quiet -D "$LEGACY_BRANCH" >/dev/null 2>&1 || true
-            log "  (moved this copy from the old feature branch to main)"
+    if [ "$project_update_action" = switch ]; then
+        if git -C "$PROJ" checkout --quiet -B "$BRANCH" "$update_target"; then
+            if [ "$update_target" != FETCH_HEAD ]; then
+                git -C "$PROJ" branch --quiet --set-upstream-to "$update_target" "$BRANCH" >/dev/null 2>&1 || true
+            fi
+            if [ "$BRANCH" != "$LEGACY_BRANCH" ]; then
+                git -C "$PROJ" branch --quiet -D "$LEGACY_BRANCH" >/dev/null 2>&1 || true
+            fi
+            log "  (switched this copy to the $BRANCH branch)"
         else
             restore_personal
-            defaults_not_replaced
-            die "Your existing Amadeus copy has changes of its own and cannot be updated automatically." \
-                "Easiest fix: delete the folder $PROJ and re-run this installer (a fresh copy is created)."
+            project_update_failed "Could not switch the project to the requested branch."
         fi
     else
-        # Test updates can use another branch's revision while the install stays on main.
-        if [ "$update_target" != FETCH_HEAD ] && ! git -C "$PROJ" checkout --quiet "$BRANCH" 2>/dev/null; then
-            log "  (note: the local copy is not on the expected branch - continuing on what it has)"
-        fi
         if ! git -C "$PROJ" merge --ff-only --quiet "$update_target" 2>/dev/null; then
             if only_project_commits && git -C "$PROJ" reset --quiet --keep "$update_target"; then
                 log "  (the project's history was cleaned up - moved this copy onto it)"
             else
                 restore_personal
-                defaults_not_replaced
-                die "Your existing Amadeus copy has diverged and cannot be updated automatically." \
-                    "Easiest fix: delete the folder $PROJ and re-run this installer (a fresh copy is created)."
+                project_update_failed "Your existing Amadeus copy has diverged and cannot be updated automatically."
             fi
         fi
     fi
     restore_personal
-    if [ "$update_target" = FETCH_HEAD ] && [ "$(git -C "$PROJ" rev-parse HEAD)" != "$(git -C "$PROJ" rev-parse "$update_target")" ]; then
-        die "The installed project could not be updated to the requested revision."
+    if [ "$(git -C "$PROJ" rev-parse HEAD)" != "$(git -C "$PROJ" rev-parse "$update_target")" ]; then
+        project_update_failed "The installed project could not be updated to the requested revision."
     fi
     # Her new defaults (the answer from the start): only when the update
     # above really brought the newest version.
@@ -2976,6 +3051,8 @@ if [ -d "$PROJ/.git" ]; then
         fi
     fi
     log "  Updated to the latest version on the $BRANCH branch."
+elif [ -n "${update_target:-}" ]; then
+    project_update_failed "The installed project has no Git checkout to update."
 else
     log "  Downloading the project (a few dozen MB)..."
     clone_or_update "${SOURCE_DIR:-$REPO_URL}" "$PROJ" "$BRANCH"

@@ -75,8 +75,8 @@ class InstallerChoiceTextTests(unittest.TestCase):
     def check_posix_installer(self, name, machine):
         source = _INSTALLER.with_name(name).read_text(encoding="utf-8")
         self.check_menu_and_summary(source, machine, source.split('step 11 "All done"', 1)[1])
-        personal = source.split('personal="$(git', 1)[1]
-        self.check_personal_pattern(re.search(r"grep -E '([^']+)'", personal)[1])
+        personal = source.split("project_personal_paths() {", 1)[1].split("}", 1)[0]
+        self.check_personal_pattern(re.search(r"printf '%s\\n' '([^']+)'", personal)[1])
 
     def test_linux_choice_text_and_personal_files(self):
         self.check_posix_installer("install_linux.sh", "PC")

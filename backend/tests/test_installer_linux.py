@@ -192,7 +192,7 @@ class ScriptTextTests(unittest.TestCase):
 
     def test_update_step_is_the_macs(self):
         def update(text):
-            start = text.index('if [ -d "$PROJ/.git" ]; then\n    log "  Found an existing Amadeus')
+            start = text.index('if [ -e "$PROJ/.git" ]; then\n    log "  Found an existing Amadeus')
             end = text.index('    log "  Updated to the latest version on the $BRANCH branch."', start)
             return _code_only(text[start:end])
         self.assertEqual(update(_text()), update(_text(_MAC)))
@@ -227,7 +227,7 @@ class ScriptTextTests(unittest.TestCase):
         # 2026-11-08 test: a project copy holding Git-LFS placeholders left
         # her voice failing on every line.
         text = _text()
-        step3 = text[text.index('step 3 "'):text.index('step 4 "')]
+        step3 = text[text.index('step 3 "Getting Amadeus (the project files)"'):text.index('step 4 "')]
         ref = "backend/assets/reference_audio/kurisu10s.wav"
         self.assertIn(ref, step3)
         self.assertTrue((_ROOT / ref).exists())

@@ -140,7 +140,8 @@ _EXTRACT = r"""
 param($Installer, $Out)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
 $names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRewrittenHistory',
-           'Join-ProcessArgs', 'Resolve-Exe', 'Invoke-Tool', 'Update-MovedRemotes')
+           'Join-ProcessArgs', 'Resolve-Exe', 'Invoke-Tool', 'Update-MovedRemotes', 'Copy-InstallLogToProject',
+           'Test-RewrittenHistory', 'Get-ProjectUpdateTarget', 'Get-ProjectUpdateDecision')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw ('expected ' + $names.Count + ' functions, found ' + @($defs).Count) }
 Set-Content -Path $Out -Value ((@($defs) | ForEach-Object { $_.Extent.Text }) -join "`n`n") -Encoding utf8
@@ -150,7 +151,7 @@ Set-Content -Path $Out -Value ((@($defs) | ForEach-Object { $_.Extent.Text }) -j
 def _win_update_block() -> str:
     """Step 3's 'Already have Amadeus-Project - checking for updates' part."""
     text = _WIN.read_text(encoding="utf-8").replace("\r\n", "\n")
-    start = text.index('    if (Test-Complete $proj @("backend\\main.py","start_windows.bat")) {')
+    start = text.index('    if ($existingInstall -or (Test-Complete $proj @("backend\\main.py","start_windows.bat"))) {')
     end = text.index('    } else {\n        Ensure-Clone $ForkUrl $proj', start)
     return text[start:end] + "    }\n"
 
@@ -235,7 +236,8 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [re
 $names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRewrittenHistory',
            'Join-ProcessArgs', 'Resolve-Exe', 'Invoke-Tool', 'Read-Answer', 'Die', 'Write-Utf8File',
            'ConvertTo-NormalText', 'Get-GitFileText', 'Get-NewDefaultText', 'Get-DefaultsToOffer',
-           'Confirm-NewDefaults', 'Apply-NewDefaults', 'Update-MovedRemotes')
+           'Confirm-NewDefaults', 'Apply-NewDefaults', 'Update-MovedRemotes', 'Copy-InstallLogToProject',
+           'Test-RewrittenHistory', 'Get-ProjectUpdateTarget', 'Get-ProjectUpdateDecision')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw ('expected ' + $names.Count + ' functions, found ' + @($defs).Count) }
 $variables = @('$DefaultsFiles', '$Utf8NoBom')
@@ -397,9 +399,10 @@ def _mac_update_block() -> str:
     """Step 3 of the Mac installer, from 'Found an existing Amadeus' to
     the end of the update branch."""
     text = _MAC.read_text(encoding="utf-8").replace("\r\n", "\n")
-    start = text.index('if [ -d "$PROJ/.git" ]; then\n    log "  Found an existing Amadeus')
+    helpers = text.split("# >>> PROJECT UPDATE FUNCTIONS\n", 1)[1].split("# <<< PROJECT UPDATE FUNCTIONS", 1)[0]
+    start = text.index('if [ -e "$PROJ/.git" ]; then\n    log "  Found an existing Amadeus')
     end = text.index('    log "  Updated to the latest version on the $BRANCH branch."\n', start)
-    return text[start:end] + '    log "  Updated to the latest version on the $BRANCH branch."\nfi\n'
+    return helpers + text[start:end] + '    log "  Updated to the latest version on the $BRANCH branch."\nfi\n'
 
 
 @unittest.skipUnless(_BASH and _GIT, "bash + git needed")
@@ -646,9 +649,10 @@ class MacNewDefaultsTests(_FakeRelease):
 class SameRuleTests(unittest.TestCase):
     def test_both_installers_keep_the_same_personal_files(self):
         win = re.search(r'\$personal = "([^"]+)"', _WIN.read_text(encoding="utf-8")).group(1)
+        mac = _MAC.read_text(encoding="utf-8").split("project_personal_paths() {", 1)[1].split("}", 1)[0]
         for name in ("llm_server", "llm_model", "personality"):
             self.assertIn(name, win)
-            self.assertIn(name, _MAC.read_text(encoding="utf-8").split("STEP 3")[1][:2500])
+            self.assertIn(name, mac)
 
 
 if __name__ == "__main__":

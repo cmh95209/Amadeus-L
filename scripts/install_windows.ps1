@@ -295,18 +295,29 @@ param(
     [switch]$SkipLlmDownload,
     # Test: ONLY the built-in-model screens + settings file (implies
     # -SkipLlmDownload): no programs, environments or project download.
-    [switch]$LlmScreensOnly
+    [switch]$LlmScreensOnly,
+    [switch]$FromLauncher
 )
-$InstallerVersion = "v3.3.0"
+$InstallerVersion = "v3.3.1"
+
+# TUNABLES: additional disk space in GB, including unpacked programs.
+$InstallGb = @{
+    VoiceGpu = 6.0; VoiceCpu = 1.6; TorchGpuPeak = 2.6; TorchCpuPeak = 0.3
+    AppEnv = 0.2; CmEnv = 0.2; MemoryVenv = 1.1; Embedder = 1.2
+    VoiceModels = 1.3; Project = 0.5; NodeModules = 0.3
+    Tools = 0.9; Git = 0.05; Node = 0.12; Ffmpeg = 0.35; Speech = 0.5
+    Miniconda = 0.9; Llama = 0.8; Headroom = 0.10
+}
+$MinicondaDownloadAttempts = 3
+$MinicondaDownloadTimeoutSeconds = 3600
+$DiskDisplayScale = 10
 # Set in step 2 when the PC's own Node.js could not run her web page and
 # Amadeus' own copy is used instead (step 9 then sets the web page's parts up
 # again with it).
 $NodeSwitched = $false
-# Set in step 2 when Amadeus' own Miniconda is the one in use (v4.13.4).
-$OwnConda = $false
-
 $ErrorActionPreference = "Continue"
 $ProgressPreference    = "SilentlyContinue"   # makes downloads noticeably faster
+$InitialPath = $env:Path
 # Newer Miniconda (25.1 and up - what this installer installs) ships a
 # plugin that refuses to build environments unattended until Anaconda's
 # channel Terms of Service are accepted (CondaToSNonInteractiveError).
@@ -326,12 +337,29 @@ if ($InstallDir -and -not (Test-InstallDirOk $InstallDir)) {
     Write-Host ("INSTALL STOPPED: '" + $InstallDir + "' is not a full folder path.") -ForegroundColor Red
     Write-Host "Use a full path such as D:\Amadeus after -InstallDir, or leave -InstallDir out" -ForegroundColor Yellow
     Write-Host "to install in your user folder (" (Join-Path $env:USERPROFILE "Amadeus") ")." -ForegroundColor Yellow
-    Read-Host "Press Enter to close this window" | Out-Null
+    if (-not $FromLauncher) { Read-Host "Press Enter to close this window" | Out-Null }
     exit 1
 }
 if (-not $InstallDir) { $InstallDir = Join-Path $env:USERPROFILE "Amadeus" }
-$InstallDir = $InstallDir.TrimEnd('\')
-if ($InstallDir -match '^[A-Za-z]:$') { $InstallDir += '\' }   # a drive root keeps its backslash
+$InstallDir = [IO.Path]::GetFullPath($InstallDir)
+function Test-SamePath($a, $b){
+    if (-not $a -or -not $b) { return $false }
+    return [IO.Path]::GetFullPath($a).TrimEnd('\') -eq [IO.Path]::GetFullPath($b).TrimEnd('\')
+}
+function Get-InstallLayout($dir, $profile){
+    $dir = [IO.Path]::GetFullPath($dir)
+    $runtime = Join-Path $dir "runtime"
+    return [pscustomobject]@{
+        Runtime = $runtime
+        LegacyTools = Join-Path $profile ".amadeus-tools"
+        Tools = Join-Path $runtime "tools"
+        Conda = Join-Path $runtime "miniconda3"
+        Envs = Join-Path $runtime "envs"
+        HfHome = Join-Path $runtime "cache\huggingface"
+        Temp = Join-Path $dir "downloads\temp"
+        Cache = Join-Path $dir "downloads\cache"
+    }
+}
 $LogPath    = Join-Path $InstallDir "install_log.txt"
 # The Amadeus help channel (one constant per script): every failure
 # message ends with this line + the exact file to send.
@@ -398,7 +426,7 @@ function Join-ProcessArgs([string[]]$list){
     return ($parts -join ' ')
 }
 
-# Run one outside program (pip, conda, git, winget, npm) the quiet way:
+# Run one outside program (pip, conda, git, npm) the quiet way:
 #  * EVERY line it prints goes into install_log.txt (and $ExtraLog), under a
 #    ">>> label" heading, with its result code - so a tester's log always
 #    shows WHY something failed, not only that it did;
@@ -527,6 +555,7 @@ $InstallLanguages = @(
 )
 $script:AppLanguage = ""
 function Select-AppLanguage {
+    if ($FromLauncher) { return }
     # A re-run keeps the language already saved (no question).
     if (Test-Path (Join-Path $InstallDir "Amadeus-Project\backend\language.txt")) { return }
     # No one typing (scripted runs, the project's tests): English, changeable in Settings.
@@ -561,14 +590,14 @@ function Save-AppLanguage($proj){
 }
 
 function Die($msg, $extraFile = $null){
-    Stop-BackgroundDownloads   # its ".part" files stay: the next run continues them
+    Stop-InstallRun
     Log "" "Red"; Log ("INSTALL STOPPED: " + $msg) "Red"
     Log ("Need help? Ask on our Discord: " + $DiscordHelpUrl + " - and send the file " + $LogPath + ".") "Yellow"
     if ($extraFile -and (Test-Path $extraFile)) {
         Log ("  (and this one too: " + $extraFile + ")") "Yellow"
     }
     Copy-InstallLogToProject (Join-Path $InstallDir "Amadeus-Project")
-    Read-Host "Press Enter to close this window" | Out-Null
+    if (-not $FromLauncher) { Read-Host "Press Enter to close this window" | Out-Null }
     exit 1
 }
 # The installer's log, copied into the app's logs folder so it stays with her
@@ -587,12 +616,56 @@ function Copy-InstallLogToProject($proj){
 function Refresh-Path {
     $m = [Environment]::GetEnvironmentVariable("Path","Machine")
     $u = [Environment]::GetEnvironmentVariable("Path","User")
-    $env:Path = "$m;$u"
+    $env:Path = "$m;$u;$InitialPath"
     # Amadeus' own portable programs (v4.13) are on no saved PATH: add them.
-    $tools = Join-Path $env:USERPROFILE ".amadeus-tools"
+    $toolPaths = @()
     foreach ($sub in @("node", "git\cmd", "git-lfs", "ffmpeg\bin")) {
-        $dir = Join-Path $tools $sub
-        if (Test-Path $dir) { $env:Path = $dir + ";" + $env:Path }
+        $dir = Join-Path $ToolsDir $sub
+        if (Test-Path -LiteralPath $dir) { $toolPaths += $dir }
+    }
+    $systemPath = $env:Path -split ';' | Where-Object { $_ -and $_ -notin $ExcludedToolPaths }
+    $env:Path = ($toolPaths + @($systemPath)) -join ";"
+}
+
+function Start-InstallScratch($layout){
+    $folders = @{
+        TEMP = $layout.Temp; TMP = $layout.Temp; TMPDIR = $layout.Temp
+        PIP_CACHE_DIR = Join-Path $layout.Cache "pip"
+        UV_CACHE_DIR = Join-Path $layout.Cache "uv"
+        npm_config_cache = Join-Path $layout.Cache "npm"
+    }
+    $scratchPaths = @((Split-Path $layout.Temp -Parent), $layout.Temp, $layout.Cache,
+        (Join-Path $layout.Cache "conda-pkgs"), (Join-Path $layout.Cache "hf-xet")) + @($folders.Values)
+    foreach ($dir in ($scratchPaths | Select-Object -Unique)) {
+        $item = Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw ("Choose an install folder with an ordinary downloads folder. This one points elsewhere: " + $dir)
+        }
+    }
+    $script:ScratchEnvironment = @{}
+    foreach ($name in @($folders.Keys) + @("CONDA_PKGS_DIRS", "CONDA_ALLOW_SOFTLINKS")) {
+        $script:ScratchEnvironment[$name] = [Environment]::GetEnvironmentVariable($name, "Process")
+    }
+    foreach ($name in $folders.Keys) {
+        New-Item -ItemType Directory -Path $folders[$name] -Force -ErrorAction Stop | Out-Null
+        [Environment]::SetEnvironmentVariable($name, $folders[$name], "Process")
+    }
+}
+
+function Stop-InstallRun {
+    if (-not $script:ScratchEnvironment) { return }
+    if ($script:DownloadsStarted) {
+        Stop-BackgroundDownloads  # the resumable model files stay
+        $script:DownloadsStarted = $false
+    }
+    foreach ($name in $script:ScratchEnvironment.Keys) {
+        [Environment]::SetEnvironmentVariable($name, $script:ScratchEnvironment[$name], "Process")
+    }
+    $script:ScratchEnvironment = $null
+    foreach ($dir in @($Layout.Temp, $Layout.Cache)) {
+        try {
+            if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction Stop }
+        } catch { Log ("  Could not clear temporary files in " + $dir + ".") "Yellow" }
     }
 }
 
@@ -636,6 +709,7 @@ $CondaMinNew     = [version]"23.10"
 
 # "conda 24.11.3" -> [version] 24.11, or $null when it does not run.
 function Get-CondaVersion($condaExe){
+    if (-not (Test-Path -LiteralPath $condaExe -PathType Leaf)) { return $null }
     $out = ""
     try { $out = (& $condaExe --version 2>&1 | Out-String).Trim() } catch { $out = "" }
     if ($out -match 'conda\s+(\d+)\.(\d+)') { return [version]($Matches[1] + "." + $Matches[2]) }
@@ -654,13 +728,38 @@ function Get-CondaProblem($ver, [bool]$hasAmadeusEnvs){
 # working install)? Its own envs folder, or the per-user one conda uses when
 # its folder is not writable.
 function Test-CondaHasAmadeusEnvs($condaRoot){
-    foreach ($dir in @((Join-Path $condaRoot "envs"), (Join-Path $env:USERPROFILE ".conda\envs"))) {
+    foreach ($dir in @($Layout.Envs, (Join-Path $condaRoot "envs"), (Join-Path $env:USERPROFILE ".conda\envs"))) {
         if (-not (Test-Path -LiteralPath $dir)) { continue }
         foreach ($e in @(Get-ChildItem -LiteralPath $dir -Directory -Filter "amadeus*" -ErrorAction SilentlyContinue)) {
             if (Test-Path (Join-Path $e.FullName "python.exe")) { return $true }
         }
     }
     return $false
+}
+
+function Get-CondaCandidates($ownDir, $legacyDir, $proj){
+    $defaultDir = Join-Path $env:USERPROFILE "miniconda3"
+    $spots = @($legacyDir, $defaultDir,
+        (Join-Path $env:LOCALAPPDATA "miniconda3"),
+        (Join-Path $env:LOCALAPPDATA "Continuum\miniconda3"),
+        (Join-Path $env:ProgramData "miniconda3"),
+        (Join-Path $env:USERPROFILE "anaconda3"),
+        (Join-Path $env:USERPROFILE "miniforge3"))
+    $paths = @((Join-Path $ownDir "Scripts\conda.exe"), (Read-RuntimePath $proj "conda_exe.txt"))
+    $paths += @($spots | ForEach-Object { Join-Path $_ "Scripts\conda.exe" })
+    $paths += @($env:CONDA_EXE, (Resolve-Exe "conda.exe"))
+    return @($paths | Where-Object { $_ -and [IO.Path]::IsPathRooted($_) -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -Unique)
+}
+
+function Find-UsableConda($candidates){
+    foreach ($exe in $candidates) {
+        $found = Split-Path (Split-Path $exe -Parent) -Parent
+        $foundVer = Get-CondaVersion $exe
+        Write-LogOnly ("  Existing conda: " + $exe + " version " + $foundVer)
+        $condaProblem = Get-CondaProblem $foundVer (Test-CondaHasAmadeusEnvs $found)
+        if (-not $condaProblem) { return $exe }
+        Log ("  Amadeus could not use Miniconda at " + $found + " because " + $condaProblem + ".") "Yellow"
+    }
 }
 
 # Install Miniconda (Anaconda's official "-latest" download) into $dest, for
@@ -674,15 +773,25 @@ function Install-MinicondaDirect($dest){
     try {
         Log "  Downloading Miniconda from Anaconda (about 125 MB, can take a few minutes)..."
         Log ("  from: " + $mcUrl)
-        Invoke-WebRequest $mcUrl -OutFile $mcExe -UseBasicParsing -TimeoutSec 3600
+        for ($attempt = 1; $attempt -le $MinicondaDownloadAttempts; $attempt++) {
+            try {
+                Invoke-WebRequest $mcUrl -OutFile $mcExe -UseBasicParsing -TimeoutSec $MinicondaDownloadTimeoutSeconds -ErrorAction Stop
+                break
+            } catch {
+                if ($attempt -eq $MinicondaDownloadAttempts) { throw }
+                Log "  The Miniconda download was interrupted. Trying again shortly..." "Yellow"
+                Start-Sleep -Seconds $DownloadRetryDelaySeconds
+            }
+        }
         Log ("  Installing Miniconda into " + $dest + " ...")
-        Start-Process -Wait $mcExe -ArgumentList (Get-MinicondaArgs $dest)
+        New-Item -ItemType Directory -Force -Path (Split-Path $dest -Parent) -ErrorAction Stop | Out-Null
+        Start-Process -Wait -WindowStyle Hidden $mcExe -ArgumentList (Get-MinicondaArgs $dest) -ErrorAction Stop
     } catch {
         Log ("  Miniconda download/install failed: " + $_.Exception.Message) "Red"
     } finally {
         Remove-Item $mcExe -Force -ErrorAction SilentlyContinue
     }
-    return (Test-Path (Join-Path $dest "Scripts\conda.exe"))
+    return [bool](Get-CondaVersion (Join-Path $dest "Scripts\conda.exe"))
 }
 
 # Prove a folder is a COMPLETE clone by checking that these files exist inside it.
@@ -808,6 +917,7 @@ function Get-DefaultsToOffer($proj){
 
 # The question (after the A/B one). $true = replace them in step 3.
 function Confirm-NewDefaults($proj){
+    if ($FromLauncher) { return $false }
     $offer = @(Get-DefaultsToOffer $proj)
     if ($offer.Count -eq 0) { return $false }
     Log ""
@@ -905,7 +1015,41 @@ function Find-EnvPathIn($lines, $name){
     }
     return $null
 }
-function Get-EnvPath($name){ return (Find-EnvPathIn (& $conda env list 2>$null) $name) }
+function Get-EnvPath($name){
+    $target = Join-Path $Layout.Envs $name
+    if (Test-Path -LiteralPath $target) { return $target }
+}
+
+function Get-EnvSelector($name){
+    return @("-p", (Join-Path $Layout.Envs $name))
+}
+
+function Read-RuntimePath($proj, $file){
+    $record = Join-Path $proj (".runtime\" + $file)
+    if (-not (Test-Path -LiteralPath $record -PathType Leaf)) { return }
+    $encoding = [Text.Encoding]::UTF8
+    if ($file -eq "app_python.txt") {
+        $cp = [Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage
+        try { $cp = [int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage' -ErrorAction Stop).OEMCP } catch {}
+        if ($cp -gt 0) { $encoding = [Text.Encoding]::GetEncoding($cp) }
+    }
+    try {
+        $path = [IO.File]::ReadAllText($record, $encoding).Trim()
+        if (Test-InstallDirOk $path) { return [IO.Path]::GetFullPath($path) }
+    } catch { return }
+}
+
+function Find-LegacyEnvPath($name, $recorded, $envLists, $legacyRoots){
+    $target = Join-Path $Layout.Envs $name
+    $paths = @($recorded)
+    $paths += @($envLists | ForEach-Object { Find-EnvPathIn $_.Lines $name })
+    $paths += @($legacyRoots | ForEach-Object { Join-Path $_ $name })
+    foreach ($path in ($paths | Where-Object { $_ } | Select-Object -Unique)) {
+        if ((Test-InstallDirOk $path) -and (Split-Path $path -Leaf) -eq $name -and
+            -not (Test-SamePath $path $target) -and (Test-Path -LiteralPath (Join-Path $path "conda-meta\history") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $path "python.exe") -PathType Leaf)) { return $path }
+    }
+}
 
 # An environment works when its own Python runs and has pip. One left
 # half-built by an install that stopped is listed by name but is empty
@@ -921,7 +1065,8 @@ function Test-EnvWorks($path){
 # Remove an environment's folder (conda's own remove first; then the folder
 # itself, only when it carries the environment's name). $true when gone.
 function Remove-EnvFolder($name, $path){
-    Invoke-Tool ("Removing the Python environment '" + $name + "'") $conda @("env", "remove", "-n", $name, "-y")
+    $selector = if ($path) { @("-p", $path) } else { @(Get-EnvSelector $name) }
+    Invoke-Tool ("Removing the Python environment '" + $name + "'") $conda (@("env", "remove") + $selector + @("-y"))
     if ($path -and (Test-Path $path) -and (Split-Path $path -Leaf) -eq $name) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue }
     return (-not ($path -and (Test-Path $path)))
 }
@@ -929,7 +1074,8 @@ function Remove-EnvFolder($name, $path){
 # conda's whole output (all lines - the damaged-package names can be more
 # than the last 15 lines Get-ToolTail keeps).
 function Invoke-CondaCreate($name, $py){
-    Invoke-Tool ("Creating the Python environment '" + $name + "'") $conda @("create", "-n", $name, ("python=" + $py), "-y")
+    $selector = @(Get-EnvSelector $name)
+    Invoke-Tool ("Creating the Python environment '" + $name + "'") $conda (@("create") + $selector + @(("python=" + $py), "-y"))
     return @($script:LastToolLines)
 }
 
@@ -939,30 +1085,22 @@ function Invoke-CondaCreate($name, $py){
 # but which blocks the next create ("prefix already exists").
 function Ensure-Env($name, $py="3.10"){
     $path = Get-EnvPath $name
-    # v4.13.4: with Amadeus' own Miniconda, an environment of the same name
-    # that belongs to the PC's other (too old) conda is not reused: her voice
-    # engine is started by NAME through this conda, which only finds its own.
-    if ($script:OwnConda -and $path -and -not ([string]$path).StartsWith(([string]$condaHome).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
-        Write-LogOnly ("  ignoring '" + $name + "' at " + $path + " (another conda's) - Amadeus' own Miniconda gets its own")
-        $path = $null
-    }
-    $left = Join-Path $condaHome ("envs\" + $name)
-    if (-not $path -and (Test-Path $left)) { $path = $left }
+    $left = Join-Path $Layout.Envs $name
     if ($path) {
-        if (Test-EnvWorks $path) { Log ("  Python environment '" + $name + "' already exists.") "Yellow"; return }
+        if (Test-EnvWorks $path) { Log ("  Reusing the '" + $name + "' Python environment at " + $path + ".") "Green"; return }
         Log ("  Python environment '" + $name + "' is broken (no working Python inside - probably left by an earlier install that stopped). Rebuilding it...") "Yellow"
         if (-not (Remove-EnvFolder $name $path)) { throw ("Could not remove the broken '" + $name + "' Python environment (" + $path + "). Close any program using it, delete that folder, then run the installer again.") }
     }
     $out = Invoke-CondaCreate $name $py
     $ok = ($LASTEXITCODE -eq 0)
-    if (-not $ok -and (Repair-CondaCache $out)) {
+    if (-not $ok -and $CondaScratchPkgs -and (Repair-CondaCache $out $CondaScratchPkgs)) {
         Remove-EnvFolder $name $left | Out-Null        # what the failed try left behind
         $out = Invoke-CondaCreate $name $py
         $ok = ($LASTEXITCODE -eq 0)
     }
     if (-not $ok) {
         if (@(Find-CorruptPackageDirs $out).Count) {
-            throw ("Miniconda's download cache is still damaged after clearing it. Rename the folder " + (Join-Path $condaHome "pkgs") + " to pkgs_old, then run the installer again. If it happens again, add " + $condaHome + " to your antivirus exclusions.`n" + (Get-ToolTail))
+            throw ("Miniconda reported damaged downloads. See the failed packages in the install log, then run the installer again.`n" + (Get-ToolTail))
         }
         throw ("Could not create the '" + $name + "' Python environment.`n" + (Get-ToolTail))
     }
@@ -973,12 +1111,17 @@ function Ensure-Env($name, $py="3.10"){
 # appears to be corrupted" - files missing, usually from an earlier install
 # that stopped halfway or from antivirus). Only folders inside a "pkgs"
 # folder count, so nothing else can ever be picked.
-function Find-CorruptPackageDirs($lines){
+function Find-CorruptPackageDirs($lines, $cacheRoot){
     $text = (@($lines) | ForEach-Object { [string]$_ }) -join "`n"
     $dirs = @()
     foreach ($m in [regex]::Matches($text, 'located at\s+([^\r\n]+?)\s+appears to be corrupted')) {
         $d = $m.Groups[1].Value.Trim()
-        if ((Split-Path (Split-Path $d -Parent) -Leaf) -eq 'pkgs' -and $dirs -notcontains $d) { $dirs += $d }
+        if (-not [IO.Path]::IsPathRooted($d) -or (Split-Path $d -Leaf) -in @('.', '..')) { continue }
+        $parent = Split-Path $d -Parent
+        $allowed = if ($cacheRoot) {
+            [IO.Path]::GetFullPath($parent).TrimEnd('\') -eq [IO.Path]::GetFullPath($cacheRoot).TrimEnd('\')
+        } else { (Split-Path $parent -Leaf) -eq 'pkgs' }
+        if ($allowed -and $dirs -notcontains $d) { $dirs += $d }
     }
     return $dirs        # callers wrap it in @() - a list of 0 or 1 stays a list
 }
@@ -987,8 +1130,8 @@ function Find-CorruptPackageDirs($lines){
 # downloads them again, then empty the rest of the cache. Programs already
 # installed keep working - they have their own copies. Returns $true when
 # conda's output named damaged packages (worth one more try), else $false.
-function Repair-CondaCache($lines){
-    $dirs = @(Find-CorruptPackageDirs $lines)
+function Repair-CondaCache($lines, $cacheRoot){
+    $dirs = @(Find-CorruptPackageDirs $lines $cacheRoot)
     if ($dirs.Count -eq 0) { return $false }
     Log ("  Miniconda's download cache is damaged (" + $dirs.Count + " package(s) with missing files - usually an earlier install that stopped halfway, or antivirus). Clearing it and downloading them again...") "Yellow"
     foreach ($d in $dirs) {
@@ -1000,20 +1143,11 @@ function Repair-CondaCache($lines){
     return $true
 }
 
-# Locate a toolbox's own Python program (the program that actually runs the
-# jobs). conda keeps environments in <miniconda folder>\envs\<name>, and
-# the installer's own `conda create` always lands them there - on a fresh
-# PC included - so this is found everywhere. It returns $null only if a
-# machine keeps its toolboxes somewhere unusual; callers then fall back to
-# the traditional `conda run` helper route, which is still correct (just
-# the slower door that could freeze on some Windows machines).
+# Find Python in the selected environment. Callers can use conda run if
+# conda knows the environment but the executable cannot be found directly.
 function Env-Python($name){
-    $p = Join-Path $condaHome "envs\$name\python.exe"
-    if (Test-Path $p) { return $p }
-    # conda may keep it in another of its folders (e.g. %USERPROFILE%\.conda\envs)
     $e = Get-EnvPath $name
-    if ($e -and (Test-Path (Join-Path $e "python.exe"))) { return (Join-Path $e "python.exe") }
-    return $null
+    if ($e -and (Test-Path -LiteralPath (Join-Path $e "python.exe"))) { return (Join-Path $e "python.exe") }
 }
 
 # v4.13.3: write down WHERE this install's Python and conda are, inside the
@@ -1025,11 +1159,24 @@ function Env-Python($name){
 # %USERPROFILE%\.conda\envs, than the start script used to look in.)
 # app_python.txt is read by a .bat file, so it is saved in the console's own
 # code page (OEM) - a user name with accents or Japanese stays readable.
-# conda_exe.txt is read only by the launcher (Python): UTF-8.
-function Save-RuntimePaths($proj, $appPy, $condaExe){
+# The remaining paths and the version are read as UTF-8 without a BOM.
+function Save-RuntimePaths($proj, $appPy, $condaExe, $voicePy, $cmPy, $tools, $hfHome, $version = $InstallerVersion){
     $rt = Join-Path $proj ".runtime"
+    $previous = [ordered]@{}
     try {
-        New-Item -ItemType Directory -Force -Path $rt | Out-Null
+        Assert-OrdinaryPath $rt
+        New-Item -ItemType Directory -Force -Path $rt -ErrorAction Stop | Out-Null
+        $utf8 = New-Object System.Text.UTF8Encoding $false
+        $records = [ordered]@{
+            "app_python.txt" = $null
+            "conda_exe.txt" = $condaExe
+            "voice_python.txt" = $voicePy
+            "cm_python.txt" = $cmPy
+            "tools_dir.txt" = $tools
+            "hf_home.txt" = $hfHome
+            "version.txt" = $version
+        }
+        $oem = $utf8
         if ($appPy -and (Test-Path -LiteralPath $appPy)) {
             # The console code page Windows really uses (the registry value -
             # 65001 when "Use Unicode UTF-8" is on, which .NET's culture
@@ -1038,13 +1185,28 @@ function Save-RuntimePaths($proj, $appPy, $condaExe){
             try { $cp = [int](Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Nls\CodePage' -ErrorAction Stop).OEMCP } catch {}
             if ($cp -le 0) { $cp = [Globalization.CultureInfo]::CurrentCulture.TextInfo.OEMCodePage }
             $oem = if ($cp -eq 65001) { New-Object System.Text.UTF8Encoding $false } else { [Text.Encoding]::GetEncoding($cp) }
-            [IO.File]::WriteAllText((Join-Path $rt "app_python.txt"), [string]$appPy, $oem)
+            $records["app_python.txt"] = $appPy
         }
-        if ($condaExe -and (Test-Path -LiteralPath $condaExe)) {
-            [IO.File]::WriteAllText((Join-Path $rt "conda_exe.txt"), [string]$condaExe, (New-Object System.Text.UTF8Encoding $false))
+        foreach ($file in $records.Keys) {
+            $value = $records[$file]
+            if (-not $value) { continue }
+            if ($file -in @("conda_exe.txt", "voice_python.txt", "cm_python.txt") -and -not (Test-Path -LiteralPath $value -PathType Leaf)) { continue }
+            $path = Join-Path $rt $file
+            Assert-OrdinaryPath $path
+            $previous[$path] = if ([IO.File]::Exists($path)) { ,([IO.File]::ReadAllBytes($path)) } else { $null }
+            $encoding = if ($file -eq "app_python.txt") { $oem } else { $utf8 }
+            Set-AtomicBytes $path ($encoding.GetBytes([string]$value))
         }
-        Write-LogOnly ("  recorded for the start script: python=" + $appPy + " conda=" + $condaExe)
-    } catch { Write-LogOnly ("  could not record the Python/conda paths: " + $_) }
+        Write-LogOnly ("  Saved the program folders in " + $rt + ".")
+    } catch {
+        foreach ($path in $previous.Keys) {
+            try {
+                if ($null -eq $previous[$path]) { [IO.File]::Delete($path) }
+                else { Set-AtomicBytes $path $previous[$path] }
+            } catch { Write-LogOnly ("  Could not restore " + $path + ": " + $_) }
+        }
+        throw
+    }
 }
 
 # Run pip inside one of the toolboxes. Prefers the toolbox's own Python
@@ -1061,7 +1223,7 @@ function Invoke-PipInEnv($name, $pipArgs, $label = "pip", $extraLog = ""){
         $withRaw = @($pipArgs[0], "--progress-bar", "raw") + @($pipArgs | Select-Object -Skip 1)
     }
     $py = Env-Python $name
-    if ($py) { $exe = $py; $pre = @("-m", "pip") } else { $exe = $conda; $pre = @("run", "-n", $name, "pip") }
+    if ($py) { $exe = $py; $pre = @("-m", "pip") } else { $exe = $conda; $pre = @("run") + @(Get-EnvSelector $name) + @("pip") }
     Invoke-Tool $label $exe ($pre + $withRaw) $extraLog
     if ($LASTEXITCODE -ne 0 -and $withRaw.Count -ne $pipArgs.Count -and
         (Get-ToolTail) -match "no such option|invalid choice|unrecognized arguments") {
@@ -1285,7 +1447,8 @@ function Get-RamGb {
 function Get-FreeDiskGb($path){
     try {
         $root = [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($path))
-        return [math]::Floor((New-Object IO.DriveInfo $root).AvailableFreeSpace / 1GB * 10) / 10
+        $free = (New-Object IO.DriveInfo $root).AvailableFreeSpace
+        return [math]::Floor($free / 1GB * $DiskDisplayScale) / $DiskDisplayScale
     } catch { return -1 }
 }
 
@@ -1487,6 +1650,7 @@ $DownloadRetryDelaySeconds = 15
 # Ask until the answer is one of $valid (upper-cased). Gives up after many
 # empty/invalid answers so a closed input can never loop forever.
 function Read-Answer($prompt, $valid){
+    if ($FromLauncher) { throw "An installer question was reached during an automatic update." }
     for ($i = 0; $i -lt 20; $i++) {
         $a = Read-Host $prompt
         if ($null -eq $a) { $a = "" }
@@ -1518,23 +1682,12 @@ function Confirm-LocalModel($hw){
         } else {
             Log ("  On this PC her voice has to run on the processor, which needs at least " + $TierTable.voice_on_cpu_min_ram_gb + " GB of normal memory (this PC has " + $hw.ram_gb + " GB). So Amadeus will use option B: you connect a model yourself (a cloud service such as OpenRouter, or your own model server).") "Yellow"
         }
-        Read-Host "Press Enter to continue with option B" | Out-Null
+        if (-not $FromLauncher) { Read-Host "Press Enter to continue with option B" | Out-Null }
         return (New-CustomChoice)
     }
     if ($hw.choice.warning) {
         Log ("  " + "NOTICE: this graphics card has less than 8 GB of its own memory. Her built-in model does not fully fit, so part of it runs on the processor. Expect slow replies and a noticeably worse experience (slower still with games or other programs open). For the experience Amadeus is meant to have, choose option B and connect a cloud model (e.g. OpenRouter).") "Cyan"
         if ((Read-Answer "Type A to install the local model anyway, or B for option B" @("A","B")) -eq "B") { return (New-CustomChoice) }
-    }
-    $need = $hw.download_gb + $TierTable.disk_headroom_gb
-    if ($hw.disk_free_gb -ge 0 -and $hw.disk_free_gb -lt $need) {
-        Log ("  Not enough free disk space for the local model: it needs about " + $need + " GB, this drive has " + $hw.disk_free_gb + " GB free.") "Yellow"
-        if ((Read-Answer "Type B to continue with option B, or Q to stop here (free up space, then run the installer again)" @("B","Q")) -eq "Q") {
-            Log "Stopped - nothing was changed. Free up some space, then run the installer again." "Yellow"
-            Copy-InstallLogToProject (Join-Path $InstallDir "Amadeus-Project")
-            Read-Host "Press Enter to close this window" | Out-Null
-            exit 0
-        }
-        return (New-CustomChoice)
     }
     $q = "Download " + $hw.model.label + " (" + $hw.download_gb + " GB) while everything else installs? Type Y (yes) or B (do it myself instead)"
     if ((Read-Answer $q @("Y","B")) -eq "B") { return (New-CustomChoice) }
@@ -1598,6 +1751,7 @@ function Invoke-LlmChoice($hw){
         $prev = $null
         try { $prev = Get-Content $LlmChoiceFile -Raw | ConvertFrom-Json } catch {}
         if ($prev -and ($prev.mode -in @("custom", "chatgpt") -or ($prev.mode -eq "builtin" -and $TierTable.models.($prev.model)))) {
+            if ($FromLauncher) { return (Update-KeptChoice $prev $hw) }
             if ($prev.mode -eq "builtin") { $desc = "A) her built-in local model - " + $TierTable.models.($prev.model).label }
             elseif ($prev.mode -eq "chatgpt") { $desc = "C) use your ChatGPT plan (Plus or Pro)" }
             else { $desc = "B) you connect a model yourself" }
@@ -1622,6 +1776,7 @@ function Invoke-LlmChoice($hw){
             }
         }
     }
+    if ($FromLauncher) { return [pscustomobject]@{ mode = "custom"; kept = $true } }
     Log "  How should Amadeus think?" "Cyan"
     Log "    A) Install and set up a local model automatically (private, runs on this PC, no account needed)"
     Log "    B) I'll do it myself (choose this if using a cloud model or your own local model)"
@@ -1730,9 +1885,10 @@ function Install-LlamaBuild($build){
     $rel  = $TierTable.llama_cpp.release
     $dir  = Join-Path $ModelsDir ("llama.cpp\" + $rel + "-" + $build)
     $done = Join-Path $dir "install_complete.txt"
-    if (Test-Path -LiteralPath $done) {
-        $exe = (Get-Content -LiteralPath $done -Raw).Trim()
-        if ($exe -and (Test-Path -LiteralPath $exe)) { Log ("  Already have llama.cpp " + $rel + " (" + $build + ") - skipping.") "Yellow"; return $exe }
+    $installed = Get-InstalledLlamaExe $build
+    if ($installed) {
+        Log ("  Already have llama.cpp " + $rel + " (" + $build + ") - skipping.") "Yellow"
+        return $installed
     }
     $dl = Join-Path $ModelsDir "downloads"
     foreach ($f in $TierTable.llama_cpp.builds.$build.files) {
@@ -1787,6 +1943,7 @@ function Write-LocalLlmConfig($proj, $choice, $exe, $serverOk, $modelPath, $mode
     if (Test-Path $cfg) { try { $old = Get-Content $cfg -Raw | ConvertFrom-Json } catch {} }
     # Only in-app sign-in can set ChatGPT mode. A kept choice keeps it (other fields still refresh).
     if ($choice.mode -ne "builtin" -and -not $choice.model) {
+        if ($FromLauncher -and $choice.kept) { return }
         if ($old -and $choice.kept -and $old.mode -eq "chatgpt") { return }
         if ($old) { try { $old.mode = "custom"; Write-Utf8File $cfg ($old | ConvertTo-Json -Depth 4) } catch {} }
         elseif ($choice.mode -eq "chatgpt") { Write-Utf8File $cfg (@{ mode = "custom" } | ConvertTo-Json) }
@@ -1911,8 +2068,7 @@ function Get-LocalLlmFiles($choice, $hw){
     elseif ($hw.choice.offered) { $build = $hw.choice.build }
     if (-not $build) { return $files }
     $rel = $TierTable.llama_cpp.release
-    $done = Join-Path $ModelsDir ("llama.cpp\" + $rel + "-" + $build + "\install_complete.txt")
-    if (-not (Test-Path -LiteralPath $done)) {
+    if (-not (Test-LlamaInstalled $build)) {
         foreach ($f in $TierTable.llama_cpp.builds.$build.files) {
             $files += ,@(("https://github.com/ggml-org/llama.cpp/releases/download/" + $rel + "/" + $f.name),
                          (Join-Path $ModelsDir ("downloads\" + $f.name)), $f.bytes, $f.sha256)
@@ -1988,7 +2144,7 @@ function Stop-BackgroundDownloads {
 }
 
 # Start one hidden background program; its process id goes to the pid file.
-function Start-Hidden($name, $exe, [string[]]$argv){
+function Start-Hidden($name, $exe, [string[]]$argv, $childEnv){
     $pidFile = Get-BgPidFile $name
     New-Item -ItemType Directory -Force -Path (Split-Path $pidFile -Parent) | Out-Null
     $psi = New-Object Diagnostics.ProcessStartInfo
@@ -1996,6 +2152,9 @@ function Start-Hidden($name, $exe, [string[]]$argv){
     $psi.Arguments = Join-ProcessArgs $argv
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
+    if ($childEnv) {
+        foreach ($key in $childEnv.Keys) { $psi.EnvironmentVariables[$key] = $childEnv[$key] }
+    }
     # A neutral folder: the installer's own current folder can be the app's
     # backend, whose files (memory.py, api.py, ...) Python would load first.
     $psi.WorkingDirectory = Split-Path $pidFile -Parent
@@ -2079,25 +2238,54 @@ function Wait-Background($name, $files, $activity){
 # after her memory is set up. Not fatal: she fetches it at her first start
 # if this could not finish.
 $EmbedModel = "Qwen/Qwen3-Embedding-0.6B"
-function Get-HfHome { if ($env:HF_HOME) { return $env:HF_HOME } return (Join-Path $env:USERPROFILE ".cache\huggingface") }
-function Test-EmbedModelCached {
-    $snap = Join-Path (Get-HfHome) "hub\models--Qwen--Qwen3-Embedding-0.6B\snapshots"
-    return [bool](Get-ChildItem -LiteralPath $snap -Recurse -Filter "model.safetensors" -ErrorAction SilentlyContinue | Select-Object -First 1)
+$EmbedCacheFolder = "hub\models--Qwen--Qwen3-Embedding-0.6B"
+function Get-HfHome {
+    return $Layout.HfHome
 }
-function Start-EmbedModelDownload($proj){
+function Test-EmbedModelCached($homeDir = (Get-HfHome)){
+    return (Test-EmbedModelFolder (Join-Path $homeDir $EmbedCacheFolder))
+}
+function Test-EmbedModelFolder($folder){
+    $snap = Join-Path $folder "snapshots"
+    foreach ($dir in (Get-ChildItem -LiteralPath $snap -Directory -ErrorAction SilentlyContinue)) {
+        if ((Test-Path -LiteralPath (Join-Path $dir.FullName "model.safetensors") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $dir.FullName "config.json") -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $dir.FullName "tokenizer.json") -PathType Leaf)) { return $true }
+    }
+    return $false
+}
+function Find-CachedEmbedFolder($recordedHome){
+    $folders = @()
+    if ($recordedHome) { $folders += Join-Path $recordedHome $EmbedCacheFolder }
+    foreach ($hub in @($env:HF_HUB_CACHE, $env:HUGGINGFACE_HUB_CACHE)) {
+        if (Test-InstallDirOk $hub) { $folders += Join-Path $hub (Split-Path $EmbedCacheFolder -Leaf) }
+    }
+    $xdgHome = if (Test-InstallDirOk $env:XDG_CACHE_HOME) { Join-Path $env:XDG_CACHE_HOME "huggingface" }
+    foreach ($homeDir in @($env:HF_HOME, $xdgHome, (Join-Path $env:USERPROFILE ".cache\huggingface"))) {
+        if (Test-InstallDirOk $homeDir) { $folders += Join-Path $homeDir $EmbedCacheFolder }
+    }
+    foreach ($folder in ($folders | Select-Object -Unique)) {
+        if (Test-EmbedModelFolder $folder) { return $folder }
+    }
+}
+function Start-EmbedModelDownload($venv){
     if (Test-EmbedModelCached) { return }
-    $py = Join-Path $proj "memory_sidecar\venv\Scripts\python.exe"
-    if (-not (Test-Path -LiteralPath $py)) { return }
+    $py = Join-Path $venv "Scripts\python.exe"
+    if (-not (Test-Path -LiteralPath $py -PathType Leaf)) { return }
     # A small script (isolated mode: no current folder on Python's path) that
     # writes any error to a log, so a failure is never silent.
     $dl = Join-Path $ModelsDir "downloads"
     New-Item -ItemType Directory -Force -Path $dl | Out-Null
-    $script = Join-Path $dl "fetch_memory_model.py"
+    $script = Join-Path $env:TEMP "fetch_memory_model.py"
     $errLog = Join-Path $dl "background_memory.log"
     Remove-Item -LiteralPath $errLog -Force -ErrorAction SilentlyContinue
     Write-Utf8File $script ("import sys, traceback`r`ntry:`r`n    from huggingface_hub import snapshot_download`r`n    snapshot_download('" + $EmbedModel + "')`r`nexcept Exception:`r`n    open(sys.argv[1], 'w', encoding='utf-8').write(traceback.format_exc())`r`n    sys.exit(1)`r`n")
     try {
-        $p = Start-Hidden "memory" $py @("-I", $script, $errLog)
+        $hfHome = Get-HfHome
+        $hub = Join-Path $hfHome "hub"
+        $hfEnv = @{ HF_HOME = $hfHome; HF_XET_CACHE = Join-Path $Layout.Cache "hf-xet";
+            HF_HUB_CACHE = $hub; HUGGINGFACE_HUB_CACHE = $hub }
+        $p = Start-Hidden "memory" $py @("-I", $script, $errLog) $hfEnv
         Log "  Her memory's search model (about 1.2 GB) starts downloading in the background now." "Green"
         Write-LogOnly ("  background download 'memory' (python pid " + $p.Id + "): " + $EmbedModel)
     } catch {
@@ -2105,7 +2293,7 @@ function Start-EmbedModelDownload($proj){
     }
 }
 function Wait-EmbedModelDownload {
-    $script = Join-Path $ModelsDir "downloads\fetch_memory_model.py"
+    $script = Join-Path $env:TEMP "fetch_memory_model.py"
     if (-not (Test-Path -LiteralPath $script)) { return }   # never started (no memory, or already cached)
     Wait-Background "memory" @() "Downloading her memory's search model"
     $errLog = Join-Path $ModelsDir "downloads\background_memory.log"
@@ -2114,6 +2302,47 @@ function Wait-EmbedModelDownload {
     else { Log "  Her memory's search model could not be downloaded right now - she fetches it at her first start." "Yellow" }
     Remove-Item -LiteralPath $script -Force -ErrorAction SilentlyContinue
 }
+
+function Get-InstalledLlamaExe($build){
+    $done = Join-Path $ModelsDir ("llama.cpp\" + $TierTable.llama_cpp.release + "-" + $build + "\install_complete.txt")
+    if (-not (Test-Path -LiteralPath $done -PathType Leaf)) { return }
+    $dir = Split-Path $done -Parent
+    $exe = [IO.File]::ReadAllText($done).Trim()
+    if ($exe -and (Test-InstallDirOk $exe) -and (Test-PathUnder $exe $dir) -and (Test-Path -LiteralPath $exe -PathType Leaf)) {
+        return $exe
+    }
+    $localExe = Get-ChildItem -LiteralPath $dir -Recurse -Filter "llama-server.exe" -File | Select-Object -First 1
+    if ($localExe) { return $localExe.FullName }
+}
+function Test-LlamaInstalled($build){ return [bool](Get-InstalledLlamaExe $build) }
+
+$SpeechRev = "536b0662742c02347bc0e980a01041f333bce120"
+$SpeechSubdir = "speech\faster-whisper-small"
+$SpeechFiles = @(
+    @("config.json", 2370, "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828"),
+    @("model.bin", 483546902, "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"),
+    @("tokenizer.json", 2203239, "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"),
+    @("vocabulary.txt", 459861, "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"))
+$ToolMarkers = [ordered]@{
+    git = @("git\cmd\git.exe"); 'git-lfs' = @("git-lfs\git-lfs.exe"); node = @("node\node.exe")
+    ffmpeg = @("ffmpeg\bin\ffmpeg.exe", "ffmpeg\bin\ffprobe.exe"); speech = @()
+}
+function Test-SpeechFiles($dir){
+    foreach ($file in $SpeechFiles) {
+        $item = Get-Item -LiteralPath (Join-Path $dir $file[0]) -ErrorAction SilentlyContinue
+        if (-not $item -or $item.PSIsContainer -or $item.Length -ne $file[1]) { return $false }
+    }
+    return $true
+}
+function Test-ToolPart($base, $part){
+    if ($part -eq "speech") { return (Test-SpeechFiles (Join-Path $base $SpeechSubdir)) }
+    foreach ($marker in $ToolMarkers[$part]) {
+        if (-not (Test-Path -LiteralPath (Join-Path $base $marker) -PathType Leaf)) { return $false }
+    }
+    if ($part -eq "node") { return (-not (Get-NodeProblem (Join-Path $base ($ToolMarkers.node[0])))) }
+    return $true
+}
+function Test-FfmpegPair { return [bool]((Get-Command ffmpeg -ErrorAction SilentlyContinue) -and (Get-Command ffprobe -ErrorAction SilentlyContinue)) }
 
 # The local-model step for whichever option was chosen. Returns $true
 # when option A's model is ready (option B: when llama.cpp is in place).
@@ -2132,6 +2361,7 @@ function Install-LocalLlm($proj, $choice, $hw){
 function Offer-StartAmadeus($proj){
     $ProgressPreference = "Continue"
     Write-Progress -Id 1 -Activity "Installing Amadeus" -Completed
+    if ($FromLauncher) { return }
     $bat = Join-Path $proj "start_windows.bat"
     if (-not (Test-Path $bat)) { Read-Host "Press Enter to close this window" | Out-Null; return }
     Log ""
@@ -2148,6 +2378,662 @@ function Offer-StartAmadeus($proj){
     Read-Host "Press Enter to close this window" | Out-Null
 }
 
+function Get-MemoryVenvPaths($proj){
+    $base = Join-Path $proj "memory_sidecar"
+    return @( (Join-Path $base "venv"), (Join-Path $base ".venv_installed") )
+}
+
+function Get-ActiveMemoryVenvPaths($proj){
+    # The launcher records the runtime venv. Older installs use the local marker.
+    $venv = Read-RuntimePath $proj "cm_venv.txt"
+    if ($venv -and (Test-Path -LiteralPath (Join-Path $venv "Scripts\python.exe") -PathType Leaf)) {
+        return @($venv, (Join-Path $proj ".runtime\cm_venv.txt"))
+    }
+    Get-MemoryVenvPaths $proj
+}
+
+function Restore-MemoryVenv($paths, [bool]$keepNew){
+    foreach ($path in $paths) {
+        $backup = $path + ".before-amadeus-move"
+        if (-not (Test-Path -LiteralPath $backup)) { continue }
+        if ($keepNew) { Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction Stop }
+        else {
+            if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }
+            Move-Item -LiteralPath $backup -Destination $path -ErrorAction Stop
+        }
+    }
+}
+
+
+function Test-PathUnder($path, $root){
+    return [IO.Path]::GetFullPath($path).StartsWith(
+        [IO.Path]::GetFullPath($root).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Assert-OrdinaryPath($path){
+    for ($dir = [IO.Path]::GetFullPath($path); $dir; $dir = [IO.Path]::GetDirectoryName($dir)) {
+        $item = Get-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw ("This migration path points elsewhere: " + $dir)
+        }
+    }
+}
+
+function Get-TreeManifest($root, $dir = $root, [bool]$shared = $false){
+    foreach ($item in (Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)) {
+        $link = [bool]($item.Attributes -band [IO.FileAttributes]::ReparsePoint)
+        $length = $item.Length
+        $source = $item.FullName
+        if ($link) {
+            if (-not $shared -or $item.PSIsContainer -or -not $item.Target) {
+                throw ("This migration path points elsewhere: " + $source)
+            }
+            # HF snapshots can link to blobs in this same model folder.
+            $source = [string]@($item.Target)[0]
+            if (-not [IO.Path]::IsPathRooted($source)) { $source = Join-Path $item.DirectoryName $source }
+            $source = [IO.Path]::GetFullPath($source)
+            if (-not (Test-PathUnder $source $root)) { throw ("Model link leaves its cache folder: " + $item.FullName) }
+            Assert-OrdinaryPath $source
+            $length = (Get-Item -LiteralPath $source -ErrorAction Stop).Length
+        }
+        [pscustomobject]@{
+            Relative = $item.FullName.Substring($root.Length).TrimStart('\')
+            Directory = $item.PSIsContainer; Bytes = $length; Source = $source
+        }
+        if ($item.PSIsContainer) { Get-TreeManifest $root $item.FullName $shared }
+    }
+}
+
+function Copy-VerifiedTree($stage, $manifest){
+    New-Item -ItemType Directory -Path $stage -ErrorAction Stop | Out-Null
+    foreach ($entry in $manifest) {
+        $dest = Join-Path $stage $entry.Relative
+        if ($entry.Directory) { New-Item -ItemType Directory -Path $dest -ErrorAction Stop | Out-Null }
+        else { [IO.File]::Copy($entry.Source, $dest) }
+    }
+    $copied = @(Get-TreeManifest $stage)
+    if ($copied.Count -ne $manifest.Count) { throw ("The copied tree has a different number of files: " + $stage) }
+    foreach ($file in ($manifest | Where-Object { -not $_.Directory })) {
+        $item = Get-Item -LiteralPath (Join-Path $stage $file.Relative) -ErrorAction Stop
+        if ($item.PSIsContainer -or $item.Length -ne $file.Bytes) {
+            throw ("The copied file is the wrong size: " + $item.FullName)
+        }
+    }
+}
+
+function Set-AtomicBytes($path, [byte[]]$bytes){
+    $tmp = $path + ".amadeus-rewrite"
+    Assert-OrdinaryPath $path
+    Assert-OrdinaryPath $tmp
+    [IO.File]::WriteAllBytes($tmp, $bytes)
+    if ([IO.File]::Exists($path)) { [IO.File]::Replace($tmp, $path, [NullString]::Value) }
+    else { [IO.File]::Move($tmp, $path) }
+}
+
+function New-RuntimeMove($part, $from, $to, $mode){
+    if (-not $mode) {
+        $mode = if ((Get-InstallDrive $from) -eq (Get-InstallDrive $to)) { "rename" } else { "copy" }
+    }
+    return [pscustomobject]@{ Part = $part; From = [IO.Path]::GetFullPath($from).TrimEnd('\')
+        To = [IO.Path]::GetFullPath($to).TrimEnd('\'); Mode = $mode; Phase = "prepare" }
+}
+
+function Save-MoveJournal($move, $phase){
+    $move.Phase = $phase
+    Set-AtomicBytes $MoveJournal ($Utf8NoBom.GetBytes(($move | ConvertTo-Json -Compress)))
+}
+
+function Remove-MoveDirectory($path){
+    Assert-OrdinaryPath $path
+    if ([IO.Directory]::Exists($path)) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }
+}
+
+function Assert-MovePaths($move){
+    if ($move.Mode -notin @("rename", "copy", "shared", "repair") -or
+        $move.Phase -notin @("prepare", "moving", "restoring", "committed")) { throw "Invalid runtime move journal." }
+    $expected = switch ($move.Part) {
+        app { Join-Path $Layout.Envs $EnvApp }
+        cm { Join-Path $Layout.Envs $EnvCm }
+        voice { Join-Path $Layout.Envs $EnvVoice }
+        conda { $Layout.Conda }
+        embed { Join-Path $Layout.HfHome $EmbedCacheFolder }
+        memory { $memoryPaths[0] }
+        default { if ($ToolMarkers.Contains($move.Part)) { Join-Path $Layout.Tools $move.Part } }
+    }
+    if (-not (Test-InstallDirOk $move.From) -or -not (Test-SamePath $expected $move.To) -or
+        (Test-SamePath $move.From $move.To) -or (Test-PathUnder $move.To $move.From) -or
+        (Test-PathUnder $move.From $move.To) -or
+        ($move.Mode -ne "repair" -and (Test-PathUnder $move.From $proj)) -or
+        ($move.Part -eq "embed" -and $move.Mode -ne "shared") -or
+        ($move.Part -eq "memory" -and $move.Mode -ne "repair") -or
+        ($move.Mode -ne "repair" -and (Split-Path $move.From -Leaf) -ne (Split-Path $move.To -Leaf))) {
+        throw "Invalid source or destination in the runtime move journal."
+    }
+    if ($move.Part -eq "conda" -and $move.Mode -ne "repair" -and
+        -not ((Test-SamePath $move.From $LegacyCondaDir) -or (Test-SamePath $move.From $DefaultCondaDir))) {
+        throw "The runtime move journal points to an unexpected Miniconda folder."
+    }
+    if ($move.Part -eq "conda" -and $move.Mode -ne "repair" -and (Test-SamePath $move.From $DefaultCondaDir) -and
+        -not (Test-SamePath (Read-RuntimePath $proj "conda_owned.txt") (Join-Path $DefaultCondaDir "Scripts\conda.exe"))) {
+        throw "The runtime move journal has no record of who installed Miniconda."
+    }
+    Assert-OrdinaryPath $move.To
+    if ($move.Mode -ne "repair") { Assert-OrdinaryPath $move.From }
+}
+
+# Use the original bytes for rollback and replace the file entry, since conda
+# may have hardlinked the old file into an external package cache.
+function Update-PrefixFile($root, $file, $backupDir, $from, $to){
+    Assert-OrdinaryPath $file
+    $bytes = [IO.File]::ReadAllBytes($file)
+    $encoding = [Text.Encoding]::GetEncoding(28591)
+    $before = $encoding.GetString($bytes)
+    $after = $before
+    $forms = @(@{ Old = $from; New = $to },
+        @{ Old = $from.Replace('\', '/'); New = $to.Replace('\', '/') },
+        @{ Old = $from.Replace('\', '\\'); New = $to.Replace('\', '\\') })
+    foreach ($form in $forms) {
+        $old = $encoding.GetString($Utf8NoBom.GetBytes($form.Old))
+        $new = $encoding.GetString($Utf8NoBom.GetBytes($form.New))
+        $prefix = [regex]::Escape($old) + '(?=[\\/"''\r\n\s]|$)'
+        $replace = [Text.RegularExpressions.MatchEvaluator]{ param($match) $new }
+        if ([IO.Path]::GetExtension($file) -eq ".exe") {
+            # distlib's entry-point launcher stores a UTF-8 shebang immediately
+            # before the appended ZIP. Its archive offsets are ZIP-relative.
+            $after = [regex]::Replace($after, '#![^\r\n]*\r?\n(?=PK\x03\x04)', {
+                param($shebang)
+                $updated = [regex]::Replace($shebang.Value, $prefix, $replace, 'IgnoreCase')
+                if ($updated -ceq $shebang.Value) { return $updated }
+                return (Quote-PythonShebang $updated)
+            })
+        } else { $after = [regex]::Replace($after, $prefix, $replace, 'IgnoreCase') }
+    }
+    if ($after -ceq $before) { return }
+    if ($file -like "*-script.py") { $after = Quote-PythonShebang $after }
+    $backup = Join-Path $backupDir $file.Substring($root.Length).TrimStart('\')
+    New-Item -ItemType Directory -Force -Path (Split-Path $backup -Parent) -ErrorAction Stop | Out-Null
+    if (-not [IO.File]::Exists($backup)) { Set-AtomicBytes $backup $bytes }
+    Set-AtomicBytes $file ($encoding.GetBytes($after))
+}
+
+function Quote-PythonShebang($text){
+    return [regex]::Replace($text, '\A#!([^"\r\n]*?\s[^"\r\n]*?pythonw?\.exe)(?=\s|$)', '#!"$1"', 'IgnoreCase')
+}
+
+function Update-PythonPrefix($root, $backup, $from, $to){
+    $locations = [ordered]@{
+        'Lib\site-packages' = @('*.pth', '*.egg-link')
+        'conda-meta' = @('*.json')
+        'Scripts' = @('*.exe', '*-script.py', '*.bat', '*.cmd', '*.ps1')
+        'condabin' = @('*.bat', '*.cmd', '*.ps1')
+        'etc\conda\activate.d' = @('*.bat', '*.cmd', '*.ps1')
+        'etc\conda\deactivate.d' = @('*.bat', '*.cmd', '*.ps1')
+    }
+    foreach ($location in $locations.Keys) {
+        $dir = Join-Path $root $location
+        Assert-OrdinaryPath $dir
+        if (-not (Test-Path -LiteralPath $dir -PathType Container)) { continue }
+        foreach ($pattern in $locations[$location]) {
+            foreach ($entry in (Get-ChildItem -LiteralPath $dir -Filter $pattern -File -ErrorAction Stop)) {
+                Update-PrefixFile $root $entry.FullName $backup $from $to
+            }
+        }
+    }
+}
+
+function Get-MemoryVenvHome($venv){
+    $cfg = Join-Path $venv "pyvenv.cfg"
+    if (Test-Path -LiteralPath $cfg -PathType Leaf) {
+        Assert-OrdinaryPath $cfg
+        $match = [regex]::Match([IO.File]::ReadAllText($cfg), '(?m)^home\s*=\s*([^\r\n]+)')
+        if ($match.Success -and (Test-InstallDirOk $match.Groups[1].Value.Trim())) { return $match.Groups[1].Value.Trim() }
+    }
+}
+
+function Restore-MoveFiles($root, $backup){
+    if (-not [IO.Directory]::Exists($backup)) { return }
+    foreach ($file in (Get-ChildItem -LiteralPath $backup -File -Recurse -ErrorAction Stop)) {
+        if ($file.Name.EndsWith(".amadeus-rewrite")) { continue }
+        $path = Join-Path $root $file.FullName.Substring($backup.Length).TrimStart('\')
+        Set-AtomicBytes $path ([IO.File]::ReadAllBytes($file.FullName))
+    }
+}
+
+function Complete-RuntimeMove($move){
+    $python = Join-Path $move.To "python.exe"
+    switch ($move.Part) {
+        app { Save-RuntimePaths $proj $python $null $null $null $null $null "" }
+        cm { Save-RuntimePaths $proj $null $null $null $python $null $null "" }
+        voice { Save-RuntimePaths $proj $null $null $python $null $null $null "" }
+        conda { Save-RuntimePaths $proj $null (Join-Path $move.To "Scripts\conda.exe") $null $null $null $null "" }
+    }
+    if ($move.Mode -eq "copy") {
+        # Detach the verified source before deleting it so interrupted cleanup
+        # cannot leave the old prefix looking like a usable installation.
+        $retired = $move.From + ".amadeus-moved"
+        Assert-OrdinaryPath $retired
+        if ([IO.Directory]::Exists($move.From)) { [IO.Directory]::Move($move.From, $retired) }
+        Remove-MoveDirectory $retired
+    }
+    if ($move.Mode -ne "repair") { Remove-MoveDirectory ($move.To + ".amadeus-previous") }
+}
+
+function Repair-MoveJournal {
+    if (-not (Test-Path -LiteralPath $MoveJournal -PathType Leaf)) { return }
+    Assert-OrdinaryPath $MoveJournal
+    $move = [IO.File]::ReadAllText($MoveJournal) | ConvertFrom-Json -ErrorAction Stop
+    Assert-MovePaths $move
+    $stage = $move.To + ".amadeus-moving"
+    $previous = $move.To + ".amadeus-previous"
+    if ($move.Phase -eq "committed") {
+        if (-not [IO.Directory]::Exists($move.To)) { throw ("The verified migration destination disappeared: " + $move.To) }
+        Complete-RuntimeMove $move
+    } else {
+        if ($move.Phase -eq "moving") {
+            if ([IO.Directory]::Exists($move.To)) {
+                Restore-MoveFiles $move.To (Join-Path $MoveBackups "prefix")
+                if ($move.Mode -eq "rename") { [IO.Directory]::Move($move.To, $move.From) }
+                elseif ($move.Mode -ne "repair") { Remove-MoveDirectory $move.To }
+            }
+            if ($move.Mode -eq "rename" -and -not [IO.Directory]::Exists($move.From)) {
+                throw ("Could not restore the original migration source: " + $move.From)
+            }
+            Restore-MoveFiles $memoryPaths[0] (Join-Path $MoveBackups "memory")
+            Save-MoveJournal $move "restoring"
+        }
+        if ($move.Mode -ne "repair") {
+            Remove-MoveDirectory $stage
+            Assert-OrdinaryPath $previous
+            if ([IO.Directory]::Exists($previous)) { [IO.Directory]::Move($previous, $move.To) }
+        }
+    }
+    Remove-MoveDirectory $MoveBackups
+    Remove-Item -LiteralPath $MoveJournal -Force -ErrorAction Stop
+}
+
+function Invoke-RuntimeMove($move){
+    try {
+        Assert-MovePaths $move
+        $stage = $move.To + ".amadeus-moving"
+        $previous = $move.To + ".amadeus-previous"
+        if ((Test-Path -LiteralPath $MoveJournal) -or (Test-Path -LiteralPath $MoveBackups) -or
+            (Test-Path -LiteralPath $stage) -or (Test-Path -LiteralPath $previous) -or
+            ($move.Mode -eq "copy" -and (Test-Path -LiteralPath ($move.From + ".amadeus-moved")))) {
+            throw "Could not start a runtime move because its staging files are in use."
+        }
+        Save-MoveJournal $move "prepare"
+        if ($move.Mode -ne "repair") {
+            New-Item -ItemType Directory -Path (Split-Path $move.To -Parent) -Force -ErrorAction Stop | Out-Null
+            if ([IO.Directory]::Exists($move.To)) { [IO.Directory]::Move($move.To, $previous) }
+        }
+        Save-MoveJournal $move "moving"
+        if ($move.Mode -eq "rename") { [IO.Directory]::Move($move.From, $move.To) }
+        elseif ($move.Mode -ne "repair") {
+            $manifest = @(Get-TreeManifest $move.From $move.From ($move.Mode -eq "shared"))
+            Copy-VerifiedTree $stage $manifest
+            [IO.Directory]::Move($stage, $move.To)
+        }
+        if ($move.Part -in @("app", "cm", "voice", "conda")) {
+            Update-PythonPrefix $move.To (Join-Path $MoveBackups "prefix") $move.From $move.To
+        }
+        if ($move.Part -eq "memory") {
+            Update-PrefixFile $move.To (Join-Path $move.To "pyvenv.cfg") (Join-Path $MoveBackups "prefix") $move.From $cmTarget
+        }
+        $repairMemory = $move.Part -eq "cm" -and (Test-SamePath (Get-MemoryVenvHome $memoryPaths[0]) $move.From)
+        if ($repairMemory) {
+            $cfg = Join-Path $memoryPaths[0] "pyvenv.cfg"
+            $backup = Join-Path $MoveBackups "memory"
+            Update-PrefixFile $memoryPaths[0] $cfg $backup $move.From $move.To
+            if ($move.Mode -eq "repair") {
+                $oldInstall = Split-Path (Split-Path (Split-Path $move.From -Parent) -Parent) -Parent
+                $oldVenv = Join-Path $oldInstall "Amadeus-Project\memory_sidecar\venv"
+                Update-PrefixFile $memoryPaths[0] $cfg $backup $oldVenv $memoryPaths[0]
+                Update-PythonPrefix $memoryPaths[0] $backup $oldVenv $memoryPaths[0]
+            }
+        }
+        if (-not (Test-MovedPart $move $repairMemory)) { throw ("Smoke test failed for " + $move.To) }
+        Save-MoveJournal $move "committed"
+    } catch {
+        Log ("  Could not relocate " + $move.From + ": " + $_.Exception.Message) "Yellow"
+        Repair-MoveJournal
+        return $false
+    }
+    Repair-MoveJournal
+    Log ("  Runtime component ready at " + $move.To) "Green"
+    return $true
+}
+
+function Measure-TreeGb($path, $exclude){
+    if (-not (Test-Path -LiteralPath $path -PathType Container)) { return 0 }
+    try {
+        $total = 0.0
+        foreach ($entry in (Get-ChildItem -LiteralPath $path -Force -ErrorAction Stop)) {
+            if ($entry.Name -in $exclude -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+            if ($entry.PSIsContainer) { $total += Measure-TreeGb $entry.FullName }
+            else { $total += $entry.Length / 1GB }
+        }
+        return $total
+    } catch { return 0 }
+}
+
+# Space checks use the same local probes and file lists as the install steps.
+$TorchProbe = "try:`n    import torch`n    print('T|' + torch.__version__ + '|' + str(torch.version.cuda or 'cpu') + '|' + str(torch.cuda.is_available()))`nexcept Exception:`n    print('NONE')`n"
+$GpuProbe = "import torch`nif not torch.cuda.is_available():`n    print('GPU_NO')`nelse:`n    try:`n        x = torch.ones(8, device='cuda')`n        print('GPU_OK' if float((x * 2).sum()) == 16.0 else 'GPU_FAIL|wrong result')`n    except Exception as e:`n        print('GPU_FAIL|' + (str(e).strip().splitlines() or [''])[0])`n"
+$AppSmokeProbe = "import api; import ddgs; import e2k; import PIL; import pypdf; import docx; print('SMOKE_OK')"
+$MemorySmokeProbe = "import fastapi; import uvicorn; import sentence_transformers; import huggingface_hub; print('SMOKE_OK')"
+$AppModules = @("flask", "flask_cors", "requests", "tqdm", "langchain", "langchain_openai", "pydantic", "ddgs", "e2k", "PIL", "pypdf", "docx", "uv")
+$VoiceModules = @("torchvision", "torchaudio", "transformers", "librosa", "gradio", "nltk", "soundfile", "faster_whisper")
+function Get-TorchStatus($python, $build, $selector){
+    $info = ""
+    if ($python) { $info = (& $python -c $TorchProbe 2>&1 | Out-String).Trim() }
+    elseif ($selector) { $info = (& $conda run @selector python -c $TorchProbe 2>&1 | Out-String).Trim() }
+    $result = [regex]::Match($info, '(?m)^T\|([^|\r\n]+)\|([^|\r\n]+)\|(True|False)\s*$')
+    $ready = $result.Success -and (
+        ($build -eq 'cuda' -and $result.Groups[3].Value -eq 'True') -or
+        ($build -eq 'cpu' -and $result.Groups[2].Value -eq 'cpu'))
+    return [pscustomobject]@{ Ready = $ready; Version = $result.Groups[1].Value; Info = $info }
+}
+
+function Test-PythonModules($python, $modules){
+    if (-not $python) { return $false }
+    & $python -I -c "import importlib.util, sys; sys.exit(any(importlib.util.find_spec(m) is None for m in sys.argv[1:]))" @modules 2>$null | Out-Null
+    return ($LASTEXITCODE -eq 0)
+}
+
+function Test-VersionCommand($exe, $argument){
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return $false }
+    $result = & $exe $argument 2>&1 | Out-String
+    Write-LogOnly ($exe + " " + $argument + ": " + $result.Trim())
+    return ($LASTEXITCODE -eq 0 -and [bool]$result.Trim())
+}
+
+function Test-AppSmoke($python, $proj){
+    Push-Location (Join-Path $proj "backend") -ErrorAction Stop
+    try {
+        $out = & $python -c $AppSmokeProbe 2>&1 | Out-String
+        Write-LogOnly ("  backend smoke test output: " + $out.Trim())
+        return ($LASTEXITCODE -eq 0 -and $out -match '(?m)^SMOKE_OK\s*$')
+    } finally { Pop-Location }
+}
+
+function Test-MemorySmoke($venv){
+    $python = Join-Path $venv "Scripts\python.exe"
+    if (-not (Test-Path -LiteralPath $python -PathType Leaf)) { return $false }
+    $out = & $python -I -c $MemorySmokeProbe 2>&1 | Out-String
+    Write-LogOnly ("  memory smoke test output: " + $out.Trim())
+    return ($LASTEXITCODE -eq 0 -and $out -match '(?m)^SMOKE_OK\s*$')
+}
+
+function Test-MovedPart($move, $repairMemory){
+    $python = Join-Path $move.To "python.exe"
+    switch ($move.Part) {
+        app { return ((Test-EnvWorks $move.To) -and (Test-AppSmoke $python $proj)) }
+        cm { return ((Test-EnvWorks $move.To) -and (-not $repairMemory -or (Test-MemorySmoke $memoryPaths[0]))) }
+        memory { return (Test-MemorySmoke $move.To) }
+        voice {
+            if (-not (Test-EnvWorks $move.To) -or -not (Get-TorchStatus $python $voiceBuild).Ready -or
+                -not (Test-PythonModules $python $VoiceModules)) { return $false }
+            $gpu = & $python -c $GpuProbe 2>&1 | Out-String
+            Write-LogOnly ("  PyTorch GPU check: " + $gpu.Trim())
+            $expected = if ($voiceBuild -eq "cuda") { 'GPU_OK' } else { 'GPU_NO' }
+            return ($LASTEXITCODE -eq 0 -and $gpu -match ("(?m)^" + $expected + '\s*$'))
+        }
+        conda {
+            $exe = Join-Path $move.To "Scripts\conda.exe"
+            if (-not (Get-CondaVersion $exe)) { return $false }
+            $base = (& $exe info --base 2>$null | Select-Object -Last 1)
+            return ($LASTEXITCODE -eq 0 -and $base -and (Test-SamePath $base.Trim() $move.To))
+        }
+        node { $exe = Join-Path $move.To "node.exe"; return ((Test-VersionCommand $exe "--version") -and -not (Get-NodeProblem $exe)) }
+        ffmpeg { return ((Test-VersionCommand (Join-Path $move.To "bin\ffmpeg.exe") "-version") -and
+            (Test-VersionCommand (Join-Path $move.To "bin\ffprobe.exe") "-version")) }
+        git { return (Test-VersionCommand (Join-Path $move.To "cmd\git.exe") "--version") }
+        'git-lfs' { return (Test-VersionCommand (Join-Path $move.To "git-lfs.exe") "version") }
+        speech { return (Test-SpeechFiles (Join-Path $Layout.Tools $SpeechSubdir)) }
+        embed { return (Test-EmbedModelCached $Layout.HfHome) }
+    }
+    return $false
+}
+
+
+function Test-OwnedDefaultConda($proj, $dir){
+    $exe = Join-Path $dir "Scripts\conda.exe"
+    if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return $false }
+    if (Test-SamePath (Read-RuntimePath $proj "conda_owned.txt") $exe) { return $true }
+    foreach ($log in @($LogPath, (Join-Path $proj "logs\install_log.txt"))) {
+        if (-not (Test-Path -LiteralPath $log -PathType Leaf)) { continue }
+        $started = $false
+        foreach ($line in [IO.File]::ReadLines($log)) {
+            if ($line.TrimEnd().EndsWith("  Installing Miniconda into " + $dir + " ...", [StringComparison]::OrdinalIgnoreCase)) {
+                $started = $true
+            }
+            if ($started -and $line.TrimEnd().EndsWith("  Using conda: " + $exe, [StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
+        }
+    }
+    return $false
+}
+
+function Get-EnvMoves($candidates){
+    $records = @{ app = "app_python.txt"; cm = "cm_python.txt"; voice = "voice_python.txt" }
+    $envLists = $null
+    foreach ($part in @("app", "cm", "voice")) {
+        $name = $EnvNames[$part]
+        $target = Join-Path $Layout.Envs $name
+        $recorded = Read-RuntimePath $proj $records[$part]
+        $old = if ($recorded -and (Split-Path $recorded -Leaf) -eq "python.exe") { Split-Path $recorded -Parent }
+        if ($old -and (Split-Path $old -Leaf) -ne $name) { $old = $null }
+        if ($old -and (Test-Path -LiteralPath (Join-Path $target "python.exe")) -and
+            $old -match '\\runtime\\envs\\[^\\]+$' -and -not (Test-SamePath $old $target)) {
+            New-RuntimeMove $part $old $target "repair"
+            continue
+        }
+        if (Test-EnvWorks $target) { continue }
+        if ($null -eq $envLists) {
+            $envLists = @($candidates | ForEach-Object { [pscustomobject]@{ Lines = @(& $_ env list 2>$null) } })
+            $legacyRoots = @((Join-Path $env:USERPROFILE ".conda\envs")) + @($candidates | ForEach-Object {
+                Join-Path (Split-Path (Split-Path $_ -Parent) -Parent) "envs"
+            })
+        }
+        $source = Find-LegacyEnvPath $name $old $envLists $legacyRoots
+        if ($source) { New-RuntimeMove $part $source $target }
+    }
+}
+
+function Get-ToolMoves($recordedTools){
+    foreach ($part in $ToolMarkers.Keys) {
+        if (Test-ToolPart $Layout.Tools $part) { continue }
+        foreach ($base in (@($recordedTools, $Layout.LegacyTools) | Where-Object { $_ } | Select-Object -Unique)) {
+            if (-not (Test-SamePath $base $Layout.Tools) -and (Test-ToolPart $base $part)) {
+                New-RuntimeMove $part (Join-Path $base $part) (Join-Path $ToolsDir $part)
+                break
+            }
+        }
+    }
+}
+
+function Get-CondaMove($ownedDefaultConda){
+    $existingExe = Join-Path $Layout.Conda "Scripts\conda.exe"
+    $recorded = Read-RuntimePath $proj "conda_exe.txt"
+    $old = if ($recorded -and $recorded -match '\\runtime\\miniconda3\\Scripts\\conda\.exe$') {
+        Split-Path (Split-Path $recorded -Parent) -Parent
+    }
+    if ($old -and (Test-Path -LiteralPath $existingExe) -and -not (Test-SamePath $old $Layout.Conda)) {
+        return (New-RuntimeMove "conda" $old $Layout.Conda "repair")
+    }
+    if (Get-CondaVersion $existingExe) { return }
+    $roots = @($LegacyCondaDir)
+    if ($ownedDefaultConda) { $roots += $DefaultCondaDir }
+    foreach ($source in $roots) {
+        if (-not (Test-Path -LiteralPath (Join-Path $source "Scripts\conda.exe") -PathType Leaf)) { continue }
+        # A base can hold environments belonging to other installs or users.
+        # The three environments for this install have already been handled.
+        if (Get-ChildItem -LiteralPath (Join-Path $source "envs") -Force -ErrorAction SilentlyContinue) { continue }
+        return (New-RuntimeMove "conda" $source $Layout.Conda)
+    }
+}
+
+function Get-MoveSpace($move){
+    if ($move.Mode -notin @("copy", "shared")) { return }
+    try {
+        Assert-MovePaths $move
+        $bytes = (Get-TreeManifest $move.From $move.From ($move.Mode -eq "shared") | Measure-Object Bytes -Sum).Sum
+        Get-SpaceItem $move.To ($bytes / 1GB)
+    } catch { Write-LogOnly ("  Could not measure the migration source " + $move.From + ": " + $_.Exception.Message) }
+}
+
+function Get-SpaceItem($path, $gb){ return [pscustomobject]@{ Path = $path; Gb = [double]$gb } }
+function Get-InstallDrive($path){ return [IO.Path]::GetPathRoot([IO.Path]::GetFullPath($path)).TrimEnd('\').ToUpperInvariant() }
+function Measure-InstallSpace($paths, $items, $headroom){
+    $totals = [ordered]@{}
+    foreach ($path in $paths) { $totals[(Get-InstallDrive $path)] = 0.0 }
+    foreach ($item in $items) {
+        if ($item.Gb -le 0) { continue }
+        $drive = Get-InstallDrive $item.Path
+        $totals[$drive] = [double]$totals[$drive] + $item.Gb
+    }
+    foreach ($drive in $totals.Keys) {
+        [pscustomobject]@{ Drive = $drive; Gb = $totals[$drive] * (1 + $headroom) }
+    }
+}
+
+function Get-VoiceSpace($envPath, $scratch, $build, $torchReady, $allPackages, $sizes){
+    $envGb = if ($build -eq 'cuda') { $sizes.VoiceGpu } else { $sizes.VoiceCpu }
+    $peakGb = if ($build -eq 'cuda') { $sizes.TorchGpuPeak } else { $sizes.TorchCpuPeak }
+    if (-not $torchReady) {
+        Get-SpaceItem $envPath $envGb
+        Get-SpaceItem $scratch $peakGb
+    } elseif (-not $allPackages) { Get-SpaceItem $envPath $sizes.VoiceCpu }
+}
+
+function Assert-InstallSpace($paths, $items){
+    $lines = @()
+    $shortfalls = @()
+    foreach ($row in (Measure-InstallSpace $paths $items $InstallGb.Headroom)) {
+        $free = Get-FreeDiskGb ($row.Drive + "\")
+        $need = [math]::Ceiling($row.Gb * $DiskDisplayScale) / $DiskDisplayScale
+        $available = if ($free -ge 0) { "{0:N1} GB" -f $free } else { "unknown" }
+        $lines += ("{0:N1} GB on {1} (free: {2})" -f $need, $row.Drive, $available)
+        if ($free -ge 0 -and $free -lt $need) {
+            $shortfalls += ("free about {0:N1} GB more on {1}" -f ($need - $free), $row.Drive)
+        }
+    }
+    Log ("Amadeus needs about " + ($lines -join " and ") + ".") "Cyan"
+    if ($shortfalls) { Die ("Not enough disk space. Please " + ($shortfalls -join " and ") + " and run this again, or use -InstallDir on a drive with more space.") }
+}
+
+function Get-RemainingFileBytes($path, $bytes){
+    if ((Test-Path -LiteralPath $path -PathType Leaf) -and (Get-Item -LiteralPath $path).Length -eq $bytes) { return 0 }
+    $part = Get-Item -LiteralPath ($path + ".part") -ErrorAction SilentlyContinue
+    if ($part -and $part.Length -le $bytes) { return ($bytes - $part.Length) }
+    return $bytes
+}
+
+function Get-ToolsSpace {
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $gitMissing = -not $git -or $failedMoves.git -or $failedMoves.'git-lfs'
+    if ($git -and -not (Test-ToolPart $ToolsDir 'git-lfs')) {
+        & $git.Source lfs version 2>$null | Out-Null
+        $gitMissing = $gitMissing -or $LASTEXITCODE -ne 0
+    }
+    $nodeMissing = $NodeNeedsSetup -or $failedMoves.node
+    $ffmpegMissing = -not (Test-FfmpegPair) -or $failedMoves.ffmpeg
+    $speechMissing = -not (Test-SpeechFiles $SpeechDir)
+    if ($gitMissing -and $nodeMissing -and $ffmpegMissing -and $speechMissing) {
+        Get-SpaceItem $ToolsDir $InstallGb.Tools
+        return
+    }
+    if ($gitMissing) { Get-SpaceItem $ToolsDir $InstallGb.Git }
+    if ($nodeMissing) { Get-SpaceItem $ToolsDir $InstallGb.Node }
+    if ($ffmpegMissing) { Get-SpaceItem $ToolsDir $InstallGb.Ffmpeg }
+    if ($speechMissing) { Get-SpaceItem $ToolsDir $InstallGb.Speech }
+}
+
+function Get-InstallSpace($proj, $choice, $hw, $build){
+    $voicePath = Get-EnvPath $EnvVoice
+    $voicePy = if (Test-EnvWorks $voicePath) { Join-Path $voicePath "python.exe" }
+    $torch = Get-TorchStatus $voicePy $build
+    $voiceReady = $torch.Ready -and (Test-PythonModules $voicePy $VoiceModules)
+    Get-VoiceSpace (Join-Path $Layout.Envs $EnvVoice) $Layout.Cache $build $torch.Ready $voiceReady $InstallGb
+    if (-not (Test-PythonModules (Env-Python $EnvApp) $AppModules)) {
+        Get-SpaceItem $Layout.Envs $InstallGb.AppEnv
+    }
+    if (-not (Test-EnvWorks (Get-EnvPath $EnvCm))) {
+        Get-SpaceItem $Layout.Envs $InstallGb.CmEnv
+    }
+    $venv, $venvMarker = Get-ActiveMemoryVenvPaths $proj
+    if (-not ((Test-Path -LiteralPath (Join-Path $venv "Scripts\python.exe") -PathType Leaf) -and (Test-Path -LiteralPath $venvMarker -PathType Leaf))) {
+        Get-SpaceItem $venv $InstallGb.MemoryVenv
+    }
+    if (-not (Test-EmbedModelCached)) { Get-SpaceItem (Get-HfHome) $InstallGb.Embedder }
+    if (-not $conda) { Get-SpaceItem $Layout.Conda $InstallGb.Miniconda }
+    if (-not (Test-Complete $proj @("backend\main.py", "start_windows.bat")) -or
+        -not (Test-Complete (Join-Path $proj "GPT-SoVITS") @("requirements.txt", "extra-req.txt"))) {
+        Get-SpaceItem $proj $InstallGb.Project
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $proj "frontend\node_modules")) -or $NodeModulesNeedSetup) {
+        Get-SpaceItem $proj $InstallGb.NodeModules
+    }
+    Get-ToolsSpace
+    $voiceBytes = 0.0
+    foreach ($file in (Get-VoiceFiles)) { $voiceBytes += Get-RemainingFileBytes $file[1] $file[2] }
+    $voiceTotal = ($VoiceFileTable | ForEach-Object { $_[2] } | Measure-Object -Sum).Sum + $VoiceLidFile[2]
+    Get-SpaceItem $proj ($InstallGb.VoiceModels * $voiceBytes / $voiceTotal)
+    if (-not $SkipLlmDownload) {
+        $llamaBuild = if ($choice.mode -eq "builtin") { $choice.build } elseif ($hw.choice.offered) { $hw.choice.build }
+        if ($llamaBuild -and -not (Test-LlamaInstalled $llamaBuild)) { Get-SpaceItem $ModelsDir $InstallGb.Llama }
+        if ($choice.mode -eq "builtin") {
+            $model = $TierTable.models.($choice.model)
+            Get-SpaceItem $ModelsDir ((Get-RemainingFileBytes (Join-Path $ModelsDir $model.file) $model.bytes) / 1GB)
+            if ($model.mmproj) {
+                Get-SpaceItem $ModelsDir ((Get-RemainingFileBytes (Join-Path $ModelsDir $model.mmproj.save_as) $model.mmproj.bytes) / 1GB)
+            }
+        }
+    }
+}
+
+function Show-InstallSummary($proj, $appPy, $voicePy, $cmPy){
+    Log ""
+    Log ("  App and voice files: " + $proj)
+    Log ("  Local models: " + $ModelsDir)
+    Log ("  Miniconda: " + $condaHome)
+    Log ("  App Python: " + $appPy)
+    Log ("  Voice Python: " + $voicePy)
+    Log ("  Memory Python: " + $cmPy)
+    Log ("  Tools: " + $ToolsDir)
+    Log ("  Memory search model cache: " + (Get-HfHome))
+
+    $systemRoot = $env:SystemDrive + "\"
+    $systemDrive = Get-InstallDrive $systemRoot
+    $onSystem = 0.0
+    $targets = @($appPy, $voicePy, $cmPy | Where-Object { $_ } | ForEach-Object { Split-Path $_ -Parent })
+    $targets += @((Join-Path (Get-HfHome) $EmbedCacheFolder))
+    $targets += $ToolsDir
+    foreach ($path in ($targets | Where-Object { $_ } | Select-Object -Unique)) {
+        if ((Get-InstallDrive $path) -eq $systemDrive) { $onSystem += Measure-TreeGb $path }
+    }
+    if ((Get-InstallDrive $Layout.Conda) -eq $systemDrive) { $onSystem += Measure-TreeGb $Layout.Conda @("envs") }
+    $venv, $marker = Get-ActiveMemoryVenvPaths $proj
+    if ((Get-InstallDrive $venv) -eq $systemDrive -and (Test-Path -LiteralPath $marker -PathType Leaf)) {
+        $onSystem += $InstallGb.MemoryVenv
+    }
+    if ((Get-InstallDrive $proj) -eq $systemDrive) {
+        $onSystem += $InstallGb.Project + $InstallGb.VoiceModels
+        if (Test-Path -LiteralPath (Join-Path $proj "frontend\node_modules")) { $onSystem += $InstallGb.NodeModules }
+        $onSystem += Measure-TreeGb (Join-Path $ModelsDir "llama.cpp")
+        foreach ($model in $TierTable.models.PSObject.Properties.Value) {
+            $files = @($model.file)
+            if ($model.mmproj) { $files += $model.mmproj.save_as }
+            foreach ($file in $files) {
+                $item = Get-Item -LiteralPath (Join-Path $ModelsDir $file) -ErrorAction SilentlyContinue
+                if ($item) { $onSystem += $item.Length / 1GB }
+            }
+        }
+    }
+    Log ("  About {0:N1} GB of Amadeus is on {1}." -f $onSystem, $systemDrive) "Cyan"
+}
+
 if ($HardwareCheckOnly) {
     $hwDir = if ($InstallDir) { $InstallDir } else { Join-Path $env:USERPROFILE "Amadeus" }
     $hw = Invoke-HardwareCheck $hwDir
@@ -2156,12 +3042,38 @@ if ($HardwareCheckOnly) {
     exit 0
 }
 
-New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
-# UTF-8 with a byte-order mark, so even old Notepad shows Japanese text right.
-[IO.File]::WriteAllText($LogPath, ("Amadeus install (installer " + $InstallerVersion + ") started " + (Get-Date) + "`r`n"), (New-Object Text.UTF8Encoding $true))
 if ($LlmScreensOnly) { $SkipLlmDownload = $true }
+$Layout = Get-InstallLayout $InstallDir $env:USERPROFILE
+$ToolsDir = $Layout.Tools
+$LegacyCondaDir = Join-Path $Layout.LegacyTools "miniconda3"
+$DefaultCondaDir = Join-Path $env:USERPROFILE "miniconda3"
+$proj = Join-Path $InstallDir "Amadeus-Project"
+$ownedCondaFile = Join-Path $proj ".runtime\conda_owned.txt"
+$installLock = $null
+
+if (-not $LlmScreensOnly) {
+    try {
+        Assert-OrdinaryPath $Layout.Runtime
+        New-Item -ItemType Directory -Force -Path $Layout.Runtime -ErrorAction Stop | Out-Null
+        $lockPath = Join-Path $Layout.Runtime ".install-lock"
+        Assert-OrdinaryPath $lockPath
+        $installLock = [IO.FileStream]::new($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
+            [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+    } catch {
+        Write-Host ("INSTALL STOPPED: Could not lock the runtime folder. " + $_.Exception.Message) -ForegroundColor Red
+        if (-not $FromLauncher) { Read-Host "Press Enter to close this window" | Out-Null }
+        exit 1
+    }
+}
 
 try {
+    New-Item -ItemType Directory -Force -Path $InstallDir -ErrorAction Stop | Out-Null
+    $ownedDefaultConda = -not $LlmScreensOnly -and (Test-OwnedDefaultConda $proj $DefaultCondaDir)
+    if ($ownedDefaultConda) {
+        Write-Utf8File $ownedCondaFile (Join-Path $DefaultCondaDir "Scripts\conda.exe")
+    }
+    # Preserve ownership evidence before starting a new install log.
+    [IO.File]::WriteAllText($LogPath, ("Amadeus install (installer " + $InstallerVersion + ") started " + (Get-Date) + "`r`n"), (New-Object Text.UTF8Encoding $true))
 
     Log "============================================================" "Green"
     Log ("  AMADEUS INSTALLER " + $InstallerVersion + "  (safe to re-run - it resumes where it stopped)") "Green"
@@ -2182,6 +3094,7 @@ try {
     if ($EnvSuffix -and $EnvSuffix -notmatch '^-?[A-Za-z0-9_]+$') {
         Die ("-EnvSuffix may contain only letters, digits and _ (got: " + $EnvSuffix + ")")
     }
+    if (-not $LlmScreensOnly) { Start-InstallScratch $Layout }
     # The very first question, before anything is downloaded.
     Select-AppLanguage
     $hw = Invoke-HardwareCheck $InstallDir
@@ -2193,53 +3106,122 @@ try {
         Copy-InstallLogToProject $proj
         exit 0
     }
-    # The second question: new default personality + voice rules (only on an
-    # update that brings a newer version and when they differ from it).
-    $ReplaceDefaults = Confirm-NewDefaults (Join-Path $InstallDir "Amadeus-Project")
-    Log ""
-    Log "Everything else installs now. It downloads several gigabytes, so give it time." "Yellow"
-    Read-Host "Press Enter to begin" | Out-Null
-    Start-BackgroundDownloads $llmChoice $hw
-
-    # ---------- STEP 1: winget ----------
-    Step 1 "Checking the Windows installer tool (winget)"
-    if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
-        Die "winget was not found. It is built into Windows 10/11. Update Windows, or install 'App Installer' from the Microsoft Store, then run this script again."
+    $suffixFile = Join-Path $proj ".runtime\env_suffix.txt"
+    $savedSuffix = ""
+    if (Test-Path -LiteralPath $suffixFile) { $savedSuffix = [IO.File]::ReadAllText($suffixFile).Trim() }
+    if ($savedSuffix -and $savedSuffix -notmatch '^-[A-Za-z0-9_]+$') {
+        Die "This folder has an invalid Python environment suffix in .runtime\env_suffix.txt."
     }
-    Log ("winget version: " + ((winget --version | Select-Object -First 1))) "Green"
+    $sfx = $savedSuffix
+    if ($EnvSuffix) {
+        $sfx = "-" + $EnvSuffix.TrimStart("-")
+        if ($savedSuffix -and $savedSuffix -ne $sfx) {
+            Die ("This folder already uses the environments ending in '" + $savedSuffix + "'. Run again with -EnvSuffix " + $savedSuffix.TrimStart("-") + " (or install into a new folder).")
+        }
+    } elseif ($sfx) {
+        Log ("  This install uses its own Python environments (ending in '" + $sfx + "') - keeping them.") "Yellow"
+    }
+    $EnvApp = "amadeus" + $sfx
+    $EnvCm = "amadeus-cm" + $sfx
+    $EnvVoice = "GPTSoVits" + $sfx
+    if ($sfx -and -not $savedSuffix -and (Test-Path -LiteralPath $proj -PathType Container)) {
+        # The next run needs the same names even if it only has a move journal.
+        Write-Utf8File $suffixFile $sfx
+        $savedSuffix = $sfx
+    }
+
+    $EnvNames = @{ app = $EnvApp; cm = $EnvCm; voice = $EnvVoice }
+    $memoryPaths = @(Get-MemoryVenvPaths $proj)
+    $MoveJournal = Join-Path $Layout.Runtime ".move-journal"
+    $MoveBackups = Join-Path $Layout.Runtime ".move-backups"
+    Repair-MoveJournal
+    $recordedCm = Read-RuntimePath $proj "cm_python.txt"
+    $cmTarget = Join-Path $Layout.Envs $EnvCm
+    Restore-MemoryVenv $memoryPaths (Test-SamePath $recordedCm (Join-Path $cmTarget "python.exe"))
+    $SpeechDir = Join-Path $ToolsDir $SpeechSubdir
+    $recordedTools = Read-RuntimePath $proj "tools_dir.txt"
+    if (-not (Test-SamePath $recordedTools $Layout.LegacyTools) -and $recordedTools -notmatch '\\runtime\\tools$') {
+        $recordedTools = $null
+    }
+    $ExcludedToolPaths = @()
+    foreach ($base in (@($recordedTools, $Layout.LegacyTools) | Where-Object { $_ -and -not (Test-SamePath $_ $ToolsDir) })) {
+        $ExcludedToolPaths += @("node", "git\cmd", "git-lfs", "ffmpeg\bin" | ForEach-Object { Join-Path $base $_ })
+    }
+    Refresh-Path
+
+    $hasGpu = $false
+    try { $nv = & nvidia-smi 2>&1 | Out-String; $hasGpu = $nv -match "NVIDIA" } catch {}
+    $nvCard = if ($hasGpu) { Get-NvidiaCardDetails }
+    $voiceBuild = Select-VoiceTorchBuild $hasGpu $nvCard.compute_cap
+    $moved = @{}
+    $failedMoves = @{}
+    $candidates = @(Get-CondaCandidates $Layout.Conda $LegacyCondaDir $proj)
+    $moves = @()
+    if (Test-Complete $proj @("backend\main.py", "start_windows.bat")) {
+        $moves += @(Get-EnvMoves $candidates)
+        $moves += @(Get-ToolMoves $recordedTools)
+        if (-not (Test-EmbedModelCached)) {
+            $legacyEmbed = Find-CachedEmbedFolder (Read-RuntimePath $proj "hf_home.txt")
+            if ($legacyEmbed) {
+                $moves += New-RuntimeMove "embed" $legacyEmbed (Join-Path $Layout.HfHome $EmbedCacheFolder) "shared"
+            }
+        }
+    }
+
+    Log ""
+    if (-not $FromLauncher) { Read-Host "Press Enter to begin" | Out-Null }
+    $moveSpace = @($moves | ForEach-Object { Get-MoveSpace $_ })
+    if ($moveSpace) { Assert-InstallSpace @($InstallDir) $moveSpace }
+    foreach ($move in $moves) {
+        if (Invoke-RuntimeMove $move) { $moved[$move.Part] = $true }
+        else { $failedMoves[$move.Part] = $move }
+    }
+    $condaMove = $null
+    if (Test-Complete $proj @("backend\main.py", "start_windows.bat")) { $condaMove = Get-CondaMove $ownedDefaultConda }
+    if ($condaMove) {
+        $moveSpace = @(Get-MoveSpace $condaMove)
+        if ($moveSpace) { Assert-InstallSpace @($InstallDir) $moveSpace }
+        if (-not (Invoke-RuntimeMove $condaMove)) { $failedMoves.conda = $condaMove }
+    }
+    Refresh-Path
+    $candidates = @(Get-CondaCandidates $Layout.Conda $LegacyCondaDir $proj | Where-Object {
+        -not $failedMoves.conda -or (-not (Test-PathUnder $_ $failedMoves.conda.From) -and
+            -not (Test-PathUnder $_ $failedMoves.conda.To))
+    })
+    $conda = Find-UsableConda $candidates
+    $sysNode = Get-Command node -ErrorAction SilentlyContinue
+    $sysNodeProblem = if ($sysNode) { Get-NodeProblem $sysNode.Source }
+    $NodeNeedsSetup = -not $sysNode -or [bool]$sysNodeProblem
+    $nodeRecordAtStart = Join-Path $proj "frontend\node_modules\.amadeus-node.txt"
+    $nodeBefore = if (Test-Path -LiteralPath $nodeRecordAtStart) { [IO.File]::ReadAllText($nodeRecordAtStart).Trim() }
+    $nodeIdAtStart = if ($sysNode) { Get-NodeId $sysNode.Source }
+    $NodeModulesNeedSetup = $NodeNeedsSetup -or ($nodeBefore -and $nodeIdAtStart -and $nodeBefore -ne $nodeIdAtStart)
+    Assert-InstallSpace @($InstallDir) @(Get-InstallSpace $proj $llmChoice $hw $voiceBuild)
+
+    # Checking the new defaults fetches the current revision of the app.
+    $ReplaceDefaults = Confirm-NewDefaults $proj
+    $script:DownloadsStarted = $true
+    Start-BackgroundDownloads $llmChoice $hw
 
     # ---------- STEP 2: prerequisites ----------
     Step 2 "Installing required programs (only the ones you don't already have)"
-
-    # v4.13: no administrator needed - nothing in this step ever asks.
-    # winget installs for this user only (--scope user); a program winget has
-    # no per-user installer for (Git, Node.js on a fresh PC - the 2026-10-24
-    # VM test) comes as its official portable zip, checked against its
-    # published checksum, into this user's own folder %USERPROFILE%\.amadeus-tools
-    # (the same place the Mac installer uses). The launcher finds them there.
-    function Install-Pkg($name, $id){
-        Log ("  Installing " + $name + " for this user ... (can take a few minutes)")
-        Invoke-Tool ("Installing " + $name + " (for this user)") (Resolve-Exe "winget") @("install", "-e", "--id", $id, "--silent", "--scope", "user", "--accept-source-agreements", "--accept-package-agreements")
-        if ($LASTEXITCODE -eq 0) { Log ("  Installed " + $name + ".") "Green" }
-        else { Log ("  " + $name + ": winget has no per-user install here (code " + $LASTEXITCODE + ").") "Yellow" }
-    }
 
     # One official portable zip -> $dest (replacing an older copy). $inner =
     # the folder inside the zip that holds the program ("" = the zip's root).
     function Install-PortableZip($label, $url, [double]$bytes, $sha256, $inner, $dest){
         $zip = Join-Path $env:TEMP ("amadeus-" + (Split-Path $url -Leaf))
         Get-VerifiedFile $url $zip $bytes $sha256 $label
-        $unpack = $dest + "-unpack"
+        $unpack = Join-Path $env:TEMP ([Guid]::NewGuid().ToString("N"))
         if (Test-Path -LiteralPath $unpack) { Remove-Item -LiteralPath $unpack -Recurse -Force }
         Log ("  Unpacking " + $label + "...")
         Expand-ZipFile $zip $unpack
-        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force }
+        New-Item -ItemType Directory -Path (Split-Path $dest -Parent) -Force -ErrorAction Stop | Out-Null
+        if (Test-Path -LiteralPath $dest) { Remove-Item -LiteralPath $dest -Recurse -Force -ErrorAction Stop }
         $src = if ($inner) { Join-Path $unpack $inner } else { $unpack }
-        Move-Item -LiteralPath $src -Destination $dest
+        Move-Item -LiteralPath $src -Destination $dest -ErrorAction Stop
         Remove-Item -LiteralPath $unpack -Recurse -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $zip, ($zip + ".verified") -Force -ErrorAction SilentlyContinue
     }
-    $ToolsDir  = Join-Path $env:USERPROFILE ".amadeus-tools"
     $NodeDir   = Join-Path $ToolsDir "node"
     $GitDir    = Join-Path $ToolsDir "git"
     $LfsDir    = Join-Path $ToolsDir "git-lfs"
@@ -2248,9 +3230,9 @@ try {
     # Git (downloads the project): MinGit, Git for Windows' own portable
     # build for programs like this one. It has no Git LFS (some project
     # files need it) - that comes next, the same way.
-    if (Get-Command git -ErrorAction SilentlyContinue) { Log "  Git already present." "Green" }
+    if ((Get-Command git -ErrorAction SilentlyContinue) -and -not $failedMoves.git) { Log "  Git already present." "Green" }
     else {
-        if (-not (Test-Path (Join-Path $GitDir "cmd\git.exe"))) {
+        if ($failedMoves.git -or -not (Test-Path (Join-Path $GitDir "cmd\git.exe"))) {
             Install-PortableZip "Git 2.56.0.2 (MinGit)" "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.2/MinGit-2.56.0.2-64-bit.zip" 39806486 "da35e72aa21c005a5a0d298cfbae110bc1609a815730ea0dde84b01a1b3cd3be" "" $GitDir
         } else { Log "  Git already present (Amadeus' own copy)." "Green" }
         Refresh-Path
@@ -2258,87 +3240,33 @@ try {
         Log ("  Git ready: " + $GitDir) "Green"
     }
 
-    $condaHome = Join-Path $env:USERPROFILE "miniconda3"
-    $OwnCondaDir = Join-Path $ToolsDir "miniconda3"
-    function Find-CondaHome {
-        # The first location that actually contains a working conda, or $null.
-        # Amadeus' own copy (v4.13.4) first: once set up, it is the one in use.
-        $spots = @($OwnCondaDir,
-                   (Join-Path $env:USERPROFILE "miniconda3"),
-                   (Join-Path $env:LOCALAPPDATA "Continuum\miniconda3"),
-                   "C:\ProgramData\miniconda3")
-        foreach ($a in $spots) { if (Test-Path (Join-Path $a "Scripts\conda.exe")) { return $a } }
-        return $null
-    }
-    # v4.13.4: a Miniconda the PC already has is used only when it is new
-    # enough (Get-CondaProblem); otherwise Amadeus gets her own copy in
-    # %USERPROFILE%\.amadeus-tools\miniconda3 and the PC's own stays as it is.
-    $found = Find-CondaHome
-    if ($found -and ($found -ne $OwnCondaDir)) {
-        $foundExe = Join-Path $found "Scripts\conda.exe"
-        $foundVer = Get-CondaVersion $foundExe
-        Write-LogOnly ("  existing conda: " + $foundExe + " version " + $(if ($foundVer) { [string]$foundVer } else { "unknown" }))
-        $condaProblem = Get-CondaProblem $foundVer (Test-CondaHasAmadeusEnvs $found)
-        if ($condaProblem) {
-            Log ("  The Miniconda on this PC (" + $found + ") cannot be used for Amadeus: " + $condaProblem + ". Amadeus gets her own copy instead - yours stays as it is.") "Yellow"
-            if (-not (Install-MinicondaDirect $OwnCondaDir) -or -not (Test-Path (Join-Path $OwnCondaDir "Scripts\conda.exe"))) {
-                Die "Could not set up Amadeus' own Miniconda. Look at this window and the log."
-            }
-            $found = $OwnCondaDir
+    $CondaScratchPkgs = Join-Path $Layout.Cache "conda-pkgs"
+    $env:CONDA_PKGS_DIRS = $CondaScratchPkgs
+    $env:CONDA_ALLOW_SOFTLINKS = "false"
+    if (-not $conda) {
+        if ($failedMoves.conda -and $failedMoves.conda.Mode -eq "repair") {
+            Remove-MoveDirectory $Layout.Conda
         }
+        if (-not (Install-MinicondaDirect $Layout.Conda)) { Die "Could not set up Miniconda. See the install log for details." }
+        $conda = Join-Path $Layout.Conda "Scripts\conda.exe"
     }
-    if ($found) {
-        $condaHome = $found
-        $script:OwnConda = ($found -eq $OwnCondaDir)
-        $useVer = Get-CondaVersion (Join-Path $found "Scripts\conda.exe")
-        Log ("  Miniconda already present" + $(if ($script:OwnConda) { " (Amadeus' own copy)" } else { "" }) + $(if ($useVer) { ", conda " + [string]$useVer } else { "" }) + ".") "Green"
-    }
-    else {
-        # Anaconda renamed the winget package in 2026: current catalogs know
-        # "Anaconda.Miniconda3", older ones only "ContinuumAnalytics.Miniconda3"
-        # (removed from the community source). Try the new name, then the old.
-        Install-Pkg "Miniconda" "Anaconda.Miniconda3"
-        if (-not (Find-CondaHome)) { Install-Pkg "Miniconda" "ContinuumAnalytics.Miniconda3" }
-        if (-not (Find-CondaHome)) {
-            # winget could not deliver Miniconda on this machine. Its package
-            # lookup is unreliable on some fresh systems (e.g. Windows
-            # Sandbox), so fall back to Anaconda's own official download:
-            # the permanent "-latest" file, always the current version, a
-            # link that never disappears. Same program, fully automatic.
-            Log "  winget could not install Miniconda here - falling back to Anaconda's official download (the same program, just a different door)." "Yellow"
-            [void](Install-MinicondaDirect $condaHome)
-        }
-        if (-not ($condaHome = Find-CondaHome)) { Die "Could not find Miniconda after installing it. Look at this window and the log." }
-    }
-    $conda = Join-Path $condaHome "Scripts\conda.exe"
+    $condaHome = Split-Path (Split-Path $conda -Parent) -Parent
     Log ("  Using conda: " + $conda)
-    # Record acceptance of any channel Terms of Service, in case this
-    # conda is new enough (Miniconda 25.1+) to require them. No-op on
-    # older conda, which has no 'tos' command.
-    & $conda tos accept 2>$null | Out-Null
-    Log "  Conda terms of service handled (required by newer conda before it will build environments unattended)."
-    # Silence conda's "a newer version of conda exists" banners: they are
-    # harmless (we always install the newest conda the package sources
-    # offer) but confusing mid-install, and upgrading conda again halfway
-    # through would add risk without any benefit. Best effort: older conda
-    # simply ignores the unknown setting.
-    & $conda config --set notify_outdated_conda false 2>$null | Out-Null
 
-    # Node.js (her web page): winget only offers it for the whole PC.
-    # v4.13.1: a Node.js the PC already has is used only when it can run her
+    # A Node.js the PC already has is used only when it can run her
     # web page (Get-NodeProblem); otherwise Amadeus gets her own copy, which
     # goes first on PATH (Refresh-Path; the launcher does the same). The
     # PC's own Node.js is left exactly as it is.
     $sysNode = Get-Command node -ErrorAction SilentlyContinue
     $sysNodeProblem = $null
     if ($sysNode) { $sysNodeProblem = Get-NodeProblem $sysNode.Source }
-    if ($sysNode -and -not $sysNodeProblem) { Log ("  Node.js already present (" + $sysNode.Source + ").") "Green" }
+    if ($sysNode -and -not $sysNodeProblem -and -not $failedMoves.node) { Log ("  Node.js already present (" + $sysNode.Source + ").") "Green" }
     else {
-        if ($sysNode) {
+        if ($sysNodeProblem) {
             Log ("  The Node.js on this PC (" + $sysNode.Source + ") cannot run her web page: " + $sysNodeProblem + ". Amadeus gets her own copy instead - yours stays as it is.") "Yellow"
             $script:NodeSwitched = $true
         }
-        if (-not (Test-Path (Join-Path $NodeDir "node.exe"))) {
+        if ($failedMoves.node -or (Get-NodeProblem (Join-Path $NodeDir "node.exe"))) {
             Install-PortableZip "Node.js v24.22.1" "https://nodejs.org/dist/v24.22.1/node-v24.22.1-win-x64.zip" 37748064 "d2046d28c2c3dcd211ac5145c0bf30e2047ef9dfb306693c8c6e2eccd8b95fa5" "node-v24.22.1-win-x64" $NodeDir
         } else { Log "  Node.js already present (Amadeus' own copy)." "Green" }
         Refresh-Path
@@ -2350,21 +3278,17 @@ try {
     }
 
     # FFmpeg (her voice engine reads audio with it; videos need ffmpeg AND
-    # ffprobe): winget for this user, else the official portable build. An
-    # ffmpeg another program put on the PATH without its ffprobe does not
-    # count (videos failed with it) - then Amadeus gets her own copy, which
-    # the app uses for whichever of the two is missing.
-    function Test-FfmpegPair { return [bool]((Get-Command ffmpeg -ErrorAction SilentlyContinue) -and (Get-Command ffprobe -ErrorAction SilentlyContinue)) }
-    if (Test-FfmpegPair) { Log "  FFmpeg already present." "Green" }
+    # ffprobe). A complete user installation on PATH can be reused.
+    if ((Test-FfmpegPair) -and -not $failedMoves.ffmpeg) { Log "  FFmpeg already present." "Green" }
     else {
-        if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue) -and -not (Test-Path (Join-Path $FfmpegDir "bin\ffmpeg.exe"))) { Install-Pkg "FFmpeg" "Gyan.FFmpeg"; Refresh-Path }
-        if (-not (Test-FfmpegPair)) {
-            if (-not (Test-Path (Join-Path $FfmpegDir "bin\ffprobe.exe"))) {
-                Install-PortableZip "FFmpeg 9.0.2" "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip" 114768076 "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba" "ffmpeg-9.0.2-essentials_build" $FfmpegDir
-            }
+        try {
+            Install-PortableZip "FFmpeg 9.0.2" "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip" 114768076 "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba" "ffmpeg-9.0.2-essentials_build" $FfmpegDir
             Refresh-Path
-            if ((Test-FfmpegPair) -or (Test-Path (Join-Path $FfmpegDir "bin\ffprobe.exe"))) { Log ("  FFmpeg ready: " + $FfmpegDir) "Green" }
-            else { Log "  WARNING: FFmpeg could not be set up - her voice may not work, and videos need it. Run the installer again later." "Yellow" }
+            if (-not (Test-FfmpegPair)) { throw "FFmpeg or FFprobe is missing." }
+            Log ("  FFmpeg ready: " + $FfmpegDir) "Green"
+        } catch {
+            if ($FromLauncher -or $failedMoves.ffmpeg) { throw }
+            Log ("  FFmpeg could not be set up: " + $_.Exception.Message) "Yellow"
         }
     }
 
@@ -2372,13 +3296,6 @@ try {
     # install, no question): faster-whisper "small", pinned like her other
     # downloads (backend/transcribe.py lists the same files - a test keeps
     # them equal). Never fatal: the app fetches it itself when it is missing.
-    $SpeechRev = "536b0662742c02347bc0e980a01041f333bce120"
-    $SpeechDir = Join-Path $ToolsDir "speech\faster-whisper-small"
-    $SpeechFiles = @(
-        @("config.json", 2370, "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828"),
-        @("model.bin", 483546902, "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671"),
-        @("tokenizer.json", 2203239, "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab"),
-        @("vocabulary.txt", 459861, "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913"))
     try {
         foreach ($f in $SpeechFiles) {
             Get-VerifiedFile ("https://huggingface.co/Systran/faster-whisper-small/resolve/" + $SpeechRev + "/" + $f[0]) (Join-Path $SpeechDir $f[0]) $f[1] $f[2] ("speech model " + $f[0])
@@ -2386,14 +3303,15 @@ try {
         Set-Content -LiteralPath (Join-Path $SpeechDir ".verified") -Value $SpeechRev -NoNewline -Encoding ascii
         Log "  Speech model for videos ready." "Green"
     } catch {
+        if ($failedMoves.speech) { throw }
         Log ("  WARNING: the speech model for videos could not be downloaded now (" + $_.Exception.Message + "). Amadeus downloads it herself later.") "Yellow"
     }
 
     # Git LFS: Git for Windows already includes it; MinGit does not - then
     # its official portable git-lfs.exe goes next to the other tools.
     & (Resolve-Exe "git") lfs version 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        if (-not (Test-Path (Join-Path $LfsDir "git-lfs.exe"))) {
+    if ($LASTEXITCODE -ne 0 -or $failedMoves.'git-lfs') {
+        if ($failedMoves.'git-lfs' -or -not (Test-Path (Join-Path $LfsDir "git-lfs.exe"))) {
             Install-PortableZip "Git LFS 3.8.0" "https://github.com/git-lfs/git-lfs/releases/download/v3.8.0/git-lfs-windows-amd64-v3.8.0.zip" 5862396 "b62e7b8ceddee635f691233d77de8eaa4b213e9209e0173811d8cfa77f7882c1" "git-lfs-3.8.0" $LfsDir
         }
         Refresh-Path
@@ -2414,6 +3332,7 @@ try {
                 & git remote add fork $ForkUrl 2>$null | Out-Null   # no-op if already present
                 Update-MovedRemotes "git" $proj                     # old Amadeus-Project address -> Amadeus-L
                 & git fetch fork $Branch 2>$null | Out-Null
+                if ($LASTEXITCODE -ne 0 -and $FromLauncher) { throw "Could not fetch the Amadeus update." }
                 $current = (& git rev-parse --abbrev-ref HEAD).Trim()
                 # The app writes these personal files at runtime (her saved
                 # connection, her personality notes). On any machine that has
@@ -2464,39 +3383,26 @@ try {
                     if ($head -and $head -eq $newest) { Apply-NewDefaults $proj }
                     else { Log "  Her personality and voice rules were NOT replaced: this copy could not be updated (see above)." "Yellow" }
                 }
+                if ($FromLauncher) {
+                    $head = (& git rev-parse HEAD 2>$null | Out-String).Trim()
+                    $newest = (& git rev-parse "fork/$Branch" 2>$null | Out-String).Trim()
+                    if (-not $head -or $head -ne $newest) { throw "The installed project could not be updated to the requested revision." }
+                }
             } finally { Pop-Location }
         } else {
+            if ($FromLauncher) { throw "The installed project has no Git checkout to update." }
             Log "  (Not a git folder - cannot update it; using it as is.)" "Yellow"
         }
     } else {
         Ensure-Clone $ForkUrl $proj $Branch @("backend\main.py","start_windows.bat") $true
     }
 
-    # Which Python environments this install uses. Normally the plain names;
-    # with -EnvSuffix its own set. The suffix is remembered inside the
-    # project folder (start_windows.bat, check_amadeus.bat and the launcher
-    # read the same file), and a re-run without -EnvSuffix keeps it - so a
-    # forgotten option can never install into another install's environments.
-    $suffixFile = Join-Path $proj ".runtime\env_suffix.txt"
-    $savedSuffix = ""
-    if (Test-Path $suffixFile) { $savedSuffix = (Get-Content $suffixFile -Raw).Trim() }
-    if ($EnvSuffix) {
-        $wanted = "-" + $EnvSuffix.TrimStart("-")
-        if ($savedSuffix -and $savedSuffix -ne $wanted) {
-            Die ("This folder already uses the environments ending in '" + $savedSuffix + "'. Run again with -EnvSuffix " + $savedSuffix.TrimStart("-") + " (or install into a new folder).")
-        }
-        $sfx = $wanted
-    } else {
-        $sfx = $savedSuffix
-        if ($sfx) { Log ("  This install uses its own Python environments (ending in '" + $sfx + "') - keeping them.") "Yellow" }
-    }
+    # Keep the same environment suffix when this folder is updated again.
     if ($sfx -and -not $savedSuffix) {
         New-Item -ItemType Directory -Force -Path (Split-Path $suffixFile -Parent) | Out-Null
         Set-Content -Path $suffixFile -Value $sfx -NoNewline -Encoding ascii
     }
-    $EnvApp   = "amadeus" + $sfx
-    $EnvCm    = "amadeus-cm" + $sfx
-    $EnvVoice = "GPTSoVits" + $sfx
+    if (Test-SamePath $condaHome $Layout.Conda) { Write-Utf8File $ownedCondaFile $conda }
     Log ("  Python environments: " + $EnvApp + ", " + $EnvCm + ", " + $EnvVoice)
 
     # ---------- STEP 4: voice engine ----------
@@ -2528,37 +3434,17 @@ try {
     # app environment (3.10), so it gets its own environment; the sidecar's
     # venv is built from it at the end of this step.
     Ensure-Env $EnvCm "3.13"
-    Invoke-PipInEnv $EnvApp @("install", "--upgrade", "pip") "Updating pip (app)"
-    # ddgs: the DuckDuckGo search library behind her web search (weather is
-    # separate - it uses a keyless Open-Meteo feed and needs no library).
-    # The 2026-10-07 fresh-VM run proved a fresh PC was missing this: she
-    # answered searches from her own knowledge and honestly said she could
-    # not verify them online.
-    # e2k: a small offline English->katakana model (public-domain code; its
-    # model is trained on CC-BY-SA dictionaries) so her voice says English
-    # words the Japanese way instead of switching to an English accent.
-    # pillow: checks and shrinks the pictures you show her (and removes
-    # their location data) before her model sees them. pypdf + python-docx:
-    # read the PDF and Word documents you give her.
-    Invoke-PipInEnv $EnvApp @("install", "Flask", "flask-cors", "requests", "tqdm", "langchain", "langchain-openai", "pydantic", "ddgs", "e2k", "pillow", "pypdf", "python-docx") "Installing the app packages"
-    if ($LASTEXITCODE -ne 0) { throw ("Could not install the backend packages. Send me the log. The last lines were:`n" + (Get-ToolTail)) }
-    Log ("  App packages installed" + $(if ($script:LastToolInstalled) { " (" + $script:LastToolInstalled + " new)" } else { "" }) + ".") "Green"
-    # Smoke test: the whole backend must import cleanly in this environment.
-    $backend = Join-Path $proj "backend"
-    Push-Location $backend
-    # ddgs is imported lazily by the backend (web search), so also check it
-    # explicitly: a fresh PC that lost the search library must never hide
-    # behind a passing smoke test.
-    # Direct Python where the toolbox layout is standard (see Env-Python
-    # above); the helper route stays as the fallback.
     $amPy = Env-Python $EnvApp
-    if ($amPy) { $smoke = & $amPy -c "import api; import ddgs; import e2k; import PIL; import pypdf; import docx; print('SMOKE_OK')" 2>&1 | Out-String }
-    else { $smoke = & $conda run -n $EnvApp python -c "import api; import ddgs; import e2k; import PIL; import pypdf; import docx; print('SMOKE_OK')" 2>&1 | Out-String }
-    Write-LogOnly ("  backend smoke test output: " + $smoke.Trim())
-    Pop-Location
-    if ($smoke -match "SMOKE_OK") { Log "  Backend ready (startup smoke test passed)." "Green" }
-    else { Log "  WARNING: the startup smoke test did not pass. If Amadeus fails to start later, send the log." "Yellow"; Log $smoke }
-    Save-RuntimePaths $proj $amPy $conda
+    if (-not $amPy) { throw "The app environment is missing its Python interpreter." }
+    if (-not $moved.app -or -not (Test-AppSmoke $amPy $proj)) {
+        Invoke-PipInEnv $EnvApp @("install", "--upgrade", "pip") "Updating pip (app)"
+        Invoke-PipInEnv $EnvApp @("install", "Flask", "flask-cors", "requests", "tqdm", "langchain", "langchain-openai", "pydantic", "ddgs", "e2k", "pillow", "pypdf", "python-docx") "Installing the app packages"
+        if ($LASTEXITCODE -ne 0) { throw ("Could not install the backend packages. The last lines were:" + [Environment]::NewLine + (Get-ToolTail)) }
+    }
+    $appReady = Test-AppSmoke $amPy $proj
+    if ($appReady) { Log "  Backend ready (startup smoke test passed)." "Green" }
+    elseif ($FromLauncher -or $failedMoves.app) { throw "The backend did not pass its startup smoke test. See the install log." }
+    else { Log "  WARNING: the backend did not pass its startup smoke test. See the install log." "Yellow" }
 
     # Her memory (the CharacterMemory sidecar: its venv + about 1.3 GB of
     # packages). Set up HERE, not on her first start (v4.13): a first launch
@@ -2572,108 +3458,115 @@ try {
     # Not for the voice engine: its list is not pinned and uv picks other
     # versions there (tested 2026-10-24). Not fatal: the launcher falls back
     # to pip without it.
-    Invoke-PipInEnv $EnvApp @("install", "uv==0.12.24") "Installing uv (a faster package installer)"
+    if (-not $moved.app) { Invoke-PipInEnv $EnvApp @("install", "uv==0.12.24") "Installing uv (a faster package installer)" }
     $cmPy = Env-Python $EnvCm
+    if (-not $cmPy) { throw "The memory environment is missing its Python interpreter." }
+    $memoryHome = Get-MemoryVenvHome $memoryPaths[0]
+    if ($memoryHome -and -not (Test-SamePath $memoryHome $cmTarget)) {
+        $memoryMove = New-RuntimeMove "memory" $memoryHome $memoryPaths[0] "repair"
+        if (-not (Invoke-RuntimeMove $memoryMove)) {
+            Assert-InstallSpace @($InstallDir) @(Get-SpaceItem $proj $InstallGb.MemoryVenv)
+            $MemoryMovePending = $true
+            foreach ($path in $memoryPaths) {
+                if (Test-Path -LiteralPath $path) {
+                    Assert-OrdinaryPath $path
+                    Move-Item -LiteralPath $path -Destination ($path + ".before-amadeus-move") -ErrorAction Stop
+                }
+            }
+        }
+    }
     $launcherPy = Join-Path $proj "scripts\launcher.py"
-    $setupArgs = @($launcherPy, "--setup-memory")
-    if ($cmPy) { $setupArgs += @("--cm-python", $cmPy) }
-    if ($amPy) { Invoke-Tool "Setting up her memory (about 1.3 GB)" $amPy $setupArgs }
-    else { Invoke-Tool "Setting up her memory (about 1.3 GB)" $conda (@("run", "-n", $EnvApp, "--no-capture-output", "python") + $setupArgs) }
-    if ($LASTEXITCODE -eq 0) { Log "  Her memory is set up." "Green"; Start-EmbedModelDownload $proj }
-    else { Log ("  Her memory could not be set up right now - Amadeus finishes it when she starts. The last lines were:`n" + (Get-ToolTail)) "Yellow" }
+    Invoke-Tool "Setting up her memory (about 1.3 GB)" $amPy @($launcherPy, "--setup-memory", "--cm-python", $cmPy)
+    $memorySetupOk = $LASTEXITCODE -eq 0
+    $activeMemoryVenv = (Get-ActiveMemoryVenvPaths $proj)[0]
+    $memoryReady = $memorySetupOk -and (Test-MemorySmoke $activeMemoryVenv)
+    if ($memoryReady) {
+        Log "  Her memory is set up." "Green"
+        Start-EmbedModelDownload $activeMemoryVenv
+    } else {
+        if ($MemoryMovePending -or $failedMoves.cm) { throw "The rebuilt memory environment did not pass its smoke test." }
+        Log "  Her memory could not be set up right now. Amadeus finishes it when she starts." "Yellow"
+    }
 
     # ---------- STEP 6: voice env (PyTorch first, then the rest) ----------
     Step 6 "Setting up the voice engine environment (big download, be patient)"
     Ensure-Env $EnvVoice
-    Push-Location $gpt
+    $gptPy = Env-Python $EnvVoice
+    if (-not $gptPy) { throw "The voice environment is missing its Python interpreter." }
     $pipLog = Join-Path $InstallDir "voice_pip.log"
-    $VoicePipLog = $pipLog
-    # A fresh voice_pip.log per run (the voice engine's pip output; the same
-    # lines also go into install_log.txt).
-    try { [IO.File]::WriteAllText($pipLog, ("Voice engine packages, installer " + $InstallerVersion + ", " + (Get-Date) + "`r`n"), $Utf8NoBom) } catch {}
-    # Up-to-date pip first: its "raw" progress mode drives the progress line.
-    Invoke-PipInEnv $EnvVoice @("install", "--upgrade", "pip") "Updating pip (voice engine)" $pipLog
+    if (-not $moved.voice) {
+        Push-Location $gpt
+        $VoicePipLog = $pipLog
+        # A fresh voice_pip.log per run (the voice engine's pip output; the same
+        # lines also go into install_log.txt).
+        try { [IO.File]::WriteAllText($pipLog, ("Voice engine packages, installer " + $InstallerVersion + ", " + (Get-Date) + "`r`n"), $Utf8NoBom) } catch {}
+        # Up-to-date pip first: its "raw" progress mode drives the progress line.
+        Invoke-PipInEnv $EnvVoice @("install", "--upgrade", "pip") "Updating pip (voice engine)" $pipLog
 
-    # --- 6a. Install PyTorch FIRST, with the build that matches your hardware.
-    #         Doing it before requirements.txt means the big download happens once
-    #         and the rest of the packages see torch as already installed.
-    $hasGpu = $false
-    try { $nv = & nvidia-smi 2>&1 | Out-String; if ($nv -match "NVIDIA") { $hasGpu = $true } } catch { $hasGpu = $false }
-    $nvCard = $null; $nvCap = $null
-    if ($hasGpu) {
-        $nvCard = Get-NvidiaCardDetails
-        $nvCudaVer = Get-NvidiaCudaVersion
+        # --- 6a. Install PyTorch FIRST, with the build that matches your hardware.
+        #         Doing it before requirements.txt means the big download happens once
+        #         and the rest of the packages see torch as already installed.
         if ($nvCard) {
+            $nvCudaVer = Get-NvidiaCudaVersion
             $nvCap = $nvCard.compute_cap
             Log ("  Graphics card: " + $nvCard.name + " - " + $nvCard.vram_mb + " MiB, driver " + $nvCard.driver + $(if ($nvCudaVer) { ", CUDA " + $nvCudaVer } else { "" }) + ", generation " + $(if ($null -ne $nvCap) { $nvCap.ToString("0.0", [Globalization.CultureInfo]::InvariantCulture) } else { "unknown" }))
         }
-    }
-    $voiceBuild = Select-VoiceTorchBuild $hasGpu $nvCap
-    # One fast local check (no download): what PyTorch build is already in
-    # the toolbox, and can it already see the hardware? If the right kind
-    # is present and working, the 2.5 GB download is skipped entirely - a
-    # re-run on such a machine moves on in seconds. (On a fresh PC the
-    # answer is 'none' and the normal download happens.)
-    $torchProbe = "try:`n    import torch`n    print('T|' + torch.__version__ + '|' + str(torch.version.cuda or 'cpu') + '|' + str(torch.cuda.is_available()))`nexcept Exception:`n    print('NONE')`n"
-    $gptPy = Env-Python $EnvVoice
-    if ($gptPy) { $torchInfo = (& $gptPy -c $torchProbe 2>&1 | Out-String).Trim() }
-    else { $torchInfo = (& $conda run -n $EnvVoice python -c $torchProbe 2>&1 | Out-String).Trim() }
-    Write-LogOnly ("  PyTorch check: " + $torchInfo + " (NVIDIA card seen: " + $hasGpu + ", voice build: " + $voiceBuild + ")")
-    $torchReady = $false
-    if ($torchInfo -match '^T\|') {
-        $tp = $torchInfo.Split('|')   # T | version | cuda build tag | can-see-GPU
-        $torchReady = ($voiceBuild -eq 'cuda' -and $tp[3] -eq 'True') -or ($voiceBuild -eq 'cpu' -and $tp[2] -eq 'cpu')
-    }
-    if ($torchReady) {
-        Log ("  PyTorch " + $tp[1] + " is already in place and ready for this machine - skipping the download.") "Green"
-    } else {
-        Invoke-PipInEnv $EnvVoice @("uninstall", "-y", "torch", "torchvision", "torchaudio") "Removing an old PyTorch" $pipLog   # clear any stale copy
-        if ($voiceBuild -eq 'cuda') {
-            Log "  NVIDIA GPU found - installing PyTorch CUDA 12.8 (the graphics-card version)." "Green"
-            Invoke-PipInEnv $EnvVoice @("install", "torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu128") "Installing PyTorch (graphics-card version, about 2.5 GB)" $pipLog
+        # One fast local check (no download): what PyTorch build is already in
+        # the toolbox, and can it already see the hardware? If the right kind
+        # is present and working, the 2.5 GB download is skipped entirely - a
+        # re-run on such a machine moves on in seconds. (On a fresh PC the
+        # answer is 'none' and the normal download happens.)
+        $gptPy = Env-Python $EnvVoice
+        $voiceSelector = @(Get-EnvSelector $EnvVoice)
+        $torch = Get-TorchStatus $gptPy $voiceBuild $voiceSelector
+        Write-LogOnly ("  PyTorch check: " + $torch.Info + " (NVIDIA card seen: " + $hasGpu + ", voice build: " + $voiceBuild + ")")
+        if ($torch.Ready) {
+            Log ("  PyTorch " + $torch.Version + " is already in place and ready for this machine - skipping the download.") "Green"
         } else {
-            if ($hasGpu) { Log "  This graphics card is too old for the voice engine's graphics-card version (it needs an RTX 20 / GTX 16 series card or newer). Her voice will run on the processor instead - it works, just slower." "Yellow" }
-            else { Log "  No working NVIDIA GPU found - installing the CPU version (works, but voice is slower)." "Yellow" }
-            Invoke-PipInEnv $EnvVoice @("install", "torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cpu") "Installing PyTorch (processor version)" $pipLog
+            Invoke-PipInEnv $EnvVoice @("uninstall", "-y", "torch", "torchvision", "torchaudio") "Removing an old PyTorch" $pipLog   # clear any stale copy
+            if ($voiceBuild -eq 'cuda') {
+                Log "  NVIDIA GPU found - installing PyTorch CUDA 12.8 (the graphics-card version)." "Green"
+                Invoke-PipInEnv $EnvVoice @("install", "--no-cache-dir", "torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cu128") "Installing PyTorch (graphics-card version, about 2.5 GB)" $pipLog
+            } else {
+                if ($hasGpu) { Log "  This graphics card is too old for the voice engine's graphics-card version (it needs an RTX 20 / GTX 16 series card or newer). Her voice will run on the processor instead - it works, just slower." "Yellow" }
+                else { Log "  No working NVIDIA GPU found - installing the CPU version (works, but voice is slower)." "Yellow" }
+                Invoke-PipInEnv $EnvVoice @("install", "--no-cache-dir", "torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cpu") "Installing PyTorch (processor version)" $pipLog
+            }
+            if ($LASTEXITCODE -ne 0) {
+                Pop-Location
+                $tail = (Get-Content $pipLog -Tail 15) -join "`n"
+                throw "PyTorch failed to install. The last lines of the error are in voice_pip.log (your Amadeus folder):`n$tail"
+            }
         }
-        if ($LASTEXITCODE -ne 0) {
-            Pop-Location
-            $tail = (Get-Content $pipLog -Tail 15) -join "`n"
-            throw "PyTorch failed to install. The last lines of the error are in voice_pip.log (your Amadeus folder):`n$tail"
-        }
-    }
 
-    # --- 6b. Install the remaining voice packages (any error is now captured).
-    Invoke-PipInEnv $EnvVoice @("install", "-r", "extra-req.txt", "--no-deps") "Installing the voice engine extras" $pipLog
-    Invoke-PipInEnv $EnvVoice @("install", "-r", "requirements.txt") "Installing the voice engine packages" $pipLog
-    if ($LASTEXITCODE -ne 0) {
-        # Last resort: install everything except the Japanese text helper
-        # (pyopenjtalk). The patched voice code treats it as optional, so
-        # voice still works without it.
-        $reqAll  = Join-Path $gpt "requirements.txt"
-        $reqCore = Join-Path $gpt "requirements-core.txt"
-        Get-Content $reqAll | Where-Object { $_ -notmatch "pyopenjtalk" } | Set-Content -Path $reqCore -Encoding ascii
-        Log "  Retrying the voice packages without the optional Japanese text helper..." "Yellow"
-        Invoke-PipInEnv $EnvVoice @("install", "-r", $reqCore) "Installing the voice engine packages (without the Japanese text helper)" $pipLog
-        if ($LASTEXITCODE -eq 0) {
-            Log "  Voice packages installed (Japanese text helper skipped - voice still works)." "Yellow"
-        } else {
-            Pop-Location
-            $tail = (Get-Content $pipLog -Tail 15) -join "`n"
-            throw "The voice engine packages failed to install. The last lines of the error are in voice_pip.log (your Amadeus folder):`n$tail"
+        # --- 6b. Install the remaining voice packages (any error is now captured).
+        Invoke-PipInEnv $EnvVoice @("install", "-r", "extra-req.txt", "--no-deps") "Installing the voice engine extras" $pipLog
+        Invoke-PipInEnv $EnvVoice @("install", "-r", "requirements.txt") "Installing the voice engine packages" $pipLog
+        if ($LASTEXITCODE -ne 0) {
+            # Last resort: install everything except the Japanese text helper
+            # (pyopenjtalk). The patched voice code treats it as optional, so
+            # voice still works without it.
+            $reqAll  = Join-Path $gpt "requirements.txt"
+            $reqCore = Join-Path $gpt "requirements-core.txt"
+            Get-Content $reqAll | Where-Object { $_ -notmatch "pyopenjtalk" } | Set-Content -Path $reqCore -Encoding ascii
+            Log "  Retrying the voice packages without the optional Japanese text helper..." "Yellow"
+            Invoke-PipInEnv $EnvVoice @("install", "-r", $reqCore) "Installing the voice engine packages (without the Japanese text helper)" $pipLog
+            if ($LASTEXITCODE -eq 0) {
+                Log "  Voice packages installed (Japanese text helper skipped - voice still works)." "Yellow"
+            } else {
+                Pop-Location
+                $tail = (Get-Content $pipLog -Tail 15) -join "`n"
+                throw "The voice engine packages failed to install. The last lines of the error are in voice_pip.log (your Amadeus folder):`n$tail"
+            }
         }
+        Pop-Location
     }
-    Pop-Location
 
     # ---------- STEP 7: confirm PyTorch can actually use your GPU ----------
     Step 7 "Checking that PyTorch can use your GPU"
-    # Direct Python where the toolbox layout is standard (step 6 already
-    # located it in $gptPy); the helper route stays as the fallback.
     # A real calculation on the card, not just "is a card there?": a card
     # too old for this PyTorch says "available" and then fails here.
-    $gpuProbe = "import torch`nif not torch.cuda.is_available():`n    print('GPU_NO')`nelse:`n    try:`n        x = torch.ones(8, device='cuda')`n        print('GPU_OK' if float((x * 2).sum()) == 16.0 else 'GPU_FAIL|wrong result')`n    except Exception as e:`n        print('GPU_FAIL|' + (str(e).strip().splitlines() or [''])[0])`n"
-    if ($gptPy) { $gpuCheck = & $gptPy -c $gpuProbe 2>&1 | Out-String }
-    else { $gpuCheck = & $conda run -n $EnvVoice python -c $gpuProbe 2>&1 | Out-String }
+    $gpuCheck = & $gptPy -c $GpuProbe 2>&1 | Out-String
     Write-LogOnly ("  PyTorch GPU check: " + $gpuCheck.Trim())
     if ($hasGpu -and $voiceBuild -eq 'cpu') {
         Log "  Running in CPU mode (graphics card too old for the voice engine - her voice uses the processor)." "Yellow"
@@ -2684,17 +3577,25 @@ try {
             # processor version so her voice works instead of failing.
             Log "  Your graphics card could not run the voice engine's graphics-card version. Switching her voice to the processor (works, just slower)..." "Yellow"
             Invoke-PipInEnv $EnvVoice @("uninstall", "-y", "torch", "torchvision", "torchaudio") "Removing the graphics-card PyTorch" $pipLog
-            Invoke-PipInEnv $EnvVoice @("install", "torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cpu") "Installing PyTorch (processor version)" $pipLog
+            Invoke-PipInEnv $EnvVoice @("install", "--no-cache-dir", "torch", "torchvision", "torchaudio", "--index-url", "https://download.pytorch.org/whl/cpu") "Installing PyTorch (processor version)" $pipLog
             if ($LASTEXITCODE -ne 0) {
                 $tail = (Get-Content $pipLog -Tail 15) -join "`n"
                 throw "PyTorch (processor version) failed to install. The last lines of the error are in voice_pip.log (your Amadeus folder):`n$tail"
             }
+            $voiceBuild = 'cpu'
+            $gpuCheck = & $gptPy -c $GpuProbe 2>&1 | Out-String
             Log "  Her voice will run on the processor." "Yellow"
         }
         elseif ($gpuCheck -match "GPU_FAIL") { Log "  NOTE: PyTorch sees your GPU but a test calculation on it failed (details in install_log.txt). If her voice does not work, update your NVIDIA driver and re-run this installer once." "Yellow" }
         else { Log "  NOTE: PyTorch is installed but could not see the GPU yet. Update your NVIDIA driver, then re-run this installer once." "Yellow" }
     } else {
         Log "  Running in CPU mode (no GPU detected)." "Yellow"
+    }
+    $gpuExpected = if ($voiceBuild -eq 'cuda') { 'GPU_OK' } else { 'GPU_NO' }
+    $voiceReady = $LASTEXITCODE -eq 0 -and $gpuCheck -match ("(?m)^" + $gpuExpected + '\s*$') -and
+        (Test-PythonModules $gptPy $VoiceModules)
+    if (-not $voiceReady -and ($FromLauncher -or $failedMoves.voice)) {
+        throw "The voice environment did not pass its PyTorch check. See the install log."
     }
 
     # ---------- STEP 8: her voice's model files ----------
@@ -2736,18 +3637,11 @@ try {
     # engine's text library fetches it the first time she speaks, which made
     # her first line wait (2026-10-24 test). Fetch it now. Best effort: if
     # this fails, the library still fetches it on first use.
-    $voicePy = Join-Path $condaHome ("envs\" + $EnvVoice + "\python.exe")
-    if (Test-Path -LiteralPath $voicePy) {
+    $voicePy = Env-Python $EnvVoice
+    if ($voicePy) {
         Invoke-Tool "Preparing her Japanese pronunciation dictionary" $voicePy @("-I", "-c", "import pyopenjtalk; pyopenjtalk.g2p('あ'); print('JTALK_OK')")
         if ((Get-ToolTail) -match "JTALK_OK") { Log "  Her Japanese pronunciation dictionary is in place." "Green" }
         else { Log "  Her Japanese pronunciation dictionary could not be prepared right now - it downloads the first time she speaks." "Yellow" }
-    }
-    # The old full download (installers before v4.13) in the temp folder:
-    # ~13 GB nobody needs any more.
-    $oldHf = Join-Path $env:TEMP "GPT-SoVITS-hf"
-    if (Test-Path -LiteralPath $oldHf) {
-        Remove-Item -LiteralPath $oldHf -Recurse -Force -ErrorAction SilentlyContinue
-        if (-not (Test-Path -LiteralPath $oldHf)) { Log "  Removed the old full voice-model download from the temp folder (about 13 GB freed)." "Green" }
     }
     # The voice engine reads Western-script words (the name you typed in,
     # "AI", ...) with a separate english text module. That module needs a
@@ -2774,12 +3668,12 @@ try {
     # The 120 s socket timeout in $nltkCode keeps a stalled download from
     # hanging forever (it then falls back to the yellow note + on-first-use
     # fetch, as before).
-    $nltkPy = Join-Path $condaHome ("envs\" + $EnvVoice + "\python.exe")
-    if (Test-Path $nltkPy) {
+    $nltkPy = Env-Python $EnvVoice
+    if ($nltkPy) {
         $nltkOut = & $nltkPy -c $nltkCode $nltkDir averaged_perceptron_tagger_eng averaged_perceptron_tagger cmudict 2>&1 | Out-String
     } else {
         # Fallback for exotic layouts where the env's python is elsewhere.
-        $nltkOut = & $conda run -n $EnvVoice python -c $nltkCode $nltkDir averaged_perceptron_tagger_eng averaged_perceptron_tagger cmudict 2>&1 | Out-String
+        $nltkOut = & $conda run @voiceSelector python -c $nltkCode $nltkDir averaged_perceptron_tagger_eng averaged_perceptron_tagger cmudict 2>&1 | Out-String
     }
     Write-LogOnly ("  voice text data fetch output: " + $nltkOut.Trim())
     if ($nltkOut -match "NLTK_DATA_OK") {
@@ -2806,13 +3700,16 @@ try {
         if (Test-Path -LiteralPath $nodeRecord) { $nodeBefore = ([IO.File]::ReadAllText($nodeRecord)).Trim() }
         if (($nodeBefore -and $nodeNow -and $nodeBefore -ne $nodeNow) -or (-not $nodeBefore -and $NodeSwitched)) {
             Log "  Her web page's parts were set up with a different Node.js - setting them up again." "Yellow"
-            & (Join-Path $env:SystemRoot "System32\cmd.exe") /d /c rmdir /s /q "$nodeModules" 2>$null | Out-Null
+            Remove-MoveDirectory $nodeModules
         }
     }
     # --no-audit --no-fund: skip npm's background registry checks - they
     # save nothing for an install and can add tens of seconds on fresh PCs.
     Invoke-Tool "Setting up the web interface" (Join-Path $env:SystemRoot "System32\cmd.exe") @("/d", "/c", "npm", "install", "--no-audit", "--no-fund")
-    if ($LASTEXITCODE -ne 0) { Log "  npm install reported an issue, but this is often harmless. Continuing." "Yellow" } else {
+    if ($LASTEXITCODE -ne 0) {
+        if ($FromLauncher) { throw "Could not set up the updated web interface. See the install log." }
+        Log "  npm install reported an issue, but this is often harmless. Continuing." "Yellow"
+    } else {
         Log "  Frontend ready." "Green"
         if ($nodeNow -and (Test-Path -LiteralPath $nodeModules)) {
             try { [IO.File]::WriteAllText($nodeRecord, $nodeNow) } catch { Write-LogOnly ("  could not write " + $nodeRecord + ": " + $_) }
@@ -2831,6 +3728,21 @@ try {
     }
     $llmReady = Install-LocalLlm $proj $llmChoice $hw
     Wait-EmbedModelDownload
+    $embedReady = Test-EmbedModelCached
+    if ($failedMoves.embed -and -not $embedReady) { throw "The memory search model could not be set up. See the install log." }
+    New-Item -ItemType Directory -Force -Path $ToolsDir, (Get-HfHome) -ErrorAction Stop | Out-Null
+    Save-RuntimePaths $proj $amPy $conda $voicePy $cmPy $ToolsDir (Get-HfHome)
+    if ($MemoryMovePending) {
+        Restore-MemoryVenv $memoryPaths $true
+        $MemoryMovePending = $false
+    }
+    if ($appReady -and $memoryReady -and $voiceReady -and $embedReady -and (Test-FfmpegPair) -and
+        (Test-SpeechFiles $SpeechDir) -and -not (Test-Path -LiteralPath $MoveJournal)) {
+        $layoutMarker = Join-Path $proj ".runtime\layout.txt"
+        Set-AtomicBytes $layoutMarker ($Utf8NoBom.GetBytes("one-folder v1"))
+    }
+    Stop-InstallRun
+    Show-InstallSummary $proj $amPy $voicePy $cmPy
 
     # ---------- DONE ----------
     Step 11 "ALL DONE!"
@@ -2884,12 +3796,21 @@ try {
     Log ("(Install log saved to: " + $LogPath + ")")
     Copy-InstallLogToProject $proj
     Offer-StartAmadeus $proj
+    exit 0
 
 } catch {
+    if ($MemoryMovePending) {
+        try { Restore-MemoryVenv $memoryPaths $false }
+        catch { Log ("Could not restore her previous memory environment: " + $_.Exception.Message) "Red" }
+        $MemoryMovePending = $false
+    }
     Log ("UNEXPECTED ERROR: " + $_.Exception.Message) "Red"
     Log ("At line: " + $_.InvocationInfo.ScriptLineNumber) "Red"
     # A voice-package failure (step 6) throws: its log is sent with the
     # install log.
     $extra = if ($VoicePipLog -and (Test-Path $VoicePipLog)) { $VoicePipLog } else { $null }
     Die "Something unexpected went wrong." $extra
+} finally {
+    Stop-InstallRun
+    if ($installLock) { $installLock.Dispose() }
 }

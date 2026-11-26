@@ -5,7 +5,7 @@ Same idea as the Node.js fix (v4.13.1): an existing conda older than 4.9
 (no `conda run --no-capture-output`, which starts her voice engine) is never
 used; one older than 23.10 only by an install that already has its Python
 environments there. Otherwise Amadeus gets her own Miniconda in
-%USERPROFILE%\\.amadeus-tools\\miniconda3. Windows only (skipped elsewhere):
+<install>\\runtime\\miniconda3. Windows only (skipped elsewhere):
 the real installer functions run in Windows PowerShell with pretend conda
 programs - nothing is installed or downloaded. Covers:
   1. Get-CondaVersion reads "conda X.Y.Z"; a conda that prints nothing -> $null;
@@ -157,19 +157,41 @@ class CondaWiringTests(unittest.TestCase):
                 self.assertEqual(bad, [])
 
     def test_own_copy_is_looked_for_first(self):
-        self.assertIn('$spots = @($OwnCondaDir,', self.text)
-        self.assertIn('$OwnCondaDir = Join-Path $ToolsDir "miniconda3"', self.text)
+        self.assertIn('$runtime = Join-Path $dir "runtime"', self.text)
+        self.assertIn('Conda = Join-Path $runtime "miniconda3"', self.text)
+        self.assertIn('Get-CondaCandidates $Layout.Conda $LegacyCondaDir $proj', self.text)
+        own_first = (r'$paths = @((Join-Path $ownDir "Scripts\conda.exe"), '
+                     '(Read-RuntimePath $proj "conda_exe.txt"))')
+        self.assertLess(self.text.index(own_first), self.text.index('$paths += @($spots |'))
 
     def test_existing_conda_is_checked(self):
         self.assertIn("$condaProblem = Get-CondaProblem $foundVer (Test-CondaHasAmadeusEnvs $found)", self.text)
-        self.assertIn("Install-MinicondaDirect $OwnCondaDir", self.text)
-        self.assertIn("$script:OwnConda = ($found -eq $OwnCondaDir)", self.text)
+        self.assertIn('if (-not $condaProblem) { return $exe }', self.text)
+        self.assertRegex(
+            self.text,
+            r'(?s)\$conda = Find-UsableConda \$candidates.*?'
+            r'if \(-not \$conda\) \{\n'
+            r'(?: +if \(\$failedMoves\.conda[^\n]+\n +Remove-MoveDirectory \$Layout\.Conda\n +\}\n)?'
+            r' +if \(-not \(Install-MinicondaDirect \$Layout\.Conda\)\) \{ Die [^\n]+\n'
+            r' +\$conda = Join-Path \$Layout\.Conda "Scripts\\conda\.exe"',
+        )
 
     def test_quoted_target_folder_is_gone(self):
         self.assertNotIn('/D=`"', self.text)
 
     def test_own_conda_does_not_reuse_another_condas_env(self):
-        self.assertIn("if ($script:OwnConda -and $path -and -not ([string]$path).StartsWith(", self.text)
+        self.assertRegex(
+            self.text,
+            r'function Get-EnvPath\(\$name\)\{\s*'
+            r'\$target = Join-Path \$Layout\.Envs \$name\s*'
+            r'if \(Test-Path -LiteralPath \$target\) \{ return \$target \}\s*\}',
+        )
+        self.assertRegex(
+            self.text,
+            r'function Ensure-Env[^\n]+\n\s*\$path = Get-EnvPath \$name\s*'
+            r'\$left = Join-Path \$Layout\.Envs \$name\s*'
+            r'if \(\$path\) \{\s*if \(Test-EnvWorks \$path\) \{[^\n]+; return \}',
+        )
 
     def test_bat_files_know_the_own_copy(self):
         for name in ("start_windows.bat", "check_amadeus.bat"):

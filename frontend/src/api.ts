@@ -515,8 +515,9 @@ export async function setGreetingCooldown(seconds: number): Promise<number> {
 
 // Settings -> System (2026-11-01): her parts' live state and the restart.
 export type UpdateStatus = {
+  app_version: string | null;
   version: string | null;
-  release: { tag: string; title: string; url: string; body: string; banner: string | null } | null;
+  release: { tag: string; title: string; url: string; intro: string; banner: string | null } | null;
   unseen: boolean;
   checked_at: string | null;
   check_error: boolean;

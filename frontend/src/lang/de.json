@@ -1,5 +1,8 @@
 {
  "page": {
+  "Amadeus {1}": "Amadeus {1}",
+  "Update available: {1}": "Update verfügbar: {1}",
+  "Read the full change log": "Vollständiges Änderungsprotokoll lesen",
   "Updates": "Updates",
   "Update available": "Update verfügbar",
   "Release banner": "Versionsbanner",

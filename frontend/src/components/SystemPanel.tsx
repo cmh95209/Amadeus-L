@@ -15,13 +15,13 @@ import {
 export function SystemPanel({ sys, updates }: { sys: SystemStatusHook; updates: UpdatesHook }) {
   return (
     <>
+      <LiveStatusPanel sys={sys} version={updates.status?.app_version} />
       <UpdatePanel updates={updates} />
-      <LiveStatusPanel sys={sys} />
     </>
   );
 }
 
-function LiveStatusPanel({ sys }: { sys: SystemStatusHook }) {
+function LiveStatusPanel({ sys, version }: { sys: SystemStatusHook; version?: string | null }) {
   const [confirming, setConfirming] = useState(false);
   const states = partStates(sys.status, sys.restarting, sys.unreachable);
   const canRestart = !!sys.status?.launcher && !sys.restarting && !sys.unreachable;
@@ -29,7 +29,10 @@ function LiveStatusPanel({ sys }: { sys: SystemStatusHook }) {
   return (
     <div className="settings-section">
       <div className="system-heading">
-        <h4 className="settings-section-title">Live status</h4>
+        <h4 className="settings-section-title system-status-title">
+          <span>Live status</span>
+          {version && <> <small className="settings-help">{`Amadeus ${version}`}</small></>}
+        </h4>
         {sys.restarting && (
           <span className="system-progress" role="status">
             <span className="system-spinner" aria-hidden="true" />

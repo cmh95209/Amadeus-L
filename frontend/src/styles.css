@@ -1087,6 +1087,14 @@ button {
   gap: 8px;
 }
 
+.system-status-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.system-status-title small { font-weight: 400; }
+
 .system-progress {
   display: inline-flex;
   align-items: center;
@@ -1516,7 +1524,8 @@ button {
 .update-dot { background: #fa626c; }
 .release-banner { display: block; max-width: 100%; height: auto; border-radius: 8px; }
 .system-update { overflow-wrap: anywhere; }
-.system-update .settings-toggle-row { flex-wrap: wrap; margin-block: 12px; }
+.system-update .settings-toggle-row { flex-wrap: wrap; justify-content: flex-start; padding-block: 0; }
+.update-status, .release-title { margin: 0; }
 .update-wait {
   min-height: 100dvh;
   display: grid;
@@ -1524,9 +1533,11 @@ button {
   padding: 1rem;
   text-align: center;
 }
+.release-markdown { display: grid; gap: 0.4em; }
+.release-markdown > * { margin-block: 0; }
 .release-markdown p, .release-markdown blockquote { white-space: pre-line; }
 .release-markdown pre { overflow-x: auto; }
-.release-markdown h6 { font-size: 1em; margin-block: 0.75em; }
+.release-markdown h6 { font-size: 1em; }
 
 .personality-text {
   display: block;

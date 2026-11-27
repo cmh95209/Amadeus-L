@@ -23,6 +23,8 @@ SOURCE_OVERRIDE = "AMADEUS_UPDATE_CHECK_URL"
 TIMEOUT_SECONDS = 3
 SNOOZE_DAYS = 7
 MAX_RELEASE_BYTES = 2 * 1024 * 1024
+INTRO_MAX_CHARS = 1300
+INTRO_LABEL_MAX_CHARS = 60
 STATE_NAME = "update_state.json"
 REQUEST_NAME = "update.request"
 UPDATE_RESUME_NAME = "update_resume.txt"
@@ -33,6 +35,68 @@ _SEMVER = re.compile(
     r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
+_INTRO_OVERRIDE = re.compile(r"<!--\s*app-intro\s*-->(.*?)<!--\s*/app-intro\s*-->", re.S)
+_INTRO_STOP = re.compile(r"(?:#{1,2}(?:\s|$)|---$|<details(?=[\s>]|$))", re.I)
+_HTML_LINE = re.compile(r"(?:<!--|</?[a-z][\w:-]*(?=[\s>]|/>))", re.I)
+_HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+_BLANK_LINE = re.compile(r"\n[ \t]*\n+")
+_BOLD_LINE = re.compile(r"(?P<mark>\*\*|__)(?P<text>(?:(?!(?P=mark)).)+)(?P=mark)[:：]?")
+_MARKDOWN_DEST = r"(?:\((?:\\.|[^()\\\r\n]|\((?:\\.|[^()\\\r\n])*\))*\)|\[[^\]\r\n]*\])"
+_MARKDOWN_IMAGE = rf"!\[(?:\\.|[^\]\\\r\n])*\]{_MARKDOWN_DEST}?"
+_RELEASE_MEDIA = re.compile(rf"\[{_MARKDOWN_IMAGE}\]{_MARKDOWN_DEST}?|{_MARKDOWN_IMAGE}")
+
+
+def _intro_label(line: str) -> bool:
+    bold = _BOLD_LINE.fullmatch(line)
+    if not bold:
+        return False
+    text = bold["text"].strip()
+    # A short bold heading can omit the colon. Bold prose can be a paragraph.
+    return (line.endswith((":", "：")) or text.endswith((":", "："))
+            or (len(text) <= INTRO_LABEL_MAX_CHARS and not text.endswith(tuple(".!?…。！？"))))
+
+
+def release_intro(body: str) -> str:
+    """Extract a short Markdown introduction from a GitHub release body."""
+    override = _INTRO_OVERRIDE.search(body)
+    text = _HTML_COMMENT.sub("", override[1] if override else body)
+    lines = []
+    for raw_line in text.splitlines():
+        line = _RELEASE_MEDIA.sub("", raw_line).rstrip()
+        if not override and _INTRO_STOP.match(raw_line.strip()):
+            break
+        if not _HTML_LINE.match(line.lstrip()) and (line or not raw_line.strip()):
+            lines.append(line)
+
+    paragraphs = _BLANK_LINE.split("\n".join(lines).strip())
+    if not override and paragraphs[0]:
+        first = paragraphs[0].splitlines()
+        if not _intro_label(first[0]) and all(_BOLD_LINE.fullmatch(line) for line in first):
+            paragraphs.pop(0)
+
+    blocks = []
+    size = 0
+    for paragraph in paragraphs:
+        lines = paragraph.splitlines()
+        if not override:
+            stop = next((i for i, line in enumerate(lines) if _intro_label(line.strip())), None)
+            if stop is not None:
+                paragraph = "\n".join(lines[:stop])
+        else:
+            stop = None
+        if paragraph:
+            size += len(paragraph) + (2 if blocks else 0)
+            if size > INTRO_MAX_CHARS:
+                if not blocks:
+                    prefix = paragraph[:INTRO_MAX_CHARS - 1]
+                    if prefix and not paragraph[len(prefix)].isspace() and not prefix[-1].isspace():
+                        prefix = prefix.rsplit(maxsplit=1)[0]
+                    return prefix.rstrip() + "…"
+                break
+            blocks.append(paragraph)
+        if stop is not None:
+            break
+    return "\n\n".join(blocks)
 
 
 def version_key(tag: str) -> tuple | None:
@@ -130,7 +194,7 @@ def parse_release(data: dict) -> dict:
         image.feed(body)
         banner = _web_url(image.src)
     return {"tag": tag, "title": name.strip() if isinstance(name, str) else "",
-            "url": url, "body": body, "banner": banner}
+            "url": url, "intro": release_intro(body), "banner": banner}
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -192,14 +256,21 @@ class UpdateCheck:
         self.runtime_dir = runtime_dir
         self.path = runtime_dir / STATE_NAME
 
-    def installed_version(self) -> str | None:
+    def app_version(self) -> str | None:
         try:
             tag = (self.runtime_dir / "version.txt").read_text(encoding="utf-8").strip()
         except (OSError, ValueError):
             return None
+        return tag if version_key(tag) is not None else None
+
+    def _update_version(self, tag: str | None) -> str | None:
         # The test-only source switch also lets a test copy on another branch check.
-        on_release = bool(os.environ.get(SOURCE_OVERRIDE)) or _on_main_or_packaged(self.runtime_dir.parent)
-        return tag if version_key(tag) and on_release else None
+        if tag and (os.environ.get(SOURCE_OVERRIDE) or _on_main_or_packaged(self.runtime_dir.parent)):
+            return tag
+        return None
+
+    def installed_version(self) -> str | None:
+        return self._update_version(self.app_version())
 
     def _read(self) -> dict:
         try:
@@ -232,13 +303,20 @@ class UpdateCheck:
                     pending.unlink(missing_ok=True)
 
     def _status(self, state: dict) -> dict:
-        installed = self.installed_version()
+        app_version = self.app_version()
+        installed = self._update_version(app_version)
         release = state.get("release") if installed else None
         if not isinstance(release, dict) or not is_newer(release.get("tag"), installed):
             release = None
+        elif "body" in release:
+            # Older installs already have the full Markdown in their cache.
+            release = release.copy()
+            body = release.pop("body")
+            if "intro" not in release:
+                release["intro"] = release_intro(body) if isinstance(body, str) else ""
         seen = state.get("seen_version")
         unseen = bool(release and (version_key(seen) is None or is_newer(release["tag"], seen)))
-        return {"version": installed, "release": release, "unseen": unseen,
+        return {"app_version": app_version, "version": installed, "release": release, "unseen": unseen,
                 "checked_at": state.get("checked_at") if installed else None,
                 "check_error": bool(installed and state.get("check_error")),
                 "check_at_start": state.get("check_at_start") is not False}

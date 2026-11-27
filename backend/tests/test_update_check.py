@@ -25,6 +25,7 @@ RELEASE = {
     "body": "What's changed",
 }
 NOW = datetime(2026, 11, 26, tzinfo=timezone.utc)
+RELEASE_FIXTURES = Path(__file__).parent / "fixtures" / "releases"
 
 
 def _load_launcher():
@@ -65,6 +66,8 @@ class UpdateCheckTests(unittest.TestCase):
         parsed = update_check.parse_release({**data, "assets": assets})
         self.assertEqual(parsed["title"], RELEASE["name"])
         self.assertEqual(parsed["banner"], asset)
+        self.assertEqual(self.release["intro"], RELEASE["body"])
+        self.assertNotIn("body", parsed)
         self.assertEqual(update_check.parse_release(data)["banner"], image)
         self.assertIsNone(self.release["banner"])
         self.assertIsNone(update_check.parse_release({
@@ -107,6 +110,7 @@ class UpdateCheckTests(unittest.TestCase):
         with patch.object(update_check, "fetch_latest") as fetch:
             self.assertFalse(self.updates.check()["unseen"])
             self.assertIsNone(self.updates.status()["version"])
+            self.assertEqual(self.updates.status()["app_version"], "v3.3.1")
             self.assertFalse(launcher_update.check_at_start(self.runtime, Mock()))
             fetch.assert_not_called()
         head.write_text("ref: refs/heads/main", encoding="utf-8")
@@ -114,7 +118,24 @@ class UpdateCheckTests(unittest.TestCase):
         (self.runtime / "version.txt").unlink()
         with patch.object(update_check, "fetch_latest") as fetch:
             self.assertIsNone(self.updates.check()["version"])
+            self.assertIsNone(self.updates.status()["app_version"])
             fetch.assert_not_called()
+
+    def test_invalid_app_version_is_hidden(self):
+        (self.runtime / "version.txt").write_text("not-a-tag", encoding="utf-8")
+        status = self.updates.status()
+        self.assertIsNone(status["app_version"])
+        self.assertIsNone(status["version"])
+
+    def test_old_cached_body_is_returned_only_as_an_intro(self):
+        legacy = self.release.copy()
+        legacy.pop("intro")
+        legacy["body"] = "Release introduction.\n\n**Fixes**\nDetails for the change log."
+        self.updates.path.write_text(json.dumps({"release": legacy}), encoding="utf-8")
+        status = self.updates.status()
+        self.assertTrue(status["unseen"])
+        self.assertEqual(status["release"]["intro"], "Release introduction.")
+        self.assertNotIn("body", status["release"])
 
     def test_snooze_survives_new_releases_and_expires_in_seven_days(self):
         self.assertFalse(self.updates.snoozed(NOW))
@@ -176,6 +197,51 @@ class UpdateCheckTests(unittest.TestCase):
                     patch.object(launcher_update, "COUNTDOWN_SECONDS", 0):
                 self.assertFalse(launcher_update.check_at_start(self.runtime, say))
             self.assertTrue(say.call_args.args[0].startswith("No choice made - starting Amadeus."))
+
+
+class ReleaseIntroTests(unittest.TestCase):
+    def test_real_release_intros(self):
+        starts = {
+            "v3.3.0": "### Sign in with ChatGPT, and send her emoji, GIFs and stickers!",
+            "v3.2.1": "**v3.2.1 hotfix:",
+            "v3.1.1": "v3.1.1 is a hotfix release,",
+        }
+        for tag, first in starts.items():
+            with self.subTest(tag=tag):
+                body = (RELEASE_FIXTURES / f"{tag}.md").read_text(encoding="utf-8")
+                expected = body[body.index(first):body.index("**Full changelog:**")]
+                self.assertEqual(update_check.release_intro(body), "\n".join(
+                    line.rstrip() for line in expected.strip().splitlines()
+                ))
+
+    def test_stop_lines_and_supported_markdown(self):
+        body = ("<img src='banner.png'>\n\n"
+                "**Please install again.**\n**Help:** [![Badge](badge.png)](https://example.org)\n\n"
+                "### Intro\n\nUse **bold** and [links](https://example.org/docs).\n"
+                "![Screenshot](preview_(1).png)\n<br>\n\n")
+        for stop in ("# Heading", "## Heading", "---", "<details open>", "**修正：**", "**Fixes**", "**Fixes**:"):
+            with self.subTest(stop=stop):
+                self.assertEqual(update_check.release_intro(body + stop + "\nHidden content"),
+                                 "### Intro\n\nUse **bold** and [links](https://example.org/docs).")
+
+    def test_marker_takes_precedence_over_structural_stops(self):
+        body = ("# Heading before override\n<!-- app-intro -->\n"
+                "**Keep this.**\n\n## Override\n\n![Screenshot](preview.png)\n\nDetails.\n"
+                "<!-- /app-intro -->\nAfter override.")
+        self.assertEqual(update_check.release_intro(body), "**Keep this.**\n\n## Override\n\nDetails.")
+
+    def test_length_cap_uses_paragraphs_then_word_boundary(self):
+        with patch.object(update_check, "INTRO_MAX_CHARS", 20):
+            self.assertEqual(update_check.release_intro("Opening.\n\nA longer paragraph."), "Opening.")
+            self.assertEqual(update_check.release_intro("Start by installing Amadeus for everyone."),
+                             "Start by installing…")
+            self.assertEqual(update_check.release_intro("Open the application before continuing."),
+                             "Open the…")
+
+    def test_no_intro(self):
+        for body in ("", "\n  \n", "<img src='image.png'>\n![Image](image.png)", "**Fixes**\nFix details."):
+            with self.subTest(body=body):
+                self.assertEqual(update_check.release_intro(body), "")
 
 
 class RuntimePathTests(unittest.TestCase):

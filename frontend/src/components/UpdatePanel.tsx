@@ -11,6 +11,9 @@ export function UpdatePanel({ updates }: { updates: UpdatesHook }) {
   if (!status?.version) return null;
   const { release } = status;
   const lastChecked = status.checked_at && new Date(status.checked_at).toLocaleString(locale());
+  const statusError = error || (status.check_error ? "Could not check for updates." : "");
+  const updateLabel = release ? `Update available: ${release.tag}`
+    : lastChecked ? "You have the latest version" : null;
 
   function confirmUpdate() {
     if (window.confirm(t("The updater checks the space it needs first.") + "\n\n" +
@@ -22,31 +25,24 @@ export function UpdatePanel({ updates }: { updates: UpdatesHook }) {
   return (
     <div className="settings-section system-update">
       <h4 className="settings-section-title">Updates</h4>
-      {release && (
-        <>
-          {release.banner ? (
-            <img className="release-banner" src={release.banner} alt="Release banner" referrerPolicy="no-referrer" />
-          ) : <p className="settings-help">Update available</p>}
-          <h5 translate="no">{release.title || release.tag}</h5>
-          {release.body && (
-            <>
-              <h5>What's new</h5>
-              <ReleaseMarkdown markdown={release.body} />
-            </>
-          )}
-          <a href={release.url} target="_blank" rel="noopener noreferrer">Change log</a>
-        </>
-      )}
-      <p>{`Version ${status.version}`}</p>
-      <p className="settings-help">{lastChecked ? `Last checked ${lastChecked}` : "Never checked"}</p>
-      {!release && lastChecked && !status.check_error && <p>You have the latest version</p>}
-      {(error || status.check_error) && (
-        <p role="alert" className="settings-error">{error || "Could not check for updates."}</p>
+      {statusError ? (
+        <p role="alert" className="settings-error">{statusError}</p>
+      ) : (
+        <p className="update-status">
+          <span>{`Amadeus ${status.version}`}</span>
+          {updateLabel && <> · <span>{updateLabel}</span></>}
+        </p>
       )}
       <div className="settings-toggle-row">
         <button type="button" className="ghost-button" disabled={busy || updating} onClick={updates.check}>
           Check for updates
         </button>
+        {release && (
+          <button type="button" className="primary-button"
+            disabled={!status.can_update || busy || updating} onClick={confirmUpdate}>
+            Update now
+          </button>
+        )}
         <button type="button" role="switch" aria-checked={status.check_at_start}
           className={`settings-toggle${status.check_at_start ? " on" : ""}`}
           disabled={busy || updating} onClick={() => void updates.setAtStart(!status.check_at_start)}>
@@ -54,11 +50,18 @@ export function UpdatePanel({ updates }: { updates: UpdatesHook }) {
           Check at start
         </button>
       </div>
+      <p className="settings-help">{lastChecked ? `Last checked ${lastChecked}` : "Never checked"}</p>
       {release && (
-        <button type="button" className="primary-button"
-          disabled={!status.can_update || busy || updating} onClick={confirmUpdate}>
-          Update now
-        </button>
+        <>
+          {release.banner && (
+            <img className="release-banner" src={release.banner} alt="Release banner" referrerPolicy="no-referrer" />
+          )}
+          <h5 className="release-title" translate="no">{release.title || release.tag}</h5>
+          {release.intro && <ReleaseMarkdown markdown={release.intro} />}
+          <a className="chat-link" href={release.url} target="_blank" rel="noopener noreferrer">
+            Read the full change log
+          </a>
+        </>
       )}
     </div>
   );

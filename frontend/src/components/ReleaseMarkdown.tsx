@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { LinkedText } from "./LinkedText";
 
 const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|\*[^*\n]+\*)/g;
@@ -5,19 +6,22 @@ const FENCE = /^```(\w*)\s*$/;
 const HEADING = /^(#{1,6})\s+(.+)$/;
 const LIST = /^\s*(?:([-+*])|(\d+)\.)\s+(.+)$/;
 const QUOTE = /^>\s?(.*)$/;
-const BANNER_LINE = /^\s*(?:<p\b[^>]*>\s*)?<img\b[^>]*>\s*(?:<\/p>)?\s*$/i;
+const DESTINATION = String.raw`(?:\((?:\\.|[^()\\\r\n]|\((?:\\.|[^()\\\r\n])*\))*\)|\[[^\]\r\n]*\])`;
+const IMAGE = String.raw`!\[(?:\\.|[^\]\\\r\n])*\]${DESTINATION}?`;
+const IMAGE_MARKUP = new RegExp(String.raw`\[${IMAGE}\]${DESTINATION}?|${IMAGE}`, "g");
+const HTML_MARKUP = /<!--[\s\S]*?(?:-->|$)|<\/?[a-z][\w:-]*(?=[\s>]|\/>)(?:"[^"]*"|'[^']*'|[^'">])*>/gi;
 
-function Inline({ text }: { text: string }) {
+function Inline({ text }: { text: string }): ReactNode {
   return text.split(INLINE).map((part, index) => {
     if (!part) return null;
-    if (index % 2 === 0) return <LinkedText key={index} text={part} />;
+    if (index % 2 === 0) return <LinkedText key={index} text={part.replaceAll("`", "")} />;
     if (part.startsWith("`")) {
       return <code key={index}>{part.slice(1, -1)}</code>;
     }
     if (part.startsWith("**")) {
-      return <strong key={index}><LinkedText text={part.slice(2, -2)} /></strong>;
+      return <strong key={index}><Inline text={part.slice(2, -2)} /></strong>;
     }
-    return <em key={index}><LinkedText text={part.slice(1, -1)} /></em>;
+    return <em key={index}><Inline text={part.slice(1, -1)} /></em>;
   });
 }
 
@@ -38,7 +42,7 @@ function blocks(markdown: string): Block[] {
       if (current) result.push(current);
     } else if (fenced) {
       current?.lines.push(line);
-    } else if (!line.trim() || BANNER_LINE.test(line)) {
+    } else if (!line.trim()) {
       current = undefined;
     } else {
       const heading = HEADING.exec(line);
@@ -56,11 +60,12 @@ function blocks(markdown: string): Block[] {
   return result;
 }
 
-/** GitHub release notes as React elements, with the same safe links as chat. */
+/** The release intro as React elements, with the same safe links as chat. */
 export function ReleaseMarkdown({ markdown }: { markdown: string }) {
+  const textOnly = markdown.replace(HTML_MARKUP, "").replace(IMAGE_MARKUP, "");
   return (
     <div className="release-markdown" translate="no">
-      {blocks(markdown).map(({ kind, lines, start }, index) => {
+      {blocks(textOnly).map(({ kind, lines, start }, index) => {
         const text = lines.join("\n");
         if (kind === "code") return <pre key={index}><code>{text}</code></pre>;
         if (kind === "heading") return <h6 key={index}><Inline text={text} /></h6>;

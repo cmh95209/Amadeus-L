@@ -390,31 +390,54 @@ def instance(path):
     return [info.st_dev, info.st_ino]
 
 
-def resolved_model_files(root):
-    files = {}
-    for path, info in tree_files(root, allow_links=True):
-        relative = path.relative_to(root)
-        if relative.parts[0] not in {"refs", "snapshots", "blobs"}:
-            raise ValueError("the cache contains additional files")
-        if linked(info) and relative.parts[0] != "snapshots":
-            raise ValueError("unexpected link in model cache")
-        resolved = path.resolve(strict=True)
-        if not resolved.is_relative_to(root) or not resolved.is_file():
-            raise ValueError("model file points outside its cache")
-        files[relative] = resolved
-    ref = files.get(Path("refs/main"))
-    revision = ref.read_text(encoding="utf-8").strip() if ref else ""
+def resolved_model_files(root, *, copied_blobs=False):
+    if any(mount.is_relative_to(root) for mount in linux_mounts()):
+        raise ValueError("the model cache contains a mount")
+    ref = root / "refs" / "main"
+    ordinary(ref)
+    revision = ref.read_text(encoding="utf-8").strip() if ref.is_file() else ""
     if not re.fullmatch(r"[a-f0-9]{7,64}", revision):
         raise ValueError("missing model revision")
     snapshot = Path("snapshots", revision)
-    referenced_blobs = {path for name, path in files.items() if name.is_relative_to(snapshot)
-                        and path.is_relative_to(root / "blobs")}
-    if any(path.parts[0] == "snapshots" and (not path.is_relative_to(snapshot)
-                                            or path.relative_to(snapshot) not in MODEL_FILES) for path in files):
-        raise ValueError("the cache contains unverified model files or revisions")
-    if any((name.parts[0] == "refs" and name != Path("refs/main"))
-           or (name.parts[0] == "blobs" and file not in referenced_blobs) for name, file in files.items()):
-        raise ValueError("the cache contains extra model references or files")
+    files = {}
+    blobs, referenced = set(), set()
+    for path, info in tree_files(root, allow_links=True):
+        relative = path.relative_to(root)
+        if path == ref:
+            files[relative] = path
+        elif relative.parent == Path("blobs") and not linked(info):
+            blobs.add(path)
+        elif relative.is_relative_to(snapshot) and relative.relative_to(snapshot) in MODEL_FILES:
+            if linked(info):
+                if not path.is_symlink():
+                    raise ValueError("the model snapshot contains a junction or an unsupported link")
+                target = Path(os.readlink(path).removeprefix('\\\\?\\'))
+                if not target.is_absolute():
+                    # Hugging Face writes pointers directly to the blob, including for nested snapshot files.
+                    parent_steps = ("..",) * len(relative.parent.parts)
+                    if target.parts[:-1] != (*parent_steps, "blobs"):
+                        raise ValueError("the model snapshot link does not point directly to a local blob")
+                    target = root / "blobs" / target.name
+                if target.parent != root / "blobs":
+                    raise ValueError("the model snapshot link points outside its cache blobs")
+                ordinary(target)
+                blob_info = metadata(target)
+                if not blob_info or not stat.S_ISREG(blob_info.st_mode):
+                    raise ValueError("the model snapshot link target is not a regular blob file")
+                referenced.add(target)
+                files[relative] = target
+            else:
+                files[relative] = path
+        else:
+            raise ValueError("the cache contains unverified model files, links or revisions")
+    extra_blobs = blobs - referenced
+    if extra_blobs:
+        if not copied_blobs:
+            raise ValueError("the model cache contains unreferenced blobs")
+        # On Windows the installer copies both the blobs and the contents of the snapshot pointers.
+        snapshots = {digest(file) for name, file in files.items() if name.is_relative_to(snapshot)}
+        if any(digest(blob) not in snapshots for blob in extra_blobs):
+            raise ValueError("the runtime model cache contains unverified extra blobs")
     for name in ("model.safetensors", "config.json", "tokenizer.json", "modules.json"):
         if snapshot / name not in files or not files[snapshot / name].stat().st_size:
             raise ValueError("the model copy is incomplete")
@@ -505,57 +528,199 @@ def conda_tos_record(path, root, event):
                 <= accepted <= event.time + INSTALL_WINDOW)
 
 
-def stock_cache_index(cache, packages):
+DEFAULT_CONDA_CHANNELS = {f"https://repo.anaconda.com/pkgs/{name}" for name in ("main", "r", "msys2")}
+CONDA_FORGE = "https://conda.anaconda.org/conda-forge"
+CONDA_ENV_NAMES = ("amadeus", "amadeus-cm", "gptsovits")
+
+
+def conda_channel(url):
+    match = re.fullmatch(r"(https://(?:repo\.anaconda\.com/pkgs/(?:main|r|msys2)|conda\.anaconda\.org/conda-forge))"
+                         r"(?:/[a-z0-9_-]+)?(?:/(?:current_)?repodata\.json|/repodata_shards\.msgpack\.zst)?/?", url)
+    return match[1] if match else None
+
+
+def stock_cache_index(cache, channels):
+    groups = {}
     for file in cache.iterdir():
         ordinary(file)
-        if not file.is_file() or not re.fullmatch(r"[a-f0-9]{8}(?:\.info)?\.json", file.name):
+        match = re.fullmatch(r"([a-f0-9]{8}1?)\.(json|info\.json|q)", file.name)
+        if not file.is_file() or not match:
             raise ValueError("the Conda index cache contains unverified files")
-        info = read_json(file, {})
-        if file.name.endswith(".info.json"):
-            peer = file.with_name(file.name.replace(".info.json", ".json"))
-            url = info.get("url", info.get("_url", ""))
-            if not peer.is_file() or not official_conda_url(url):
-                raise ValueError("the Conda index cache contains an unverified repository record")
-            if set(info) - {"url", "_url", "etag", "_etag", "mod", "_mod", "cache_control", "_cache_control", "mtime_ns",
-                            "size", "refresh_ns", "has_zst"}:
-                raise ValueError("the Conda index cache has unknown metadata")
-            continue
-        url = info.get("_url", "") or read_json(file.with_name(file.stem + ".info.json"), {}).get("url", "")
-        if not official_conda_url(url) or info.get("removed"):
+        groups.setdefault(match[1], {})[match[2]] = file
+
+    for files in groups.values():
+        state = read_json(files["info.json"], {}) if "info.json" in files else {}
+        repodata = read_json(files["json"], {}) if "json" in files else {}
+        if not isinstance(state, dict) or not isinstance(repodata, dict):
+            raise ValueError("the Conda index cache is not in a recognized format")
+        urls = [url for url in (state.get("url"), state.get("_url"), repodata.get("_url")) if url]
+        repositories = {conda_channel(url) for url in urls if isinstance(url, str)}
+        if not urls or any(not isinstance(url, str) for url in urls) or len(repositories) != 1 or not repositories <= channels:
             raise ValueError("the Conda index cache contains an unverified repository")
-        if set(info) - {"_url", "_etag", "_mod", "_cache_control", "info", "packages", "packages.conda", "removed", "repodata_version"}:
+        if set(state) - {"url", "_url", "etag", "_etag", "mod", "_mod", "cache_control", "_cache_control", "mtime_ns",
+                         "size", "refresh_ns", "has_zst", "has_shards", "has_repodata_shards", "has_jlap", "jlap",
+                         "blake2_256_nominal", "blake2_256", "_blake2_256_actual"}:
+            raise ValueError("the Conda index cache has unknown metadata")
+        if set(repodata) - {"_url", "_etag", "_mod", "_cache_control", "info", "packages", "packages.conda", "removed",
+                            "repodata_version", "signatures"}:
             raise ValueError("the Conda index cache contains unknown metadata")
-        for name, entry in (info.get("packages", {}) | info.get("packages.conda", {})).items():
-            package = packages.get(name)
-            if not package or not any(package.get(algorithm) and entry.get(algorithm) == package[algorithm]
-                                      for algorithm in ("sha256", "md5")):
-                raise ValueError("the Conda index cache contains packages outside the stock inventory")
+        if not isinstance(repodata.get("signatures", {}), dict):
+            raise ValueError("the Conda index cache has unverified signature metadata")
+        for field in ("packages", "packages.conda"):
+            packages = repodata.get(field, {})
+            if not isinstance(packages, dict) or any(not name.endswith((".conda", ".tar.bz2")) or not isinstance(entry, dict)
+                                                     for name, entry in packages.items()):
+                raise ValueError("the Conda index cache contains unverified package metadata")
+        if "q" in files:
+            # Conda writes this companion with the highest binary pickle protocol.
+            # Inspect its framing without deserializing anything from the cache.
+            with files["q"].open("rb") as source:
+                header = source.read(2)
+                if header not in {b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05"}:
+                    raise ValueError("the Conda binary index cache has an unverified format")
+                source.seek(-1, os.SEEK_END)
+                if source.read(1) != b".":
+                    raise ValueError("the Conda binary index cache is incomplete")
 
 
-def official_conda_url(url):
-    return bool(re.fullmatch(r"https://(?:repo\.anaconda\.com/pkgs/(?:main|r|msys2)|conda\.anaconda\.org/conda-forge)"
-                             r"(?:/[a-z0-9_-]+)?(?:/(?:current_)?repodata\.json)?/?", url))
+def read_owned_env_records(root, runtime, links):
+    if runtime is None:
+        return []
+    envs = runtime / "envs"
+    ordinary(envs)
+    project_runtime = runtime.parent / "Amadeus-Project" / ".runtime"
+    suffix_file = project_runtime / "env_suffix.txt"
+    ordinary(suffix_file)
+    suffix = suffix_file.read_text(encoding="utf-8-sig").strip() if suffix_file.is_file() else ""
+    if suffix and not re.fullmatch(r"-[A-Za-z0-9_-]+", suffix):
+        raise ValueError("the recorded Amadeus environment suffix is invalid")
+    trusted = {envs / f"{name}{suffix}" for name in (*CONDA_ENV_NAMES, "GPTSoVITS", "GPTSoVits")}
+
+    def is_env_target(target):
+        return (target.parent == envs and any(re.fullmatch(rf"{name}(?:-[a-z0-9_-]+)?", target.name.lower())
+                                              for name in CONDA_ENV_NAMES))
+
+    for name in ("app_python", "cm_python", "voice_python"):
+        record = project_runtime / f"{name}.txt"
+        ordinary(record)
+        if record.is_file():
+            try:
+                encoding = "oem" if os.name == "nt" and name == "app_python" else "utf-8-sig"
+                executable = Path(record.read_text(encoding=encoding).lstrip("\ufeff").strip())
+            except UnicodeError:
+                continue
+            if executable.name.lower() == "python.exe" and is_env_target(executable.parent):
+                trusted.add(executable.parent)
+            elif executable.name == "python" and executable.parent.name == "bin" and is_env_target(executable.parent.parent):
+                trusted.add(executable.parent.parent)
+
+    for source, target in links.items():
+        if (source.parent == root / "envs" and source.name.lower() == target.name.lower()
+                and is_env_target(target) and same_link(source, target)):
+            trusted.add(target)
+
+    journal = runtime / ".move-journal"
+    ordinary(journal)
+    move = None
+    if journal.is_file():
+        plan = read_json(journal, {})
+        if (plan.get("Phase") == "committed" and plan.get("Validated") is True
+                and plan.get("Part") in {"app", "cm", "voice"} and plan.get("Mode") in {"rename", "copy"}):
+            move = (Path(plan["From"]), Path(plan["To"]))
+    elif journal.is_dir():
+        names = [journal / name for name in ("plan", "validated", "committed")]
+        for name in names:
+            ordinary(name)
+        if all(name.is_file() for name in names):
+            plan = names[0].read_text(encoding="utf-8").splitlines()
+            if len(plan) == 3 and plan[0] in {"rename", "transfer"}:
+                move = (Path(plan[1]), Path(plan[2]))
+    if move:
+        source, target = move
+        if source.parent == root / "envs" and source.name.lower() == target.name.lower() and is_env_target(target):
+            ordinary(source, leaf_link=True)
+            if not metadata(source) or (links.get(source) == target and same_link(source, target)):
+                trusted.add(target)
+
+    records = []
+    mounts = linux_mounts()
+    for prefix in trusted:
+        meta = prefix / "conda-meta"
+        ordinary(meta)
+        if any(mount.is_relative_to(prefix) for mount in mounts):
+            raise ValueError("an Amadeus environment contains a mount")
+        for file in meta.glob("*.json"):
+            record = read_json(file, {})
+            if not isinstance(record, dict):
+                continue
+            archive = record.get("fn", "")
+            url = record.get("url")
+            if (isinstance(archive, str) and archive in {f"{file.stem}.conda", f"{file.stem}.tar.bz2"}
+                    and isinstance(url, str) and url.rsplit("/", 1)[-1] == archive):
+                records.append((file.stem, record))
+    return records
 
 
-def stock_conda_cache(cache, records, reference):
+def archive_hashes(records):
+    hashes = {}
+    for record in records:
+        algorithm = "sha256" if record.get("sha256") else "md5"
+        if checksum := record.get(algorithm):
+            hashes.setdefault(algorithm, set()).add(checksum)
+    return hashes
+
+
+def cached_package_matches(data, records):
+    if not isinstance(data, dict):
+        return False
+    for record in records:
+        if not record.get("fn") or not record.get("url") or any(data.get(key) != record[key] for key in ("fn", "url")):
+            continue
+        # Conda's installed record can carry stronger hashes than its cached metadata.
+        hashes = [key for key in ("sha256", "md5") if record.get(key) and data.get(key)]
+        if hashes and all(data[key] == record[key] for key in hashes):
+            return True
+    return False
+
+
+def stock_conda_cache(cache, records, reference, owned_records, product):
     ordinary(cache)
     if not metadata(cache):
         return
-    packages = {record.get("fn"): record for record in records.values() if record.get("fn")}
+    packages, distributions = {}, {}
+    channels = {CONDA_FORGE} if product == "Miniforge3" else set(DEFAULT_CONDA_CHANNELS)
+    urls = set()
+    for name, record in (*records.items(), *owned_records):
+        distributions.setdefault(name, []).append(record)
+        if archive := record.get("fn"):
+            packages.setdefault(archive, []).append(record)
+        url = record.get("url")
+        if isinstance(url, str) and url:
+            urls.add(url)
+            if record.get("md5"):
+                urls.add(f"{url}#{record['md5']}")
+            if channel := conda_channel(url.rsplit("/", 1)[0]):
+                channels.add(channel)
     for item in cache.iterdir():
         ordinary(item)
         if item.name == "cache" and item.is_dir():
-            stock_cache_index(item, packages)
+            stock_cache_index(item, channels)
         elif item.name in {"urls", "urls.txt"} and item.is_file():
             for line in read_config(item).splitlines():
-                if line and not any(line in (record.get("url"), f"{record.get('url')}#{record.get('md5')}") for record in records.values()):
-                    raise ValueError("the Conda cache lists downloads outside the stock inventory")
+                if line and line not in urls:
+                    raise ValueError("the Conda cache lists downloads outside the Amadeus package inventory")
         elif item.name in {".constructor-build.info", "post_install.bat", "pre_install.bat", ".conda_envs_dir_test"} and item.is_file():
             if item.name == ".constructor-build.info" and not read_json(item, {}).get("constructor"):
                 raise ValueError("the Conda cache has unverified installer metadata")
-        elif item.is_dir() and item.name in records:
+        elif item.is_dir() and item.name in distributions:
+            data = read_json(item / "info" / "repodata_record.json", {})
             other = reference / "pkgs" / item.name if reference else None
-            if other and other.is_dir():
+            if not cached_package_matches(data, distributions[item.name]):
+                # Only the base inventory can use the existing stock-runtime comparison as a fallback.
+                if item.name not in records or not other or not other.is_dir() or data:
+                    raise ValueError("the unpacked Conda package does not match the Amadeus package inventory")
+            if other and other.is_dir() and (
+                    not data or cached_package_matches(read_json(other / "info" / "repodata_record.json", {}), [data])):
                 expected = {file.relative_to(other): digest(file) for file, _ in tree_files(other)}
                 if any(expected.get(file.relative_to(item)) != digest(file) for file, _ in tree_files(item)):
                     raise ValueError("the Conda cache contains unverified unpacked package files")
@@ -569,15 +734,13 @@ def stock_conda_cache(cache, records, reference):
                     for file, _ in tree_files(item)):
                     raise ValueError("the Conda cache contains unverified unpacked package files")
         elif item.is_file() and item.name in packages:
-            record = packages[item.name]
-            algorithm = "sha256" if record.get("sha256") else "md5"
-            if not record.get(algorithm) or digest(item, algorithm) != record[algorithm]:
-                raise ValueError("a cached Conda archive does not match the stock package inventory")
+            if not any(digest(item, algorithm) in hashes for algorithm, hashes in archive_hashes(packages[item.name]).items()):
+                raise ValueError("a cached Conda archive does not match the Amadeus package inventory")
         else:
             raise ValueError("the Conda package cache contains unverified files")
 
 
-def stock_conda(root, links, home, product, event=None, reference=None, *, check_cache=True):
+def stock_conda(root, links, home, product, event=None, reference=None, *, check_cache=True, runtime=None):
     """Keep prefixes with unverified environments, package changes or config."""
     if any(mount.is_relative_to(root) for mount in linux_mounts()):
         raise ValueError("the Conda prefix contains a mount")
@@ -666,7 +829,11 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
             if name.startswith(("etc/conda/activate.d/", "etc/conda/deactivate.d/")):
                 activation_hashes[name] = file.get("sha256_in_prefix") or file.get("sha256")
     if check_cache:
-        stock_conda_cache(root / "pkgs", records, reference)
+        cache = root / "pkgs"
+        ordinary(cache)
+        if metadata(cache):
+            owned_records = read_owned_env_records(root, runtime, links)
+            stock_conda_cache(cache, records, reference, owned_records, product)
     for path, info in tree_files(root, allow_links=True, skip=(("envs",),)):
         name = path.relative_to(root).as_posix()
         if linked(info) and (WINDOWS or not path.is_symlink() or not path.resolve(strict=True).is_relative_to(root)):
@@ -866,7 +1033,7 @@ def embedder_proof(path, runtime_model, event):
     locks = path.parent / ".locks" / MODEL
     ordinary(locks)
     source = resolved_model_files(path)
-    target = resolved_model_files(runtime_model)
+    target = resolved_model_files(runtime_model, copied_blobs=True)
     if source.keys() != target.keys() or not original_file(path / "refs" / "main", event):
         raise ValueError("its current revision does not match the recorded download and runtime copy")
     hashes, verified = {}, {}
@@ -916,19 +1083,28 @@ def ffmpeg_archive_inventory(version):
     if not re.fullmatch(r"\d+(?:\.\d+){1,3}", version):
         raise ValueError("the logged FFmpeg archive version is unsupported")
     url = f"https://github.com/GyanD/codexffmpeg/releases/download/{version}/ffmpeg-{version}-full_build.zip"
-    request = Request(url, headers={"Range": f"bytes=-{ARCHIVE_TAIL}", "Accept-Encoding": "identity"})
-    try:
+
+    def read_range(start, end, total=None):
+        request = Request(url, headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"})
         with urlopen(request, timeout=ARCHIVE_TIMEOUT) as response:
             origin = urlsplit(response.geturl())
             bounds = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
             if (origin.scheme != "https" or origin.hostname not in ("github.com", "release-assets.githubusercontent.com",
                                                                     "objects.githubusercontent.com")
-                    or response.status != 206 or not bounds or int(bounds[2]) != int(bounds[3]) - 1
-                    or not 0 < int(bounds[3]) - int(bounds[1]) <= ARCHIVE_TAIL):
+                    or response.status != 206 or not bounds):
                 raise ValueError("the publisher's FFmpeg archive directory was unavailable")
-            tail = response.read(ARCHIVE_TAIL + 1)
-        if len(tail) > ARCHIVE_TAIL:
-            raise ValueError("the publisher's FFmpeg archive directory was too large")
+            first, last, archive_size = map(int, bounds.groups())
+            if (first, last) != (start, end) or last >= archive_size or (total is not None and archive_size != total):
+                raise ValueError("the publisher returned a different FFmpeg archive range")
+            length = end - start + 1
+            body = response.read(length + 1)
+            if len(body) != length:
+                raise ValueError("the publisher returned an incomplete or oversized FFmpeg archive range")
+            return archive_size, body
+
+    try:
+        total, _ = read_range(0, 0)
+        _, tail = read_range(max(0, total - ARCHIVE_TAIL), total - 1, total)
         with zipfile.ZipFile(io.BytesIO(tail)) as archive:
             return {Path(file.filename): None if file.is_dir() else (file.file_size, file.CRC) for file in archive.infolist()}
     except (OSError, zipfile.BadZipFile):
@@ -997,7 +1173,7 @@ def stock_ffmpeg(path, registration):
     return executables
 
 
-def proof(kind, path, events, registration, runtime_model, links, home, size, reference=None):
+def proof(kind, path, events, registration, runtime_model, links, home, size, reference=None, *, runtime=None):
     ordinary(path)
     applicable = [event for event in reversed(events) if event.kind == kind and event.path in (None, path)]
     if kind == "ffmpeg" and registration:
@@ -1030,7 +1206,7 @@ def proof(kind, path, events, registration, runtime_model, links, home, size, re
             raise ValueError("the installed Conda identity differs from the recorded installation")
         if registration and not registration.name.startswith(event.product + " ") and registration.name != event.product:
             raise ValueError("the registered Conda distribution differs from the log")
-        result["edits"] = stock_conda(path, links, home, event.product, event, reference)
+        result["edits"] = stock_conda(path, links, home, event.product, event, reference, runtime=runtime)
         result["conda_event"] = {"time": event.time.isoformat(), "started": event.started.isoformat() if event.started else None,
                                  "unix_undated": event.unix_undated, "shell_init": event.shell_init,
                                  "notify_setting": event.notify_setting}
@@ -1597,8 +1773,9 @@ def cleanup(args):
                 if metadata(stage) and instance(stage) != record["key"]:
                     raise ValueError("the cleanup staging folder changed")
                 if kind == "embedder":
-                    files = resolved_model_files(runtime_model)
-                    if {name.as_posix(): digest(file) for name, file in files.items()} != record["model"]:
+                    files = resolved_model_files(runtime_model, copied_blobs=True)
+                    expected = {name: checksum for name, checksum in record["model"].items() if not name.startswith("blobs/")}
+                    if {name.as_posix(): digest(file) for name, file in files.items()} != expected:
                         raise ValueError("the runtime model copy changed since cleanup started")
                 eligible[kind, path, scope] = (record, registration)
                 continue
@@ -1609,7 +1786,7 @@ def cleanup(args):
             elif kind == "ffmpeg" and registration is None and (not record or record["method"] == "tree"):
                 new_record = orphan_proof(path, scope, size, changes.get(str(path)), registrations)
             else:
-                new_record = proof(kind, path, events, registration, runtime_model, links, args.home, size, reference)
+                new_record = proof(kind, path, events, registration, runtime_model, links, args.home, size, reference, runtime=runtime)
             if record and any(record.get(field) != new_record.get(field) for field in ("method", "registration")):
                 raise ValueError("the original uninstall information changed")
             if record and is_vendor(record):

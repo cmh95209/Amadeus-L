@@ -63,29 +63,63 @@ def write_ffmpeg_log(pc, scope="user", version="7.1", command_scope=None):
               f"| Found FFmpeg [Gyan.FFmpeg] Version {version}", "Installed FFmpeg.")
 
 
-def test_ffmpeg_inventory_reads_only_the_publisher_zip_tail(monkeypatch):
+@pytest.mark.parametrize("tail_size", [200, 1024 * 1024])
+def test_ffmpeg_inventory_reads_only_the_publisher_zip_tail(monkeypatch, tail_size):
     stream = io.BytesIO()
     contents = b"archive members and file data" * 100
     with zipfile.ZipFile(stream, "w") as archive:
         archive.writestr("ffmpeg-9.1-full_build/bin/ffmpeg.exe", contents)
-    archive_size = len(stream.getvalue())
-    tail = stream.getvalue()[-200:]
+    archive = stream.getvalue()
+    end = len(archive) - 1
+    tail_start = max(0, len(archive) - tail_size)
+    requests = []
+    monkeypatch.setattr(cleanup, "ARCHIVE_TAIL", tail_size)
 
     class Response(io.BytesIO):
         status = 206
-        headers = {"Content-Range": f"bytes {archive_size - len(tail)}-{archive_size - 1}/{archive_size}"}
 
         def geturl(self):
             return "https://release-assets.githubusercontent.com/asset"
 
     def get_tail(request, timeout):
         assert request.full_url.endswith("/9.1/ffmpeg-9.1-full_build.zip")
-        assert request.get_header("Range") == f"bytes=-{cleanup.ARCHIVE_TAIL}"
-        return Response(tail)
+        range_header = request.get_header("Range")
+        requests.append(range_header)
+        start, last = map(int, range_header.removeprefix("bytes=").split("-"))
+        reply = Response(archive[start:last + 1])
+        reply.headers = {"Content-Range": f"bytes {start}-{last}/{len(archive)}"}
+        return reply
 
     monkeypatch.setattr(cleanup, "urlopen", get_tail)
     inventory = cleanup.ffmpeg_archive_inventory("9.1")
     assert inventory[Path("ffmpeg-9.1-full_build/bin/ffmpeg.exe")][0] == len(contents)
+    assert requests == ["bytes=0-0", f"bytes={tail_start}-{end}"]
+
+
+@pytest.mark.parametrize("failure", ["offline", "host", "status", "bounds", "length", "total"])
+def test_ffmpeg_inventory_rejects_invalid_range_responses(monkeypatch, failure):
+    class Response(io.BytesIO):
+        status = 200 if failure == "status" else 206
+
+        def geturl(self):
+            return "https://untrusted.test/asset" if failure == "host" else "https://release-assets.githubusercontent.com/asset"
+
+    def bad_reply(request, timeout):
+        if failure == "offline":
+            raise OSError("offline")
+        if request.get_header("Range") == "bytes=0-0":
+            reply = Response(b"" if failure == "length" else b"p")
+            header = "bytes 1-1/2000" if failure == "bounds" else "bytes 0-0/2000"
+        else:
+            assert failure == "total"
+            reply = Response(b"x" * 2000)
+            header = "bytes 0-1999/2001"
+        reply.headers = {"Content-Range": header}
+        return reply
+
+    monkeypatch.setattr(cleanup, "urlopen", bad_reply)
+    with pytest.raises(ValueError, match="publisher"):
+        cleanup.ffmpeg_archive_inventory("9.1")
 
 
 def test_windows_v330_sandbox_log_records_three_install_events(pc):
@@ -299,6 +333,102 @@ def test_stock_conda_package_cache_uses_the_installed_record_hash(pc, monkeypatc
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
     cleanup.cleanup(pc)
     assert not prefix.exists()
+
+
+def add_runtime_package(prefix, record):
+    meta = prefix / "conda-meta"
+    meta.mkdir(parents=True)
+    name = record["fn"].removesuffix(".conda")
+    (meta / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+@pytest.mark.parametrize("case", ["owned", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
+                                  "wrong-package-url", "unknown-urls-line", "unused-channel", "unattributed-q", "unknown-channel",
+                                  "unverified-q"])
+def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc, monkeypatch, case):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    prefix = make_conda(pc)
+    runtime = pc.install / "runtime"
+    env_name = {"user-env": "my-research", "suffixed": "amadeus-cm-sandbox", "unrecorded-suffix": "amadeus-private"}.get(case, "amadeus")
+    env = runtime / "envs" / env_name
+    if case == "suffixed":
+        project = pc.install / "Amadeus-Project" / ".runtime"
+        (project / "env_suffix.txt").write_text("-sandbox", encoding="utf-8")
+    channel = "https://conda.anaconda.org/conda-forge/win-64"
+    download = b"conda package archive"
+    archive = "owned-package-1-0.conda"
+    if case == "unused-channel":
+        package_url = f"https://repo.anaconda.com/pkgs/main/win-64/{archive}"
+    else:
+        package_url = f"{channel}/{archive}"
+    record = {"fn": archive, "url": package_url, "sha256": hashlib.sha256(download).hexdigest(),
+              "md5": hashlib.md5(download, usedforsecurity=False).hexdigest()}
+    if case == "md5-only":
+        del record["sha256"]
+    add_runtime_package(env, record)
+
+    cache = prefix / "pkgs"
+    (cache / "cache").mkdir(parents=True)
+    (cache / archive).write_bytes(b"unverified replacement" if case == "archive-changed" else download)
+    unpacked = cache / archive.removesuffix(".conda")
+    (unpacked / "info").mkdir(parents=True)
+    body = b"verified unpacked package data"
+    (unpacked / "data.txt").write_bytes(body)
+    details = dict(record, url=f"https://example.test/win-64/{archive}") if case == "wrong-package-url" else record
+    (unpacked / "info" / "repodata_record.json").write_text(json.dumps(details), encoding="utf-8")
+    (unpacked / "info" / "paths.json").write_text(json.dumps({"paths": [{"_path": "data.txt",
+                                                        "sha256": hashlib.sha256(body).hexdigest()}]}), encoding="utf-8")
+    if case == "unpacked-extra":
+        (unpacked / "my-notes.txt").write_text("keep", encoding="utf-8")
+    urls = f"{package_url}\n{package_url}#{record['md5']}\n"
+    if case == "unknown-urls-line":
+        urls += f"{channel}/someone-elses-package-2-0.conda\n"
+    (cache / "urls.txt").write_text(urls, encoding="utf-8")
+    if case == "unknown-channel":
+        channel = "https://example.test/conda-forge/win-64"
+    binary_index = b"personal notes" if case == "unverified-q" else b"\x80\x05}."
+    (cache / "cache/9abcdef0.q").write_bytes(binary_index)
+    if case != "unattributed-q":
+        (cache / "cache/9abcdef0.info.json").write_text(json.dumps({"url": channel + "/repodata.json"}), encoding="utf-8")
+        # Repository indexes list available packages that were never installed here.
+        (cache / "cache/9abcdef0.json").write_text(json.dumps({"packages.conda": {"available-only-2-0.conda": {}}}),
+                                                        encoding="utf-8")
+    write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
+
+    cleanup.cleanup(pc)
+    assert prefix.exists() == (case not in {"owned", "suffixed", "md5-only"})
+    assert (env / "conda-meta" / "owned-package-1-0.json").is_file()
+
+
+@pytest.mark.parametrize("evidence", ["active-record", "recorded-link", "committed-journal", "committed-unix-journal",
+                                      "uncommitted-journal", "name-only"])
+def test_conda_cache_recognizes_durable_suffixed_env_ownership(pc, evidence):
+    runtime = pc.install / "runtime"
+    prefix = pc.home / "miniconda3"
+    source = prefix / "envs" / "GPTSoVITS-sandbox"
+    target = runtime / "envs" / source.name
+    record = {"fn": "voice-package-1-0.conda", "url": "https://repo.anaconda.com/pkgs/main/noarch/voice-package-1-0.conda"}
+    add_runtime_package(target, record)
+    links = {}
+    if evidence == "active-record":
+        (pc.install / "Amadeus-Project/.runtime/voice_python.txt").write_text(str(target / "python.exe"), encoding="utf-8")
+    elif evidence == "recorded-link":
+        source.parent.mkdir(parents=True)
+        create_directory_link(source, target)
+        links[source] = target
+    elif evidence == "committed-unix-journal":
+        journal = runtime / ".move-journal"
+        journal.mkdir()
+        (journal / "plan").write_text(f"transfer\n{source}\n{target}\n", encoding="utf-8")
+        (journal / "validated").touch()
+        (journal / "committed").touch()
+    elif evidence.endswith("-journal"):
+        plan = {"Phase": "committed", "Validated": evidence == "committed-journal", "Mode": "rename", "Part": "voice",
+                "From": str(source), "To": str(target)}
+        (runtime / ".move-journal").write_text(json.dumps(plan), encoding="utf-8")
+    found = cleanup.read_owned_env_records(prefix, runtime, links)
+    approved = {"active-record", "recorded-link", "committed-journal", "committed-unix-journal"}
+    assert found == ([("voice-package-1-0", record)] if evidence in approved else [])
 
 
 def test_removing_unix_conda_unlinks_recorded_env_without_touching_target(pc, monkeypatch):
@@ -798,6 +928,63 @@ def test_model_requires_a_download_at_that_path_and_verified_owned_copy(pc, evid
     assert old.exists() is not removed
     assert locks.exists() is not removed
     assert current.is_dir()
+
+
+def file_symlink(link, target):
+    try:
+        link.symlink_to(target)
+    except OSError:
+        pytest.skip("this test runner cannot create file symlinks")
+
+
+@pytest.mark.parametrize("mode", ["relative", "nested-relative", "absolute", "flattened-runtime", "outside-target",
+                                  "outside-through-blob", "directory-target", "junction", "extra-source-blob",
+                                  "different-runtime-blob"])
+def test_hugging_face_snapshot_links_only_use_regular_blobs_in_the_same_cache(pc, mode):
+    source_hf = pc.home / ".cache" / "huggingface"
+    old = make_model(source_hf)
+    current = make_model(pc.hf_home)
+    relative = Path("1_Pooling/config.json" if mode == "nested-relative" else "config.json")
+    old_file = old / "snapshots" / "abcdef0" / relative
+    runtime_file = current / "snapshots" / "abcdef0" / relative
+    if mode == "nested-relative":
+        for file in (old_file, runtime_file):
+            file.parent.mkdir()
+            file.write_text("pooling configuration", encoding="utf-8")
+    original = old_file.read_bytes()
+    old_file.unlink()
+    outside = pc.home / "user-model-data"
+    outside.write_bytes(original)
+    blob = old / "blobs" / ("a" * 40)
+    blob.parent.mkdir()
+    if mode in {"directory-target", "junction"}:
+        blob.mkdir()
+    elif mode == "outside-through-blob":
+        file_symlink(blob, outside)
+    else:
+        blob.write_bytes(original)
+    if mode == "junction":
+        if os.name != "nt":
+            pytest.skip("junctions are specific to Windows")
+        create_directory_link(old_file, blob)
+    else:
+        target = outside if mode == "outside-target" else blob
+        if mode != "absolute":
+            target = Path(os.path.relpath(target, old_file.parent))
+        file_symlink(old_file, target)
+    if mode == "extra-source-blob":
+        (old / "blobs" / "user-file").touch()
+    if mode in {"flattened-runtime", "different-runtime-blob"}:
+        copied_blob = current / "blobs" / blob.name
+        copied_blob.parent.mkdir()
+        copied_blob.write_bytes(original if mode == "flattened-runtime" else b"unverified extra blob")
+    write_log(pc, f"Downloading the memory model into {source_hf}...", "Her memory's search model is in place.")
+
+    cleanup.cleanup(pc)
+    removed = mode in {"relative", "nested-relative", "absolute", "flattened-runtime"}
+    assert old.exists() is not removed
+    assert runtime_file.read_bytes() == original
+    assert outside.read_bytes() == original
 
 
 @pytest.mark.parametrize("evidence, removed", [("legacy-download", True), ("failed", False), ("cached-only", False),

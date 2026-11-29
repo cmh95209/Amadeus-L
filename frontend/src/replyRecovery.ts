@@ -1,4 +1,7 @@
 import { getReplyStatus } from "./api";
+import type { MemoryMessage, ReplyStatus } from "./api";
+import { currentDevice } from "./clientContext";
+import type { ComposerBoxHandle } from "./components/ComposerBox";
 
 // ---- TUNABLES ----
 const POLL_MS = 1200;
@@ -35,15 +38,45 @@ export function readPendingTurn(conversation: number): PendingTurn | null {
   return null;
 }
 
-export function savePendingTurn(conversation: number, turn: PendingTurn) {
+export function beginPendingTurn(conversation: number, turn: PendingTurn, composer: ComposerBoxHandle | null) {
   pendingInMemory.set(conversation, turn);
   try { sessionStorage.setItem(DRAFT_PREFIX + conversation, JSON.stringify(turn)); } catch { /* In-memory fallback. */ }
+  if (turn.composer) composer?.clear();
 }
 
-export function forgetPendingTurn(conversation: number, id: string) {
+function forgetPendingTurn(conversation: number, id: string) {
   if (readPendingTurn(conversation)?.id !== id) return;
   pendingInMemory.delete(conversation);
   try { sessionStorage.removeItem(DRAFT_PREFIX + conversation); } catch { /* Storage can be unavailable. */ }
+}
+
+export function settlePendingTurn(
+  conversation: number, turn: PendingTurn, state: ReplyStatus["state"], composer: ComposerBoxHandle | null,
+) {
+  if (state === "done" || state === "interrupted") forgetPendingTurn(conversation, turn.id);
+  if ((state === "unknown" || state === "interrupted") && turn.composer && turn.text &&
+      composer?.text() === "") {
+    composer.insert(turn.text);
+  }
+}
+
+export function optimisticUserMessage(
+  turn: PendingTurn, attachments: NonNullable<MemoryMessage["attachments"]>,
+): MemoryMessage {
+  const client = currentDevice();
+  return {
+    role: "user",
+    content: turn.text,
+    request_id: turn.id,
+    ...(client ? { client } : {}),
+    ...(attachments.length ? { attachments } : {}),
+  };
+}
+
+export function keepSentDevice(saved: MemoryMessage, sent: MemoryMessage): MemoryMessage {
+  return saved.role === "user" && !saved.client && sent.client
+    ? { ...saved, client: sent.client }
+    : saved;
 }
 
 export function readDisplayedConversation(): number | null {

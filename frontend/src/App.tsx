@@ -3,8 +3,9 @@ import { refreshLanguage } from "./i18n";
 import { loadDevicePreference, parseDevice, saveDevicePreference } from "./clientContext";
 import type { DevicePreference } from "./clientContext";
 import {
-  forgetPendingTurn, matchingTurn, newRequestId, readDisplayedConversation, readPendingTurn,
-  rememberDisplayedConversation, savePendingTurn, SEND_TIMEOUT_MS, waitForReply,
+  beginPendingTurn, keepSentDevice, matchingTurn, newRequestId, optimisticUserMessage,
+  readDisplayedConversation, readPendingTurn, rememberDisplayedConversation,
+  SEND_TIMEOUT_MS, settlePendingTurn, waitForReply,
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
 import Live2DCharacter from "./components/Live2DCharacter";
@@ -1767,12 +1768,6 @@ export default function App() {
     setActiveConvId(conv);
   }
 
-  function acceptPending(conv: number, pending: PendingTurn) {
-    forgetPendingTurn(conv, pending.id);
-    const composer = composerRef.current;
-    if (pending.composer && composer && composer.text().trim() === pending.text) composer.clear();
-  }
-
   async function reconcileReply(conv: number, pending: PendingTurn | null) {
     replySync.current?.abort();
     const controller = new AbortController();
@@ -1785,17 +1780,15 @@ export default function App() {
       }, controller.signal);
       const fresh = await getMemory(conv, controller.signal);
       if (controller.signal.aborted || displayedConvIdRef.current !== conv) return null;
-      setMessages(fresh);
-      if (pending && report.state === "done") acceptPending(conv, pending);
+      setMessages((current) => {
+        const sent = pending && current.find((message) => message.request_id === pending.id);
+        return sent ? fresh.map((message) =>
+          message.request_id === sent.request_id ? keepSentDevice(message, sent) : message) : fresh;
+      });
+      if (pending) settlePendingTurn(conv, pending, report.state, composerRef.current);
       if (pending && report.state !== "done") {
-        if (pending.composer && !composerRef.current?.text() && pending.text) {
-          composerRef.current?.insert(pending.text);
-        }
         void pictures.restoreIds(pending.attachments, conv).catch(() => undefined);
-        if (report.state === "interrupted") {
-          forgetPendingTurn(conv, pending.id);
-          setStatus(REPLY_INTERRUPTED);
-        }
+        if (report.state === "interrupted") setStatus(REPLY_INTERRUPTED);
       }
       if (waited || report.state === "done") {
         greetedThisSession.current = true;
@@ -1872,9 +1865,11 @@ export default function App() {
     replySync.current?.abort();
     userSpokeSeq.current += 1;
     const sent = pictures.takeForSend();
-    const pending = matchingTurn(readPendingTurn(conv), text, sent.ids) ??
-      { id: newRequestId(), text, attachments: sent.ids, composer: draft === text };
-    savePendingTurn(conv, pending);
+    const pending = {
+      id: matchingTurn(readPendingTurn(conv), text, sent.ids)?.id ?? newRequestId(),
+      text, attachments: sent.ids, composer: draft === text,
+    };
+    beginPendingTurn(conv, pending, composerRef.current);
     setLoading(true);
     const stream = new AbortController();
     const timeout = window.setTimeout(() => stream.abort(), SEND_TIMEOUT_MS);
@@ -1886,15 +1881,8 @@ export default function App() {
         if (report?.state !== "interrupted") setStatus("Online");
         return;
       }
-      setMessages((current) => [
-        ...current,
-        {
-          role: "user",
-          content: text,
-          request_id: pending.id,
-          ...(sent.pictures.length ? { attachments: sent.pictures } : {}),
-        },
-      ]);
+      const userMessage = optimisticUserMessage(pending, sent.pictures);
+      setMessages((current) => [...current, userMessage]);
       setStatus(sent.ids.length ? "Amadeus is looking..." : "Amadeus is thinking...");
       if (sent.ids.length) characterRef.current?.setLooking(true);
       // Her hold-on line (web ON) is spoken at once; her answer's voice waits
@@ -2041,13 +2029,16 @@ export default function App() {
         m.role === "assistant" && m.id === reply.assistantId
           ? { ...m, content: english, translating: false, translation: failed ? "failed" : undefined }
           : m));
-      acceptPending(conv, pending);
+      settlePendingTurn(conv, pending, "done", composerRef.current);
       // The history response carries the authoritative timestamp and tag.
       void getMemory(conv).then((fresh) => {
         if (displayedConvIdRef.current !== conv || sendInFlight.current) return;
         setMessages((current) => {
           const saved = new Map(fresh.map((message) => [message.id, message]));
-          return current.map((message) => message.id == null ? message : saved.get(message.id) ?? message);
+          return current.map((message) => {
+            const row = message.id == null ? undefined : saved.get(message.id);
+            return row ? keepSentDevice(row, message) : message;
+          });
         });
       }).catch(() => undefined);
     } catch (error) {

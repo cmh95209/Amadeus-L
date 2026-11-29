@@ -27,11 +27,8 @@ export function UpdatePanel({ updates }: { updates: UpdatesHook }) {
       <h4 className="settings-section-title">Updates</h4>
       {statusError ? (
         <p role="alert" className="settings-error">{statusError}</p>
-      ) : (
-        <p className="update-status">
-          <span>{`Amadeus ${status.version}`}</span>
-          {updateLabel && <> · <span>{updateLabel}</span></>}
-        </p>
+      ) : updateLabel && (
+        <p className="update-status">{updateLabel}</p>
       )}
       <div className="settings-toggle-row">
         <button type="button" className="ghost-button" disabled={busy || updating} onClick={updates.check}>

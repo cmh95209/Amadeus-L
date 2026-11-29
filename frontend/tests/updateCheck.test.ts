@@ -49,7 +49,8 @@ const renderPanel = (next: UpdatesHook["status"]) => renderToStaticMarkup(create
 const visible = (html: string) => html.replace(/<[^>]*>/g, "");
 assert.equal(renderPanel({ ...status, version: null }), "");
 const current = renderPanel(status);
-assert.match(visible(current), /Amadeus v3\.3\.1 · You have the latest version/);
+assert.match(visible(current), /You have the latest version/);
+assert.doesNotMatch(visible(current), /Amadeus v3\.3\.1/);
 assert.match(current, /role="switch" aria-checked="false"/);
 assert.doesNotMatch(current, /Update now/);
 const unchecked = renderPanel({ ...status, checked_at: null });
@@ -66,7 +67,8 @@ const release = {
 };
 const availableStatus = { ...status, release, can_update: true };
 const available = renderPanel(availableStatus);
-assert.match(visible(available), /Amadeus v3\.3\.1 · Update available: v3\.3\.9/);
+assert.match(visible(available), /Update available: v3\.3\.9/);
+assert.doesNotMatch(visible(available), /Amadeus v3\.3\.1/);
 assert.match(available, /Use .*<code>--fast<\/code>.*to start faster/s);
 assert.match(available, /class="chat-link" href="https:\/\/example\.org\/releases\/v3\.3\.9".*Read the full change log/s);
 assert.doesNotMatch(available, /You have the latest version|`|!\[|&lt;\/?[a-z]/);

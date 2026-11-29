@@ -166,6 +166,9 @@ show_install_storage
                 output = self.run_layout(f"scenario={scenario}\n" + r"""
 BRANCH=main LEGACY_BRANCH=feature/character-memory-spike FROM_LAUNCHER=0
 if [ "$scenario" = launcher ]; then BRANCH=release/test FROM_LAUNCHER=1; fi
+# Keep this preflight fixture independent of native symlink support.
+HOME="$INSTALL_DIR/home"
+mkdir -p "$HOME"
 HOME_ROOT="$(cd "$HOME" && pwd -P)"
 RUNTIME_ROOT="$(cd "$INSTALL_DIR" && pwd -P)/runtime"
 TOOLS_DIR="$RUNTIME_ROOT/tools"
@@ -440,10 +443,14 @@ if [ "$switch" = marker ]; then
     recover_move || exit 2
 fi
 if [ "$switch" = none ]; then
-    [ ! -e "$legacy_tools/node" ] && [ ! -e "$legacy_tools/speech" ] || exit 2
+    recorded_runtime_link "$legacy_tools/node" "$TOOLS_DIR/node" &&
+        recorded_runtime_link "$legacy_tools/speech" "$TOOLS_DIR/speech" || exit 2
+    [ -x "$legacy_tools/node/bin/npm" ] || exit 2
 else
     [ -x "$legacy_tools/node/bin/node" ] || exit 2
     [ "$(cat "$legacy_tools/speech/faster-whisper-small/.verified")" = speech ] || exit 2
+    [ ! -L "$legacy_tools/node" ] && [ ! -L "$legacy_tools/speech" ] &&
+        [ ! -e "$RUNTIME_ROOT/env_links.txt" ] || exit 2
     migrate_managed_conda || exit 2
     [ ! -e "$OWN_CONDA_HOME" ] || exit 2
 fi
@@ -462,11 +469,51 @@ move_tool_files
     def test_shared_env_var_copies_legacy_tools_and_keeps_the_base(self):
         self.check_legacy_tools("env", shared=True)
 
+    @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
     def test_without_shared_switch_legacy_tools_are_moved(self):
         self.check_legacy_tools("none", shared=False)
 
+    @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
+    def test_legacy_tool_and_conda_symlinks_keep_old_paths_and_are_skipped_by_another_install(self):
+        output = self.run_layout(r"""
+legacy_tools="$HOME/.amadeus-tools"
+legacy_conda="$legacy_tools/miniforge3"
+mkdir -p "$legacy_tools/node/bin" "$legacy_tools/libs/lib" "$legacy_conda/bin"
+printf '#!/bin/sh\nexit 0\n' >"$legacy_tools/node/bin/node"
+cp "$legacy_tools/node/bin/node" "$legacy_tools/node/bin/npm"
+cp "$legacy_tools/node/bin/node" "$legacy_tools/git-lfs"
+cp "$legacy_tools/node/bin/node" "$legacy_conda/bin/conda"
+chmod +x "$legacy_tools/node/bin/node" "$legacy_tools/node/bin/npm" "$legacy_tools/git-lfs" "$legacy_conda/bin/conda"
+CONDA_CANDIDATES=("$legacy_conda/bin/conda")
+plan_install_layout
+[ "$OLD_CONDA_HOME" = "$legacy_conda" ] || exit 2
+if move_part libs "$legacy_tools/libs" "$TOOLS_DIR/libs"; then exit 3; fi
+[ -d "$legacy_tools/libs" ] && [ ! -L "$legacy_tools/libs" ] && [ ! -e "$TOOLS_DIR/libs" ] || exit 3
+printf 'lib' >"$legacy_tools/libs/lib/libgomp.so.1.0.0"
+move_part node "$legacy_tools/node" "$TOOLS_DIR/node" transfer || exit 4
+move_tool_files || exit 4
+migrate_managed_conda || exit 4
+recorded_runtime_link "$legacy_conda" "$OWN_CONDA_HOME" || exit 5
+for part in node libs git-lfs; do
+    recorded_runtime_link "$legacy_tools/$part" "$TOOLS_DIR/$part" || exit 5
+done
+[ -x "$legacy_tools/node/bin/npm" ] && [ -x "$legacy_conda/bin/conda" ] || exit 5
+show_runtime_links
+first_tools="$TOOLS_DIR" first_conda="$OWN_CONDA_HOME"
+INSTALL_DIR="$INSTALL_DIR-second"; PROJ="$INSTALL_DIR/Amadeus-Project"
+mkdir -p "$INSTALL_DIR"
+plan_install_layout
+[ -z "$OLD_CONDA_HOME" ] && [ -z "$(tool_source node)" ] && [ -z "$(tool_source git-lfs)" ] || exit 6
+if owned_conda_for_envs "$legacy_conda"; then exit 6; fi
+rm "$legacy_tools/node" "$legacy_tools/git-lfs" "$legacy_tools/libs" "$legacy_conda" || exit 7
+[ -x "$first_tools/node/bin/npm" ] && [ -x "$first_tools/git-lfs" ] &&
+    [ -f "$first_tools/libs/lib/libgomp.so.1.0.0" ] && [ -x "$first_conda/bin/conda" ]
+""")
+        self.assertEqual(output.count("Left a link at "), 4)
+
     def test_only_this_install_env_moves_out_of_a_conda_base_with_foreign_envs(self):
         self.run_layout(r"""
+HOME="$INSTALL_DIR/home"
 legacy="$HOME/.amadeus-tools/miniconda3"
 own_env="$legacy/envs/amadeus-test"
 foreign_env="$legacy/envs/.other"
@@ -494,7 +541,7 @@ migrate_managed_conda || exit 2
     def test_app_memory_and_voice_smokes_gate_moves_and_restore_failed_parts(self):
         self.run_layout(r"""
 plan_install_layout
-base="$HOME_ROOT/.amadeus-tools/miniconda3"
+base="$INSTALL_DIR/legacy-conda"
 OLD_APP_PREFIX="$base/envs/amadeus"
 OLD_CM_PREFIX="$base/envs/amadeus-cm"
 OLD_VOICE_PREFIX="$base/envs/$VOICE_ENV"
@@ -566,7 +613,7 @@ if move_part app "$old" "$APP_PREFIX" "$mode"; then exit 2; fi
 [ ! -e "$RUNTIME_ROOT/env_links.txt" ] || exit 3
 allow_smoke=1
 move_part app "$old" "$APP_PREFIX" "$mode" || exit 4
-[ -L "$old" ] && [ -x "$old/bin/python" ] && recorded_env_link "$old" "$APP_PREFIX" || exit 5
+[ -L "$old" ] && [ -x "$old/bin/python" ] && recorded_runtime_link "$old" "$APP_PREFIX" || exit 5
 [ "$(existing_env amadeus app)" = "$APP_PREFIX" ] || exit 6
 if unshared_legacy_env "$old"; then exit 6; fi
 
@@ -576,10 +623,10 @@ begin_move "$mode" "$old" "$APP_PREFIX" app || exit 7
 : >"$MOVE_JOURNAL/committed"
 recover_move || exit 7
 [ -L "$old" ] && [ ! -e "$MOVE_JOURNAL" ] && [ ! -e "$old.amadeus-moved" ] || exit 8
-show_env_links
+show_runtime_links
 rm "$old" || exit 9
 [ ! -L "$old" ] && [ -x "$APP_PREFIX/bin/python" ] || exit 9
-show_env_links
+show_runtime_links
 """)
                 self.assertEqual(output.count("Left a link at "), 1)
 
@@ -594,7 +641,7 @@ chmod +x "$old/bin/python"
 : >"$old/conda-meta/history"
 app_smoke() { [ -x "$1/bin/python" ]; }
 move_python() { :; }
-set_runtime_env_link() { return 1; }
+set_runtime_link() { return 1; }
 die() {
     [ "$1" = 'Could not finish the runtime move.' ] && [ -x "$old/bin/python" ] && [ ! -L "$old" ] &&
         [ ! -e "$APP_PREFIX" ] && [ ! -e "$old.amadeus-moved" ] && [ ! -e "$MOVE_JOURNAL" ] || exit 2
@@ -687,7 +734,7 @@ write_runtime || exit 2
 [ "$(cat "$PROJ/.runtime/cm_python.txt")" = "$cm_py" ] || exit 2
 [ "$(cat "$PROJ/.runtime/tools_dir.txt")" = "$TOOLS_DIR" ] || exit 2
 
-source="$HOME/old-node"
+source="$INSTALL_DIR/old-node"
 target="$TOOLS_DIR/node"
 mkdir -p "$source"
 printf data >"$source/node-data"

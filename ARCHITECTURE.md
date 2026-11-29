@@ -235,10 +235,10 @@ the source in place. If an update stops later, the start script tries the
 checkout that is on disk. The installers preserve shared download caches and
 report their locations and sizes.
 
-After committing a move from a Conda environment outside `~/.amadeus-tools`, the
-installer leaves a junction on Windows or a symlink on Linux and macOS. Other
-copies can keep using the old path. `runtime/env_links.txt` records the old and
-new paths for recovery and the install summary.
+After committing a move from outside the install folder, the installer leaves a
+junction on Windows or a symlink on Linux and macOS. Other copies can keep using
+the old paths for environments, tools and managed Conda. `runtime/env_links.txt`
+records the old and new paths for recovery and the install summary.
 
 Runtime readers look for environments, tools and the Hugging Face cache under
 `<install>/runtime/`, then use valid paths recorded in the project's

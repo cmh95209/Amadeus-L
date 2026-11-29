@@ -1149,6 +1149,7 @@ function Read-RuntimePath($proj, $file){
 }
 
 function Test-OwnedLegacyCondaForEnvs($root){
+    try { Assert-OrdinaryPath $root } catch { return $false }
     if ((Test-SamePath $root $LegacyCondaDir) -or
         (Test-SamePath $root (Join-Path $Layout.LegacyTools "miniforge3"))) {
         return (-not (Test-SharedAmadeusTools))
@@ -1161,7 +1162,7 @@ function Test-OwnedLegacyCondaForEnvs($root){
         $ownedNames = @($EnvNames.Values)
         return -not (Get-ChildItem -LiteralPath $envs -Force -ErrorAction Stop | Where-Object {
             ($_.PSIsContainer -and $_.Name -notin $ownedNames) -or
-                (($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and -not (Test-RecordedEnvLink $_.FullName))
+                (($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and -not (Test-RecordedRuntimeLink $_.FullName))
         } | Select-Object -First 1)
     } catch { return $false }
 }
@@ -2646,46 +2647,46 @@ function Remove-MoveDirectory($path){
     if ([IO.Directory]::Exists($path)) { Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop }
 }
 
-function Get-EnvLinkRecords {
+function Get-RuntimeLinkRecords {
     $record = Join-Path $Layout.Runtime 'env_links.txt'
     Assert-OrdinaryPath $record
     if (-not [IO.File]::Exists($record)) { return }
     $lines = [IO.File]::ReadAllLines($record)
-    if ($lines.Length % 2) { throw "Invalid environment link record at $record." }
+    if ($lines.Length % 2) { throw "Invalid runtime link record at $record." }
     for ($i = 0; $i -lt $lines.Length; $i += 2) {
         [pscustomobject]@{ From = $lines[$i]; To = $lines[$i + 1] }
     }
 }
 
-function Test-RecordedEnvLink($from, $to){
+function Test-RecordedRuntimeLink($from, $to){
     $item = Get-Item -LiteralPath $from -Force -ErrorAction SilentlyContinue
     if (-not $item -or $item.LinkType -ne 'Junction') { return $false }
     $target = [string](@($item.Target)[0])
     if (-not $target -or ($to -and -not (Test-SamePath $target $to))) { return $false }
-    return (Test-EnvLinkRecord $from $target)
+    return (Test-RuntimeLinkRecord $from $target)
 }
 
-function Test-EnvLinkRecord($from, $to){
-    foreach ($link in (Get-EnvLinkRecords)) {
+function Test-RuntimeLinkRecord($from, $to){
+    foreach ($link in (Get-RuntimeLinkRecords)) {
         if ((Test-SamePath $from $link.From) -and (Test-SamePath $to $link.To)) { return $true }
     }
     return $false
 }
 
-function Test-EnvLinkMove($move){
-    return ($move.Validated -and $move.Part -in @('app', 'cm', 'voice') -and
-        $move.Mode -in @('rename', 'copy') -and -not (Test-PathUnder $move.From $Layout.LegacyTools))
+function Test-RuntimeLinkMove($move){
+    return ($move.Validated -and $move.Mode -in @('rename', 'copy') -and
+        -not (Test-SamePath $move.From $InstallDir) -and -not (Test-PathUnder $move.From $InstallDir))
 }
 
-function Set-RuntimeEnvLink($move){
-    if (Test-RecordedEnvLink $move.From $move.To) { return }
+function Set-RuntimeLink($move){
+    if (Test-RecordedRuntimeLink $move.From $move.To) { return }
     Assert-OrdinaryPath $move.From
     if (Get-Item -LiteralPath $move.From -Force -ErrorAction SilentlyContinue) {
-        throw "The old environment path is in use: $($move.From)"
+        throw "The old runtime path is in use: $($move.From)"
     }
     $record = Join-Path $Layout.Runtime 'env_links.txt'
-    if (-not (Test-EnvLinkRecord $move.From $move.To)) {
-        $lines = @(Get-EnvLinkRecords | ForEach-Object { $_.From; $_.To }) + @($move.From, $move.To)
+    if (-not (Test-RuntimeLinkRecord $move.From $move.To)) {
+        $lines = @(Get-RuntimeLinkRecords | ForEach-Object { $_.From; $_.To }) + @($move.From, $move.To)
         Set-AtomicBytes $record ($Utf8NoBom.GetBytes(($lines -join [Environment]::NewLine) + [Environment]::NewLine))
     }
     New-Item -ItemType Junction -Path $move.From -Value $move.To -ErrorAction Stop | Out-Null
@@ -2722,8 +2723,8 @@ function Assert-MovePaths($move){
     Assert-OrdinaryPath $move.To
     if ($move.Mode -ne "repair") {
         Assert-OrdinaryPath (Split-Path $move.From -Parent)
-        if (-not ($move.Phase -eq 'committed' -and (Test-EnvLinkMove $move) -and
-            (Test-RecordedEnvLink $move.From $move.To))) { Assert-OrdinaryPath $move.From }
+        if (-not ($move.Phase -eq 'committed' -and (Test-RuntimeLinkMove $move) -and
+            (Test-RecordedRuntimeLink $move.From $move.To))) { Assert-OrdinaryPath $move.From }
     }
 }
 
@@ -2806,7 +2807,7 @@ function Restore-MoveFiles($root, $backup){
 }
 
 function Complete-RuntimeMove($move, [bool]$preserveSource){
-    $leaveLink = -not $preserveSource -and (Test-EnvLinkMove $move)
+    $leaveLink = -not $preserveSource -and (Test-RuntimeLinkMove $move)
     $retired = $null
     if ($move.Mode -eq 'copy') {
         $retired = $move.From + '.amadeus-moved'
@@ -2816,9 +2817,9 @@ function Complete-RuntimeMove($move, [bool]$preserveSource){
                 [IO.Directory]::Move($retired, $move.From)
             }
         } elseif ([IO.Directory]::Exists($move.From) -and
-            -not ($leaveLink -and (Test-RecordedEnvLink $move.From $move.To))) {
+            -not ($leaveLink -and (Test-RecordedRuntimeLink $move.From $move.To))) {
             if ($leaveLink -and $move.SourceDetached) {
-                throw "The old environment path is in use: $($move.From)"
+                throw "The old runtime path is in use: $($move.From)"
             }
             [IO.Directory]::Move($move.From, $retired)
         }
@@ -2828,9 +2829,9 @@ function Complete-RuntimeMove($move, [bool]$preserveSource){
         }
     }
     if ($leaveLink) {
-        try { Set-RuntimeEnvLink $move }
+        try { Set-RuntimeLink $move }
         catch {
-            # Keep the rollback copy until the old path points at the verified environment.
+            # Keep the rollback copy until the old path points at the verified component.
             if (-not (Get-Item -LiteralPath $move.From -Force -ErrorAction SilentlyContinue)) {
                 Save-MoveJournal $move 'moving'
                 Repair-MoveJournal
@@ -2863,13 +2864,15 @@ function Repair-MoveJournal {
     if ($move.Phase -eq "committed") {
         if (-not [IO.Directory]::Exists($move.To)) { throw ("The verified migration destination disappeared: " + $move.To) }
         # Older journals may describe a shared source selected by name.
-        $preserveSource = -not $move.Validated -or
-            ((Test-PathUnder $move.From $Layout.LegacyTools) -and (Test-SharedAmadeusTools)) -or
-            ($move.Part -eq 'conda' -and -not (Test-SamePath $move.From $LegacyCondaDir))
+        $preserveSource = $move.Mode -eq 'copy' -and (
+            -not $move.Validated -or
+            ((Test-PathUnder $move.From $Layout.LegacyTools) -and (Test-SharedAmadeusTools) -and
+                -not (Test-RecordedRuntimeLink $move.From $move.To)) -or
+            ($move.Part -eq 'conda' -and -not (Test-SamePath $move.From $LegacyCondaDir)))
         Complete-RuntimeMove $move $preserveSource
     } else {
         if ($move.Phase -eq "moving") {
-            if ($move.Mode -eq 'copy' -and (Test-EnvLinkMove $move)) {
+            if ($move.Mode -eq 'copy' -and (Test-RuntimeLinkMove $move)) {
                 $retired = $move.From + '.amadeus-moved'
                 Assert-OrdinaryPath $retired
                 if ([IO.Directory]::Exists($retired)) {
@@ -3114,9 +3117,12 @@ function Get-ToolMoves($recordedTools){
     foreach ($part in $ToolMarkers.Keys) {
         if (Test-ToolPart $Layout.Tools $part) { continue }
         foreach ($base in (@($recordedTools, $Layout.LegacyTools) | Where-Object { $_ } | Select-Object -Unique)) {
+            $source = Join-Path $base $part
+            # A linked tool may belong to a different install. Its old path can still be used.
+            try { Assert-OrdinaryPath $source } catch { continue }
             if (-not (Test-SamePath $base $Layout.Tools) -and (Test-ToolPart $base $part)) {
                 $mode = if ($sharedTools -or -not (Test-SamePath $base $Layout.LegacyTools)) { "shared" }
-                New-RuntimeMove $part (Join-Path $base $part) (Join-Path $ToolsDir $part) $mode
+                New-RuntimeMove $part $source (Join-Path $ToolsDir $part) $mode
                 break
             }
         }
@@ -3244,7 +3250,7 @@ function Get-InstallSpace($proj, $choice, $hw, $build, $moves){
     if (-not $planned.embed -and -not (Test-EmbedModelCached)) { Get-SpaceItem (Get-HfHome) $InstallGb.Embedder }
     $baseSpace = 0
     if (-not $conda) { $baseSpace = $InstallGb.Miniconda }
-    if ($existingInstall -and -not (Test-SharedAmadeusTools) -and
+    if ($existingInstall -and (Test-OwnedLegacyCondaForEnvs $LegacyCondaDir) -and
         (Get-InstallDrive $LegacyCondaDir) -ne (Get-InstallDrive $Layout.Conda) -and
         (Test-Path -LiteralPath (Join-Path $LegacyCondaDir "Scripts\\conda.exe") -PathType Leaf)) {
         $baseSpace = [math]::Max($baseSpace, (Measure-TreeGb $LegacyCondaDir @("envs")))
@@ -4151,9 +4157,9 @@ try {
     }
     Stop-InstallRun
     Show-InstallSummary $proj $amPy $voicePy $cmPy $existingInstall $legacyCondaRoots $legacyFfmpeg $legacyEmbed
-    foreach ($link in (Get-EnvLinkRecords)) {
-        if ([IO.Directory]::Exists($link.To) -and (Test-RecordedEnvLink $link.From $link.To)) {
-            Log "  Left a link at $($link.From) so other programs or Amadeus copies that used it keep working."
+    foreach ($link in (Get-RuntimeLinkRecords)) {
+        if ([IO.Directory]::Exists($link.To) -and (Test-RecordedRuntimeLink $link.From $link.To)) {
+            Log "  Left a link at $($link.From) so other Amadeus copies and programs can still find these files."
         }
     }
 

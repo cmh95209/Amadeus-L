@@ -1433,6 +1433,7 @@ find_conda_for_install() {
 
 owned_conda_for_envs() (
     local root="$1" item
+    [ -d "$root" ] && [ "$(cd "$root" && pwd -P)" = "$root" ] || return 1
     case "$root" in
         "$HOME_ROOT/.amadeus-tools/miniconda3"|"$HOME_ROOT/.amadeus-tools/miniforge3")
             ! shared_amadeus_tools; return ;;
@@ -1442,7 +1443,7 @@ owned_conda_for_envs() (
     shopt -s nullglob dotglob
     for item in "$root/envs/"*; do
         if [ -L "$item" ]; then
-            recorded_env_link "$item" || return 1
+            recorded_runtime_link "$item" || return 1
             continue
         fi
         [ -d "$item" ] || continue
@@ -1669,7 +1670,7 @@ managed_conda_source() {
     [ ! -e "$OWN_CONDA_HOME" ] || return 0
     for candidate in "$RUNTIME_ROOT/miniforge3" "$HOME_ROOT/.amadeus-tools/miniconda3" \
             "$HOME_ROOT/.amadeus-tools/miniforge3" "$CONDA_HOME"; do
-        [ -x "$candidate/bin/conda" ] && [ "$(cd "$candidate" && pwd -P)" = "$candidate" ] || continue
+        [ -d "$candidate" ] && [ "$(cd "$candidate" && pwd -P)" = "$candidate" ] && [ -x "$candidate/bin/conda" ] || continue
         case "$candidate" in
             "$HOME_ROOT/.amadeus-tools/"*) shared_amadeus_tools && continue ;;
             "$RUNTIME_ROOT/miniforge3") [ -f "$candidate/.amadeus-managed" ] || continue ;;
@@ -2157,7 +2158,7 @@ PY_MOVE
 
 path_exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
-env_link_recorded() {
+runtime_link_recorded() {
     local from to record="$RUNTIME_ROOT/env_links.txt"
     [ -f "$record" ] && [ ! -L "$record" ] || return 1
     while IFS= read -r from && IFS= read -r to; do
@@ -2166,25 +2167,25 @@ env_link_recorded() {
     return 1
 }
 
-recorded_env_link() {
+recorded_runtime_link() {
     local target
     [ -L "$1" ] || return 1
     target="$(readlink "$1")" || return 1
     [ -z "${2:-}" ] || [ "$target" = "$2" ] || return 1
-    env_link_recorded "$1" "$target"
+    runtime_link_recorded "$1" "$target"
 }
 
-should_link_env() {
-    case "$1:$2" in rename:app|rename:cm|rename:voice|transfer:app|transfer:cm|transfer:voice) ;; *) return 1 ;; esac
-    case "$3/" in "$HOME_ROOT/.amadeus-tools/"*) return 1 ;; *) return 0 ;; esac
+should_link_move() {
+    case "$1" in rename|transfer) ;; *) return 1 ;; esac
+    case "$2/" in "${RUNTIME_ROOT%/runtime}/"*) return 1 ;; *) return 0 ;; esac
 }
 
-set_runtime_env_link() {
+set_runtime_link() {
     local from="$1" to="$2" record="$RUNTIME_ROOT/env_links.txt" stage
-    recorded_env_link "$from" "$to" && return 0
+    recorded_runtime_link "$from" "$to" && return 0
     path_exists "$from" && return 1
     check_owned_path "$record"
-    if ! env_link_recorded "$from" "$to"; then
+    if ! runtime_link_recorded "$from" "$to"; then
         stage="$(mktemp "$record.XXXXXX")" || return 1
         if ! { { [ ! -f "$record" ] || cat "$record"; } && printf '%s\n' "$from" "$to"; } >"$stage" ||
                 ! mv -f "$stage" "$record"; then
@@ -2195,12 +2196,12 @@ set_runtime_env_link() {
     MOVE_TO="$to" move_python link "$from" "$to" "$MOVE_JOURNAL" "" ""
 }
 
-show_env_links() {
+show_runtime_links() {
     local from to record="$RUNTIME_ROOT/env_links.txt"
     [ -f "$record" ] && [ ! -L "$record" ] || return 0
     while IFS= read -r from && IFS= read -r to; do
-        if [ -d "$to" ] && [ -L "$from" ] && [ "$(readlink "$from")" = "$to" ]; then
-            log "  Left a link at $from so other programs or Amadeus copies that used it keep working."
+        if [ -e "$to" ] && [ -L "$from" ] && [ "$(readlink "$from")" = "$to" ]; then
+            log "  Left a link at $from so other Amadeus copies and programs can still find these files."
         fi
     done <"$record"
 }
@@ -2215,12 +2216,11 @@ device_id() {
 # Before commit, recovery restores the original. After commit it leaves
 # the compatibility link and finishes retiring any cross-filesystem copy.
 recover_move() {
-    local from to mode role stage retired leave_link=0 retire_copy=0
+    local from to mode stage retired leave_link=0 retire_copy=0
     [ -d "$MOVE_JOURNAL" ] || return 0
     if [ ! -f "$MOVE_JOURNAL/plan" ]; then rm -rf "$MOVE_JOURNAL"; return; fi
     {
-        IFS= read -r mode && IFS= read -r from && IFS= read -r to || return 1
-        IFS= read -r role || role=""
+        IFS= read -r mode && IFS= read -r from && IFS= read -r to
     } <"$MOVE_JOURNAL/plan" || return 1
     case "$to" in "$RUNTIME_ROOT/"*) ;; *) return 1 ;; esac
     case "$from:$to" in *'/../'*|*'/./'*) return 1 ;; esac
@@ -2228,23 +2228,25 @@ recover_move() {
     check_owned_path "$to"
     stage="$to.amadeus-moving"
     retired="$from.amadeus-moved"
-    if [ -f "$MOVE_JOURNAL/validated" ] && should_link_env "$mode" "$role" "$from"; then
+    if [ -f "$MOVE_JOURNAL/validated" ] && should_link_move "$mode" "$from"; then
         leave_link=1
         [ "$(cd "${from%/*}" && pwd -P)" = "${from%/*}" ] || return 1
-        if [ -L "$from" ]; then recorded_env_link "$from" "$to" || return 1; fi
+        if [ -L "$from" ]; then recorded_runtime_link "$from" "$to" || return 1; fi
     fi
     if [ -f "$MOVE_JOURNAL/committed" ] &&
             { [ "$mode" != rename ] || [ -f "$MOVE_JOURNAL/validated" ] || path_exists "$from"; }; then
         path_exists "$to" || return 1
         if [ "$mode" = transfer ]; then
             if [ ! -f "$MOVE_JOURNAL/validated" ] ||
-                { [[ "$from" = "$HOME_ROOT/.amadeus-tools/"* ]] && shared_amadeus_tools; }; then
+                { [[ "$from" = "$HOME_ROOT/.amadeus-tools/"* ]] && shared_amadeus_tools &&
+                    ! recorded_runtime_link "$from" "$to"; }; then
                 # Preserve a source from an older journal or a shared directory.
+                leave_link=0
                 if ! path_exists "$from" && path_exists "$retired"; then
                     mv "$retired" "$from" || return 1
                 fi
             else
-                if path_exists "$from" && ! { [ "$leave_link" = 1 ] && recorded_env_link "$from" "$to"; }; then
+                if path_exists "$from" && ! { [ "$leave_link" = 1 ] && recorded_runtime_link "$from" "$to"; }; then
                     if path_exists "$retired"; then return 1; fi
                     if [ "$leave_link" = 1 ] && [ -f "$MOVE_JOURNAL/source-detached" ]; then return 1; fi
                     mv "$from" "$retired" || return 1
@@ -2253,7 +2255,7 @@ recover_move() {
                 if [ "$leave_link" = 1 ]; then : >"$MOVE_JOURNAL/source-detached" || return 1; fi
             fi
         fi
-        if [ "$leave_link" = 1 ] && ! set_runtime_env_link "$from" "$to"; then
+        if [ "$leave_link" = 1 ] && ! set_runtime_link "$from" "$to"; then
             if ! path_exists "$from"; then
                 rm -f "$MOVE_JOURNAL/committed" && recover_move || return 1
             fi
@@ -2320,7 +2322,7 @@ move_part() {
                 if [ "$(memory_base_path "$MEMORY_VENV")" = "$from" ]; then venv="$MEMORY_VENV"; fi ;;
         esac
     fi
-    begin_move "$mode" "$from" "$to" "$role" || die "Could not journal the move of $role."
+    begin_move "$mode" "$from" "$to" || die "Could not journal the move of $role."
     log "  Moving $role into $to..."
     if {
         if [ "$mode" = rename ]; then
@@ -2378,7 +2380,9 @@ tool_source() {
     if path_exists "$TOOLS_DIR/$folder"; then printf '%s/%s' "$TOOLS_DIR" "$folder"; return; fi
     [ "${existing_install:-0}" = 1 ] || shared_amadeus_tools || return 0
     for directory in "$OLD_TOOLS_DIR" "$HOME_ROOT/.amadeus-tools"; do
-        [ -n "$directory" ] && path_exists "$directory/$folder" || continue
+        # Legacy links remain useful for startup, but are not migration sources.
+        [ -d "$directory" ] && [ "$(cd "$directory" && pwd -P)" = "$directory" ] &&
+            [ ! -L "$directory/$folder" ] && path_exists "$directory/$folder" || continue
         printf '%s/%s' "$directory" "$folder"
         return
     done
@@ -3538,7 +3542,7 @@ step 11 "All done"
 
 show_install_storage
 show_saved_caches
-show_env_links
+show_runtime_links
 
 printf '%s\n' "" | tee_to
 printf '%s%s AMADEUS IS READY! %s%s\n' "$C_BOLD" "$C_GRN" "$C_BOLD" "$C_RESET" | tee_to

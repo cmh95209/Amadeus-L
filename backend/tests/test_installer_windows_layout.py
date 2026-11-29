@@ -20,7 +20,7 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Save-RuntimePaths', 'Start-InstallScratch', 'Stop-InstallRun', 'Clear-InstallScratchDirectory', 'Find-CorruptPackageDirs',
     'Get-MoveSpace', 'Get-TreeManifest', 'Copy-VerifiedTree', 'Test-PathUnder', 'Assert-OrdinaryPath',
     'Set-AtomicBytes', 'New-RuntimeMove', 'Save-MoveJournal', 'Assert-MovePaths', 'Remove-MoveDirectory',
-    'Get-EnvLinkRecords', 'Test-EnvLinkRecord', 'Test-RecordedEnvLink', 'Test-EnvLinkMove', 'Set-RuntimeEnvLink',
+    'Get-RuntimeLinkRecords', 'Test-RuntimeLinkRecord', 'Test-RecordedRuntimeLink', 'Test-RuntimeLinkMove', 'Set-RuntimeLink',
     'Complete-RuntimeMove', 'Repair-MoveJournal', 'Invoke-RuntimeMove', 'Restore-MoveFiles',
     'Get-MemoryVenvPaths', 'Get-ActiveMemoryVenvPaths', 'Get-MemoryVenvHome',
     'Update-PrefixFile', 'Quote-PythonShebang', 'Update-PythonPrefix',
@@ -276,7 +276,7 @@ New-Item -ItemType Directory -Force -Path $Layout.Runtime | Out-Null
 $ok = Invoke-RuntimeMove $moves[0]
 $again = @(Get-EnvMoves @())
 $new = $moves[0].To
-$recordedJunction = Test-RecordedEnvLink $old $new
+$recordedJunction = Test-RecordedRuntimeLink $old $new
 $savedSuffix = '-test'
 $discovered = Find-LegacyEnvPath $EnvVoice $old @(@{ Lines = @("$EnvVoice    $old") }) @($DefaultCondaDir)
 $oldPythonWorks = Test-Path -LiteralPath (Join-Path $old 'python.exe')
@@ -324,7 +324,7 @@ try { Remove-MoveDirectory $old } catch { $recursiveRefused = $true }
 $EnvApp = "amadeus-$scenario"
 $EnvNames.app = $EnvApp
 $proj = Join-Path $InstallDir ('Project-' + $scenario)
-$old = Join-Path $LegacyCondaDir "envs\$EnvApp"
+$old = Join-Path $InstallDir "legacy-envs\$EnvApp"
 $new = Join-Path $Layout.Envs $EnvApp
 $oldPython = Join-Path $old 'python.exe'
 $newPython = Join-Path $new 'python.exe'
@@ -399,7 +399,7 @@ $voice = Invoke-RuntimeMove (New-RuntimeMove 'voice' $oldVoice $newVoice)
 @{ App = $app; Voice = $voice; AppStarted = $appStarted; VoiceStarted = $voiceStarted;
    AppRestored = (Test-Path -LiteralPath (Join-Path $oldApp 'python.exe'));
    VoiceRestored = (Test-Path -LiteralPath (Join-Path $oldVoice 'python.exe'));
-   Links = @(Get-EnvLinkRecords).Count;
+   Links = @(Get-RuntimeLinkRecords).Count;
    Targets = @(Get-ChildItem -LiteralPath $Layout.Envs).Count;
    Journal = (Test-Path -LiteralPath $MoveJournal) } | ConvertTo-Json -Compress
 """)
@@ -486,6 +486,7 @@ if ($scenario -eq 'marker') {
     Repair-MoveJournal
 }
 @{ Mode = $move.Mode; Ok = $ok; Old = (Test-Path -LiteralPath $source);
+   Linked = (Test-RecordedRuntimeLink $source $move.To);
    New = [IO.File]::ReadAllText((Join-Path $move.To 'node.exe'));
    OldContent = if (Test-Path -LiteralPath $source) {
        [IO.File]::ReadAllText((Join-Path $source 'node.exe'))
@@ -497,8 +498,9 @@ if ($scenario -eq 'marker') {
 """)
         self.assertTrue(found["Ok"])
         self.assertEqual(found["Mode"], "shared" if shared else "rename")
-        self.assertEqual(found["Old"], shared)
-        self.assertEqual(found["OldContent"], "original" if shared else None)
+        self.assertTrue(found["Old"])
+        self.assertEqual(found["Linked"], not shared)
+        self.assertEqual(found["OldContent"], "original")
         self.assertEqual(found["New"], "original")
         self.assertEqual(found["CopyBytes"], len("original") if shared else 0)
         self.assertEqual(found["CondaMove"], not shared)
@@ -514,6 +516,57 @@ if ($scenario -eq 'marker') {
 
     def test_without_shared_switch_legacy_tools_are_moved(self):
         self.check_legacy_tools("none", shared=False)
+
+    def test_legacy_tool_and_conda_junctions_keep_old_paths_and_are_skipped_by_another_install(self):
+        found = self.run_helpers(r"""
+$env:AMADEUS_SHARED_TOOLS = ''
+$ToolMarkers = [ordered]@{ node = 'fixture'; git = 'fixture'; 'git-lfs' = 'fixture'; ffmpeg = 'fixture'; speech = 'fixture' }
+function Test-ToolPart($base, $part) { Test-Path -LiteralPath (Join-Path $base "$part\fixture") }
+function Test-MovedPart($move, $repairMemory) { return ($move.Part -ne 'git' -or $gitReady) }
+function Get-CondaVersion($exe) { if (Test-Path -LiteralPath $exe) { return '25.1' } }
+foreach ($part in $ToolMarkers.Keys) {
+    $folder = Join-Path $Layout.LegacyTools $part
+    New-Item -ItemType Directory -Force -Path $folder | Out-Null
+    [IO.File]::WriteAllText((Join-Path $folder 'fixture'), $part)
+}
+$npmPath = Join-Path $Layout.LegacyTools 'node\npm.cmd'
+[IO.File]::WriteAllText($npmPath, 'npm')
+$condaScripts = Join-Path $LegacyCondaDir 'Scripts'
+New-Item -ItemType Directory -Force -Path $Layout.Runtime, $condaScripts | Out-Null
+[IO.File]::WriteAllText((Join-Path $condaScripts 'conda.exe'), 'conda')
+$moves = @(Get-ToolMoves $null)
+$gitMove = $moves | Where-Object Part -eq 'git'
+$gitReady = $false
+$failed = -not (Invoke-RuntimeMove $gitMove) -and -not (Test-RecordedRuntimeLink $gitMove.From $gitMove.To) -and
+    (Test-Path -LiteralPath (Join-Path $gitMove.From 'fixture'))
+$gitReady = $true
+foreach ($move in $moves) {
+    if ($move.Part -eq 'node') { $move.Mode = 'copy' }
+    if (-not (Invoke-RuntimeMove $move)) { throw "Could not move $($move.Part)" }
+}
+$condaMove = Get-CondaMove
+if (-not $condaMove -or -not (Invoke-RuntimeMove $condaMove)) { throw 'Could not move legacy Conda' }
+$links = @(Get-RuntimeLinkRecords)
+$verified = @($links | Where-Object { Test-RecordedRuntimeLink $_.From $_.To }).Count
+$oldNpm = [IO.File]::ReadAllText($npmPath)
+$oldConda = [IO.File]::ReadAllText((Join-Path $condaScripts 'conda.exe'))
+$owned = Test-OwnedLegacyCondaForEnvs $LegacyCondaDir
+$secondDir = Join-Path $Fixture 'Second install'
+$InstallDir = $secondDir
+$Layout = Get-InstallLayout $secondDir $Fixture
+$proj = Join-Path $secondDir 'Amadeus-Project'
+$ToolsDir = $Layout.Tools
+$replanned = @(Get-ToolMoves $null).Count
+$condaReplanned = [bool](Get-CondaMove)
+foreach ($link in $links) { [IO.Directory]::Delete($link.From, $false) }
+@{ FailureRestored = $failed; Recorded = $verified; OldNpm = $oldNpm; OldConda = $oldConda;
+   CondaOwned = $owned; ToolsReplanned = $replanned; CondaReplanned = $condaReplanned;
+   TargetsKept = @($links | Where-Object { Test-Path -LiteralPath $_.To }).Count } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(found, {
+            "FailureRestored": True, "Recorded": 6, "OldNpm": "npm", "OldConda": "conda",
+            "CondaOwned": False, "ToolsReplanned": 0, "CondaReplanned": False, "TargetsKept": 6,
+        })
 
     def test_conda_base_with_foreign_env_is_kept(self):
         found = self.run_helpers(r"""
@@ -678,7 +731,7 @@ Repair-MoveJournal
 # Replay a commit interrupted after writing the link. The alias must stay in place.
 Save-MoveJournal $move 'committed'
 Repair-MoveJournal
-@{ RolledBack = $rolledBack; CopyBytes = ($gb * 1GB); Old = (Test-RecordedEnvLink $old $new);
+@{ RolledBack = $rolledBack; CopyBytes = ($gb * 1GB); Old = (Test-RecordedRuntimeLink $old $new);
    Retired = (Test-Path -LiteralPath ($old + '.amadeus-moved'));
    New = [IO.File]::ReadAllText((Join-Path $new 'python.exe'));
    Journal = (Test-Path -LiteralPath $MoveJournal) } | ConvertTo-Json -Compress
@@ -697,12 +750,12 @@ $new = Join-Path $Layout.Envs $EnvApp
 New-Item -ItemType Directory -Force -Path $old, $Layout.Runtime | Out-Null
 [IO.File]::WriteAllText((Join-Path $old 'python.exe'), 'original')
 function Test-MovedPart { return $true }
-function Set-RuntimeEnvLink { throw 'junctions unavailable' }
+function Set-RuntimeLink { throw 'junctions unavailable' }
 $failed = $false
 try { Invoke-RuntimeMove (New-RuntimeMove 'app' $old $new 'copy') | Out-Null }
 catch { $failed = $_.Exception.Message -eq 'junctions unavailable' }
 @{ Failed = $failed; Old = [IO.File]::ReadAllText((Join-Path $old 'python.exe'));
-   Junction = (Test-RecordedEnvLink $old $new); Target = (Test-Path -LiteralPath $new);
+   Junction = (Test-RecordedRuntimeLink $old $new); Target = (Test-Path -LiteralPath $new);
    Journal = (Test-Path -LiteralPath $MoveJournal) } | ConvertTo-Json -Compress
 """)
         self.assertEqual(found, {

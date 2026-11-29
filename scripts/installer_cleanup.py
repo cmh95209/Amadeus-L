@@ -428,8 +428,11 @@ def resolved_model_files(root, *, copied_blobs=False):
                 files[relative] = target
             else:
                 files[relative] = path
+        elif relative.parts[0] == ".no_exist" and info.st_size == 0 and not linked(info):
+            # Hugging Face's empty "this file does not exist upstream" markers.
+            continue
         else:
-            raise ValueError("the cache contains unverified model files, links or revisions")
+            raise ValueError(f"the cache contains unverified model files, links or revisions ({relative.as_posix()})")
     extra_blobs = blobs - referenced
     if extra_blobs:
         if not copied_blobs:
@@ -722,17 +725,22 @@ def stock_conda_cache(cache, records, reference, owned_records, product):
             if other and other.is_dir() and (
                     not data or cached_package_matches(read_json(other / "info" / "repodata_record.json", {}), [data])):
                 expected = {file.relative_to(other): digest(file) for file, _ in tree_files(other)}
-                if any(expected.get(file.relative_to(item)) != digest(file) for file, _ in tree_files(item)):
-                    raise ValueError("the Conda cache contains unverified unpacked package files")
+                odd = next((file for file, _ in tree_files(item) if expected.get(file.relative_to(item)) != digest(file)), None)
+                if odd:
+                    raise ValueError(f"the Conda cache contains unverified unpacked package files ({odd.relative_to(cache).as_posix()})")
             else:
                 paths = read_json(item / "info" / "paths.json", {}).get("paths", ())
                 inventory = {Path(entry["_path"]): entry.get("sha256") for entry in paths}
                 metadata_files = {Path("info") / name for name in ("index.json", "repodata_record.json", "paths.json", "files",
                                   "about.json", "link.json", "has_prefix", "no_link", "run_exports.json")}
-                if not inventory or any(file.relative_to(item) not in metadata_files and
-                    (not inventory.get(file.relative_to(item)) or digest(file) != inventory[file.relative_to(item)])
-                    for file, _ in tree_files(item)):
-                    raise ValueError("the Conda cache contains unverified unpacked package files")
+                # info\ holds the package's own build metadata (recipe, licenses, tests): never user data.
+                odd = None if inventory else item / "info" / "paths.json"
+                odd = odd or next((file for file, _ in tree_files(item) if file.relative_to(item) not in metadata_files
+                                   and file.relative_to(item).parts[0] != "info"
+                                   and (not inventory.get(file.relative_to(item))
+                                        or digest(file) != inventory[file.relative_to(item)])), None)
+                if odd:
+                    raise ValueError(f"the Conda cache contains unverified unpacked package files ({odd.relative_to(cache).as_posix()})")
         elif item.is_file() and item.name in packages:
             if not any(digest(item, algorithm) in hashes for algorithm, hashes in archive_hashes(packages[item.name]).items()):
                 raise ValueError("a cached Conda archive does not match the Amadeus package inventory")

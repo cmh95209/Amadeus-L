@@ -342,7 +342,7 @@ def add_runtime_package(prefix, record):
     (meta / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
-@pytest.mark.parametrize("case", ["owned", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
+@pytest.mark.parametrize("case", ["owned", "build-info", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
                                   "wrong-package-url", "unknown-urls-line", "unused-channel", "unattributed-q", "unknown-channel",
                                   "unverified-q"])
 def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc, monkeypatch, case):
@@ -380,6 +380,11 @@ def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc
                                                         "sha256": hashlib.sha256(body).hexdigest()}]}), encoding="utf-8")
     if case == "unpacked-extra":
         (unpacked / "my-notes.txt").write_text("keep", encoding="utf-8")
+    if case == "build-info":
+        # Real packages carry their recipe, licenses and tests under info\, outside paths.json.
+        (unpacked / "info" / "recipe").mkdir()
+        (unpacked / "info" / "recipe" / "meta.yaml").write_text("package: {}", encoding="utf-8")
+        (unpacked / "info" / "hash_input.json").write_text("{}", encoding="utf-8")
     urls = f"{package_url}\n{package_url}#{record['md5']}\n"
     if case == "unknown-urls-line":
         urls += f"{channel}/someone-elses-package-2-0.conda\n"
@@ -396,7 +401,7 @@ def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
 
     cleanup.cleanup(pc)
-    assert prefix.exists() == (case not in {"owned", "suffixed", "md5-only"})
+    assert prefix.exists() == (case not in {"owned", "build-info", "suffixed", "md5-only"})
     assert (env / "conda-meta" / "owned-package-1-0.json").is_file()
 
 
@@ -1018,6 +1023,19 @@ def test_model_with_user_files_in_snapshot_is_kept(pc):
     write_log(pc, f"Downloaded the memory model into {source_hf}.")
     cleanup.cleanup(pc)
     assert (old / "snapshots/abcdef0/my-experiment.txt").is_file()
+
+
+@pytest.mark.parametrize("marker, removed", [(b"", True), (b"not empty", False)])
+def test_model_with_hugging_face_missing_file_markers_is_removed(pc, marker, removed):
+    source_hf = pc.home / ".cache" / "huggingface"
+    old = make_model(source_hf)
+    make_model(pc.hf_home)
+    missing = old / ".no_exist" / "abcdef0" / "adapter_config.json"
+    missing.parent.mkdir(parents=True)
+    missing.write_bytes(marker)
+    write_log(pc, f"Downloaded the memory model into {source_hf}.")
+    cleanup.cleanup(pc)
+    assert old.exists() is not removed
 
 
 def test_fresh_install_receipts_only_record_menu_entry_for_this_copy(pc):

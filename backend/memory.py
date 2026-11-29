@@ -2731,10 +2731,12 @@ def _message_item(row) -> Dict[str, str]:
     if touch:
         item["is_touch"] = True
     if audio:
-        # A saved clip is offered only in the CURRENT voice language: a
-        # Japanese clip must not replay for an English voice (voice_lang).
         import voice_lang
-        if voice_lang.clip_language(audio) == voice_lang.get():
+        if voice_lang.is_reaction_clip(audio):
+            audio = voice_lang.reaction_clip_path(audio)
+        elif voice_lang.clip_language(audio) != voice_lang.get():
+            audio = None
+        if audio:
             item["audio_url"] = "/message_audio/" + audio
     if role == "assistant":
         item["japanese"] = (japanese or "").strip()
@@ -4344,21 +4346,23 @@ def delete_voice_file(message_id: int) -> str | None:
     return deleted
 
 
-# pre: message_id may or may not exist
-# post: the saved Japanese voice line of an assistant row, or None when the row
-#       is missing, is not an assistant, or has no line left to speak
-def get_message_japanese(message_id: int) -> str | None:
+def get_message_voice(message_id: int) -> tuple[str | None, str | None]:
+    """Return the assistant row's spoken Japanese and saved audio path."""
     conn = _connect_db()
     c = conn.cursor()
     _ensure_messages_table(c)
     row = c.execute(
-        "SELECT role, japanese FROM messages WHERE id = ?", (int(message_id),)
+        "SELECT role, japanese, audio FROM messages WHERE id = ?", (int(message_id),)
     ).fetchone()
     conn.close()
     if row is None or row[0] != "assistant":
-        return None
-    text = (row[1] or "").strip()
-    return text or None
+        return None, None
+    return (row[1] or "").strip() or None, row[2]
+
+
+def get_message_japanese(message_id: int) -> str | None:
+    """Return the assistant row's spoken Japanese when available."""
+    return get_message_voice(message_id)[0]
 
 
 # pre: message_id may or may not exist

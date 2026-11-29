@@ -236,7 +236,6 @@ _speech_requests_lock = threading.Lock()
 # a settings-save re-fire landing mid-generation would otherwise start a
 # second wake-up and double her first line.
 _wake_gate = threading.Lock()
-_reaction_audio_dir = Path(__file__).resolve().parent / "assets" / "reaction_audio"
 
 
 def _unlink_voice(assistant_id) -> None:
@@ -1206,7 +1205,7 @@ def speech(speech_id):
 @application.route("/reaction_audio/<path:filename>", methods=["GET"])
 def reaction_audio(filename):
     # Serve prerecorded interaction lines from backend/assets/reaction_audio.
-    response = send_from_directory(_reaction_audio_dir, filename, conditional=True)
+    response = send_from_directory(voice_lang.REACTION_AUDIO_DIR, filename, conditional=True)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -1335,8 +1334,9 @@ def default_answer():
 
 # pre: Interaction number is given. e.g., 1,2,3
 def _recorded_touch_response(reply):
-    audio = reply["audio_url"]
-    return jsonify({"status": "ok", **reply, "audio_url": "/reaction_audio/" + Path(audio).name})
+    audio = voice_lang.reaction_clip_path(reply["audio_url"])
+    audio_url = "/reaction_audio/" + Path(audio).name if audio else None
+    return jsonify({"status": "ok", **reply, "audio_url": audio_url})
 
 
 @application.route("/doSpecialInteraction", methods=["POST"])
@@ -1671,12 +1671,21 @@ def activate_version():
     return jsonify({"status": "ok", "activated_id": activated})
 
 
+def _recorded_replay(audio):
+    clip = voice_lang.reaction_clip_path(audio)
+    if clip is None:
+        abort(404)
+    return jsonify({"status": "ok", "audio_url": "/message_audio/" + clip})
+
+
 # pre: message_id is an assistant reply with a saved Japanese voice line
 # post: its voice is (re)synthesized on demand when the file is missing, so
 #       any reply can be replayed even after its file was pruned by the cap
 @application.route("/memory/<int:message_id>/voice", methods=["POST"])
 def regenerate_voice(message_id):
-    japanese = memory.get_message_japanese(message_id)
+    japanese, audio = memory.get_message_voice(message_id)
+    if voice_lang.is_reaction_clip(audio):
+        return _recorded_replay(audio)
     if japanese is None:
         return jsonify({"message": "This reply has no saved voice line to re-speak."}), 400
     # The CURRENT voice language decides the text and the clip's name.
@@ -1704,7 +1713,9 @@ _GENERATED_DIR = Path(__file__).resolve().parent / "generated"
 
 @application.route("/memory/<int:message_id>/speak", methods=["POST"])
 def speak_message(message_id):
-    japanese = memory.get_message_japanese(message_id)
+    japanese, audio = memory.get_message_voice(message_id)
+    if voice_lang.is_reaction_clip(audio):
+        return _recorded_replay(audio)
     if japanese is None:
         return jsonify({"message": "This reply has no saved voice line to re-speak."}), 400
     # Only the clip for the CURRENT voice language counts as saved: a
@@ -2622,6 +2633,11 @@ def _voice_engine_reachable(timeout: float = 2.0) -> bool:
 # post: a stored voice line is streamed back for replay
 @application.route("/message_audio/<path:relpath>", methods=["GET"], merge_slashes=False)
 def message_audio(relpath):
+    # History may still hold a URL from before the voice language changed.
+    if voice_lang.is_reaction_clip(relpath):
+        relpath = voice_lang.reaction_clip_path(relpath)
+        if relpath is None:
+            abort(404)
     parts = relpath.split("/")
     if (parts[0] not in ("generated", "assets") or len(parts) < 2
             or any(part in ("", ".", "..") for part in parts)

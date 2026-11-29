@@ -2682,7 +2682,7 @@ export default function App() {
       return;
     }
     try {
-      if (message.audio_url) {
+      if (message.audio_url && !message.audio_url.startsWith("/reaction_audio/")) {
         await characterRef.current?.playSpeech(API_BASE + message.audio_url).catch((error) => {
           setStatus(error instanceof Error ? error.message : "Replay failed");
         });

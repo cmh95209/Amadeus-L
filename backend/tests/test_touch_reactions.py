@@ -227,16 +227,26 @@ class TouchReactionTests(_Base):
         llm.assert_not_called()
 
     def test_legacy_arm_alias_and_recorded_shoulders(self):
+        clips = Path(self.directory.name) / "touch_clips"
+        clips.mkdir()
+        (clips / "kurisu_arm_1.wav").touch()
+        (clips / "kurisu_arm_1_yue.wav").touch()
         with patch.object(self.chat, "get_llm") as llm, \
-                patch.object(self.touch.random, "choice", side_effect=lambda variants: variants[0]):
+                patch.object(self.touch.random, "choice", side_effect=lambda variants: variants[0]), \
+                patch.object(self.api.voice_lang, "REACTION_AUDIO_DIR", clips), \
+                patch.object(self.api.voice_lang, "get", return_value="yue") as voice:
             legacy = self.client.post("/doSpecialInteraction", json={"interaction_value": 3})
             self.assertEqual(legacy.status_code, 200)
-            self.assertEqual(legacy.json["audio_url"], "/reaction_audio/kurisu_arm_1.wav")
+            self.assertEqual(legacy.json["audio_url"], "/reaction_audio/kurisu_arm_1_yue.wav")
             self.assertEqual(legacy.json["japanese"], "ん？どうしたの？")
             self.client.post("/touchReactionSetting", json={"value": "pre-recorded"})
             shoulder = self.post(spot="left_shoulder", mode="pre-recorded", count=1, elapsed_ms=0)
             self.assertEqual(shoulder.status_code, 200)
             self.assertEqual(shoulder.json["audio_url"], legacy.json["audio_url"])
+            voice.return_value = "ko"
+            arm = self.post(spot="arm", mode="pre-recorded", count=1, elapsed_ms=0)
+            self.assertEqual(arm.status_code, 200)
+            self.assertEqual(arm.json["audio_url"], "/reaction_audio/kurisu_arm_1.wav")
         llm.assert_not_called()
 
     def test_rows_are_hidden_and_excluded_from_index_and_regenerate(self):

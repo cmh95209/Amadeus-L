@@ -3303,7 +3303,10 @@ function Get-LegacyInstallEvidence($proj){
                     ($lines -contains 'Installed Miniconda.' -and (Test-SamePath $root $DefaultCondaDir)))) { $root }
             })
             $evidence.CondaRoots += $roots
-            if ($roots.Count -and $file.Name -eq "install_log.txt") {
+            $cleanupLead = $lines | Where-Object {
+                $_ -match '^Installed (FFmpeg|Miniconda)\.$|^Installing Miniconda into |^Download(ing|ed) the memory model into |^Her memory''s search model .* starts downloading in the background now\.$'
+            } | Select-Object -First 1
+            if (($roots.Count -or $cleanupLead) -and $file.Name -eq "install_log.txt") {
                 $archive = Join-Path $file.DirectoryName ("install_log_legacy_" + [guid]::NewGuid().ToString('N') + ".txt")
                 Copy-Item -LiteralPath $file.FullName -Destination $archive -ErrorAction Stop
             }
@@ -3353,6 +3356,76 @@ function Show-SavedCache($label, $path){
     if (-not $path -or -not (Test-ExternalCleanupPath $path) -or
         -not (Test-Path -LiteralPath $path -PathType Container)) { return }
     Log ("  {0}: {1:N2} GB at {2}" -f $label, (Measure-TreeGb $path), $path) "Cyan"
+}
+
+function Test-CleanupStartup {
+    if (-not ($appReady -and $memoryReady -and $voiceReady -and $embedReady -and $frontendReady) -or
+        (Test-SharedAmadeusTools) -or (Test-Path -LiteralPath $MoveJournal)) { return $false }
+    $appPrefix = Join-Path $Layout.Envs $EnvApp
+    $cmPrefix = Join-Path $Layout.Envs $EnvCm
+    $voicePrefix = Join-Path $Layout.Envs $EnvVoice
+    if (-not ((Test-SamePath $amPy (Join-Path $appPrefix 'python.exe')) -and
+        (Test-SamePath $cmPy (Join-Path $cmPrefix 'python.exe')) -and
+        (Test-SamePath $voicePy (Join-Path $voicePrefix 'python.exe')) -and
+        (Test-PathUnder $activeMemoryVenv $InstallDir) -and (Test-PathUnder $ToolsDir $Layout.Runtime))) { return $false }
+
+    $isolated = @('PYTHONPATH', 'PYTHONHOME', 'CONDA_PREFIX', 'VIRTUAL_ENV', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE')
+    $settings = $isolated + @('Path', 'PYTHONNOUSERSITE', 'HF_HOME', 'HF_HUB_CACHE')
+    $previous = @{}
+    foreach ($name in $settings) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    try {
+        foreach ($path in @($amPy, $cmPy, $voicePy, $activeMemoryVenv, $ToolsDir)) { Assert-OrdinaryPath $path }
+        $paths = @(foreach ($name in @('node', 'git\cmd', 'git-lfs', 'ffmpeg\bin')) { Join-Path $ToolsDir $name })
+        foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
+            $paths += (Join-Path $root 'nodejs'), (Join-Path $root 'Git\cmd'), (Join-Path $root 'Git LFS')
+        }
+        $paths += (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot
+        $env:Path = (@($paths | Where-Object {
+            try { Assert-OrdinaryPath $_; $true } catch { $false }
+        })) -join ';'
+        foreach ($name in $isolated) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
+        $env:PYTHONNOUSERSITE = '1'
+        $env:HF_HOME = Get-HfHome
+        $env:HF_HUB_CACHE = Join-Path $env:HF_HOME 'hub'
+        if (Test-PathUnder $conda $Layout.Runtime) {
+            Assert-OrdinaryPath $conda
+            if (-not (Test-VersionCommand $conda '--version')) { return $false }
+        }
+        foreach ($tool in @('git.exe', 'git-lfs.exe', 'npm.cmd', 'node.exe')) {
+            $exe = Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $exe) { return $false }
+            Assert-OrdinaryPath $exe.Source
+            $argument = if ($tool -eq 'git-lfs.exe') { 'version' } else { '--version' }
+            if (-not (Test-VersionCommand $exe.Source $argument)) { return $false }
+        }
+        $ffmpeg, $ffprobe = @($ToolMarkers.ffmpeg | ForEach-Object { Join-Path $ToolsDir $_ })
+        foreach ($exe in @($ffmpeg, $ffprobe)) {
+            Assert-OrdinaryPath $exe
+            if (-not (Test-VersionCommand $exe '-version')) { return $false }
+        }
+        return ((Test-AppSmoke $amPy $proj $appPrefix) -and (Test-MemorySmoke $activeMemoryVenv $cmPrefix) -and
+            (Test-VoiceSmoke $voicePy $voiceBuild $voicePrefix) -and (Test-SpeechFiles $SpeechDir))
+    } catch { return $false }
+    finally {
+        foreach ($name in $settings) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
+    }
+}
+
+function Invoke-OutsideCleanup {
+    $helper = Join-Path $proj 'scripts\installer_cleanup.py'
+    if (-not (Test-Path -LiteralPath $helper -PathType Leaf) -or -not $amPy -or -not $conda) { return }
+    try {
+        Assert-OrdinaryPath $helper
+        Assert-OrdinaryPath $amPy
+        if (-not (Test-PathUnder $amPy $Layout.Envs)) { return }
+        $arguments = @('--install', $InstallDir, '--home', $env:USERPROFILE, '--hf-home', (Get-HfHome), '--active-conda', $conda)
+        if ($env:LOCALAPPDATA) { $arguments += '--user-packages', (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages') }
+        if ($env:ProgramFiles) { $arguments += '--machine-packages', (Join-Path $env:ProgramFiles 'WinGet\Packages') }
+        if (-not $existingInstall) { $arguments += '--receipts-only' }
+        elseif (Test-CleanupStartup) { $arguments += '--apply', '--own-ffmpeg-ready' }
+        & $amPy -I -B $helper @arguments | ForEach-Object { Log $_ 'Cyan' }
+        $script:OutsideCleanupReported = $LASTEXITCODE -eq 0
+    } catch { Log '  Could not finish checking older installations. Any unfinished cleanup will be checked on the next run.' 'Yellow' }
 }
 
 function Show-InstallSummary($proj, $appPy, $voicePy, $cmPy, $checkLegacyConda, $legacyCondaRoots, $legacyFfmpeg, $legacyEmbed){
@@ -3421,6 +3494,12 @@ function Show-InstallSummary($proj, $appPy, $voicePy, $cmPy, $checkLegacyConda, 
     }
     $pipCache = if ($OriginalPipCache) { $OriginalPipCache } elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "pip\Cache" }
     Show-SavedCache "Python's download cache (pip)" $pipCache
+    if (Get-Variable OutsideCleanupReported -ValueOnly -ErrorAction SilentlyContinue) {
+        if ($legacyEmbed -and -not (Test-SamePath $legacyEmbed (Join-Path $env:USERPROFILE '.cache\huggingface\hub\models--Qwen--Qwen3-Embedding-0.6B'))) {
+            Show-SavedCache 'Older copy of her memory model (you can remove it yourself)' $legacyEmbed
+        }
+        return
+    }
     Show-SavedCache "Older copy of her memory model" $legacyEmbed
     foreach ($root in $legacyConda) { Show-SavedCache "Conda's download cache" (Join-Path $root "pkgs") }
     if ($checkLegacyConda -and (Test-Path -LiteralPath $DefaultCondaDir -PathType Container) -and
@@ -4156,6 +4235,7 @@ try {
         Set-AtomicBytes $layoutMarker ($Utf8NoBom.GetBytes("one-folder v1"))
     }
     Stop-InstallRun
+    Invoke-OutsideCleanup
     Show-InstallSummary $proj $amPy $voicePy $cmPy $existingInstall $legacyCondaRoots $legacyFfmpeg $legacyEmbed
     foreach ($link in (Get-RuntimeLinkRecords)) {
         if ([IO.Directory]::Exists($link.To) -and (Test-RecordedRuntimeLink $link.From $link.To)) {

@@ -200,7 +200,8 @@ ChatGPT bridge when the user has signed in and enabled background use.
 |---|---|
 | `scripts/launcher.py` | starts, watches and stops every part; builds the page; sidecar venv |
 | `scripts/launcher_update.py` | startup prompt, installer download and handoff markers |
-| `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers, checkout verification and journaled runtime migration |
+| `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers, checkout verification, journaled runtime migration and final startup checks |
+| `scripts/installer_cleanup.py` | outside-install receipts and journaled removal of verified legacy components |
 | `backend/runtime_paths.py` | shared runtime and memory-venv lookup, and rebasing bundled model paths after a move |
 | `scripts/make_pinned_installers.py` | each release's pinned installers |
 | `scripts/llm_tiers.py` | built-in model tiers by graphics memory (`local_llm_tiers.json`) |
@@ -232,13 +233,22 @@ The installers check space and verify the checkout against the fetched commit
 before moving runtime components. Each move is journaled and committed only
 after the relocated component passes its startup check. A failed check restores
 the source in place. If an update stops later, the start script tries the
-checkout that is on disk. The installers preserve shared download caches and
-report their locations and sizes.
+checkout that is on disk.
 
 After committing a move from outside the install folder, the installer leaves a
 junction on Windows or a symlink on Linux and macOS. Other copies can keep using
 the old paths for environments, tools and managed Conda. `runtime/env_links.txt`
 records the old and new paths for recovery and the install summary.
+
+After writing the committed runtime paths, the installers check startup with
+the legacy locations excluded. `scripts/installer_cleanup.py` then matches the
+current external FFmpeg, Conda or memory model to a dated install event and
+independent local evidence. It records verified outside items in
+`Amadeus-Project/.runtime/outside_installs.json` and tracks unfinished removals
+in `runtime/outside_cleanup.json`. A later successful startup check allows the
+installer to verify or resume unfinished cleanup. The summary lists pip and
+other retained caches. Removing a verified old Conda also removes the recorded
+links inside it, so an older Amadeus copy using that Conda needs to update.
 
 Runtime readers look for environments, tools and the Hugging Face cache under
 `<install>/runtime/`, then use valid paths recorded in the project's

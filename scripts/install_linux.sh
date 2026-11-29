@@ -2246,6 +2246,12 @@ show_saved_caches() {
         esac
     fi
     show_saved_cache "Python's download cache (pip)" "$pip_cache"
+    if [ "${OUTSIDE_CLEANUP_REPORTED:-0}" = 1 ]; then
+        if [ "${LEGACY_EMBED_REPO:-}" != "$HOME_ROOT/.cache/huggingface/$EMBED_MODEL_DIR" ]; then
+            show_saved_cache "Older copy of her memory model (you can remove it yourself)" "${LEGACY_EMBED_REPO:-}"
+        fi
+        return 0
+    fi
     show_saved_cache "Older copy of her memory model" "${LEGACY_EMBED_REPO:-}"
     remember_legacy_conda_root "$CONDA_HOME"
     if [ -n "$OLD_CONDA_HOME" ]; then remember_legacy_conda_root "$OLD_CONDA_HOME"; fi
@@ -2903,8 +2909,11 @@ prepare_embedder() {
             embedder_cached "$EMBED_HOME" && return 0
         fi
     fi
+    local fresh=0
+    [ -e "$EMBED_HOME/$EMBED_MODEL_DIR" ] || fresh=1
     mkdir -p "$EMBED_HOME" || return 1
     log "  Downloading the memory model into $EMBED_HOME..."
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "Downloading the memory model into $EMBED_HOME..." >>"$INSTALL_LOG"
     HF_HOME="$EMBED_HOME" HF_HUB_CACHE="$EMBED_HOME/hub" HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
         "$MEMORY_VENV/bin/python" -B -c '
 import sys
@@ -2912,7 +2921,11 @@ import torch
 from sentence_transformers import SentenceTransformer
 SentenceTransformer(sys.argv[1], device="cpu",
                     model_kwargs={"torch_dtype": torch.float16, "low_cpu_mem_usage": True})
-' "$EMBED_REPO" >>"$INSTALL_LOG" 2>&1
+' "$EMBED_REPO" >>"$INSTALL_LOG" 2>&1 || return 1
+    if [ "$fresh" = 1 ] && embedder_cached "$EMBED_HOME"; then
+        log "  Downloaded the memory model into $EMBED_HOME."
+        printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "Downloaded the memory model into $EMBED_HOME." >>"$INSTALL_LOG"
+    fi
 }
 
 # The marker and venv are paired. An interrupted rebuild keeps its backup
@@ -3031,6 +3044,57 @@ write_layout_marker() {
     printf '%s' 'one-folder v1' >"$path.new" && mv -f "$path.new" "$path"
 }
 
+cleanup_startup_check() (
+    [ "$app_ok" = 1 ] && [ "$memory_ok" = 1 ] && [ "$voice_ok" = 1 ] && [ "$frontend_ok" = 1 ] &&
+        [ ! -e "$MOVE_JOURNAL" ] && ! shared_amadeus_tools && embedder_cached "$EMBED_HOME" || return 1
+    [ "$app_py" = "$APP_PREFIX/bin/python" ] && [ "$cm_py" = "$CM_PREFIX/bin/python" ] &&
+        [ "$(env_python "$VOICE_ENV")" = "$VOICE_PREFIX/bin/python" ] || return 1
+    local tool executable tool_paths=()
+    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR/ffmpeg/bin:$TOOLS_DIR:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+    unset PYTHONPATH PYTHONHOME CONDA_PREFIX VIRTUAL_ENV SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE
+    unset LD_LIBRARY_PATH LD_PRELOAD DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
+    export PYTHONNOUSERSITE=1 HF_HOME="$EMBED_HOME" HF_HUB_CACHE="$EMBED_HOME/hub"
+    hash -r
+    for tool in git git-lfs node npm ffmpeg ffprobe; do
+        executable="$(type -P "$tool")" || return 1
+        tool_paths+=("$executable")
+    done
+    "$app_py" -I -B -c '
+from pathlib import Path
+import sys
+
+runtime = Path(sys.argv[1])
+system = tuple(Path(path) for path in ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local", "/opt/homebrew"))
+for tool in map(Path, sys.argv[2:]):
+    actual = tool.resolve(strict=True)
+    if not any(actual.is_relative_to(root) for root in (runtime / "tools", *system)):
+        sys.exit(1)
+' "$RUNTIME_ROOT" "${tool_paths[@]}" || return 1
+    git --version && git-lfs version && node --version && npm --version &&
+        ffmpeg -version && ffprobe -version &&
+        app_smoke "$APP_PREFIX" move && memory_smoke "$MEMORY_VENV" "$CM_PREFIX" &&
+        validate_voice "$VOICE_PREFIX/bin/python" "$VOICE_PREFIX" || return 1
+    case "$CONDA" in "$RUNTIME_ROOT/"*) "$CONDA" --version ;; esac
+)
+
+retire_outside_installs() {
+    local helper="$PROJ/scripts/installer_cleanup.py" args=() output
+    [ -f "$helper" ] && [ ! -L "$helper" ] && [ -x "$app_py" ] || return 0
+    [ "$app_py" = "$APP_PREFIX/bin/python" ] || return 0
+    if [ "${existing_install:-0}" != 1 ]; then
+        args+=(--receipts-only)
+    elif cleanup_startup_check >>"$INSTALL_LOG" 2>&1; then
+        args+=(--apply)
+    fi
+    if [ -n "${OUTSIDE_MENU_DIR:-}" ]; then args+=(--menu "$OUTSIDE_MENU_DIR"); fi
+    if output="$(CONDA_PKGS_DIRS="${ORIGINAL_CONDA_PKGS_DIRS:-}" "$app_py" -I -B "$helper" \
+        --install "$INSTALL_DIR" --home "$HOME_ROOT" --hf-home "$EMBED_HOME" \
+        --active-conda "$CONDA" "${args[@]}" 2>>"$INSTALL_LOG")"; then
+        OUTSIDE_CLEANUP_REPORTED=1
+    fi
+    if [ -n "$output" ]; then printf '%s\n' "$output" | tee_to; fi
+}
+
 write_runtime() {
     local runtime="$PROJ/.runtime" i
     local files=(app_python conda_exe voice_python tools_dir hf_home cm_python version)
@@ -3074,11 +3138,20 @@ if [ "$HARDWARE_CHECK_ONLY" = 1 ]; then
     exit 0
 fi
 
-# Keep successful Conda install messages before rotating the log.
+# Preserve dated install events before rotating the log.
 LEGACY_CONDA_LOG=""
-if [ -f "$INSTALL_LOG" ] && grep -Fq ' AMADEUS INSTALLER for ' "$INSTALL_LOG"; then
-    LEGACY_CONDA_LOG="$(grep -E '^  (Miniconda|Miniforge) installed at /' "$INSTALL_LOG")"
+if [ -f "$INSTALL_LOG" ] && [ ! -L "$INSTALL_LOG" ]; then
+    if grep -Fq ' AMADEUS INSTALLER for ' "$INSTALL_LOG"; then
+        LEGACY_CONDA_LOG="$(grep -E '^  (Miniconda|Miniforge) installed at /' "$INSTALL_LOG")"
+    fi
+    if [ "$(cd "$INSTALL_DIR" && pwd -P)" = "$INSTALL_DIR" ] &&
+        grep -Eq "(Miniconda|Miniforge) installed at /|Download(ing|ed) the memory model into|Her memory's search model .* starts downloading in the background now" "$INSTALL_LOG"; then
+        if archive="$(mktemp "$INSTALL_DIR/install_linux_legacy.XXXXXX")"; then
+            cp "$INSTALL_LOG" "$archive" || log "  Could not preserve the previous install log."
+        fi
+    fi
 fi
+ORIGINAL_CONDA_PKGS_DIRS="${CONDA_PKGS_DIRS:-}"
 
 # The folder first: the banner below already goes to the install log.
 mkdir -p "$INSTALL_DIR" || die "Could not create the install folder." "Check that you can write to $INSTALL_DIR."
@@ -3099,6 +3172,7 @@ printf '%s%s%s\n' "$C_BOLD" "===================================================
 
 mkdir -p "$INSTALL_DIR"
 : > "$INSTALL_LOG"   # fresh log for this run
+printf '%s\n' "Install started at $(date '+%Y-%m-%d %H:%M:%S')" "Install folder: $INSTALL_DIR" >>"$INSTALL_LOG"
 
 if [ "$BRANCH" != "main" ] || [ "$SIM_RAM_GB" != "-1" ] || [ -n "$SIM_GPU" ] || [ "$SIM_VRAM_GB" != "-1" ] \
         || [ -n "$SIM_DRIVER" ] || [ -n "$SIM_CUDA" ] || [ -n "$SIM_CC" ] || [ "$SKIP_LLM_DOWNLOAD" = 1 ]; then
@@ -3208,6 +3282,7 @@ install_managed_conda() {
     : >"$CONDA_HOME/.amadeus-managed" || die "Could not mark Amadeus' Conda installation."
     rm -f "$installing"
     log "  Miniforge installed at $CONDA_HOME."
+    printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "Miniforge installed at $CONDA_HOME." >>"$INSTALL_LOG"
 }
 
 if [ -z "$CONDA" ]; then
@@ -3799,6 +3874,7 @@ if install_local_llm "$PROJ"; then LLM_READY=1; fi
 # ----------------------------------------------------------------------------
 step 10 "Preparing the web page"
 
+frontend_ok=1
 if [ -d "$PROJ/frontend/node_modules" ]; then
     log "  Web page already prepared - skipping."
 else
@@ -3806,12 +3882,14 @@ else
     if ( cd "$PROJ/frontend" && PATH="$NODE_BIN_DIR:$PATH" "$NPM" install --no-audit --no-fund ); then
         log "  Web page ready."
     else
+        frontend_ok=0
         [ "$FROM_LAUNCHER" = 0 ] || die "Could not finish preparing the web page." "See $INSTALL_LOG."
         log "  WARNING: the web page's package download did not finish."
         log "  (If the page does not open later, re-run this installer - it resumes where it stopped.)"
     fi
 fi
 if write_menu_entries "$PROJ" "$([ "$CHOICE_MODE" = "builtin" ] && echo 1 || echo 0)"; then
+    OUTSIDE_MENU_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
     log "  Added Amadeus to your app menu."
 else
     log "  (Could not add Amadeus to the app menu - start her with start_linux.sh instead.)"
@@ -3823,6 +3901,7 @@ fi
 migrate_managed_conda || die "Could not finish migrating Amadeus Conda."
 write_runtime || die "Could not save the Amadeus runtime paths." "Check that you can write to $PROJ/.runtime."
 write_layout_marker || die "Could not save the runtime layout marker."
+retire_outside_installs
 
 step 11 "All done"
 

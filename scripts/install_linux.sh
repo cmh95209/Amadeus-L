@@ -1773,7 +1773,10 @@ owned_conda_for_envs() (
     legacy_conda_from_log "$root" || return 1
     shopt -s nullglob dotglob
     for item in "$root/envs/"*; do
-        [ ! -L "$item" ] || return 1
+        if [ -L "$item" ]; then
+            recorded_env_link "$item" || return 1
+            continue
+        fi
         [ -d "$item" ] || continue
         case "${item##*/}" in
             "amadeus$ENV_SUFFIX"|"amadeus-cm$ENV_SUFFIX"|"GPTSoVITS$ENV_SUFFIX"|"GPTSoVits$ENV_SUFFIX") ;;
@@ -2460,6 +2463,9 @@ def repair_prefix():
 
 if action == "size":
     print(sum(value for kind, value in inventory(source).values() if kind == stat.S_IFREG))
+elif action == "link":
+    # Create exactly this directory entry, even if another process claims its name.
+    source.symlink_to(target, target_is_directory=True)
 elif action == "verify":
     sys.exit(inventory(source) != inventory(target))
 elif action == "restore":
@@ -2483,6 +2489,54 @@ PY_MOVE
 
 path_exists() { [ -e "$1" ] || [ -L "$1" ]; }
 
+env_link_recorded() {
+    local from to record="$RUNTIME_ROOT/env_links.txt"
+    [ -f "$record" ] && [ ! -L "$record" ] || return 1
+    while IFS= read -r from && IFS= read -r to; do
+        if [ "$from" = "$1" ] && [ "$to" = "$2" ]; then return 0; fi
+    done <"$record"
+    return 1
+}
+
+recorded_env_link() {
+    local target
+    [ -L "$1" ] || return 1
+    target="$(readlink "$1")" || return 1
+    [ -z "${2:-}" ] || [ "$target" = "$2" ] || return 1
+    env_link_recorded "$1" "$target"
+}
+
+should_link_env() {
+    case "$1:$2" in rename:app|rename:cm|rename:voice|transfer:app|transfer:cm|transfer:voice) ;; *) return 1 ;; esac
+    case "$3/" in "$HOME_ROOT/.amadeus-tools/"*) return 1 ;; *) return 0 ;; esac
+}
+
+set_runtime_env_link() {
+    local from="$1" to="$2" record="$RUNTIME_ROOT/env_links.txt" stage
+    recorded_env_link "$from" "$to" && return 0
+    path_exists "$from" && return 1
+    check_owned_path "$record"
+    if ! env_link_recorded "$from" "$to"; then
+        stage="$(mktemp "$record.XXXXXX")" || return 1
+        if ! { { [ ! -f "$record" ] || cat "$record"; } && printf '%s\n' "$from" "$to"; } >"$stage" ||
+                ! mv -f "$stage" "$record"; then
+            rm -f "$stage"
+            return 1
+        fi
+    fi
+    MOVE_TO="$to" move_python link "$from" "$to" "$MOVE_JOURNAL" "" ""
+}
+
+show_env_links() {
+    local from to record="$RUNTIME_ROOT/env_links.txt"
+    [ -f "$record" ] && [ ! -L "$record" ] || return 0
+    while IFS= read -r from && IFS= read -r to; do
+        if [ -d "$to" ] && [ -L "$from" ] && [ "$(readlink "$from")" = "$to" ]; then
+            log "  Left a link at $from so other programs or Amadeus copies that used it keep working."
+        fi
+    done <"$record"
+}
+
 device_id() {
     local path="$1"
     while [ ! -e "$path" ]; do path="$(dirname "$path")"; done
@@ -2490,14 +2544,15 @@ device_id() {
     else stat -c %d "$path"; fi
 }
 
-# Before commit, recovery restores the original. After commit it only
-# finishes retiring the verified source of a cross-filesystem move.
+# Before commit, recovery restores the original. After commit it leaves
+# the compatibility link and finishes retiring any cross-filesystem copy.
 recover_move() {
-    local from to mode stage retired
+    local from to mode role stage retired leave_link=0 retire_copy=0
     [ -d "$MOVE_JOURNAL" ] || return 0
     if [ ! -f "$MOVE_JOURNAL/plan" ]; then rm -rf "$MOVE_JOURNAL"; return; fi
     {
-        IFS= read -r mode && IFS= read -r from && IFS= read -r to
+        IFS= read -r mode && IFS= read -r from && IFS= read -r to || return 1
+        IFS= read -r role || role=""
     } <"$MOVE_JOURNAL/plan" || return 1
     case "$to" in "$RUNTIME_ROOT/"*) ;; *) return 1 ;; esac
     case "$from:$to" in *'/../'*|*'/./'*) return 1 ;; esac
@@ -2505,6 +2560,11 @@ recover_move() {
     check_owned_path "$to"
     stage="$to.amadeus-moving"
     retired="$from.amadeus-moved"
+    if [ -f "$MOVE_JOURNAL/validated" ] && should_link_env "$mode" "$role" "$from"; then
+        leave_link=1
+        [ "$(cd "${from%/*}" && pwd -P)" = "${from%/*}" ] || return 1
+        if [ -L "$from" ]; then recorded_env_link "$from" "$to" || return 1; fi
+    fi
     if [ -f "$MOVE_JOURNAL/committed" ] &&
             { [ "$mode" != rename ] || [ -f "$MOVE_JOURNAL/validated" ] || path_exists "$from"; }; then
         path_exists "$to" || return 1
@@ -2516,14 +2576,27 @@ recover_move() {
                     mv "$retired" "$from" || return 1
                 fi
             else
-                if path_exists "$from"; then
+                if path_exists "$from" && ! { [ "$leave_link" = 1 ] && recorded_env_link "$from" "$to"; }; then
                     if path_exists "$retired"; then return 1; fi
+                    if [ "$leave_link" = 1 ] && [ -f "$MOVE_JOURNAL/source-detached" ]; then return 1; fi
                     mv "$from" "$retired" || return 1
                 fi
-                rm -rf "$retired" || return 1
+                retire_copy=1
+                if [ "$leave_link" = 1 ]; then : >"$MOVE_JOURNAL/source-detached" || return 1; fi
             fi
         fi
+        if [ "$leave_link" = 1 ] && ! set_runtime_env_link "$from" "$to"; then
+            if ! path_exists "$from"; then
+                rm -f "$MOVE_JOURNAL/committed" && recover_move || return 1
+            fi
+            return 1
+        fi
+        [ "$retire_copy" = 0 ] || rm -rf "$retired" || return 1
     else
+        if [ "$leave_link" = 1 ] && [ "$mode" = transfer ] && path_exists "$retired"; then
+            path_exists "$from" && return 1
+            mv "$retired" "$from" || return 1
+        fi
         if compgen -G "$MOVE_JOURNAL/undo/*.json" >/dev/null; then
             MOVE_FROM="$from" MOVE_TO="$to" move_python restore "$from" "$to" "$MOVE_JOURNAL" "" "" || return 1
         fi
@@ -2579,7 +2652,7 @@ move_part() {
                 if [ "$(memory_base_path "$MEMORY_VENV")" = "$from" ]; then venv="$MEMORY_VENV"; fi ;;
         esac
     fi
-    begin_move "$mode" "$from" "$to" || die "Could not journal the move of $role."
+    begin_move "$mode" "$from" "$to" "$role" || die "Could not journal the move of $role."
     log "  Moving $role into $to..."
     if {
         if [ "$mode" = rename ]; then
@@ -3751,6 +3824,7 @@ step 11 "All done"
 
 show_install_storage
 show_saved_caches
+show_env_links
 
 printf '%s\n' "" | tee_to
 printf '%s%s AMADEUS IS READY! %s%s\n' "$C_BOLD" "$C_GRN" "$C_BOLD" "$C_RESET" | tee_to

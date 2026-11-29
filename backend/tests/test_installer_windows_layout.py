@@ -20,6 +20,7 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Save-RuntimePaths', 'Start-InstallScratch', 'Stop-InstallRun', 'Clear-InstallScratchDirectory', 'Find-CorruptPackageDirs',
     'Get-MoveSpace', 'Get-TreeManifest', 'Copy-VerifiedTree', 'Test-PathUnder', 'Assert-OrdinaryPath',
     'Set-AtomicBytes', 'New-RuntimeMove', 'Save-MoveJournal', 'Assert-MovePaths', 'Remove-MoveDirectory',
+    'Get-EnvLinkRecords', 'Test-EnvLinkRecord', 'Test-RecordedEnvLink', 'Test-EnvLinkMove', 'Set-RuntimeEnvLink',
     'Complete-RuntimeMove', 'Repair-MoveJournal', 'Invoke-RuntimeMove', 'Restore-MoveFiles',
     'Get-MemoryVenvPaths', 'Get-ActiveMemoryVenvPaths', 'Get-MemoryVenvHome',
     'Update-PrefixFile', 'Quote-PythonShebang', 'Update-PythonPrefix',
@@ -260,9 +261,9 @@ New-Item -ItemType Directory -Force -Path $runtimeScripts | Out-Null
             str(project / ".runtime" / "cm_venv.txt"),
         ])
 
-    def test_recorded_legacy_env_moves_automatically_and_second_run_is_a_noop(self):
+    def test_external_env_move_leaves_a_junction_and_second_run_is_a_noop(self):
         found = self.run_helpers(r"""
-$old = Join-Path $Fixture "some conda\envs\$EnvVoice"
+$old = Join-Path $DefaultCondaDir "envs\$EnvVoice"
 New-Item -ItemType Directory -Force -Path (Join-Path $old 'conda-meta') | Out-Null
 [IO.File]::WriteAllText((Join-Path $old 'python.exe'), '')
 [IO.File]::WriteAllText((Join-Path $old 'conda-meta\history'), '')
@@ -274,7 +275,19 @@ $moves = @(Get-EnvMoves @())
 New-Item -ItemType Directory -Force -Path $Layout.Runtime | Out-Null
 $ok = Invoke-RuntimeMove $moves[0]
 $again = @(Get-EnvMoves @())
-@{ Prefix = $before; Mode = $moves[0].Mode; Ok = $ok; Old = (Test-Path -LiteralPath $old);
+$new = $moves[0].To
+$recordedJunction = Test-RecordedEnvLink $old $new
+$savedSuffix = '-test'
+$discovered = Find-LegacyEnvPath $EnvVoice $old @(@{ Lines = @("$EnvVoice    $old") }) @($DefaultCondaDir)
+$oldPythonWorks = Test-Path -LiteralPath (Join-Path $old 'python.exe')
+$linkType = (Get-Item -LiteralPath $old -Force).LinkType
+$recursiveRefused = $false
+try { Remove-MoveDirectory $old } catch { $recursiveRefused = $true }
+[IO.Directory]::Delete($old, $false)
+@{ Prefix = $before; Mode = $moves[0].Mode; Ok = $ok; LinkType = $linkType;
+   Recorded = $recordedJunction; OldPythonWorks = $oldPythonWorks; Rediscovered = $discovered;
+   RecursiveRefused = $recursiveRefused; OldGone = (-not (Test-Path -LiteralPath $old));
+   TargetKept = (Test-Path -LiteralPath (Join-Path $new 'python.exe'));
    Python = (Env-Python $EnvVoice); Again = $again.Count; Journal = (Test-Path -LiteralPath $MoveJournal) } |
     ConvertTo-Json -Compress
 """)
@@ -282,7 +295,13 @@ $again = @(Get-EnvMoves @())
         self.assertEqual(found["Prefix"], ["-p", str(new)])
         self.assertEqual(found["Mode"], "rename")
         self.assertTrue(found["Ok"])
-        self.assertFalse(found["Old"])
+        self.assertEqual(found["LinkType"], "Junction")
+        self.assertTrue(found["Recorded"])
+        self.assertTrue(found["OldPythonWorks"])
+        self.assertIsNone(found["Rediscovered"])
+        self.assertTrue(found["RecursiveRefused"])
+        self.assertTrue(found["OldGone"])
+        self.assertTrue(found["TargetKept"])
         self.assertEqual(Path(found["Python"]), new / "python.exe")
         self.assertEqual(found["Again"], 0)
         self.assertFalse(found["Journal"])
@@ -305,7 +324,7 @@ $again = @(Get-EnvMoves @())
 $EnvApp = "amadeus-$scenario"
 $EnvNames.app = $EnvApp
 $proj = Join-Path $InstallDir ('Project-' + $scenario)
-$old = Join-Path $Fixture "legacy-$scenario\$EnvApp"
+$old = Join-Path $LegacyCondaDir "envs\$EnvApp"
 $new = Join-Path $Layout.Envs $EnvApp
 $oldPython = Join-Path $old 'python.exe'
 $newPython = Join-Path $new 'python.exe'
@@ -380,12 +399,13 @@ $voice = Invoke-RuntimeMove (New-RuntimeMove 'voice' $oldVoice $newVoice)
 @{ App = $app; Voice = $voice; AppStarted = $appStarted; VoiceStarted = $voiceStarted;
    AppRestored = (Test-Path -LiteralPath (Join-Path $oldApp 'python.exe'));
    VoiceRestored = (Test-Path -LiteralPath (Join-Path $oldVoice 'python.exe'));
+   Links = @(Get-EnvLinkRecords).Count;
    Targets = @(Get-ChildItem -LiteralPath $Layout.Envs).Count;
    Journal = (Test-Path -LiteralPath $MoveJournal) } | ConvertTo-Json -Compress
 """)
         self.assertEqual(found, {
             "App": False, "Voice": False, "AppStarted": True, "VoiceStarted": True,
-            "AppRestored": True, "VoiceRestored": True, "Targets": 0, "Journal": False,
+            "AppRestored": True, "VoiceRestored": True, "Targets": 0, "Journal": False, "Links": 0,
         })
 
     def test_update_uses_the_fetched_commit_even_if_merge_reports_success(self):
@@ -655,16 +675,39 @@ Copy-VerifiedTree $stage @(Get-TreeManifest $old)
 $move | Add-Member -NotePropertyName Validated -NotePropertyValue $true
 Save-MoveJournal $move 'committed'
 Repair-MoveJournal
+# Replay a commit interrupted after writing the link. The alias must stay in place.
+Save-MoveJournal $move 'committed'
 Repair-MoveJournal
-@{ RolledBack = $rolledBack; CopyBytes = ($gb * 1GB); Old = (Test-Path -LiteralPath $old);
+@{ RolledBack = $rolledBack; CopyBytes = ($gb * 1GB); Old = (Test-RecordedEnvLink $old $new);
+   Retired = (Test-Path -LiteralPath ($old + '.amadeus-moved'));
    New = [IO.File]::ReadAllText((Join-Path $new 'python.exe'));
    Journal = (Test-Path -LiteralPath $MoveJournal) } | ConvertTo-Json -Compress
 """)
         self.assertTrue(found["RolledBack"])
         self.assertEqual(found["CopyBytes"], len("original"))
-        self.assertFalse(found["Old"])
+        self.assertTrue(found["Old"])
+        self.assertFalse(found["Retired"])
         self.assertEqual(found["New"], "original")
         self.assertFalse(found["Journal"])
+
+    def test_link_creation_failure_restores_the_original_environment(self):
+        found = self.run_helpers(r"""
+$old = Join-Path $DefaultCondaDir "envs\$EnvApp"
+$new = Join-Path $Layout.Envs $EnvApp
+New-Item -ItemType Directory -Force -Path $old, $Layout.Runtime | Out-Null
+[IO.File]::WriteAllText((Join-Path $old 'python.exe'), 'original')
+function Test-MovedPart { return $true }
+function Set-RuntimeEnvLink { throw 'junctions unavailable' }
+$failed = $false
+try { Invoke-RuntimeMove (New-RuntimeMove 'app' $old $new 'copy') | Out-Null }
+catch { $failed = $_.Exception.Message -eq 'junctions unavailable' }
+@{ Failed = $failed; Old = [IO.File]::ReadAllText((Join-Path $old 'python.exe'));
+   Junction = (Test-RecordedEnvLink $old $new); Target = (Test-Path -LiteralPath $new);
+   Journal = (Test-Path -LiteralPath $MoveJournal) } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(found, {
+            "Failed": True, "Old": "original", "Junction": False, "Target": False, "Journal": False,
+        })
 
     def test_moving_voice_repairs_pth_and_embedded_launcher_shebang(self):
         found = self.run_helpers(r"""

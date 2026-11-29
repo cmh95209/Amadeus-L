@@ -1,5 +1,6 @@
 """Offline checks for the Linux and Mac installers' disk and runtime paths."""
 
+import os
 import subprocess
 import sys
 import tempfile
@@ -493,7 +494,7 @@ migrate_managed_conda || exit 2
     def test_app_memory_and_voice_smokes_gate_moves_and_restore_failed_parts(self):
         self.run_layout(r"""
 plan_install_layout
-base="$HOME_ROOT/miniconda3"
+base="$HOME_ROOT/.amadeus-tools/miniconda3"
 OLD_APP_PREFIX="$base/envs/amadeus"
 OLD_CM_PREFIX="$base/envs/amadeus-cm"
 OLD_VOICE_PREFIX="$base/envs/$VOICE_ENV"
@@ -545,6 +546,62 @@ if move_part voice "$OLD_VOICE_PREFIX" "$VOICE_PREFIX"; then exit 8; fi
 : >"$OLD_VOICE_PREFIX/gpu-ready"
 move_part voice "$OLD_VOICE_PREFIX" "$VOICE_PREFIX" || exit 10
 [ ! -e "$OLD_VOICE_PREFIX" ] && [ -x "$VOICE_PREFIX/bin/python" ] && [ "$(wc -l <"$VOICE_LOG")" -eq 2 ] && [ ! -e "$MOVE_JOURNAL" ]
+""")
+
+    @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
+    def test_external_env_links_survive_recovery_and_can_be_unlinked_safely(self):
+        for mode in ("rename", "transfer"):
+            with self.subTest(mode=mode):
+                output = self.run_layout(f"mode={mode}\n" + r"""
+plan_install_layout
+old="$HOME_ROOT/miniconda3/envs/amadeus"
+OLD_APP_PREFIX="$old"
+mkdir -p "$old/bin" "$old/conda-meta"
+printf '#!/bin/sh\nexit 0\n' >"$old/bin/python"
+chmod +x "$old/bin/python"
+: >"$old/conda-meta/history"
+app_smoke() { [ "${allow_smoke:-0}" = 1 ] && [ -x "$1/bin/python" ]; }
+if move_part app "$old" "$APP_PREFIX" "$mode"; then exit 2; fi
+[ ! -L "$old" ] && [ -x "$old/bin/python" ] && [ ! -e "$APP_PREFIX" ] || exit 3
+[ ! -e "$RUNTIME_ROOT/env_links.txt" ] || exit 3
+allow_smoke=1
+move_part app "$old" "$APP_PREFIX" "$mode" || exit 4
+[ -L "$old" ] && [ -x "$old/bin/python" ] && recorded_env_link "$old" "$APP_PREFIX" || exit 5
+[ "$(existing_env amadeus app)" = "$APP_PREFIX" ] || exit 6
+if unshared_legacy_env "$old"; then exit 6; fi
+
+# Replay a commit after creating the link and record, before journal cleanup.
+begin_move "$mode" "$old" "$APP_PREFIX" app || exit 7
+: >"$MOVE_JOURNAL/validated"
+: >"$MOVE_JOURNAL/committed"
+recover_move || exit 7
+[ -L "$old" ] && [ ! -e "$MOVE_JOURNAL" ] && [ ! -e "$old.amadeus-moved" ] || exit 8
+show_env_links
+rm "$old" || exit 9
+[ ! -L "$old" ] && [ -x "$APP_PREFIX/bin/python" ] || exit 9
+show_env_links
+""")
+                self.assertEqual(output.count("Left a link at "), 1)
+
+    def test_cannot_leave_external_link_restores_original_environment(self):
+        self.run_layout(r"""
+plan_install_layout
+old="$HOME_ROOT/miniconda3/envs/amadeus"
+OLD_APP_PREFIX="$old"
+mkdir -p "$old/bin" "$old/conda-meta"
+printf '#!/bin/sh\nexit 0\n' >"$old/bin/python"
+chmod +x "$old/bin/python"
+: >"$old/conda-meta/history"
+app_smoke() { [ -x "$1/bin/python" ]; }
+move_python() { :; }
+set_runtime_env_link() { return 1; }
+die() {
+    [ "$1" = 'Could not finish the runtime move.' ] && [ -x "$old/bin/python" ] && [ ! -L "$old" ] &&
+        [ ! -e "$APP_PREFIX" ] && [ ! -e "$old.amadeus-moved" ] && [ ! -e "$MOVE_JOURNAL" ] || exit 2
+    exit 0
+}
+move_part app "$old" "$APP_PREFIX" transfer
+exit 3
 """)
 
     def test_libgomp_move_accepts_the_same_versioned_file_as_the_llama_installer(self):

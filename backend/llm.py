@@ -122,6 +122,8 @@ def autodetect_url() -> str:
 # ~12 s on a fast card instead of over a minute (Run 1, 2026-10-19: 2 x 4,096
 # pieces, 66 s). Cloud / custom models keep 4096.
 BUILTIN_MAX_TOKENS = 1536
+REPLY_TIMEOUT = 600.0
+THINKING_REPLY_TIMEOUT = 240.0
 
 _LLM_CACHE = {}
 _LLM_CACHE_URL = {}
@@ -612,6 +614,24 @@ class _QuickTestChatOpenAI(_ThoughtFreeChatOpenAI):
     _busy_retry: ClassVar[bool] = False
 
 
+class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
+    """A strict one-call client for generated touch reactions."""
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if not _is_local_host(str(self.openai_api_base or "")):
+            messages = _right_now_note_as_user(messages)
+        return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
+
+    def _create_chat_result(self, response, generation_info=None):
+        # Vertex can return HTTP 200 with a null message in a filtered
+        # choice. LangChain assumes each choice has a message to convert.
+        data = response if isinstance(response, dict) else response.model_dump()
+        choices = data.get("choices")
+        if not data.get("error") and (not choices or any(choice.get("message") is None for choice in choices)):
+            raise ValueError("Touch reaction returned no message")
+        return super()._create_chat_result(response, generation_info)
+
+
 def _busy_on_wait(seconds: float) -> None:
     """The cloud_retry on_wait hook: while a turn is being streamed to the
     page, the stream's runner attaches a progress hook to the turn
@@ -952,7 +972,14 @@ def maybe_strip_rejected_params(exc, model: str) -> bool:
     return True
 
 
-def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: str = None):
+def reply_timeout(reasoning=None):
+    if chatgpt_llm.active():
+        return chatgpt_llm.REPLY_TIMEOUT
+    return THINKING_REPLY_TIMEOUT if reasoning in THINKING_BUDGETS else REPLY_TIMEOUT
+
+
+def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: str = None,
+            *, single_call_timeout=None):
     """Build (once per model + thinking + sampling settings) and return a
     client that talks
     to your local Unsloth model.
@@ -963,6 +990,8 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
     """
     if chatgpt_llm.active():
         use_saved = reasoning in chatgpt_llm.chatgpt_auth.REASONING_LEVELS or enable_thinking and reasoning != "off"
+        if single_call_timeout is not None:
+            return chatgpt_llm.client(use_saved_reasoning=use_saved, timeout=single_call_timeout, single_call=True)
         return chatgpt_llm.client(use_saved_reasoning=use_saved)
     if reasoning not in REASONING_LEVELS:
         reasoning = "medium" if enable_thinking else "off"
@@ -973,8 +1002,15 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
     # so we never keep talking to a dead port.
     base_url = _server_url()
     builtin = builtin_llm.active()
+    reply_cap = BUILTIN_MAX_TOKENS if builtin else 4096
     if builtin:
         model = builtin_llm.model_name()
+    if single_call_timeout is not None:
+        client, _ = _build_client(
+            base_url, api_key, model, reasoning, builtin, reply_cap,
+            timeout=single_call_timeout, single_call=True,
+        )
+        return client
 
     # The user's Model Sampling settings are part of the client identity:
     # changing them rebuilds the client, so new values apply to the next
@@ -995,7 +1031,7 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
 
     client, sent_params = _build_client(base_url, api_key, model, reasoning,
                                         builtin=builtin,
-                                        reply_cap=BUILTIN_MAX_TOKENS if builtin else 4096)
+                                        reply_cap=reply_cap)
     if not builtin:
         context_limits(client, context_window.client_options(client)[1])
     context_window.encoding_for(client)
@@ -1006,7 +1042,7 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
 
 
 def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
-                  timeout=None, max_tokens=None):
+                  timeout=None, max_tokens=None, single_call=False):
     """Assemble one client for `base_url` + `model` - the one place every
     Amadeus client is built: get_llm's cached app clients and client_for's
     one-off Settings test clients share these per-host reasoning fields,
@@ -1020,6 +1056,11 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
     """
     thinking = reasoning != "off"
     sampling_standard, sampling_extra, sent_params = _effective_sampling(base_url, thinking)
+
+    thinking_budget = THINKING_BUDGETS[reasoning] if thinking else 0
+    output_cap = reply_cap + thinking_budget
+    if thinking and not builtin:
+        output_cap = max(4096, output_cap)
 
     # Local servers still expect *some* key. If Amadeus has none stored yet,
     # send a placeholder - you paste the real one into Amadeus Settings.
@@ -1036,14 +1077,12 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
         # reasoning call fails over quickly instead of stalling the whole
         # reply for many minutes. Thinking counts against the output cap
         # (local AND cloud), so the cap is her normal room PLUS the budget.
-        budget = THINKING_BUDGETS[reasoning]
         kwargs = {
             "model": model,
             "api_key": resolved_key,
             "base_url": base_url,
-            "timeout": 240,
+            "timeout": THINKING_REPLY_TIMEOUT,
             "max_retries": 1,
-            "max_tokens": reply_cap + budget if builtin else max(4096, reply_cap + budget),
         }
     else:
         kwargs = {
@@ -1059,21 +1098,10 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
             # instead of being clipped at 120s. If it genuinely never completes,
             # chat.py surfaces a clean error. Tune this single number if you want
             # a shorter/longer ceiling (e.g. 300 = 5 minutes).
-            "timeout": 600,
+            "timeout": REPLY_TIMEOUT,
             "max_retries": 0,
-            # Bound the OUTPUT length. Two jobs: (1) without a cap, a model
-            # stuck in a repetition loop (a known Gemma failure mode when it
-            # cannot satisfy a forced tool call) would generate until the full
-            # timeout - i.e. appear to hang for ~10 minutes; a cap stops the
-            # spin. (2) Top-tier cloud models write long structured replies
-            # (English line + Japanese line + fields), and 1024 proved too
-            # small in the field: a reply clipped mid-JSON decoded to nothing
-            # and surfaced as "no usable reply" (fresh-VM incident, 2026-10-08).
-            # 4096 gives real headroom for long replies - the same floor the
-            # thinking client already uses - while still bounding a runaway.
-            # Her built-in model: BUILTIN_MAX_TOKENS (see there).
-            "max_tokens": reply_cap,
         }
+    kwargs["max_tokens"] = output_cap
     extra_body = dict(sampling_extra)
     if local:
         # llama.cpp / Qwen3-style chat-template flag + a per-request thinking
@@ -1081,7 +1109,7 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
         # thoughts come back apart from the reply - --reasoning-format).
         extra_body["chat_template_kwargs"] = {"enable_thinking": thinking}
         if thinking:
-            extra_body["thinking_budget_tokens"] = THINKING_BUDGETS[reasoning]
+            extra_body["thinking_budget_tokens"] = thinking_budget
     elif _is_openrouter_host(base_url):
         # OpenRouter's unified field. "minimal" = the lowest level; Gemini 3.8
         # Flash refuses to switch reasoning off completely (2026-10-20).
@@ -1129,11 +1157,13 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
         kwargs["timeout"] = timeout
         kwargs["max_retries"] = 0
     if max_tokens is not None:
-        kwargs["max_tokens"] = max_tokens + (THINKING_BUDGETS[reasoning] if thinking else 0)
+        kwargs["max_tokens"] = max_tokens + (thinking_budget if thinking else 0)
 
     # The Settings Test client (a timeout is passed) answers at once, no
     # busy-retry waits; the real chat clients wait out a 429 (cloud_retry).
     cls = _QuickTestChatOpenAI if timeout is not None else _ThoughtFreeChatOpenAI
+    if single_call:
+        cls = _SingleCallChatOpenAI
     client = cls(**kwargs)
     client._amadeus_builtin = builtin
     return client, sent_params

@@ -61,8 +61,18 @@ session storage. Resend reuses its request ID while the text is unchanged.
 
 Other entry points in `chat.py`: `generate_greeting` (startup, tab switch, wake;
 greetings READ the sidecar but never WRITE to it), `regenerateReply`,
-`regenerate_greeting`, the picture reaction, and special interactions
-(`chat_interactions.py`). The first-run ceremony is `ceremony.py`.
+`regenerate_greeting`, the picture reaction, and `generate_touch_pack`.
+The first-run ceremony is `ceremony.py`.
+
+Live2D taps share a 1.5-second window across spots in `touchBursts.ts` and
+go to the conversation-scoped touch route. `touch_reactions.py` chooses a
+recording or treats the facts as a pending user turn in the normal chat prompt.
+Natural uses chat history planning, sidecar and cross-tab recall, reasoning,
+and provider limits. Additional bursts join until dispatch and queue behind
+the running call after dispatch. Each reaction saves the event and reply
+together. Touch events are hidden from the chat
+page. Neither row is exported to sidecar learning or transcript embeddings.
+The legacy `/doSpecialInteraction` route always uses recordings.
 
 ## 3. Her prompt
 
@@ -148,6 +158,7 @@ memory data in an issue, log paste or test fixture.
 | `ceremony.py` | the first-launch ceremony and its saved state |
 | `greeting_cooldown.py` | no second greeting right after a reopen |
 | `chat_interactions.py` | touch/pat/tap events and her recorded answers |
+| `touch_reactions.py` | touch mode preference, recorded and generated reactions, burst validation and deadlines |
 | `ja_voice.py` | her editable voice rules and the closeness-tier context |
 | `stats.py` | key-value stats (trust and others) in `stats.db` |
 | `feelings.py` | short-term feelings that fade by half-life |
@@ -189,6 +200,7 @@ memory data in an issue, log paste or test fixture.
 | `providers.ts`, `components/ModelPicker.tsx` | Settings: model provider and model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
+| `interactions.ts`, `touchBursts.ts` | Live2D hit areas, motion cooldown and Natural tap bursts |
 | `picker/` | resizable emoji, GIF and sticker picker below the composer, appearance preferences and inline chat media |
 | `../public/icons/amadeus-logo.png` | logo in the desktop header |
 | `scripts/build_emoji_data.mjs` (under `frontend/`) | builds the picker's Unicode emoji data and localized search names |

@@ -8,8 +8,6 @@ import llm as _llm_module
 from pydantic import BaseModel, Field, PrivateAttr
 from typing import Optional
 from langchain_core.utils.function_calling import convert_to_openai_tool
-from chat_interactions import INTERACTION_EVENTS, INTERACTION_RESPONSES
-import random
 import re
 import threading
 import unicodedata
@@ -2728,10 +2726,16 @@ def _reasoning_level(kind):
         return None
 
 
-def _reply_llm():
+def _reply_llm(**options):
     """Her replies' client (replies, greetings, the web-search decision)."""
     level = _reasoning_level("replies")
-    return get_llm(API_KEY, LLM_Model, reasoning=level) if level else get_llm(API_KEY, LLM_Model)
+    if level:
+        options["reasoning"] = level
+    return get_llm(API_KEY, LLM_Model, **options)
+
+
+def reply_timeout():
+    return _llm_module.reply_timeout(_reasoning_level("replies"))
 
 
 def _translation_llm():
@@ -2750,10 +2754,12 @@ def _is_local(client) -> bool:
         return False
 
 
-def _invoke_prompt(client, messages, *, base_client=None, schema=None):
+def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=None, refresh=None):
     reply_jobs.remaining()
     owner = context_window.prompt_owner(messages)
     if owner is None:
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Reply expired")
         return client.invoke(context_window.provider_messages(messages))
     core, options = context_window.client_options(client, base_client=base_client)
     if schema:
@@ -2769,10 +2775,18 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None):
                    else context_window.DEFAULT_TOTAL_CAP_CLOUD)
     ceiling = context_window.input_ceiling(
         limits, configured or default, context_window.reply_allowance(core, options))
-    history = context_window.plan_history(
-        messages, owner, ceiling, schema=options.get("tools") or options.get("response_format"),
-        encoding=context_window.encoding_for(core), builtin=builtin,
-    )
+    encoding = context_window.encoding_for(core)
+    while True:
+        history = context_window.plan_history(
+            messages, owner, ceiling, schema=options.get("tools") or options.get("response_format"),
+            encoding=encoding, builtin=builtin,
+        )
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TimeoutError("Reply expired")
+        updated = refresh() if refresh else None
+        if updated is None:
+            break
+        messages = updated
     reply = client.invoke(history.messages)
     owner.last_history = history
     return reply
@@ -3064,8 +3078,8 @@ def _reply_recall(context, last_user, conversation_id):
     if not isinstance(context, context_window.HistoryDraft) or context.proactive:
         return None
     if context.reply_recall is None:
-        answering_id = next((m["_window_ids"][-1] for m in reversed(context)
-                             if m["role"] == "user" and m.get("_window_ids")), None)
+        latest_user = next((m for m in reversed(context) if m["role"] == "user"), {})
+        answering_id = (latest_user.get("_window_ids") or (None,))[-1]
         context.reply_recall = cross_tab.prepare_search(
             _content_text(last_user), conversation_id, excluded_ids=context.recall_excluded_ids,
             answering_id=answering_id, now=context.now)
@@ -3074,6 +3088,13 @@ def _reply_recall(context, last_user, conversation_id):
     if context.reply_recall:
         return {"role": "system", "content": "", "_window_recall": context.reply_recall.block}
     return None
+
+
+def _reply_memory_block(conversation_id):
+    try:
+        return cm_bridge.fetch_memory_block(conversation_id)
+    except Exception:
+        return None
 
 
 def _right_now_note() -> bool:
@@ -5652,10 +5673,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
 
     # CharacterMemory long-term recall (sidecar): ONE labeled, token-capped
     # system section; service absent/empty -> None -> prompt byte-identical.
-    try:
-        memory_block = cm_bridge.fetch_memory_block(picture_conv)
-    except Exception:
-        memory_block = None
+    memory_block = _reply_memory_block(picture_conv)
 
     # Her earlier lookups in this chat (web ON): a few short lines in the
     # changing part, so the built-in model's reused prompt is untouched.
@@ -5851,35 +5869,21 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
 #   assistant_reply_JPS and an EMPTY assistant_reply_ENG - the English display
 #   line is written by call 2 (getOutputPackedVoiceFirst's background
 #   backfill) while her voice is already playing
-@chatgpt_llm.user_message
-def getResponsePackedVoiceFirst(message_context, internal_context=None) -> AmadeusPack:
-    llm = _reply_llm()
-    picture_conv = getattr(message_context, "conversation_id", None)
-    if picture_conv is None:
-        picture_conv = store.load_active_conversation()
-    plain = _is_local(llm)
+_UNFETCHED_REPLY_MEMORY = object()
 
-    # Same prompt assembly as getResponsePacked, with the JA-only pack rules
-    # and NO_WEB_BLOCK (this path is web-OFF by construction).
+
+def _conversation_reply_prompt(rules, message_context, picture_conv, internal_context=None,
+                               *, memory_block=_UNFETCHED_REPLY_MEMORY, unstored_user=False):
+    """Compose a tool-free reply prompt using the chat history and recall budget."""
     last_user = next(
         (m.get("content", "") for m in reversed(message_context) if m.get("role") == "user"),
         "",
     )
     book_messages = store.load_character_book_messages(last_user)
     found = _reply_recall(message_context, last_user, picture_conv)
-    try:
-        memory_block = cm_bridge.fetch_memory_block(picture_conv)
-    except Exception:
-        memory_block = None
+    if memory_block is _UNFETCHED_REPLY_MEMORY:
+        memory_block = _reply_memory_block(picture_conv)
     picture_index = attachments.picture_index_message(picture_conv)
-
-    rules = _lang_rules(_PLAIN_RULES_JA) if plain else _PACK_RULES_JA_ONLY
-    if isinstance(llm, chatgpt_llm.ChatGPTClient):
-        rules = {**rules, "content": (
-            "Every sentence in assistant_reply_JPS must be natural spoken Japanese from start to finish. "
-            "Understand the user in whichever language they write. Use Japanese grammar and wording "
-            "throughout the voice line, even if the user's language shares characters with Japanese. "
-            "The user's display language is handled in a separate translation.\n\n" + rules["content"])}
     messages = _ordered_prompt(
         rules,
         NO_WEB_BLOCK,
@@ -5893,7 +5897,27 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
         right_now=_right_now_note(),
         conversation_id=picture_conv, label_clients=True,
     )
-    messages = attachments.with_pictures(messages, picture_conv)   # her pictures (reply call only)
+    if unstored_user:
+        return attachments.with_pictures(messages, picture_conv, unstored_user=True)
+    return attachments.with_pictures(messages, picture_conv)
+
+
+@chatgpt_llm.user_message
+def getResponsePackedVoiceFirst(message_context, internal_context=None) -> AmadeusPack:
+    llm = _reply_llm()
+    picture_conv = getattr(message_context, "conversation_id", None)
+    if picture_conv is None:
+        picture_conv = store.load_active_conversation()
+    plain = _is_local(llm)
+
+    rules = _lang_rules(_PLAIN_RULES_JA) if plain else _PACK_RULES_JA_ONLY
+    if isinstance(llm, chatgpt_llm.ChatGPTClient):
+        rules = {**rules, "content": (
+            "Every sentence in assistant_reply_JPS must be natural spoken Japanese from start to finish. "
+            "Understand the user in whichever language they write. Use Japanese grammar and wording "
+            "throughout the voice line, even if the user's language shares characters with Japanese. "
+            "The user's display language is handled in a separate translation.\n\n" + rules["content"])}
+    messages = _conversation_reply_prompt(rules, message_context, picture_conv, internal_context)
 
     def _attempt(client):
         # The client carries her replies' Reasoning level; call 2 (the English
@@ -6597,6 +6621,8 @@ def regenerateReply(conversation_id=None):
     last = store.get_last_message(conversation_id=conv)
     if last is None:
         raise ValueError("No conversation to regenerate yet")
+    if last.get("is_touch"):
+        raise ValueError("Nothing to regenerate here")
 
     excluded = None
     if last["role"] == "assistant":
@@ -6666,41 +6692,55 @@ def _regenerate_moment(answering_id, excluded):
 
 
 
-# ---------- SPECIAL INTERACTIONS ---------- 
+# ---------- NATURAL TOUCH REPLIES ----------
 
-# pre:
-# - interaction value represents int value of the corresponding interaction. e.g.,
-#   1 -> chest touch
-#   2 -> Head pat
-#   3 -> Arm poke
-#
-# post:
-# - append in format: ("user", "[Interaction event: The user touched your shoulder.]")
-# - return the hard coded responses
-def SpecialInteraction(interaction_value: int) -> dict:
-    event = INTERACTION_EVENTS.get(interaction_value)
-    response_variants = INTERACTION_RESPONSES.get(interaction_value)
-    if event is None or not response_variants:
-        raise ValueError("Unknown interaction")
-    # Select the text AND recording together, never independently.
-    variant = random.choice(response_variants)
-    response = display_lang.fixed(variant["text"], variant.get("japanese") or "")
-    event_id = store.append_message("user", event)
-    response_id = store.append_message(
-        "assistant", response, japanese=variant.get("japanese")
-    )
+@chatgpt_llm.user_message
+def generate_touch_pack(conversation_id, read_event, deadline):
+    """Read normal chat context, then turn the pending taps into one user message."""
+    internal_context = store.load_internal_context(conversation_id=conversation_id)
+    context = store.build_prompt_messages(conversation_id=conversation_id, unstored_user="")
+    memory_block = _reply_memory_block(conversation_id)
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("Touch reaction expired")
+    client = _reply_llm(single_call_timeout=remaining)
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Touch reaction expired")
+    revision, event = read_event()
 
-    # Remember which recording belongs to this line so it can be replayed.
-    audio_file = (variant.get("audio_url") or "").strip()
-    if audio_file:
-        store.set_message_audio(response_id, audio_file)
+    def prepare():
+        context[-1]["content"] = event
+        context.reply_recall = None
+        return _conversation_reply_prompt(
+            _lang_rules(_PACK_RULES), context, conversation_id, internal_context,
+            memory_block=memory_block, unstored_user=True,
+        )
 
-    return {
-        "response": response,
-        "audio_url": variant.get("audio_url"),
-        "event_id": event_id,
-        "response_id": response_id,
-    }
+    def refresh():
+        nonlocal revision, event
+        updated = read_event(revision)
+        if updated is None:
+            return None
+        revision, event = updated
+        return prepare()
+
+    tools = [convert_to_openai_tool(AmadeusPack)]
+    bound = client.bind_tools(tools, tool_choice="required")
+    reply = _invoke_prompt(bound, prepare(), base_client=client, schema=tools,
+                          deadline=deadline, refresh=refresh)
+    metadata = getattr(reply, "response_metadata", None) or {}
+    finish_reason = str(metadata.get("finish_reason") or "").lower()
+    if finish_reason in ("content_filter", "safety", "length"):
+        raise ValueError("Touch reaction did not complete")
+    calls = getattr(reply, "tool_calls", None) or []
+    if len(calls) != 1 or calls[0].get("name") != "AmadeusPack":
+        raise ValueError("Touch reaction did not return one reply")
+    pack = AmadeusPack.model_validate(calls[0].get("args"))
+    japanese = _clean_tts_text(pack.assistant_reply_JPS)
+    display = japanese if _display_is_japanese() else pack.assistant_reply_ENG.strip()
+    if not _speaks_japanese(japanese) or not _display_line_ok(display, japanese):
+        raise ValueError("Touch reaction returned unusable dialogue")
+    return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display), event
 
 
 
@@ -6711,19 +6751,9 @@ def SpecialInteraction(interaction_value: int) -> dict:
 # raise it when the conversation is warm, or lower it when it is not.
 # The score blends toward the model's judgement so one misread can't tank it.
 
-# Special interactions nudge it a little (head pat warms her; a chest touch earns a glare).
-INTERACTION_TRUST_DELTA = {1: 0, 2: 3, 3: 1}
-
 # Max trust points a single background re-score may move (up OR down).
 # Kept small on purpose: closeness should creep gradually, not snap.
 TRUST_STEP_MAX = 3
-
-
-def apply_interaction_trust(interaction_value: int) -> int:
-    delta = INTERACTION_TRUST_DELTA.get(interaction_value, 0)
-    if delta:
-        stats.adjust_stat("trust", delta)
-    return delta
 
 
 def _parse_score(text) -> "int | None":
@@ -6825,7 +6855,7 @@ def run_trust_rescore() -> None:
     # Voice on the processor: not while she is speaking (voice_gate).
     voice_gate.wait_quiet()
     try:
-        recent = store.load_memory_raw()[-16:]
+        recent = [message for message in store.load_memory_raw() if not message.get("is_touch")][-16:]
         if len(recent) < 2:
             return
         old = int(stats.load_stat("trust"))
@@ -6879,7 +6909,7 @@ def run_trust_rescore() -> None:
         if delta is None:
             print("[Amadeus] Trust rescore: no number returned, keeping current value")
             return
-        new = int(stats.set_stat("trust", old + delta))  # clamps to 0..TRUST_MAX
+        new = stats.adjust_stat("trust", delta)
         print(f"[Amadeus] Trust rescore: delta {delta:+d}  {old} -> {new}")
         try:
             _apply_check_concerns(content)

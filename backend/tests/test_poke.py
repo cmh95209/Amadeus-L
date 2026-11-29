@@ -1,6 +1,6 @@
 """Poke (2026-11-01, MH).
 
-The user pokes her (the Poke button or a tap on her shoulders) and she
+The user pokes her with the composer Poke button and she
 starts talking with one line of her own. It is stored as a "poke" line: it
 can be regenerated like a greeting, but an unanswered poke line is never an
 ignored greeting (the user asked for it - no hurt feelings). Repeated pokes

@@ -6,7 +6,6 @@ import origin_guard
 from chat import (
     getOutputPacked,
     generate_greeting,
-    apply_interaction_trust,
     regenerateReply,
     regenerate_greeting,
     setKey,
@@ -14,7 +13,6 @@ from chat import (
     resetMemory,
     setLLMModel,
     getLLMModel,
-    SpecialInteraction,
     setPersonality,
     getPersonality,
     reset_llm,
@@ -52,6 +50,7 @@ import restart_control
 import speech_text
 import stats
 import timing
+import touch_reactions
 import voice_gate
 import providers
 import reply_errors
@@ -1426,34 +1425,67 @@ def default_answer():
 
 
 # pre: Interaction number is given. e.g., 1,2,3
-# post: use SpecialInteraction() from chat to update accordingly
+def _recorded_touch_response(reply):
+    audio = reply["audio_url"]
+    return jsonify({"status": "ok", **reply, "audio_url": "/reaction_audio/" + Path(audio).name})
+
+
 @application.route("/doSpecialInteraction", methods=["POST"])
 def doSpecialInteraction():
     data = request.get_json(silent=True)
     interaction_value = data.get("interaction_value") if isinstance(data, dict) else None
     if type(interaction_value) is not int:
         return jsonify({"message": "Interaction must be an integer"}), 400
-    try:
-        reply = SpecialInteraction(interaction_value)
-    except ValueError:
+    spot = touch_reactions.legacy_spot(interaction_value)
+    if spot is None:
         return jsonify({"message": "Unknown interaction"}), 400
     try:
-        apply_interaction_trust(interaction_value)
-    except Exception:
-        pass
+        reply = touch_reactions.recorded_reaction(memory.load_active_conversation(), spot)
+    except touch_reactions.Superseded:
+        return jsonify({"message": "Conversation not found"}), 404
+    return _recorded_touch_response(reply)
 
-    # chat.py stores reaction recordings relative to backend/. Convert those
-    # internal paths into a browser-facing Flask endpoint.
-    audio_url = reply.get("audio_url")
-    prefix = "assets/reaction_audio/"
-    if isinstance(audio_url, str) and audio_url.startswith(prefix):
-        reply = {
-            **reply,
-            "audio_url": "/reaction_audio/" + audio_url[len(prefix):],
-        }
 
-    return jsonify({"status": "ok", **reply,
-                    "conversation_id": memory.load_active_conversation()})
+@application.route("/touchReactionSetting", methods=["GET", "POST"])
+def touch_reaction_setting():
+    if request.method == "GET":
+        return jsonify({"value": touch_reactions.load_mode()})
+    data = request.get_json(silent=True)
+    try:
+        value = touch_reactions.save_mode(data.get("value") if isinstance(data, dict) else None)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify({"value": value})
+
+
+@application.route("/conversations/<int:conversation_id>/touch", methods=["POST"])
+def touch_conversation(conversation_id):
+    data = request.get_json(silent=True)
+    try:
+        burst = touch_reactions.validate_burst(data)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    mode = touch_reactions.load_mode()
+    if data.get("mode") != mode:
+        return jsonify({"mode": mode, "superseded": True}), 409
+    try:
+        if mode == touch_reactions.PRE_RECORDED:
+            return _recorded_touch_response(touch_reactions.recorded_reaction(
+                conversation_id, burst.bursts[0].spot, after_user_id=burst.after_user_id,
+            ))
+        if memory.load_ceremony_state() != memory.CEREMONY_DONE or not has_api_key():
+            return jsonify({"message": "Touch reaction failed"}), 503
+        reply, owns_speech = touch_reactions.natural_reaction(conversation_id, burst)
+    except touch_reactions.Superseded:
+        return jsonify({"superseded": True}), 409
+    except TimeoutError:
+        return jsonify({"message": "Touch reaction timed out"}), 504
+    except Exception as exc:
+        print("[Touch] Reaction failed:", type(exc).__name__)
+        return jsonify({"message": "Touch reaction failed"}), 502
+    if owns_speech:
+        reply = {**reply, "speech_id": _mint_speech_id_text(reply["japanese"], reply["response_id"])}
+    return jsonify({"status": "ok", **reply})
 
 
 @application.route("/getWebAccess", methods=["GET"])

@@ -193,6 +193,10 @@ export class SpeechPlayer {
     return this.busy && !this.destroyed;
   }
 
+  speechRevision(): number {
+    return this.generation;
+  }
+
   stop(): void {
     this.generation++;
     this.busy = false;

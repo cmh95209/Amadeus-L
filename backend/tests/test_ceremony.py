@@ -61,6 +61,7 @@ class _FreshAppTests(unittest.TestCase):
         stubs = patch.dict(sys.modules, {
             'llm': SimpleNamespace(
                 get_llm=lambda *a, **k: None,
+                reply_timeout=lambda *_: 600.0,
                 reset_llm=lambda: None,
                 maybe_strip_rejected_params=lambda *a, **k: False,
                 test_server=lambda *a, **k: {"reachable": False, "models": [],
@@ -81,7 +82,7 @@ class _FreshAppTests(unittest.TestCase):
         # its friends included: chat's key gate (has_api_key) now asks
         # providers about the active row, and none of these modules may bind
         # to a copy a sibling test module left behind.
-        for name in ('api', 'chat', 'memory', 'ceremony', 'chat_interactions',
+        for name in ('api', 'chat', 'memory', 'ceremony', 'chat_interactions', 'touch_reactions',
                      'providers', 'vertex_auth', 'builtin_llm', 'builtin_server',
                      'greeting_cooldown'):
             sys.modules.pop(name, None)

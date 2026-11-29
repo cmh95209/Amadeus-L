@@ -5,12 +5,14 @@ import threading
 from typing import List, Dict, Callable
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from dataclasses import dataclass
 
 import client_context
 import context_window as window
+from chat_interactions import LEGACY_TOUCH_EVENTS
 
 DATA_DIR = "data"
 
@@ -48,7 +50,7 @@ class _TrackedConnection:
                 pass
 
 
-def _connect_db():
+def _connect_db(timeout=30.0):
     """Every connection waits up to 30 s for a database lock instead of
     failing. On a fresh install the FIRST request migrates the tables
     (ALTER + backfill), holding an exclusive lock briefly, while the startup
@@ -57,7 +59,7 @@ def _connect_db():
     wrapped in _TrackedConnection so a leaked one can never hold the
     database locked (same run).
     """
-    return _TrackedConnection(sqlite3.connect(PATH_TO_MEMORY, timeout=30.0))
+    return _TrackedConnection(sqlite3.connect(PATH_TO_MEMORY, timeout=timeout))
 PATH_TO_PERSONALITY = os.path.join(DATA_DIR, "personality.txt")
 PATH_TO_API_KEY = os.path.join(DATA_DIR, "api_key.txt")
 PATH_TO_LLM_MODEL = os.path.join(DATA_DIR, "llm_model.txt")
@@ -1993,9 +1995,9 @@ def _backfill_turns(c: sqlite3.Cursor) -> None:
     """Number the existing messages of every chat (see `turn` above)."""
     counters = {}
     updates = []
-    for mid, conv, role in c.execute(
-            "SELECT id, conversation_id, role FROM messages ORDER BY id ASC").fetchall():
-        n = counters.get(conv, 0) + (1 if role == "user" else 0)
+    for mid, conv, role, touch in c.execute(
+            "SELECT id, conversation_id, role, touch FROM messages ORDER BY id ASC").fetchall():
+        n = counters.get(conv, 0) + (1 if role == "user" and touch is None else 0)
         counters[conv] = n
         updates.append((n, mid))
     c.executemany("UPDATE messages SET turn = ? WHERE id = ?", updates)
@@ -2003,7 +2005,7 @@ def _backfill_turns(c: sqlite3.Cursor) -> None:
 
 # Rows that are a reply turn of their own for the version grouping: greetings
 # and her "hold on" asides (never folded into a reply's versions).
-_OWN_TURN_SQL = "(COALESCE(greeting, 0) OR COALESCE(aside, 0))"
+_OWN_TURN_SQL = "(COALESCE(greeting, 0) OR COALESCE(aside, 0) OR touch IS NOT NULL)"
 
 
 # The turn a new row gets: the chat's newest turn (+1 for a user message).
@@ -2060,8 +2062,6 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     _add_column(c, "messages", "client", "TEXT")
     _add_column(c, "messages", "request_id", "TEXT")
     _add_column(c, "messages", "reply_to", "INTEGER")
-    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_request_id "
-              "ON messages(conversation_id, request_id) WHERE request_id IS NOT NULL")
     # Versioning: every regenerated reply is kept; active marks the version
     # the user is currently viewing (the only one the model is shown).
     _add_column(c, "messages", "active", "INTEGER DEFAULT 1")
@@ -2116,6 +2116,27 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     # Her "hold on, let me check" line before a web answer (2026-10-25): a
     # line of hers of its own, never a version of the answer after it.
     _add_column(c, "messages", "aside", "INTEGER DEFAULT 0")
+    if _add_column(c, "messages", "touch", "TEXT"):
+        # Older touch pairs were ordinary rows. An adjacent assistant row in
+        # the same chat is the reply to the release's exact event sentinel.
+        for spot, event in LEGACY_TOUCH_EVENTS.items():
+            c.execute(
+                "UPDATE messages SET touch = ? WHERE role = 'user' AND content = ? "
+                "AND request_id IS NULL AND client IS NULL",
+                (spot, event),
+            )
+            c.execute(
+                "UPDATE messages AS reply SET touch = ? WHERE role = 'assistant' AND reply_to IS NULL "
+                "AND COALESCE(greeting, 0) = 0 AND COALESCE(aside, 0) = 0 "
+                "AND EXISTS (SELECT 1 FROM messages AS event WHERE event.id = reply.id - 1 "
+                "AND COALESCE(event.conversation_id, 1) = COALESCE(reply.conversation_id, 1) "
+                "AND event.role = 'user' AND event.touch = ?)", (spot, spot),
+            )
+
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_real_user_request_id "
+              "ON messages(conversation_id, request_id) "
+              "WHERE request_id IS NOT NULL AND role = 'user' AND touch IS NULL")
+    c.execute("DROP INDEX IF EXISTS messages_request_id")
 
     # Migrate pre-session databases: fold everything into one conversation.
     _ensure_conversations(c)
@@ -2368,11 +2389,12 @@ class _SummaryJob:
 
 
 class _SummarySnapshot:
-    def __init__(self, conversation_id, state, texts, exclude_ids):
+    def __init__(self, conversation_id, state, texts, exclude_ids, *, schedule=True):
         self.key = (PATH_TO_MEMORY, conversation_id)
         self.text, self.covers, self.revision, self.budget = state
         self.texts = texts
         self.exclude_ids = exclude_ids or ()
+        self.schedule = schedule
 
     def batch_cutoff(self, targets, cutoff, headroom_cutoff, budget):
         with _roll_lock:
@@ -2399,7 +2421,7 @@ class _SummarySnapshot:
 
         # An old greeting version excluded for a particular reply cannot be
         # used to publish a different version of the conversation's summary.
-        if not any(mid <= cutoff for mid in self.exclude_ids):
+        if self.schedule and not any(mid <= cutoff for mid in self.exclude_ids):
             self._schedule(omitted, cutoff, cap, rendered, budget)
         return rendered
 
@@ -2543,10 +2565,11 @@ def _roll_worker_loop():
 
 
 def build_prompt_messages(exclude_ids=None, conversation_id=None, now=None,
-                          answering_id=None, proactive=False):
+                          answering_id=None, proactive=False, unstored_user=None):
     """Snapshot the pinned conversation for later per-call prompt planning."""
     return _prompt_snapshot(conversation_id, exclude_ids, now,
-                            answering_id=answering_id, proactive=proactive)
+                            answering_id=answering_id, proactive=proactive,
+                            unstored_user=unstored_user)
 
 
 # pre: created_at / prev_created_at are the stored "YYYY-MM-DD HH:MM" strings
@@ -2711,6 +2734,7 @@ def _message_item(row) -> Dict[str, str]:
     saved_sources = row[11] if len(row) > 11 else None
     is_aside = bool(row[12]) if len(row) > 12 else False
     doc_reads = row[13] if len(row) > 13 else None
+    touch = row[16] if len(row) > 16 else None
     item = {"id": mid, "role": role, "content": content, "created_at": created_at,
             "active": bool((active if active is not None else 1)),
             "conversation_id": conv_id}
@@ -2721,6 +2745,8 @@ def _message_item(row) -> Dict[str, str]:
     if greeting:
         item["is_greeting"] = True
         item["greeting_regenerable"] = kind not in (GREETING_KIND_SCRIPTED, GREETING_KIND_ATTACH)
+    if touch is not None:
+        item["is_touch"] = True
     if audio:
         # A saved clip is offered only in the CURRENT voice language: a
         # Japanese clip must not replay for an English voice (voice_lang).
@@ -2768,8 +2794,8 @@ def load_memory_raw(conversation_id=None) -> List[Dict[str, str]]:
 
     c.execute(
         "SELECT id, role, content, created_at, audio, japanese, active, conversation_id, "
-        "greeting, greeting_group, greeting_kind, sources, aside, doc_reads, client, request_id "
-        "FROM messages WHERE conversation_id = ? ORDER BY id ASC",
+        "greeting, greeting_group, greeting_kind, sources, aside, doc_reads, client, request_id, touch "
+        "FROM messages WHERE conversation_id = ? AND (role != 'user' OR touch IS NULL) ORDER BY id ASC",
         (conv,),
     )
     rows = c.fetchall()
@@ -2780,7 +2806,7 @@ def load_memory_raw(conversation_id=None) -> List[Dict[str, str]]:
     by_id = {r[0]: r for r in rows}
     out = []
     for turn in _group_reply_turns(
-            [(r[0], r[1], 1 if (r[8] or r[12]) else 0, r[9]) for r in rows]):
+            [(r[0], r[1], 1 if (r[8] or r[12] or r[16] is not None) else 0, r[9]) for r in rows]):
         # The one version shown for this turn: the newest ACTIVE row of it;
         # a turn where no row is active shows its newest row (the database is
         # not repaired here - the same rule the version-aware undo/activate
@@ -2851,7 +2877,7 @@ def append_message(_role: str, _content: str, conversation_id=None, japanese=Non
     if _role == "user":
         title_row = c.execute("SELECT title FROM conversations WHERE id = ?", (conv,)).fetchone()
         first_id = c.execute(
-            "SELECT MIN(id) FROM messages WHERE conversation_id = ?", (conv,)
+            "SELECT MIN(id) FROM messages WHERE conversation_id = ? AND touch IS NULL", (conv,)
         ).fetchone()[0]
         if title_row and title_row[0] == "New chat" and new_id == first_id:
             clean = " ".join(_content.split())
@@ -2875,10 +2901,54 @@ def load_request_turn(conversation_id, request_id):
         row = c.execute(
             "SELECT u.id, a.id, a.content, a.japanese FROM messages u "
             "LEFT JOIN messages a ON a.conversation_id = u.conversation_id AND a.reply_to = u.id "
-            "WHERE u.conversation_id = ? AND u.request_id = ? "
+            "AND a.role = 'assistant' AND a.touch IS NULL "
+            "WHERE u.conversation_id = ? AND u.request_id = ? AND u.role = 'user' AND u.touch IS NULL "
             "ORDER BY a.active DESC, a.id DESC LIMIT 1", (conversation_id, request_id),
         ).fetchone()
         return (row[0], row[1:] if row[1] is not None else None) if row else (None, None)
+    finally:
+        conn.close()
+
+
+def append_touch_reaction(conversation_id: int, spot: str, event: str, content: str,
+                          japanese: str, *, audio=None, after_user_id=None, deadline=None):
+    """Save the synthetic event and its reply together, if the chat is still current."""
+    def remaining():
+        seconds = 30.0 if deadline is None else deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("Touch reaction expired")
+        return seconds
+
+    conn = _connect_db(timeout=remaining())
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        c.execute(f"PRAGMA busy_timeout = {int(1000 * remaining())}")
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone():
+            return None
+        if after_user_id is not None and _latest_real_user(c, conversation_id) != after_user_id:
+            return None
+        c.execute(
+            "INSERT INTO messages (role, content, conversation_id, touch, turn) "
+            "VALUES ('user', ?, ?, ?, " + _NEXT_TURN_SQL + ")",
+            (event, conversation_id, spot, 0, conversation_id),
+        )
+        event_id = c.lastrowid
+        c.execute(
+            "INSERT INTO messages (role, content, conversation_id, japanese, audio, touch, turn) "
+            "VALUES ('assistant', ?, ?, ?, ?, ?, " + _NEXT_TURN_SQL + ")",
+            (content, conversation_id, japanese, audio, spot, 0, conversation_id),
+        )
+        response_id = c.lastrowid
+        c.execute(
+            "UPDATE conversations SET updated_at = strftime('%Y-%m-%d %H:%M','now','localtime') WHERE id = ?",
+            (conversation_id,),
+        )
+        c.execute(f"PRAGMA busy_timeout = {int(1000 * remaining())}")
+        remaining()
+        conn.commit()
+        return event_id, response_id
     finally:
         conn.close()
 
@@ -2887,14 +2957,14 @@ def _unanswered_content(c, conversation_id, message_id):
     row = c.execute(
         """
         SELECT COALESCE(u.content, '') FROM messages u
-        WHERE u.conversation_id = ? AND u.id = ? AND u.role = 'user'
+        WHERE u.conversation_id = ? AND u.id = ? AND u.role = 'user' AND u.touch IS NULL
           AND NOT EXISTS (
             SELECT 1 FROM messages newer WHERE newer.conversation_id = u.conversation_id
-              AND newer.role = 'user' AND newer.id > u.id
+              AND newer.role = 'user' AND newer.touch IS NULL AND newer.id > u.id
           )
           AND NOT EXISTS (
             SELECT 1 FROM messages a WHERE a.conversation_id = u.conversation_id
-              AND a.role = 'assistant' AND COALESCE(a.greeting, 0) = 0
+              AND a.role = 'assistant' AND a.touch IS NULL AND COALESCE(a.greeting, 0) = 0
               AND COALESCE(a.aside, 0) = 0 AND (a.reply_to = u.id OR a.id > u.id)
           )
         """, (conversation_id, message_id),
@@ -2913,6 +2983,15 @@ def load_unanswered_content(conversation_id, message_id):
         conn.close()
 
 
+def _latest_real_user(c, conversation_id: int) -> int:
+    (newest,) = c.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM messages "
+        "WHERE conversation_id = ? AND role = 'user' AND touch IS NULL",
+        (conversation_id,),
+    ).fetchone()
+    return int(newest)
+
+
 def latest_user_message_id(conversation_id: int) -> int:
     """Id of the newest user message in a conversation (0 when none).
     Never modifies memory."""
@@ -2920,11 +2999,7 @@ def latest_user_message_id(conversation_id: int) -> int:
     try:
         c = conn.cursor()
         _ensure_messages_table(c)
-        (newest,) = c.execute(
-            "SELECT COALESCE(MAX(id), 0) FROM messages "
-            "WHERE conversation_id = ? AND role = 'user'",
-            (int(conversation_id),)).fetchone()
-        return int(newest)
+        return _latest_real_user(c, int(conversation_id))
     finally:
         conn.close()
 
@@ -2987,10 +3062,7 @@ def append_greeting_if_quiet(conversation_id: int, content: str,
         conn.commit()
         c.execute("BEGIN IMMEDIATE")
         if after_user_id is not None:
-            (newest,) = c.execute(
-                "SELECT COALESCE(MAX(id), 0) FROM messages "
-                "WHERE conversation_id = ? AND role = 'user'", (conv,)).fetchone()
-            if int(newest) > int(after_user_id):
+            if _latest_real_user(c, conv) > int(after_user_id):
                 conn.rollback()
                 return None
         c.execute(
@@ -3683,14 +3755,22 @@ def delete_message(message_id: int) -> bool:
     c = conn.cursor()
     _ensure_messages_table(c)
     row = c.execute(
-        "SELECT id, role, conversation_id, " + _OWN_TURN_SQL + ", greeting_group "
+        "SELECT id, role, conversation_id, " + _OWN_TURN_SQL + ", greeting_group, touch "
         "FROM messages WHERE id = ?", (message_id,)
     ).fetchone()
     if row is None:
         conn.close()
         return False
-    _mid, role, conv, own_turn, group = row
-    if role == "assistant" and own_turn and DELETE_REMOVES_ALL_VERSIONS.get("greeting"):
+    _mid, role, conv, own_turn, group, touch = row
+    if touch is not None:
+        # Each saved touch is two adjacent rows of the same spot. Remove its
+        # hidden event together with the displayed reply.
+        other_id, other_role = (message_id - 1, "user") if role == "assistant" else (message_id + 1, "assistant")
+        ids = [i for (i,) in c.execute(
+            "SELECT id FROM messages WHERE conversation_id = ? AND touch = ? "
+            "AND (id = ? OR (id = ? AND role = ?))", (conv, touch, message_id, other_id, other_role),
+        )]
+    elif role == "assistant" and own_turn and DELETE_REMOVES_ALL_VERSIONS.get("greeting"):
         # A greeting (or aside) row. Every version of the line carries the
         # group's id in greeting_group; the FIRST version carries its own id
         # with a NULL group. The rows may sit anywhere in the conversation.
@@ -3730,13 +3810,16 @@ def get_last_message(conversation_id=None):
     c = conn.cursor()
     _ensure_messages_table(c)
     row = c.execute(
-        "SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1",
+        "SELECT id, role, content, touch FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1",
         (conv,),
     ).fetchone()
     conn.close()
     if row is None:
         return None
-    return {"id": row[0], "role": row[1], "content": row[2]}
+    message = {"id": row[0], "role": row[1], "content": row[2]}
+    if row[3] is not None:
+        message["is_touch"] = True
+    return message
 
 
 # pre: message_id exists
@@ -3832,13 +3915,13 @@ def get_message_before(exclude_ids, conversation_id=None):
     if exclude_ids:
         row = c.execute(
             "SELECT id, role, content FROM messages WHERE conversation_id = ? AND id < ? "
-            "AND COALESCE(aside, 0) = 0 ORDER BY id DESC LIMIT 1",
+            "AND COALESCE(aside, 0) = 0 AND touch IS NULL ORDER BY id DESC LIMIT 1",
             (conv, min(exclude_ids)),
         ).fetchone()
     else:
         row = c.execute(
             "SELECT id, role, content FROM messages WHERE conversation_id = ? "
-            "AND COALESCE(aside, 0) = 0 ORDER BY id DESC LIMIT 1",
+            "AND COALESCE(aside, 0) = 0 AND touch IS NULL ORDER BY id DESC LIMIT 1",
             (conv,),
         ).fetchone()
     conn.close()
@@ -3868,11 +3951,11 @@ def undo_last_assistant(conversation_id=None):
     c = conn.cursor()
     _ensure_messages_table(c)
     last = c.execute(
-        "SELECT id, role, COALESCE(greeting, 0) FROM messages WHERE conversation_id = ? "
+        "SELECT id, role, COALESCE(greeting, 0), touch FROM messages WHERE conversation_id = ? "
         "ORDER BY id DESC LIMIT 1",
         (conv,),
     ).fetchone()
-    if last is None or last[1] != "assistant":
+    if last is None or last[1] != "assistant" or last[3] is not None:
         conn.close()
         return None
     kind = "greeting" if last[2] else "reply"
@@ -4169,7 +4252,7 @@ def load_memory_for_prompt(conversation_id=None, exclude_ids=None, now=None):
 
 
 def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
-                     proactive=False):
+                     proactive=False, unstored_user=None):
     conv = _active_conv_id(conversation_id)
     conn = _connect_db()
     c = conn.cursor()
@@ -4192,7 +4275,8 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
     groups = _group_exchange_turns([(r[0], r[1], r[5]) for r in rows])
     exchange_of = {mid: group[-1] for group in groups for mid in group}
     texts = {group[-1]: [] for group in groups}
-    last_user = next((r[0] for r in reversed(rows) if r[1] == "user"), None)
+    last_user = (next((r[0] for r in reversed(rows) if r[1] == "user"), None)
+                 if unstored_user is None else None)
     mandatory = None if proactive else exchange_of.get(last_user)
     now_local = (now or datetime.now().astimezone()).astimezone()
     out = []
@@ -4216,8 +4300,12 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
             message["_window_exchange"] = exchange
         out.append(message)
         prev_created_at = created_at
+    if unstored_user is not None:
+        # A pending user turn belongs to the required prompt just like an
+        # already-stored newest user row, without participating in history IDs.
+        out.append({"role": "user", "content": unstored_user, "_window_incoming": True})
     summary = _SummarySnapshot(conv, state, {k: "\n".join(v) for k, v in texts.items()},
-                               excluded)
+                               excluded, schedule=unstored_user is None)
     return window.HistoryDraft(conv, out, summary, recall_excluded_ids=excluded,
                                proactive=proactive, now=now_local)
 

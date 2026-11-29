@@ -100,7 +100,9 @@ import {
   setWebReading,
   getReasoning,
   setReasoning,
-  sendInteraction,
+  getTouchMode,
+  setTouchMode as saveTouchMode,
+  sendTouchReaction,
   editMessage,
   deleteMessage,
   undoLastReply,
@@ -185,8 +187,10 @@ const eyeOffIcon = (
   </svg>
 );
 
-import { interactions, pokeSpots } from "./interactions";
+import { interactions } from "./interactions";
 import type { InteractionName } from "./interactions";
+import { TOUCH_TUNABLES, TouchBursts } from "./touchBursts";
+import type { TouchBurst, TouchMode } from "./touchBursts";
 
 // Server tags can carry an "org/" prefix (e.g. "unsloth/Qwen3.8-27B-GGUF")
 // while the model Amadeus actually talks to is the bare name. Compare on the
@@ -258,6 +262,8 @@ export default function App() {
   const [renamingConvId, setRenamingConvId] = useState<number | null>(null);
   const [convDraft, setConvDraft] = useState("");
   const [sessionsBusy, setSessionsBusy] = useState(false);
+  const sessionsBusyRef = useRef(false);
+  sessionsBusyRef.current = sessionsBusy;
   // What is typed lives in ComposerBox (a keystroke redraws only the box);
   // App only knows whether the box is empty (the Send button).
   const [hasText, setHasText] = useState(() => readDraft().trim().length > 0);
@@ -588,6 +594,15 @@ export default function App() {
   const [dropGlow, setDropGlow] = useState(false);
   const [attachNote, setAttachNote] = useState("");
   const [reactionChoice, setReactionChoice] = useState<ReactionChoice>("always");
+  const [touchMode, setTouchMode] = useState<TouchMode | null>(null);
+  const [touchSettingBusy, setTouchSettingBusy] = useState(false);
+  const [touchNotice, setTouchNotice] = useState(false);
+  const [touchBursts] = useState(() => new TouchBursts());
+  const touchScope = useRef(0);
+  const recordedTouchRequests = useRef(new Set<number>());
+  const touchSpeech = useRef<{ done: Promise<void>; revision?: number; id?: number }>({
+    done: Promise.resolve(),
+  });
   // Greeting cooldown: null until the backend reports the setting (an older
   // backend has no such route - the settings row stays hidden).
   const [greetingCooldown, setGreetingCooldown] = useState<number | null>(null);
@@ -678,6 +693,44 @@ export default function App() {
   useEffect(() => {
     void getReactionSetting().then(setReactionChoice).catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    void getTouchMode().then(setTouchMode).catch(() => setTouchMode("natural"));
+  }, []);
+
+  useLayoutEffect(() => {
+    resetTouchScope();
+    return () => touchBursts.reset();
+  }, [displayedConvId, touchMode, touchBursts]);
+
+  useEffect(() => {
+    if (!touchNotice) return;
+    const timer = window.setTimeout(() => setTouchNotice(false), TOUCH_TUNABLES.noticeMs);
+    return () => window.clearTimeout(timer);
+  }, [touchNotice]);
+
+  function resetTouchScope() {
+    touchScope.current += 1;
+    touchBursts.reset();
+    touchSpeech.current = { done: Promise.resolve() };
+    setTouchNotice(false);
+  }
+
+  async function changeTouchMode(mode: TouchMode) {
+    if (touchMode === null || mode === touchMode || touchSettingBusy) return;
+    const previous = touchMode;
+    resetTouchScope();
+    setTouchMode(mode);
+    setTouchSettingBusy(true);
+    try {
+      setTouchMode(await saveTouchMode(mode));
+    } catch {
+      setTouchMode(previous);
+      setSettingsError("Could not save that setting");
+    } finally {
+      setTouchSettingBusy(false);
+    }
+  }
 
   useEffect(() => {
     // The row stays hidden when this fails (older backend, no route).
@@ -2474,6 +2527,7 @@ export default function App() {
       return;
     }
 
+    resetTouchScope();
     try {
       await resetMemory(activeConvId ?? undefined);
 
@@ -2489,54 +2543,114 @@ export default function App() {
     }
   }
 
-  async function handleInteraction(name: InteractionName) {
-    if (loading) return;
+  function touchChatBusy() {
+    return loadingRef.current || (characterRef.current?.isSpeechBusy() ?? false);
+  }
 
-    const interaction = interactions[name];
-    const result = characterRef.current?.playMotion(interaction.motion) ?? "not-ready";
-    if (result === "busy") return;
-    if (result !== "started") {
-      setStatus(result === "missing" ? "Reaction animation is missing" : "Character is still loading");
+  function handleInteraction(spot: InteractionName) {
+    const convId = displayedConvIdRef.current;
+    const mode = touchMode;
+    if (convId == null || mode == null || sessionsBusyRef.current || touchSettingBusy) return;
+    if (mode === "natural" && ceremonyPendingRef.current) return;
+    setTouchNotice(false);
+
+    const motion = mode === "pre-recorded" && spot.endsWith("_shoulder")
+      ? "PokeReaction" : interactions[spot].motion;
+    if (mode === "pre-recorded" && loadingRef.current) return;
+    if (mode === "pre-recorded" || touchBursts.canStartMotion(spot)) {
+      const result = characterRef.current?.playMotion(motion) ?? "not-ready";
+      if (result === "started") touchBursts.motionStarted(spot);
+      else if (mode === "pre-recorded") return;
+    }
+    if (mode === "natural" && touchChatBusy()) {
+      touchBursts.tap(spot);
       return;
     }
 
-    // Unlock audio during the click; the recording URL arrives with the reply.
-    const speechReady = characterRef.current?.prepareSpeech().then(
-      () => true,
-      () => false
+    const scope = touchScope.current;
+    const spokeBefore = userSpokeSeq.current;
+    const playbackBefore = characterRef.current?.speechRevision();
+    const afterUserId = messages.reduce((last, row) =>
+      row.role === "user" ? Math.max(last, row.id ?? 0) : last, 0);
+    // Unlock Web Audio during a real gesture, before the timer or request.
+    const speechReady = prepareReplyAudio();
+    const deliver = (bursts: TouchBurst[]) => void deliverTouch(
+      convId, mode, scope, spokeBefore, playbackBefore, afterUserId, speechReady, bursts,
     );
-    setLoading(true);
+    if (mode === "natural") touchBursts.tap(spot, deliver);
+    else deliver([{ spot, count: 1, elapsed_ms: 0, since_ms: null }]);
+  }
 
-    try {
-      const reply = await sendInteraction(interaction.backendId);
-
-      setMessages((current) => [
-        ...current,
-        {
-          role: "assistant",
-          content: reply.response,
-          id: reply.assistantId,
-          audio_url: reply.audioRelUrl,
-        },
-      ]);
-
-      setStatus("Online");
-      if (reply.speechUrl && await speechReady) {
-        void characterRef.current?.playSpeech(reply.speechUrl).catch((error) => {
-          setStatus(error instanceof Error ? error.message : "Interaction audio failed");
-        });
-      } else if (reply.speechUrl) {
-        setStatus("Audio could not start. Check browser audio permissions and try again.");
+  async function deliverTouch(convId: number, mode: TouchMode, scope: number, spokeBefore: number,
+                              playbackBefore: number | undefined, afterUserId: number,
+                              speechReady: Promise<boolean> | undefined,
+                              bursts: TouchBurst[]) {
+    const tabStillShown = () => displayedConvIdRef.current === convId && !sessionsBusyRef.current;
+    const stillCurrent = () => tabStillShown() && touchScope.current === scope;
+    const canReact = () => stillCurrent() && userSpokeSeq.current === spokeBefore && !loadingRef.current;
+    if (!canReact()) return;
+    if (mode === "pre-recorded") {
+      if (recordedTouchRequests.current.has(convId)) {
+        setTouchNotice(true);
+        return;
       }
-    } catch (error) {
-      setStatus(
-        error instanceof Error
-          ? error.message
-          : "Interaction failed"
-      );
-    } finally {
-      setLoading(false);
+      recordedTouchRequests.current.add(convId);
+    }
+    const busyTaps = mode === "natural" ? touchBursts.previousBusyTaps() : 0;
+    touchBursts.acknowledgeBusyTaps(busyTaps);
+    let saved = false;
+    try {
+      const result = await sendTouchReaction(convId, mode, bursts, afterUserId, busyTaps);
+      if ("superseded" in result) {
+        if (stillCurrent() && result.mode) setTouchMode(result.mode);
+        return;
+      }
+      saved = true;
+      if (!tabStillShown()) return;
+      const { reply } = result;
+      const id = reply.assistantId;
+      const row: MemoryMessage = {
+        role: "assistant", content: reply.response, id, conversation_id: convId,
+        japanese: reply.japanese, has_japanese: !!reply.japanese,
+        audio_url: reply.audioRelUrl, is_touch: true,
+      };
+      setMessages((current) => {
+        if (current.some((message) => message.id === id)) return current;
+        const next = current.findIndex((message) => message.id == null || message.id > id);
+        return next < 0 ? [...current, row] : [...current.slice(0, next), row, ...current.slice(next)];
+      });
       void refreshConversations();
+      if (mode === "natural" && reply.speechUrl && stillCurrent()) {
+        const queue = touchSpeech.current;
+        const url = reply.speechUrl;
+        queue.done = queue.done.then(async () => {
+          const character = characterRef.current;
+          if (!canReact() || !character || !(await speechReady) || id <= (queue.id ?? 0)) return;
+          const revision = character.speechRevision();
+          if (revision !== playbackBefore && revision !== queue.revision) return;
+          if (revision === queue.revision && character.isSpeechBusy()) {
+            await waitUntilQuiet(() => canReact() && character.speechRevision() === revision &&
+              character.isSpeechBusy());
+          }
+          if (!canReact() || character.speechRevision() !== revision || character.isSpeechBusy()) return;
+          const started = character.playSpeech(url);
+          queue.id = id;
+          queue.revision = character.speechRevision();
+          await started;
+        }).catch((error) => {
+          if (stillCurrent()) setStatus(error instanceof Error ? error.message : "Interaction audio failed");
+        });
+      } else if (mode === "pre-recorded" && reply.speechUrl && await speechReady && canReact() &&
+                 characterRef.current?.speechRevision() === playbackBefore) {
+        void characterRef.current?.playSpeech(reply.speechUrl).catch((error) => {
+          if (stillCurrent()) setStatus(error instanceof Error ? error.message : "Interaction audio failed");
+        });
+      }
+    } catch {
+      if (stillCurrent()) setTouchNotice(true);
+    } finally {
+      if (!saved && stillCurrent()) touchBursts.restoreBusyTaps(busyTaps);
+      if (mode === "pre-recorded") recordedTouchRequests.current.delete(convId);
     }
   }
 
@@ -2594,6 +2708,7 @@ export default function App() {
 
   async function newChat() {
     if (sessionsBusy || loading) return;
+    resetTouchScope();
     characterRef.current?.stopSpeech();
     setSessionsBusy(true);
     try {
@@ -2611,6 +2726,7 @@ export default function App() {
 
   async function switchConversation(id: number) {
     if (id === activeConvId || sessionsBusy || loading) return;
+    resetTouchScope();
     // Captured BEFORE the switch: once the target is activated the backend
     // can no longer tell which tab the user came from.
     const previousId = activeConvId;
@@ -2664,6 +2780,7 @@ export default function App() {
   async function deleteConvSession(conv: Conversation) {
     if (sessionsBusy || loading) return;
     if (!window.confirm(`Delete “${conv.title}” and all of its messages?`)) return;
+    if (conv.id === displayedConvIdRef.current) resetTouchScope();
     characterRef.current?.stopSpeech();
     setSessionsBusy(true);
     try {
@@ -2938,7 +3055,7 @@ export default function App() {
     }
   }
 
-  // The user pokes her (the Poke button or a tap on her shoulders): she
+  // The user pokes her with the composer button: she
   // starts talking in the tab on screen. Her line is a greeting-like line of
   // its own (regenerable, no version arrows).
   async function handlePoke() {
@@ -3011,27 +3128,15 @@ export default function App() {
                   className="touch-button"
                   style={interaction.position}
                   aria-label={interaction.label}
-                  disabled={loading}
-                  onClick={() => void handleInteraction(name)}
+                  disabled={touchMode === null || sessionsBusy || touchSettingBusy ||
+                    (touchMode === "natural" && ceremonyPending)}
+                  onClick={() => handleInteraction(name)}
                 >
                   {interaction.label}
                 </button>
               );
             })}
 
-            {Object.entries(pokeSpots).map(([key, spot]) => (
-              <button
-                key={key}
-                type="button"
-                className="touch-button"
-                style={spot.position}
-                aria-label={spot.label}
-                disabled={loading || ceremonyPending}
-                onClick={() => void handlePoke()}
-              >
-                {spot.label}
-              </button>
-            ))}
           </div>
         </div>
 
@@ -3363,7 +3468,7 @@ export default function App() {
                     </button>
                   )}
                   {message.role !== "user" && index === lastAssistantIndex && !loading &&
-                    !message.is_greeting && !message.is_aside && (
+                    !message.is_greeting && !message.is_aside && !message.is_touch && (
                     <>
                       <button
                         type="button"
@@ -3509,6 +3614,7 @@ export default function App() {
           onClosePrivacyNote={pictures.closePrivacyNote}
         />
         {attachNote && <p className="attach-note" role="status">{attachNote}</p>}
+        {touchNotice && <p className="attach-note" role="status">She didn’t react to the tap. Try again.</p>}
         {chatgptMode && !chatGPTSettingsOpen && chatGPTConnection.error && (
           <p className="attach-note settings-error" role="alert">{chatGPTConnection.error}</p>
         )}
@@ -4519,6 +4625,16 @@ export default function App() {
                     {REACTION_CHOICES.map((choice) => (
                       <option key={choice.value} value={choice.value}>{choice.label}</option>
                     ))}
+                  </select>
+                </div>
+
+                <div className="settings-field">
+                  <SettingsLabel htmlFor="touch-reactions" tip="Natural uses the chat context to write her reaction. Pre-recorded plays instantly, but may not fit the mood or conversation.">Touch reactions</SettingsLabel>
+                  <select id="touch-reactions" value={touchMode ?? "natural"}
+                    disabled={touchMode === null || touchSettingBusy}
+                    onChange={(event) => void changeTouchMode(event.target.value as TouchMode)}>
+                    <option value="natural">Natural</option>
+                    <option value="pre-recorded">Pre-recorded</option>
                   </select>
                 </div>
 

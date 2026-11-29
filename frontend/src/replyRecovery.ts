@@ -85,7 +85,8 @@ export function markNotSent(conversation: number, turn: PendingTurn) {
 }
 
 export function reconcilePendingTurns(conversation: number, history: MemoryMessage[]) {
-  const saved = new Set(history.filter((message) => message.role === "user").map((message) => message.request_id));
+  const saved = new Set(history.filter((message) => message.role === "user" && !message.is_touch)
+    .map((message) => message.request_id));
   const pending = readPendingTurns(conversation);
   if (pending.length) {
     writePendingTurns(conversation, pending.filter((turn) => !saved.has(turn.id))
@@ -96,7 +97,7 @@ export function reconcilePendingTurns(conversation: number, history: MemoryMessa
 export function unansweredUserMessageId(history: MemoryMessage[]): number | undefined {
   for (let i = history.length - 1; i >= 0; i--) {
     const message = history[i];
-    if (message.id == null) continue;
+    if (message.id == null || message.is_touch) continue;
     if (message.role === "user") return message.id;
     if (message.role === "assistant" && !message.is_aside && !message.is_greeting) return undefined;
   }
@@ -117,7 +118,8 @@ export function optimisticUserMessage(
 }
 
 export function withNotSentMessages(history: MemoryMessage[], turns: PendingTurn[]): MemoryMessage[] {
-  const visible = new Set(history.map((message) => message.request_id));
+  const visible = new Set(history.filter((message) => message.role === "user" && !message.is_touch)
+    .map((message) => message.request_id));
   return [...history, ...turns.filter((turn) => turn.notSent && !visible.has(turn.id))
     .map(optimisticUserMessage)];
 }

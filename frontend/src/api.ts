@@ -5,6 +5,7 @@ import type { ClientDevice } from "./clientContext";
 import { normalizeSources } from "./sources";
 import type { SourceEntry } from "./sources";
 import type { PictureInfo } from "./attachments";
+import type { TouchBurst, TouchMode } from "./touchBursts";
 
 export type Conversation = {
   id: number;
@@ -41,6 +42,7 @@ export type MemoryMessage = {
   doc_reads?: string;
   /** Her "hold on, let me check" line before a web answer (own line, no Regenerate). */
   is_aside?: boolean;
+  is_touch?: boolean;
   /** Your message's pictures (user rows). */
   attachments?: PictureInfo[];
   /** Screen-only: her voice started before the English line arrived. */
@@ -818,35 +820,68 @@ export async function setReasoning(levels: Partial<Record<ReasoningKey, Reasonin
   }));
 }
 
-export async function sendInteraction(interactionValue: number): Promise<MessageReply> {
-  const response = await fetch(`${API_BASE}/doSpecialInteraction`, {
+function readTouchMode(value: unknown): TouchMode {
+  if (value === "natural" || value === "pre-recorded") return value;
+  throw new Error("Invalid touch reaction setting");
+}
+
+export async function getTouchMode(): Promise<TouchMode> {
+  const data = await parseResponse(await fetch(`${API_BASE}/touchReactionSetting`, { cache: "no-store" }));
+  return readTouchMode(data.value);
+}
+
+export async function setTouchMode(value: TouchMode): Promise<TouchMode> {
+  const data = await parseResponse(await fetch(`${API_BASE}/touchReactionSetting`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ value }),
+  }));
+  return readTouchMode(data.value);
+}
+
+export async function sendTouchReaction(
+  conversationId: number,
+  mode: TouchMode,
+  bursts: TouchBurst[],
+  afterUserId: number,
+  busyTaps: number,
+): Promise<{ reply: MessageReply & { assistantId: number; japanese: string } } |
+           { superseded: true; mode?: TouchMode }> {
+  const response = await fetch(`${API_BASE}/conversations/${conversationId}/touch`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      interaction_value: interactionValue,
-    }),
+    body: JSON.stringify({ ...(mode === "natural" ? { bursts } : bursts[0]),
+      mode, after_user_id: afterUserId, busy_taps: busyTaps }),
   });
 
+  if (response.status === 409) {
+    const data = await response.json();
+    if (data.superseded === true) {
+      return { superseded: true, mode: data.mode === undefined ? undefined : readTouchMode(data.mode) };
+    }
+    throw new Error("Touch reaction failed");
+  }
   const data = await parseResponse(response);
-  if (typeof data.response !== "string") throw new Error("Invalid interaction response");
-  return {
+  if (typeof data.response !== "string" || typeof data.response_id !== "number" ||
+      data.conversation_id !== conversationId || typeof data.japanese !== "string") {
+    throw new Error("Invalid touch reaction response");
+  }
+  const audioRelUrl = typeof data.audio_url === "string" && data.audio_url.startsWith("/reaction_audio/")
+    ? data.audio_url : undefined;
+  const speechUrl = audioRelUrl ? `${API_BASE}${audioRelUrl}`
+    : typeof data.speech_id === "string" ? `${API_BASE}/speech/${encodeURIComponent(data.speech_id)}`
+    : undefined;
+  return { reply: {
     response: data.response,
-    speechUrl:
-      typeof data.audio_url === "string" &&
-      data.audio_url.startsWith("/reaction_audio/")
-        ? `${API_BASE}${data.audio_url}`
-        : undefined,
+    japanese: data.japanese,
+    speechUrl,
     userId: typeof data.event_id === "number" ? data.event_id : undefined,
-    assistantId: typeof data.response_id === "number" ? data.response_id : undefined,
-    conversationId:
-      typeof data.conversation_id === "number" ? data.conversation_id : undefined,
-    audioRelUrl:
-      typeof data.audio_url === "string" && data.audio_url.startsWith("/")
-        ? data.audio_url
-        : undefined,
-  };
+    assistantId: data.response_id,
+    conversationId,
+    audioRelUrl,
+  } };
 }
 
 /** Saves an edit. For one of HER replies the backend also rewrites her

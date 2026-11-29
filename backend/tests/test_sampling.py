@@ -32,13 +32,13 @@ class SamplingBase(unittest.TestCase):
             out[name] = {"enabled": True, "value": value}
         return out
 
-    def _build(self, base_url, settings, enable_thinking=False):
+    def _build(self, base_url, settings, enable_thinking=False, **options):
         # Note: deliberately does NOT clear _REJECTED - a "retry" build must
         # see the rejection recorded by maybe_strip_rejected_params.
         self.llm.reset_llm()
         with patch.object(self.llm, "_server_url", return_value=base_url), \
              patch.object(self.memory, "load_sampling", return_value=settings):
-            return self.llm.get_llm("sk-test", "test-model", enable_thinking=enable_thinking)
+            return self.llm.get_llm("sk-test", "test-model", enable_thinking=enable_thinking, **options)
 
 
 class SamplingPersistenceTests(SamplingBase):
@@ -128,6 +128,46 @@ class SamplingClientTests(SamplingBase):
                              self._with(self.memory.default_sampling(), temperature=1.1))
         self.assertEqual(first.temperature, 0.5)
         self.assertEqual(second.temperature, 1.1)
+
+    def test_touch_reuses_chat_output_cap(self):
+        builtin_cap = self.llm.BUILTIN_MAX_TOKENS
+        medium_budget = self.llm.THINKING_BUDGETS["medium"]
+        cases = (
+            (True, False, None, builtin_cap),
+            (False, False, None, 4096),
+            (False, False, 777, 777),
+            (True, True, 256, builtin_cap + medium_budget),
+            (False, True, 8192, 8192),
+        )
+        for builtin, enable_thinking, user_cap, expected_cap in cases:
+            with self.subTest(builtin=builtin, thinking=enable_thinking, user_cap=user_cap), \
+                    patch.object(self.llm.builtin_llm, "active", return_value=builtin), \
+                    patch.object(self.llm.builtin_llm, "model_name", return_value="amadeus-builtin"), \
+                    patch.object(self.llm.chatgpt_llm, "active", return_value=False), \
+                    patch.object(self.llm, "context_limits"), \
+                    patch.object(self.llm.context_window, "encoding_for"):
+                settings = self.memory.default_sampling()
+                if user_cap is not None:
+                    settings = self._with(settings, max_tokens=user_cap)
+                url = "http://localhost:8888/v1"
+                normal = self._build(url, settings, enable_thinking)
+                reasoning = "medium" if enable_thinking else "off"
+                timeout = self.llm.reply_timeout(reasoning)
+                touch = self._build(url, settings, enable_thinking, single_call_timeout=timeout)
+                self.assertEqual(normal.max_tokens, expected_cap)
+                self.assertEqual(touch.max_tokens, normal.max_tokens)
+                self.assertEqual(touch.extra_body, normal.extra_body)
+                self.assertEqual(touch.request_timeout, normal.request_timeout)
+                self.assertEqual(touch.max_retries, 0)
+
+    def test_touch_reuses_chatgpt_reasoning_and_timeout(self):
+        chatgpt = self.llm.chatgpt_llm
+        with patch.object(chatgpt, "active", return_value=True), \
+                patch.object(chatgpt, "client") as client:
+            timeout = self.llm.reply_timeout("high")
+            self.assertEqual(timeout, chatgpt.REPLY_TIMEOUT)
+            self.llm.get_llm("unused", "test-model", reasoning="high", single_call_timeout=timeout)
+        client.assert_called_once_with(use_saved_reasoning=True, timeout=timeout, single_call=True)
 
 
 class ParamRejectionTests(SamplingBase):

@@ -7,7 +7,11 @@ character models, artwork, voice recordings, and model weights — are not
 covered by this MIT license and remain subject to their respective licenses
 and permissions.
 
-Three external components deserve a special mention:
+External components and contributions:
+
+- **Touch reactions** from [reflectors02/Amadeus-Project](https://github.com/reflectors02/Amadeus-Project)
+  (commits `a438691` and `aa0f5ea`). Credit to reflectors02 for the MIT-licensed
+  implementation and reaction line set used for the neck, arms, and belly.
 
 - **GPT-SoVITS** ([RVC-Boss/GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS),
   by lj1995 and contributors) — the voice engine. MIT-licensed; it is cloned

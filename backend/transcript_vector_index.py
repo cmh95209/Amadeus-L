@@ -48,7 +48,7 @@ _SOURCE_SQL = """
     SELECT m.id, m.conversation_id, m.role, m.content, m.japanese, m.created_at, m.turn, c.title
     FROM messages m JOIN conversations c ON c.id = m.conversation_id
     WHERE COALESCE(m.active, 1) = 1 AND COALESCE(m.aside, 0) = 0
-      AND COALESCE(m.greeting, 0) = 0 AND m.role IN ('user', 'assistant')
+      AND COALESCE(m.greeting, 0) = 0 AND m.touch IS NULL AND m.role IN ('user', 'assistant')
 """
 
 

@@ -178,6 +178,38 @@ class ReplyRecoveryTests(_FreshAppTests):
         self.assertEqual([call.args[1:] for call in self.mirror.call_args_list],
                          [("user", "Edited question"), ("assistant", "こんにちは。")])
 
+    def test_touch_rows_do_not_claim_request_ids_or_block_ask_again(self):
+        request_id = self.body["request_id"]
+        user_id = self.memory.append_message("user", "Original", self.conv, client="phone",
+                                             request_id=request_id)
+        event_id, touch_id = self.memory.append_touch_reaction(
+            self.conv, "head", "Tapped her head", "Oh!", "あっ。", after_user_id=user_id,
+        )
+        conn = self.memory._connect_db()
+        try:
+            conn.execute("UPDATE messages SET request_id = ? WHERE id = ?", (request_id, event_id))
+            conn.execute("UPDATE messages SET reply_to = ? WHERE id = ?", (user_id, touch_id))
+            conn.commit()
+        finally:
+            conn.close()
+
+        self.assertEqual(self.memory.load_request_turn(self.conv, request_id), (user_id, None))
+        self.assertIsNone(self.memory.load_unanswered_content(self.conv, event_id))
+        question, reaction = self.memory.load_memory_raw(self.conv)
+        self.assertEqual((question["id"], question["client"], question["request_id"]),
+                         (user_id, "phone", request_id))
+        self.assertNotIn("is_touch", question)
+        self.assertEqual(reaction["id"], touch_id)
+        self.assertTrue(reaction["is_touch"])
+
+        model = self.patch(self.chat, "getResponsePacked", return_value=self.pack)
+        reply = events(self.client.post(self.ask_again_url(user_id), json={}))[-1]
+        self.assertEqual((reply["phase"], reply["user_id"]), ("reply", user_id))
+        self.assertEqual(self.status(request_id)["assistant_id"], reply["assistant_id"])
+        self.assertEqual(self.memory.get_message_before([reply["assistant_id"]], self.conv)["id"],
+                         user_id)
+        model.assert_called_once()
+
     def test_two_ask_again_requests_start_one_model_call(self):
         user_id = self.memory.append_message("user", "Legacy question", self.conv)
         started, release = threading.Event(), threading.Event()

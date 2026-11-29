@@ -572,7 +572,7 @@ def make_ffmpeg(pc):
 
 @pytest.mark.parametrize("evidence", ["none", "missing-date", "other-date", "other-prefix", "replaced-folder",
                                       "missing-ffprobe", "valid", "preserved-zip-dates", "same-day-upgrade",
-                                      "different-scope", "conflicting-scope", "user-file"])
+                                      "different-scope", "conflicting-scope", "user-file", "v2.1.1-log"])
 def test_windows_ffmpeg_is_targeted_by_current_id_scope_and_version(pc, monkeypatch, capsys, evidence):
     path, entry = make_ffmpeg(pc)
     if evidence == "same-day-upgrade":
@@ -581,6 +581,9 @@ def test_windows_ffmpeg_is_targeted_by_current_id_scope_and_version(pc, monkeypa
         write_ffmpeg_log(pc, scope="machine")
     elif evidence == "conflicting-scope":
         write_ffmpeg_log(pc, command_scope="machine")
+    elif evidence == "v2.1.1-log":
+        # v2.1.1 hid winget's output: no scope, id or version in its log.
+        write_log(pc, "Installing FFmpeg ... (can take a few minutes)", "Installed FFmpeg.")
     elif evidence != "none":
         write_ffmpeg_log(pc)
     if evidence in ("missing-date", "other-date"):
@@ -615,7 +618,7 @@ def test_windows_ffmpeg_is_targeted_by_current_id_scope_and_version(pc, monkeypa
 
     with patch.object(subprocess, "run", side_effect=uninstall) as call:
         cleanup.cleanup(pc)
-    removed = evidence in ("valid", "preserved-zip-dates")
+    removed = evidence in ("valid", "preserved-zip-dates", "v2.1.1-log")
     assert call.call_count == int(removed)
     assert path.exists() is not removed
     if evidence == "missing-ffprobe":
@@ -763,8 +766,9 @@ def test_windows_conda_keeps_unverified_uninstallers(pc, monkeypatch, change, ca
     assert "Kept Conda" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("installer", ["v3.3.0", "v4.12.1"])  # v4.12.1 = the v2.1.1 release
 @pytest.mark.parametrize("keep_user_settings", [False, True])
-def test_windows_stock_channels_and_only_the_logged_notify_key_are_handled(pc, monkeypatch, keep_user_settings):
+def test_windows_stock_channels_and_only_the_logged_notify_key_are_handled(pc, monkeypatch, keep_user_settings, installer):
     monkeypatch.setattr(cleanup, "WINDOWS", True)
     prefix = make_conda(pc)
     records = [make_nsis(pc, prefix)]
@@ -785,7 +789,7 @@ def test_windows_stock_channels_and_only_the_logged_notify_key_are_handled(pc, m
     tos.parent.mkdir(parents=True)
     tos.touch()
     (pc.install / "install_log.txt").write_text(
-        f"Amadeus install (installer v3.3.0) started {pc.event_time:%m/%d/%Y %H:%M:%S}\n"
+        f"Amadeus install (installer {installer}) started {pc.event_time:%m/%d/%Y %H:%M:%S}\n"
         f"Installed Miniconda.\nUsing conda: {prefix}/Scripts/conda.exe\nConda terms of service handled (required by newer conda).\n",
         encoding="utf-8")
 

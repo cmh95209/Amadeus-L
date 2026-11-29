@@ -211,9 +211,10 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
     conda_install = None
     embed_download = None
     completed_embed = None
-    windows_legacy = any(WINDOWS_LOG_HEADER.fullmatch(line) and LEGACY_EMBED_VERSIONS.fullmatch(
-        WINDOWS_LOG_HEADER.fullmatch(line)[1]) for line in cleaned)
-    notify_setting = windows_legacy and any(line.startswith("Conda terms of service handled") for line in cleaned)
+    # Every released Windows installer (v2.1.1 / installer v4.x onward) runs `conda config --set
+    # notify_outdated_conda false` right after logging this terms-of-service line.
+    windows_log = any(WINDOWS_LOG_HEADER.fullmatch(line) for line in cleaned)
+    notify_setting = windows_log and any(line.startswith("Conda terms of service handled") for line in cleaned)
     shell_init = LEGACY_SHELL_INIT in cleaned
     for raw, line in zip(raw_lines, cleaned):
         windows_header = WINDOWS_LOG_HEADER.fullmatch(line)
@@ -1185,7 +1186,15 @@ def proof(kind, path, events, registration, runtime_model, links, home, size, re
     ordinary(path)
     applicable = [event for event in reversed(events) if event.kind == kind and event.path in (None, path)]
     if kind == "ffmpeg" and registration:
-        applicable = [event for event in applicable if (event.product, event.version, event.scope) ==
+        installed = [entry for entry in windows_registrations() if entry.package == FFMPEG_ID]
+
+        def logged(event):
+            if (event.product, event.version, event.scope) == (None, None, None) and len(installed) == 1:
+                # Older installers (v2.1.1 onward) ran `winget install -e --id Gyan.FFmpeg` with its output hidden:
+                # winget's default scope for this portable package is the current user; the version was not logged.
+                return FFMPEG_ID, registration.version, "user"
+            return event.product, event.version, event.scope
+        applicable = [event for event in applicable if logged(event) ==
                       (registration.package, registration.version, registration.scope)]
         if not applicable:
             raise ValueError("the logged FFmpeg package, version and scope do not match the WinGet registration")

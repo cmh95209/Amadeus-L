@@ -246,9 +246,14 @@ current external FFmpeg, Conda or memory model to a dated install event and
 independent local evidence. It records verified outside items in
 `Amadeus-Project/.runtime/outside_installs.json` and tracks unfinished removals
 in `runtime/outside_cleanup.json`. A later successful startup check allows the
-installer to verify or resume unfinished cleanup. The summary lists pip and
-other retained caches. Removing a verified old Conda also removes the recorded
-links inside it, so an older Amadeus copy using that Conda needs to update.
+installer to reconcile unfinished cleanup using the recorded files and vendor
+process status. WinGet uses the logged package, version and scope and checks
+the publisher's ZIP inventory before uninstalling. Windows Conda cleanup uses
+a verified per-user NSIS build and waits for its process tree to finish. Unix
+Conda cleanup matches preserved legacy logs to the prefix's dated metadata.
+The installers record scoped Conda configuration changes and can retire an old
+tools folder made up entirely of their links. The summary lists pip and other
+retained caches. Older Amadeus copies that used removed links need to update.
 
 Runtime readers look for environments, tools and the Hugging Face cache under
 `<install>/runtime/`, then use valid paths recorded in the project's

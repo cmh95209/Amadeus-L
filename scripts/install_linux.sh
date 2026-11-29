@@ -3146,8 +3146,8 @@ if [ -f "$INSTALL_LOG" ] && [ ! -L "$INSTALL_LOG" ]; then
     fi
     if [ "$(cd "$INSTALL_DIR" && pwd -P)" = "$INSTALL_DIR" ] &&
         grep -Eq "(Miniconda|Miniforge) installed at /|Download(ing|ed) the memory model into|Her memory's search model .* starts downloading in the background now" "$INSTALL_LOG"; then
-        if archive="$(mktemp "$INSTALL_DIR/install_linux_legacy.XXXXXX")"; then
-            cp "$INSTALL_LOG" "$archive" || log "  Could not preserve the previous install log."
+        if archive="$(mktemp "$INSTALL_DIR/install_linux_legacy.mtime.XXXXXX")"; then
+            cp -p "$INSTALL_LOG" "$archive" || log "  Could not preserve the previous install log."
         fi
     fi
 fi

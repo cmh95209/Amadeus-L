@@ -1,6 +1,9 @@
 """Fake-PC coverage for the installers' final outside cleanup pass."""
+from dataclasses import replace
 from datetime import datetime, timedelta
+import hashlib
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -9,6 +12,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 from unittest.mock import patch
+import zipfile
 
 import pytest
 
@@ -27,13 +31,20 @@ def pc(tmp_path, monkeypatch):
     (install / "Amadeus-Project" / ".runtime").mkdir(parents=True)
     runtime = install / "runtime"
     runtime.mkdir()
-    active_conda = runtime / "conda"
+    active_conda = runtime / "miniconda3" / "Scripts" / "conda.exe"
+    active_conda.parent.mkdir(parents=True)
     active_conda.touch()
-    for name in ("CONDA_ENVS_PATH", "CONDA_ENVS_DIRS", "CONDA_PKGS_DIRS", "CONDA_PREFIX", "CONDA_EXE", "CONDARC", "ProgramData"):
+    for name in ("CONDA_ENVS_PATH", "CONDA_ENVS_DIRS", "CONDA_PKGS_DIRS", "CONDA_PREFIX", "CONDA_EXE", "CONDARC",
+                 "ProgramData", "LOCALAPPDATA", "AMADEUS_SHARED_TOOLS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     event_time = datetime.now().replace(microsecond=0) + timedelta(seconds=30)
     monkeypatch.setattr(cleanup, "installation_time", lambda path: event_time)
+    monkeypatch.setattr(cleanup, "windows_nsis_effects", lambda path, entry: [f"HKCU\\Uninstall\\{entry.key}"])
+    monkeypatch.setattr(cleanup, "ffmpeg_archive_inventory", lambda version: {
+        Path(f"ffmpeg-{version}-full_build/bin/ffmpeg.exe"): (0, 0),
+        Path(f"ffmpeg-{version}-full_build/bin/ffprobe.exe"): (0, 0),
+    })
     return SimpleNamespace(home=home, install=install, hf_home=runtime / "huggingface", active_conda=active_conda,
                            user_packages=None, machine_packages=None, menu=None, apply=True, own_ffmpeg_ready=True,
                            event_time=event_time, receipts_only=False)
@@ -43,6 +54,38 @@ def write_log(pc, *lines, owner=None):
     (pc.install / "install_log_legacy_fixture.txt").write_text(
         "\n".join((f"Install started at {pc.event_time}", f"Install folder: {owner or pc.install}", *lines)),
         encoding="utf-8")
+
+
+def write_ffmpeg_log(pc, scope="user", version="7.1", command_scope=None):
+    target = "this user" if scope == "user" else "all users"
+    write_log(pc, f"Installing FFmpeg for {target} ... (can take a few minutes)",
+              f">>> Installing FFmpeg (for {target}): winget.exe install -e --id Gyan.FFmpeg --scope {command_scope or scope}",
+              f"| Found FFmpeg [Gyan.FFmpeg] Version {version}", "Installed FFmpeg.")
+
+
+def test_ffmpeg_inventory_reads_only_the_publisher_zip_tail(monkeypatch):
+    stream = io.BytesIO()
+    contents = b"archive members and file data" * 100
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr("ffmpeg-9.1-full_build/bin/ffmpeg.exe", contents)
+    archive_size = len(stream.getvalue())
+    tail = stream.getvalue()[-200:]
+
+    class Response(io.BytesIO):
+        status = 206
+        headers = {"Content-Range": f"bytes {archive_size - len(tail)}-{archive_size - 1}/{archive_size}"}
+
+        def geturl(self):
+            return "https://release-assets.githubusercontent.com/asset"
+
+    def get_tail(request, timeout):
+        assert request.full_url.endswith("/9.1/ffmpeg-9.1-full_build.zip")
+        assert request.get_header("Range") == f"bytes=-{cleanup.ARCHIVE_TAIL}"
+        return Response(tail)
+
+    monkeypatch.setattr(cleanup, "urlopen", get_tail)
+    inventory = cleanup.ffmpeg_archive_inventory("9.1")
+    assert inventory[Path("ffmpeg-9.1-full_build/bin/ffmpeg.exe")][0] == len(contents)
 
 
 def test_windows_v330_sandbox_log_records_three_install_events(pc):
@@ -55,6 +98,8 @@ def test_windows_v330_sandbox_log_records_three_install_events(pc):
         "23:10:18    Installed Miniconda.",
         rf"23:10:18    Using conda: {prefix}\Scripts\conda.exe",
         "23:10:30    Installing FFmpeg for this user ... (can take a few minutes)",
+        "23:10:30  >>> Installing FFmpeg (for this user): winget.exe install -e --id Gyan.FFmpeg --silent --scope user",
+        "      | Found FFmpeg [Gyan.FFmpeg] Version 9.1",
         "23:10:47    Installed FFmpeg.",
         "23:12:35    Her memory's search model (about 1.2 GB) starts downloading in the background now.",
         "23:12:35    background download 'memory' (python pid 1352): Qwen/Qwen3-Embedding-0.6B",
@@ -63,7 +108,8 @@ def test_windows_v330_sandbox_log_records_three_install_events(pc):
     )), encoding="utf-8")
     assert list(cleanup.archived_events(pc.install, project, pc.home)) == [
         cleanup.Event("conda", prefix, datetime(2026, 11, 29, 23, 10, 18), datetime(2026, 11, 29, 23, 9, 32), "Miniconda3"),
-        cleanup.Event("ffmpeg", None, datetime(2026, 11, 29, 23, 10, 47), datetime(2026, 11, 29, 23, 10, 30)),
+        cleanup.Event("ffmpeg", None, datetime(2026, 11, 29, 23, 10, 47), datetime(2026, 11, 29, 23, 10, 30),
+                      "Gyan.FFmpeg", "9.1", "user"),
         cleanup.Event("embedder", cleanup.default_embedder(pc.home), datetime(2026, 11, 29, 23, 16, 12),
                       datetime(2026, 11, 29, 23, 12, 35)),
     ]
@@ -114,6 +160,22 @@ def test_unix_legacy_log_wording_still_needs_timing(pc, platform, distribution, 
         [("conda", Path(prefix)), ("embedder", cleanup.default_embedder(pc.home))] if dated else [])
 
 
+@pytest.mark.parametrize("platform", ["linux", "macos"])
+def test_undated_released_unix_log_uses_only_preserved_mtime(pc, platform):
+    project = pc.install / "Amadeus-Project"
+    archived = pc.install / f"install_{platform}_legacy.mtime.123abc"
+    archived.write_text("  Miniforge installed at /home/person/miniforge3.\n"
+                        f"  {cleanup.LEGACY_SHELL_INIT}\n"
+                        f"  (Install log saved to: {pc.install / f'install_{platform}.log'})\n", encoding="utf-8")
+    timestamp = pc.event_time.timestamp()
+    os.utime(archived, (timestamp, timestamp))
+    events = list(cleanup.archived_events(pc.install, project, pc.home))
+    assert events == [cleanup.Event("conda", Path("/home/person/miniforge3"), pc.event_time,
+                                    product="Miniforge3", unix_undated=True, shell_init=True, notify_setting=True)]
+    archived.rename(pc.install / f"install_{platform}_legacy.123abc")
+    assert not list(cleanup.archived_events(pc.install, project, pc.home))
+
+
 def make_conda(pc, kind="miniconda3"):
     prefix = pc.home / kind
     meta = prefix / "conda-meta"
@@ -123,6 +185,47 @@ def make_conda(pc, kind="miniconda3"):
     (prefix / "bin").mkdir()
     (prefix / "bin/conda").touch()
     return prefix
+
+
+def make_nsis(pc, prefix, include_location=True):
+    version = "py314_26.9.4-1"
+    info = {"name": "Miniconda3", "version": version, "type": "exe", "platform": "win-64"}
+    for root in (prefix, pc.active_conda.parent.parent):
+        (root / ".installer.info").write_text(json.dumps(info), encoding="utf-8")
+        (root / ".nonadmin").touch()
+        (root / "Uninstall-Miniconda3.exe").touch()
+        (root / "_conda.exe").touch()
+        (root / "condabin").mkdir()
+        (root / "condabin" / "conda.bat").touch()
+        (root / "pre_uninstall.bat").write_text(":: this is an empty pre uninstall .bat script\n", encoding="utf-8")
+    package = prefix / "conda-meta" / "conda-25-1.json"
+    package.write_text(json.dumps({"files": ["bin/conda", "condabin/conda.bat"]}), encoding="utf-8")
+    executable = prefix / "Uninstall-Miniconda3.exe"
+    return cleanup.Registration("conda", "user", str(prefix) if include_location else "", f"Miniconda3 {version}",
+                                "", version, "", f'"{executable}"')
+
+
+@pytest.mark.parametrize("shell", ["bash", "zsh"])
+@pytest.mark.parametrize("evidence", ["owned", "later-prefix", "changed-block"])
+def test_undated_unix_conda_checks_birth_and_removes_only_the_stock_shell_block(pc, monkeypatch, shell, evidence):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    prefix = make_conda(pc, "miniforge3")
+    info = prefix / ".installer.info"
+    info.write_text(json.dumps({"name": "Miniforge3", "version": "26.9.4-1", "type": "sh"}), encoding="utf-8")
+    event = cleanup.Event("conda", prefix, pc.event_time, product="Miniforge3", unix_undated=True,
+                          shell_init=True, notify_setting=True)
+    monkeypatch.setattr(cleanup, "archived_events", lambda *args: [event])
+    if evidence == "later-prefix":
+        monkeypatch.setattr(cleanup, "installation_time", lambda path: pc.event_time + timedelta(days=1))
+    rc = pc.home / f".{shell}rc"
+    block = cleanup.conda_init_block(prefix, shell)
+    if evidence == "changed-block":
+        block = block.replace("unset __conda_setup", "unset __conda_setup # custom")
+    before = "# My preferences\n" + block + "alias ls='ls -a'\n"
+    rc.write_bytes(before.encode("utf-8"))
+    cleanup.cleanup(pc)
+    assert prefix.exists() == (evidence != "owned")
+    assert rc.read_text(encoding="utf-8") == ("# My preferences\nalias ls='ls -a'\n" if evidence == "owned" else before)
 
 
 @pytest.mark.parametrize("evidence, removed", [("matching", True), ("missing", False), ("copied", False), ("reinstall", False)])
@@ -158,6 +261,46 @@ def test_user_changes_keep_conda_prefix(pc, monkeypatch, addition, capsys):
     assert "Kept Conda" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("extra", ["archive", "cache", "bind-mount"])
+def test_conda_keeps_unverified_cache_entries_and_bind_mounts(pc, monkeypatch, extra, capsys):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    prefix = make_conda(pc)
+    write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
+    cache = prefix / "pkgs"
+    if extra == "archive":
+        added = cache / "my-work-1-0.conda"
+    elif extra == "cache":
+        added = cache / "cache" / "personal.json"
+    else:
+        mount = cache / "cache"
+        added = mount / "keep.txt"
+        monkeypatch.setattr(cleanup, "linux_mounts", lambda: {mount})
+    added.parent.mkdir(parents=True)
+    added.write_text("user data", encoding="utf-8")
+    cleanup.cleanup(pc)
+    assert added.read_text() == "user data"
+    assert "Kept Conda" in capsys.readouterr().out
+
+
+def test_stock_conda_package_cache_uses_the_installed_record_hash(pc, monkeypatch):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    prefix = make_conda(pc)
+    record = prefix / "conda-meta" / "conda-25-1.json"
+    channel = "https://repo.anaconda.com/pkgs/main/linux-64"
+    name = "conda-25-1.conda"
+    contents = b"installed package"
+    checksum = hashlib.sha256(contents).hexdigest()
+    package = {"files": ["bin/conda"], "fn": name, "sha256": checksum, "url": f"{channel}/{name}"}
+    record.write_text(json.dumps(package), encoding="utf-8")
+    cache = prefix / "pkgs" / "cache"
+    cache.mkdir(parents=True)
+    (cache.parent / name).write_bytes(contents)
+    (cache / "12345678.json").write_text(json.dumps({"_url": channel, "packages.conda": {name: {"sha256": checksum}}}))
+    write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
+    cleanup.cleanup(pc)
+    assert not prefix.exists()
+
+
 def test_removing_unix_conda_unlinks_recorded_env_without_touching_target(pc, monkeypatch):
     monkeypatch.setattr(cleanup, "WINDOWS", False)
     prefix = make_conda(pc)
@@ -185,8 +328,7 @@ def test_windows_conda_uninstaller_runs_after_unlinking_junctions(pc, monkeypatc
     monkeypatch.setattr(cleanup, "WINDOWS", True)
     prefix = make_conda(pc)
     executable = prefix / "Uninstall-Miniconda3.exe"
-    executable.touch()
-    entry = cleanup.Registration("conda", "user", "", "Miniconda3 25", "", "25", "", f'"{executable}"')
+    entry = make_nsis(pc, prefix, include_location=False)
     records = [entry]
     monkeypatch.setattr(cleanup, "windows_registrations", lambda: records)
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
@@ -195,24 +337,90 @@ def test_windows_conda_uninstaller_runs_after_unlinking_junctions(pc, monkeypatc
     (target / "python.exe").touch()
     old = prefix / "envs" / "amadeus"
     old.parent.mkdir()
-    subprocess.run([powershell, "-NoProfile", "-Command",
-                    "New-Item -ItemType Junction -Path $env:AMADEUS_TEST_LINK "
-                    "-Target $env:AMADEUS_TEST_TARGET -ErrorAction Stop | Out-Null"],
-                   env=dict(os.environ, AMADEUS_TEST_LINK=str(old), AMADEUS_TEST_TARGET=str(target)), check=True)
+    create_directory_link(old, target)
     (pc.install / "runtime" / "env_links.txt").write_text(f"{old}\n{target}\n", encoding="utf-8")
 
-    def uninstall(command, **kwargs):
-        assert command == [str(executable), "/S"]
+    def uninstall(staged, root, stage):
+        assert root == prefix and staged.parent == stage and staged.name == executable.name
         assert cleanup.metadata(old) is None
         assert (target / "python.exe").is_file()
         shutil.rmtree(prefix)
         records.clear()
+        return 0
 
-    with patch.object(subprocess, "run", side_effect=uninstall) as call:
+    with patch.object(cleanup, "run_nsis", side_effect=uninstall) as call:
         cleanup.cleanup(pc)
         call.assert_called_once()
     assert not prefix.exists()
     assert (target / "python.exe").is_file()
+
+
+def create_directory_link(old, target):
+    if os.name != "nt":
+        old.symlink_to(target, target_is_directory=True)
+        return
+    powershell = shutil.which("powershell.exe")
+    if not powershell:
+        pytest.skip("PowerShell is unavailable")
+    subprocess.run([powershell, "-NoProfile", "-Command",
+                    "New-Item -ItemType Junction -Path $env:AMADEUS_TEST_LINK "
+                    "-Target $env:AMADEUS_TEST_TARGET -ErrorAction Stop | Out-Null"],
+                   env=dict(os.environ, AMADEUS_TEST_LINK=str(old), AMADEUS_TEST_TARGET=str(target)), check=True)
+
+
+@pytest.mark.parametrize("contents", ["owned-links", "mixed", "shared", "interrupted"])
+def test_old_tools_folder_is_removed_only_when_every_child_is_an_owned_link(pc, monkeypatch, capsys, contents):
+    root = pc.home / ".amadeus-tools"
+    root.mkdir()
+    runtime = pc.install / "runtime"
+    links = []
+    for name in ("git", "node"):
+        target = runtime / "tools" / name
+        target.mkdir(parents=True)
+        (target / "keep.txt").touch()
+        old = root / name
+        create_directory_link(old, target)
+        links.extend((str(old), str(target)))
+    (runtime / "env_links.txt").write_text("\n".join(links) + "\n", encoding="utf-8")
+    if contents == "mixed":
+        (root / "my-notes.txt").touch()
+    if contents == "shared":
+        (root / ".shared").touch()
+    if contents == "interrupted":
+        saved = cleanup.unlink_link
+
+        def interrupt(old, target):
+            if sum(1 for _ in root.iterdir()) == 1:
+                raise OSError("interrupted")
+            saved(old, target)
+
+        with patch.object(cleanup, "unlink_link", side_effect=interrupt):
+            cleanup.cleanup(pc)
+        journal = json.loads((runtime / "outside_cleanup.json").read_text())
+        assert journal[str(root)]["method"] == "links-only"
+    cleanup.cleanup(pc)
+    removed = contents in ("owned-links", "interrupted")
+    assert root.exists() is not removed
+    assert (runtime / "tools/git/keep.txt").is_file()
+    assert (runtime / "tools/node/keep.txt").is_file()
+    assert capsys.readouterr().out.count("Removed old Amadeus tool links") == int(removed)
+
+
+def test_conda_kept_for_user_environment_also_keeps_its_recorded_link(pc, monkeypatch):
+    prefix = make_conda(pc)
+    write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
+    runtime = pc.install / "runtime"
+    target = runtime / "envs" / "amadeus"
+    target.mkdir(parents=True)
+    user = prefix / "envs" / "my-research"
+    user.mkdir(parents=True)
+    old = user.with_name("amadeus")
+    create_directory_link(old, target)
+    (runtime / "env_links.txt").write_text(f"{old}\n{target}\n", encoding="utf-8")
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    cleanup.cleanup(pc)
+    assert cleanup.same_link(old, target)
+    assert user.is_dir()
 
 
 def make_ffmpeg(pc):
@@ -228,11 +436,18 @@ def make_ffmpeg(pc):
 
 
 @pytest.mark.parametrize("evidence", ["none", "missing-date", "other-date", "other-prefix", "replaced-folder",
-                                      "missing-ffprobe", "valid", "preserved-zip-dates"])
+                                      "missing-ffprobe", "valid", "preserved-zip-dates", "same-day-upgrade",
+                                      "different-scope", "conflicting-scope", "user-file"])
 def test_windows_ffmpeg_is_targeted_by_current_id_scope_and_version(pc, monkeypatch, capsys, evidence):
     path, entry = make_ffmpeg(pc)
-    if evidence != "none":
-        write_log(pc, "Installed FFmpeg.")
+    if evidence == "same-day-upgrade":
+        write_ffmpeg_log(pc, version="7.0")
+    elif evidence == "different-scope":
+        write_ffmpeg_log(pc, scope="machine")
+    elif evidence == "conflicting-scope":
+        write_ffmpeg_log(pc, command_scope="machine")
+    elif evidence != "none":
+        write_ffmpeg_log(pc)
     if evidence in ("missing-date", "other-date"):
         date = (pc.event_time + timedelta(days=1)).strftime("%Y%m%d") if evidence == "other-date" else ""
         entry = cleanup.Registration(entry.key, entry.scope, entry.path, entry.name, entry.package, entry.version, date, "")
@@ -243,6 +458,8 @@ def test_windows_ffmpeg_is_targeted_by_current_id_scope_and_version(pc, monkeypa
         monkeypatch.setattr(cleanup, "installation_time", lambda candidate: pc.event_time + timedelta(days=1))
     if evidence == "missing-ffprobe":
         next(path.rglob("ffprobe.exe")).unlink()
+    if evidence == "user-file":
+        (next(path.rglob("ffmpeg.exe")).parent / "personal-preset.txt").write_text("keep", encoding="utf-8")
     if evidence == "preserved-zip-dates":
         build_time = pc.event_time - timedelta(days=10)
         for file in path.rglob("*.exe"):
@@ -256,6 +473,8 @@ def test_windows_ffmpeg_is_targeted_by_current_id_scope_and_version(pc, monkeypa
     def uninstall(command, **kwargs):
         assert command[:11] == ["winget.exe", "uninstall", "--id", "Gyan.FFmpeg", "--exact", "--scope", "user",
                                 "--version", "7.1", "--source", "winget"]
+        assert "--preserve" in command
+        assert "--purge" not in command
         shutil.rmtree(path)
         records.clear()
 
@@ -268,14 +487,16 @@ def test_windows_ffmpeg_is_targeted_by_current_id_scope_and_version(pc, monkeypa
         output = capsys.readouterr()
         assert f"Kept FFmpeg (0.00 GB, {path}) because Amadeus could not verify this copy is safe to remove." in output.out
         assert "winget uninstall --id Gyan.FFmpeg --exact --scope user" in output.out
-        diagnostic = "the WinGet folder lacks a unique ffmpeg.exe and ffprobe.exe"
+        diagnostic = "the WinGet package is missing files from the publisher's archive"
         assert diagnostic in output.err
         assert diagnostic not in output.out
+    if evidence == "user-file":
+        assert next(path.rglob("personal-preset.txt")).read_text() == "keep"
 
 
 def test_winget_payload_inventory_is_rechecked_before_uninstall(pc, monkeypatch, capsys):
     path, entry = make_ffmpeg(pc)
-    write_log(pc, "Installed FFmpeg.")
+    write_ffmpeg_log(pc)
     monkeypatch.setattr(cleanup, "WINDOWS", True)
     monkeypatch.setattr(cleanup, "windows_registrations", lambda: [entry])
     remove = cleanup.process_removal
@@ -296,7 +517,7 @@ def test_winget_payload_inventory_is_rechecked_before_uninstall(pc, monkeypatch,
 
 def test_windows_orphan_requires_independent_registration_receipt_and_startup(pc, monkeypatch):
     path, entry = make_ffmpeg(pc)
-    write_log(pc, "Installed FFmpeg.")
+    write_ffmpeg_log(pc)
     monkeypatch.setattr(cleanup, "WINDOWS", True)
     records = []
     monkeypatch.setattr(cleanup, "windows_registrations", lambda: records)
@@ -331,7 +552,7 @@ def test_both_winget_scopes_match_generic_log_so_neither_is_claimed(pc, monkeypa
 
 def test_windows_vendor_failure_keeps_the_package_and_retries_after_startup(pc, monkeypatch, capsys):
     path, entry = make_ffmpeg(pc)
-    write_log(pc, "Installed FFmpeg.")
+    write_ffmpeg_log(pc)
     records = [entry]
     monkeypatch.setattr(cleanup, "WINDOWS", True)
     monkeypatch.setattr(cleanup, "windows_registrations", lambda: records)
@@ -360,9 +581,8 @@ def test_windows_vendor_failure_keeps_the_package_and_retries_after_startup(pc, 
 def test_windows_conda_requires_matching_registration_and_waits_for_vendor(pc, monkeypatch, include_location):
     prefix = make_conda(pc)
     executable = prefix / "Uninstall-Miniconda3.exe"
-    executable.touch()
+    entry = make_nsis(pc, prefix, include_location)
     support = prefix / "pre_uninstall.bat"
-    support.touch()
     build_time = pc.event_time - timedelta(days=10)
     for file in (prefix / "conda-meta" / "history", support):
         os.utime(file, (build_time.timestamp(), build_time.timestamp()))
@@ -373,18 +593,157 @@ def test_windows_conda_requires_matching_registration_and_waits_for_vendor(pc, m
     monkeypatch.setattr(cleanup, "windows_registrations", lambda: records)
     cleanup.cleanup(pc)
     assert prefix.exists()
-    records.append(cleanup.Registration("conda", "user", str(prefix) if include_location else "", "Miniconda3 25",
-                                        "", "25", "", f'"{executable}"'))
+    records.append(entry)
 
-    def uninstall(command, **kwargs):
-        assert command == [str(executable), "/S"]
-        assert kwargs["timeout"] == cleanup.UNINSTALL_TIMEOUT
+    def uninstall(staged, root, stage):
+        assert root == prefix and staged.parent == stage and staged.name == executable.name
         shutil.rmtree(prefix)
         records.clear()
+        return 0
 
-    with patch.object(subprocess, "run", side_effect=uninstall):
+    with patch.object(cleanup, "run_nsis", side_effect=uninstall):
         cleanup.cleanup(pc)
     assert not prefix.exists()
+
+
+@pytest.mark.parametrize("change", ["build", "scope", "uninstaller", "hook"])
+def test_windows_conda_keeps_unverified_uninstallers(pc, monkeypatch, change, capsys):
+    monkeypatch.setattr(cleanup, "WINDOWS", True)
+    prefix = make_conda(pc)
+    entry = make_nsis(pc, prefix)
+    if change == "build":
+        entry = replace(entry, version="different-build")
+    elif change == "scope":
+        entry = replace(entry, scope="machine")
+    elif change == "uninstaller":
+        (prefix / "Uninstall-Miniconda3.exe").write_bytes(b"different executable")
+    else:
+        (prefix / "pre_uninstall.bat").write_text("echo unverified", encoding="utf-8")
+    monkeypatch.setattr(cleanup, "windows_registrations", lambda: [entry])
+    write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
+    with patch.object(cleanup, "run_nsis") as call:
+        cleanup.cleanup(pc)
+        call.assert_not_called()
+    assert prefix.is_dir()
+    assert "Kept Conda" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("keep_user_settings", [False, True])
+def test_windows_stock_channels_and_only_the_logged_notify_key_are_handled(pc, monkeypatch, keep_user_settings):
+    monkeypatch.setattr(cleanup, "WINDOWS", True)
+    prefix = make_conda(pc)
+    records = [make_nsis(pc, prefix)]
+    monkeypatch.setattr(cleanup, "windows_registrations", lambda: records)
+    (prefix / ".condarc").write_text("channels:\n  - defaults\n", encoding="utf-8")
+    channel_config = prefix / "condarc.d" / "anaconda-auth.yml"
+    channel_config.parent.mkdir()
+    channel_config.write_text('# DO NOT EDIT THIS FILE.\n# This file was generated automatically for anaconda-auth.\n'
+                              'channel_settings:\n- channel: "https://repo.anaconda.cloud/*"\n  auth: "anaconda-auth"\n',
+                              encoding="utf-8")
+    config = pc.home / ".condarc"
+    stock = b"channels:\r\n  - defaults\r\n\r\n"
+    home_before = stock + b"notify_outdated_conda: false\r\n"
+    if keep_user_settings:
+        home_before += b"channel_priority: strict\r\n"
+    config.write_bytes(home_before)
+    tos = pc.home / ".conda" / "tos" / "shared.json"
+    tos.parent.mkdir(parents=True)
+    tos.touch()
+    (pc.install / "install_log.txt").write_text(
+        f"Amadeus install (installer v3.3.0) started {pc.event_time:%m/%d/%Y %H:%M:%S}\n"
+        f"Installed Miniconda.\nUsing conda: {prefix}/Scripts/conda.exe\nConda terms of service handled (required by newer conda).\n",
+        encoding="utf-8")
+
+    def uninstall(staged, root, stage):
+        shutil.rmtree(root)
+        records.clear()
+        return 0
+
+    monkeypatch.setattr(cleanup, "run_nsis", uninstall)
+    cleanup.cleanup(pc)
+    assert prefix.exists() == keep_user_settings
+    assert config.read_bytes() == (home_before if keep_user_settings else stock)
+    assert tos.is_file()
+    if not keep_user_settings:
+        receipt = json.loads((pc.install / "Amadeus-Project/.runtime/outside_installs.json").read_text())
+        assert receipt[str(prefix)]["config_files_edited"] == [str(config)]
+        assert receipt[str(prefix)]["vendor_effects"] == [r"HKCU\Uninstall\conda"]
+
+
+def test_windows_nsis_waits_for_durable_exit_before_reconciling_partial_removal(pc, monkeypatch, capsys):
+    monkeypatch.setattr(cleanup, "WINDOWS", True)
+    prefix = make_conda(pc)
+    records = [make_nsis(pc, prefix)]
+    monkeypatch.setattr(cleanup, "windows_registrations", lambda: records)
+    write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
+    journal = pc.install / "runtime/outside_cleanup.json"
+
+    def launching(staged, root, stage):
+        assert json.loads(journal.read_text())[str(prefix)]["phase"] == "removal-in-progress"
+        raise ValueError("the Conda uninstaller process tree has not finished")
+
+    with patch.object(cleanup, "run_nsis", side_effect=launching) as call, patch.object(cleanup, "restore_links") as restore:
+        cleanup.cleanup(pc)
+        cleanup.cleanup(pc)
+        call.assert_called_once()
+        restore.assert_not_called()
+    previous = json.loads(journal.read_text())[str(prefix)]
+    assert previous["phase"] == "removal-in-progress"
+    assert f"Still present: {prefix}, Windows uninstall entry conda" in capsys.readouterr().out
+    (prefix / "Uninstall-Miniconda3.exe").unlink()
+    records.clear()
+    (cleanup.vendor_stage(pc.install / "runtime", previous) / "complete.txt").write_text("1", encoding="ascii")
+    with patch.object(cleanup, "run_nsis") as call:
+        cleanup.cleanup(pc)
+        call.assert_not_called()
+    assert not prefix.exists()
+    assert json.loads(journal.read_text()) == {}
+
+
+def test_windows_nsis_wait_timeout_does_not_terminate_the_process_tree(pc, monkeypatch):
+    monkeypatch.setenv("SystemRoot", str(pc.home / "Windows"))
+    monkeypatch.setattr(subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    stage = pc.install / "runtime"
+    executable = stage / "Uninstall-Miniconda3.exe"
+    prefix = pc.home / "old miniconda"
+    with patch.object(subprocess, "Popen") as popen:
+        waiter = popen.return_value
+        waiter.wait.side_effect = subprocess.TimeoutExpired("powershell", cleanup.UNINSTALL_TIMEOUT)
+        with pytest.raises(ValueError, match="process tree has not finished"):
+            cleanup.run_nsis(executable, prefix, stage)
+        command = popen.call_args.args[0][-1]
+        assert "Start-Process" in command and "-Wait -PassThru" in command and "_?=" in command
+        assert popen.call_args.kwargs["env"]["AMADEUS_VENDOR_PREFIX"] == str(prefix)
+        waiter.kill.assert_not_called()
+        waiter.terminate.assert_not_called()
+
+
+def test_vendor_reports_registration_only_residue_without_replaying_uninstall(pc, monkeypatch, capsys):
+    monkeypatch.setattr(cleanup, "WINDOWS", True)
+    prefix = make_conda(pc)
+    records = [make_nsis(pc, prefix)]
+    monkeypatch.setattr(cleanup, "windows_registrations", lambda: records)
+    write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
+
+    def leaves_registration(staged, root, stage):
+        shutil.rmtree(root)
+        return 1
+
+    with patch.object(cleanup, "run_nsis", side_effect=leaves_registration) as call:
+        cleanup.cleanup(pc)
+        cleanup.cleanup(pc)
+        call.assert_called_once()
+    assert not prefix.exists()
+    output = capsys.readouterr().out
+    assert "Still present: Windows uninstall entry conda." in output
+    assert "will be checked on the next run" not in output
+
+
+def test_discovery_includes_legacy_continuum_prefix(pc, monkeypatch):
+    monkeypatch.setattr(cleanup, "WINDOWS", True)
+    local = pc.home / "AppData" / "Local"
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    assert ("conda", local / "Continuum" / "miniconda3", "user") in cleanup.candidates(pc.home, None, None)
 
 
 @pytest.mark.parametrize("location", ["missing", "runtime", "contradictory"])
@@ -392,7 +751,7 @@ def test_runtime_conda_uninstall_registration_cannot_claim_old_conda(pc, monkeyp
     prefix = make_conda(pc)
     (prefix / "Uninstall-Miniconda3.exe").touch()
     runtime = pc.install / "runtime" / "miniconda3"
-    runtime.mkdir()
+    runtime.mkdir(exist_ok=True)
     runtime_uninstaller = runtime / "Uninstall-Miniconda3.exe"
     runtime_uninstaller.touch()
     path = {"missing": "", "runtime": str(runtime), "contradictory": str(prefix)}[location]

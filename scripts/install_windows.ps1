@@ -3428,7 +3428,7 @@ function Invoke-OutsideCleanup {
             else { Log $_ 'Cyan' }
         }
         $script:OutsideCleanupReported = $LASTEXITCODE -eq 0
-    } catch { Log '  Could not finish checking older installations. Any unfinished cleanup will be checked on the next run.' 'Yellow' }
+    } catch { Log '  Could not finish checking older installations. See the install log for details.' 'Yellow' }
 }
 
 function Show-InstallSummary($proj, $appPy, $voicePy, $cmPy, $checkLegacyConda, $legacyCondaRoots, $legacyFfmpeg, $legacyEmbed){
@@ -3511,7 +3511,7 @@ function Show-InstallSummary($proj, $appPy, $voicePy, $cmPy, $checkLegacyConda, 
             ", you can remove it in Windows Settings > Apps.") "Cyan"
     }
     if ($legacyFfmpeg.Count -and (Test-ToolPart $ToolsDir 'ffmpeg')) {
-        Log "  Amadeus uses her own FFmpeg. If you no longer use Gyan FFmpeg, run winget uninstall --id Gyan.FFmpeg or use Windows Settings > Apps." "Cyan"
+        Log "  Amadeus uses her own FFmpeg. If you no longer use Gyan FFmpeg, run winget uninstall --id Gyan.FFmpeg --exact --scope user --preserve." "Cyan"
     }
 }
 

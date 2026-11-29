@@ -9,6 +9,8 @@
 - **Fixes:** Settings are easier to scan, with shorter help and display and voice languages grouped together. Choose Google or device emoji under Preferences and see how they look before sending.
 - **Fixes:** More reliable recall within a long chat and improved reading of web pages.
 - **Fixes:** Her built-in model on the 16K setting no longer fails with "request too large". Cloud models keep more of a long chat (default now 64K). A picture stays with her for follow-up questions, also when sent without words. She understands short looping GIFs.
+- **Better recall in the same chat**: "Search old chats" now also finds earlier messages in the chat you're in, even if you ask in another language, and she recalls the whole moment, not just one line.
+- **Memory fix**: her long-term memory no longer stops learning silently, so details like birthdays stick.
 
 ## v3.2.1 — Brazilian and European Portuguese — November 2026
 

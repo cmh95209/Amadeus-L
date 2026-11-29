@@ -8,6 +8,7 @@ missing) and the routes: only a request from this PC itself may change
 anything - a phone's request through `tailscale serve` is refused.
 Fakes only: no real tailscale command runs.
 """
+import os
 import subprocess
 import sys
 import unittest
@@ -123,7 +124,8 @@ class CommandTests(unittest.TestCase):
 
 class FindTailscaleTests(unittest.TestCase):
     def test_path_first_then_the_usual_install_places(self):
-        win = r"C:\Program Files\Tailscale\tailscale.exe"
+        # Joined the way the app joins it, so the check also holds off Windows.
+        win = os.path.join(r"C:\Program Files", "Tailscale", "tailscale.exe")
         with patch.object(remote_access.shutil, "which", return_value="/usr/bin/tailscale"):
             self.assertEqual(remote_access._exe(), "/usr/bin/tailscale")
         with patch.object(remote_access.shutil, "which", return_value=None), \

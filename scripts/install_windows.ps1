@@ -2937,8 +2937,15 @@ function Invoke-RuntimeMove($move){
         Save-MoveJournal $move "moving"
         if ($move.Mode -eq "rename") { [IO.Directory]::Move($move.From, $move.To) }
         elseif ($move.Mode -ne "repair") {
-            $manifest = @(Get-TreeManifest $move.From $move.From ($move.Part -eq "embed"))
-            Copy-VerifiedTree $stage $manifest
+            if ($move.Part -eq "embed") {
+                $helper = Join-Path $proj 'scripts\installer_cleanup.py'
+                Assert-OrdinaryPath $helper
+                Assert-OrdinaryPath $amPy
+                $output = & $amPy -I -S -B $helper --copy-embedder $move.From $stage 2>&1
+                if ($LASTEXITCODE -ne 0) { throw ("Could not verify the memory model copy: " + ($output -join " ")) }
+            } else {
+                Copy-VerifiedTree $stage @(Get-TreeManifest $move.From)
+            }
             [IO.Directory]::Move($stage, $move.To)
         }
         if ($move.Part -in @("app", "cm", "voice", "conda")) {
@@ -3147,11 +3154,15 @@ function Get-CondaMove {
 
 function Get-MoveSpace($move){
     if ($move.Mode -notin @("copy", "shared")) { return }
+    $minimum = if ($move.Part -eq "embed") { $InstallGb.Embedder } else { 0 }
     try {
         Assert-MovePaths $move
         $bytes = (Get-TreeManifest $move.From $move.From ($move.Part -eq "embed") | Measure-Object Bytes -Sum).Sum
-        Get-SpaceItem $move.To ($bytes / 1GB)
-    } catch { Write-LogOnly ("  Could not measure the migration source " + $move.From + ": " + $_.Exception.Message) }
+        Get-SpaceItem $move.To ([Math]::Max([double]$minimum, ($bytes / 1GB)))
+    } catch {
+        Write-LogOnly ("  Could not measure the migration source " + $move.From + ": " + $_.Exception.Message)
+        if ($minimum) { Get-SpaceItem $move.To $minimum }
+    }
 }
 
 function Get-SpaceItem($path, $gb){ return [pscustomobject]@{ Path = $path; Gb = [double]$gb } }
@@ -3797,7 +3808,9 @@ try {
     }
     # A rejected checkout leaves the legacy runtime in place.
     $copiedSharedTools = $false
+    $embedMove = $null
     foreach ($move in $moves) {
+        if ($move.Part -eq "embed") { $embedMove = $move; continue }
         if (Invoke-RuntimeMove $move) {
             $moved[$move.Part] = $true
             if ($move.Mode -eq "shared" -and $ToolMarkers.Contains($move.Part)) { $copiedSharedTools = $true }
@@ -3924,6 +3937,8 @@ try {
     if ($appReady) { Log "  Backend ready (startup smoke test passed)." "Green" }
     elseif ($FromLauncher -or $failedMoves.app) { throw "The backend did not pass its startup smoke test. See the install log." }
     else { Log "  WARNING: the backend did not pass its startup smoke test. See the install log." "Yellow" }
+
+    if ($embedMove -and -not (Invoke-RuntimeMove $embedMove)) { $failedMoves.embed = $embedMove }
 
     # Her memory (the CharacterMemory sidecar: its venv + about 1.3 GB of
     # packages). Set up HERE, not on her first start (v4.13): a first launch

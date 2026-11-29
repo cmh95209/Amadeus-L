@@ -1827,7 +1827,7 @@ check_install_space() {
         space_add "$INSTALL_DIR" "$memory_gb" "$INSTALL_DIR"
     fi
     if [ -n "$OLD_EMBED_REPO" ]; then
-        check_move_space "$OLD_EMBED_REPO" "$EMBED_HOME/$EMBED_MODEL_DIR" copy
+        check_move_space "$OLD_EMBED_REPO" "$EMBED_HOME/$EMBED_MODEL_DIR" copy "$SPACE_EMBEDDER"
     else
         space_add "$EMBED_HOME" "$SPACE_EMBEDDER" "$EMBED_HOME"
     fi
@@ -1999,7 +1999,7 @@ tools_on_path() (
 
 # Isolate the helper from .pth files while repairing their paths.
 move_python() {
-    local py candidate
+    local py candidate helper
     for candidate in "$(type -P python3)" "$(type -P python)" "${APP_PREFIX:-}/bin/python" \
             "${OLD_APP_PREFIX:-}/bin/python" "${CONDA_HOME:-}/bin/python" \
             "$OWN_CONDA_HOME/bin/python" "${MOVE_FROM:-}/bin/python" "${MOVE_TO:-}/bin/python"; do
@@ -2008,6 +2008,12 @@ move_python() {
         break
     done
     [ -n "${py:-}" ] || return 1
+    if [ "$1" = copy-embedder ]; then
+        helper="$PROJ/scripts/installer_cleanup.py"
+        [ -f "$helper" ] && [ ! -L "$helper" ] && [ ! -L "$PROJ/scripts" ] && [ ! -L "$PROJ" ] || return 1
+        "$py" -I -S -B "$helper" --copy-embedder "$2" "$3"
+        return
+    fi
     "$py" -IS - "$@" <<'PY_MOVE'
 import json
 import os
@@ -2150,13 +2156,8 @@ elif action == "restore":
         atomic_write(Path(backup["path"]), original, backup["mode"])
         entry.unlink()
 elif action == "repair":
-    if source != target and role != "embedder":
+    if source != target:
         repair_prefix()
-    if role == "embedder":
-        for link in target.rglob("*"):
-            if link.is_symlink() and os.readlink(link).startswith(str(source) + "/"):
-                blob = target / os.readlink(link)[len(str(source)) + 1:]
-                edit(link, os.path.relpath(blob, link.parent))
     if role == "cm":
         repair_venv()
 PY_MOVE
@@ -2333,6 +2334,8 @@ move_part() {
     if {
         if [ "$mode" = rename ]; then
             mv "$from" "$to"
+        elif [ "$role" = embedder ]; then
+            MOVE_FROM="$from" MOVE_TO="$stage" move_python copy-embedder "$from" "$stage" && mv "$stage" "$to"
         else
             cp -a "$from" "$stage" && MOVE_FROM="$from" MOVE_TO="$stage" \
                 move_python verify "$from" "$stage" "$MOVE_JOURNAL" "" "" && mv "$stage" "$to"
@@ -2354,20 +2357,21 @@ is_conda_env_dir() {
 
 repair_moved_part() {
     case "$1" in
-        node|speech|libs) return 0 ;;
+        node|speech|libs|embedder) return 0 ;;
         *) MOVE_FROM="$2" MOVE_TO="$3" move_python repair "$2" "$3" "$MOVE_JOURNAL" "$1" "$4" ;;
     esac
 }
 
 check_move_space() {
-    local from="$1" to="$2" mode="${3:-move}" from_device to_device bytes
+    local from="$1" to="$2" mode="${3:-move}" minimum="${4:-0}" from_device to_device bytes gb
     [ -n "$from" ] && [ "$from" != "$to" ] && path_exists "$from" && ! path_exists "$to" || return 0
     from_device="$(device_id "$from")" && to_device="$(device_id "$(dirname "$to")")" || \
         die "Could not check the disks for $from and $to."
     [ "$mode" = copy ] || [ "$from_device" != "$to_device" ] || return 0
     bytes="$(MOVE_FROM="$from" move_python size "$from" "$to" "$MOVE_JOURNAL" "" "")" || \
         die "Could not measure the size of $from."
-    space_add "$to" "$(gb_from_bytes "$bytes")" "$to"
+    gb="$(gb_from_bytes "$bytes")"
+    space_add "$to" "$(LC_ALL=C awk -v gb="$gb" -v min="$minimum" 'BEGIN { print (gb > min ? gb : min) }')" "$to"
 }
 
 check_rebuild_space() {

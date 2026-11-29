@@ -201,7 +201,7 @@ ChatGPT bridge when the user has signed in and enabled background use.
 | `scripts/launcher.py` | starts, watches and stops every part; builds the page; sidecar venv |
 | `scripts/launcher_update.py` | startup prompt, installer download and handoff markers |
 | `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers, checkout verification, journaled runtime migration and final startup checks |
-| `scripts/installer_cleanup.py` | outside-install receipts and journaled removal of verified legacy components |
+| `scripts/installer_cleanup.py` | verified copying of the memory model, outside-install receipts and journaled removal of verified legacy components |
 | `backend/runtime_paths.py` | shared runtime and memory-venv lookup, and rebasing bundled model paths after a move |
 | `scripts/make_pinned_installers.py` | each release's pinned installers |
 | `scripts/llm_tiers.py` | built-in model tiers by graphics memory (`local_llm_tiers.json`) |
@@ -251,6 +251,9 @@ process status. WinGet uses the logged package, version and scope and checks
 the publisher's ZIP inventory before uninstalling. Windows Conda cleanup uses
 a verified per-user NSIS build and waits for its process tree to finish. Unix
 Conda cleanup matches preserved legacy logs to the prefix's dated metadata.
+The installers copy verified Hugging Face snapshots into the runtime as regular
+files. Cleanup retires verified shared payloads only after checking the whole
+hub for other links to them under the Hugging Face blob lock.
 The installers record scoped Conda configuration changes and can retire an old
 tools folder made up entirely of their links. The summary lists pip and other
 retained caches. Older Amadeus copies that used removed links need to update.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 import hashlib
@@ -37,6 +38,7 @@ UNIX_INSTALL_WINDOW = timedelta(hours=8)
 GIB = 1024**3
 WINDOWS = os.name == "nt"
 REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+DIRECTORY_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 LABELS = {"ffmpeg": "FFmpeg", "conda": "Conda", "embedder": "older copy of her memory model",
           "tools": "old Amadeus tool links"}
@@ -58,6 +60,10 @@ def metadata(path: Path):
 
 def linked(info) -> bool:
     return stat.S_ISLNK(info.st_mode) or bool(getattr(info, "st_file_attributes", 0) & REPARSE)
+
+
+def file_link(info):
+    return stat.S_ISLNK(info.st_mode) and not (getattr(info, "st_file_attributes", 0) & DIRECTORY_ATTRIBUTE)
 
 
 def ordinary(path: Path, *, leaf_link: bool = False) -> None:
@@ -391,8 +397,73 @@ def instance(path):
     return [info.st_dev, info.st_ino]
 
 
-def resolved_model_files(root, *, copied_blobs=False):
-    if any(mount.is_relative_to(root) for mount in linux_mounts()):
+def read_link_target(path):
+    raw = os.readlink(path)
+    if os.name == "nt" and raw[:8].lower() == "\\\\?\\unc\\":
+        raw = "\\\\" + raw[8:]
+    target = Path(raw.removeprefix("\\\\?\\") if os.name == "nt" else raw)
+    if target.is_absolute():
+        if ".." not in target.parts:
+            return target
+    elif not target.anchor:
+        parent = path.parent
+        parts = iter(target.parts)
+        for part in parts:
+            if part != "..":
+                tail = (part, *parts)
+                if ".." not in tail:
+                    return parent.joinpath(*tail)
+                break
+            if parent == parent.parent:
+                break
+            parent = parent.parent
+    raise ValueError("a cache link has an ambiguous target")
+
+
+def shared_blob_name(hub, target):
+    name = target.name
+    return (re.fullmatch(r"[0-9a-f]{64}", name) is not None
+            and target == hub / "blobs" / name[:2] / name)
+
+
+def regular_shared_blob(hub, target, mounts):
+    if not shared_blob_name(hub, target):
+        raise ValueError("the model blob points outside the shared Hugging Face blob layout")
+    ordinary(target)
+    info = metadata(target)
+    if (not info or not stat.S_ISREG(info.st_mode)
+            or any(mount.is_relative_to(hub) and target.is_relative_to(mount) for mount in mounts)
+            or (os.name != "nt" and any(folder.is_mount() for folder in (target.parent, target.parent.parent)))):
+        raise ValueError("the shared model blob is not an ordinary cache file")
+    return info
+
+
+def shared_model_blob(root, blob, snapshot_name, tree, shared, mounts):
+    target = read_link_target(blob)
+    info = regular_shared_blob(root.parent, target, mounts)
+    sha256 = blob.name
+    if not re.fullmatch(r"[0-9a-f]{64}", sha256):
+        raise ValueError("the shared model blob has no payload SHA-256")
+    if target.name != sha256:
+        entry = tree.get("files", {}).get(snapshot_name.as_posix()) if tree.get("format_version") == 1 else None
+        # Xet names the shared object separately from the LFS payload SHA-256.
+        if (not isinstance(entry, dict) or entry.get("xet_hash") != target.name
+                or entry.get("lfs_sha256") != sha256 or entry.get("size") != info.st_size
+                or entry.get("lfs_size") != info.st_size):
+            raise ValueError("the revision tree does not verify the shared model blob address")
+    if target not in shared:
+        if digest(target) != sha256:
+            raise ValueError("the shared model blob has the wrong SHA-256")
+        shared[target] = {"sha256": sha256, "key": instance(target), "parent": instance(target.parent),
+                          "bytes": info.st_size, "phase": "pending"}
+    elif shared[target]["sha256"] != sha256:
+        raise ValueError("the revision tree assigns conflicting checksums to a shared model blob")
+    return target
+
+
+def resolved_model_files(root, *, copied_blobs=False, shared=None, auxiliary=None):
+    mounts = linux_mounts()
+    if any(mount.is_relative_to(root) for mount in mounts):
         raise ValueError("the model cache contains a mount")
     ref = root / "refs" / "main"
     ordinary(ref)
@@ -400,38 +471,52 @@ def resolved_model_files(root, *, copied_blobs=False):
     if not re.fullmatch(r"[a-f0-9]{7,64}", revision):
         raise ValueError("missing model revision")
     snapshot = Path("snapshots", revision)
+    tree_path = root / "trees" / (revision + ".json")
+    ordinary(tree_path)
+    tree = {}
+    if metadata(tree_path):
+        if not tree_path.is_file():
+            raise ValueError("the revision tree is not a file")
+        tree = read_json(tree_path, {})
+        if not isinstance(tree, dict) or tree.get("format_version") != 1 or not isinstance(tree.get("files"), dict):
+            raise ValueError("the model revision tree is invalid")
+    if shared is None:
+        shared = {}
     files = {}
     blobs, referenced = set(), set()
     for path, info in tree_files(root, allow_links=True):
         relative = path.relative_to(root)
         if path == ref:
             files[relative] = path
-        elif relative.parent == Path("blobs") and not linked(info):
+        elif relative.parent == Path("blobs") and (not linked(info) or file_link(info)):
             blobs.add(path)
+        elif path == tree_path:
+            if auxiliary is not None:
+                auxiliary[relative] = path
         elif relative.is_relative_to(snapshot) and relative.relative_to(snapshot) in MODEL_FILES:
             if linked(info):
-                if not path.is_symlink():
+                if not file_link(info):
                     raise ValueError("the model snapshot contains a junction or an unsupported link")
-                target = Path(os.readlink(path).removeprefix('\\\\?\\'))
-                if not target.is_absolute():
-                    # Hugging Face writes pointers directly to the blob, including for nested snapshot files.
-                    parent_steps = ("..",) * len(relative.parent.parts)
-                    if target.parts[:-1] != (*parent_steps, "blobs"):
-                        raise ValueError("the model snapshot link does not point directly to a local blob")
-                    target = root / "blobs" / target.name
+                target = read_link_target(path)
                 if target.parent != root / "blobs":
                     raise ValueError("the model snapshot link points outside its cache blobs")
-                ordinary(target)
+                ordinary(target, leaf_link=True)
                 blob_info = metadata(target)
-                if not blob_info or not stat.S_ISREG(blob_info.st_mode):
+                if not blob_info:
                     raise ValueError("the model snapshot link target is not a regular blob file")
                 referenced.add(target)
-                files[relative] = target
+                if file_link(blob_info):
+                    files[relative] = shared_model_blob(root, target, relative.relative_to(snapshot), tree, shared, mounts)
+                elif stat.S_ISREG(blob_info.st_mode) and not linked(blob_info):
+                    files[relative] = target
+                else:
+                    raise ValueError("the model snapshot link target is not a regular blob file")
             else:
                 files[relative] = path
         elif relative.parts[0] == ".no_exist" and info.st_size == 0 and not linked(info):
             # Hugging Face's empty "this file does not exist upstream" markers.
-            continue
+            if auxiliary is not None:
+                auxiliary[relative] = path
         else:
             raise ValueError(f"the cache contains unverified model files, links or revisions ({relative.as_posix()})")
     extra_blobs = blobs - referenced
@@ -440,12 +525,31 @@ def resolved_model_files(root, *, copied_blobs=False):
             raise ValueError("the model cache contains unreferenced blobs")
         # On Windows the installer copies both the blobs and the contents of the snapshot pointers.
         snapshots = {digest(file) for name, file in files.items() if name.is_relative_to(snapshot)}
-        if any(digest(blob) not in snapshots for blob in extra_blobs):
+        if any(linked(blob.lstat()) or digest(blob) not in snapshots for blob in extra_blobs):
             raise ValueError("the runtime model cache contains unverified extra blobs")
     for name in ("model.safetensors", "config.json", "tokenizer.json", "modules.json"):
         if snapshot / name not in files or not files[snapshot / name].stat().st_size:
             raise ValueError("the model copy is incomplete")
     return files
+
+
+def copy_embedder(source, destination):
+    """Copy the verified snapshot as regular files, leaving the hub and its links intact."""
+    ordinary(destination)
+    if destination.is_relative_to(source) or source.is_relative_to(destination):
+        raise ValueError("the runtime copy overlaps the old model cache")
+    shared, auxiliary = {}, {}
+    files = resolved_model_files(source, copied_blobs=True, shared=shared, auxiliary=auxiliary)
+    destination.mkdir()
+    for relative, original in {**files, **auxiliary}.items():
+        ordinary(original)
+        output = destination / relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(original, output)
+        if output.stat().st_size != original.stat().st_size:
+            raise ValueError("the copied model file changed size")
+        if original in shared and digest(output) != shared[original]["sha256"]:
+            raise ValueError("the copied shared model blob has the wrong SHA-256")
 
 
 def stock_channels(text, product):
@@ -502,16 +606,16 @@ def conda_home_config(root, home, product, event):
 
 def stock_auth_config(folder, product):
     if not metadata(folder):
-        return
+        return False
     ordinary(folder)
     expected = folder / "anaconda-auth.yml"
     entries = set(folder.iterdir())
     if not entries:
-        return
+        return False
     if product == "Miniconda3" and entries == {expected} and read_config(expected).split() == (
         '# DO NOT EDIT THIS FILE. # This file was generated automatically for anaconda-auth. '
         'channel_settings: - channel: "https://repo.anaconda.cloud/*" auth: "anaconda-auth"').split():
-        return
+        return True
     raise ValueError("the prefix has custom Conda channel settings")
 
 
@@ -534,13 +638,18 @@ def conda_tos_record(path, root, event):
 
 DEFAULT_CONDA_CHANNELS = {f"https://repo.anaconda.com/pkgs/{name}" for name in ("main", "r", "msys2")}
 CONDA_FORGE = "https://conda.anaconda.org/conda-forge"
+ANACONDA_CLOUD = "https://repo.anaconda.cloud/repo"
 CONDA_ENV_NAMES = ("amadeus", "amadeus-cm", "gptsovits")
 
 
 def conda_channel(url):
     match = re.fullmatch(r"(https://(?:repo\.anaconda\.com/pkgs/(?:main|r|msys2)|conda\.anaconda\.org/conda-forge))"
                          r"(?:/[a-z0-9_-]+)?(?:/(?:current_)?repodata\.json|/repodata_shards\.msgpack\.zst)?/?", url)
-    return match[1] if match else None
+    if match:
+        return match[1]
+    cloud = re.fullmatch(r"https://repo\.anaconda\.cloud/repo/[a-z0-9_-]+"
+                         r"(?:/[a-z0-9_-]+)?(?:/(?:current_)?repodata\.json|/repodata_shards\.msgpack\.zst)?/?", url)
+    return ANACONDA_CLOUD if cloud else None
 
 
 def stock_cache_index(cache, channels):
@@ -557,14 +666,17 @@ def stock_cache_index(cache, channels):
         repodata = read_json(files["json"], {}) if "json" in files else {}
         if not isinstance(state, dict) or not isinstance(repodata, dict):
             raise ValueError("the Conda index cache is not in a recognized format")
-        urls = [url for url in (state.get("url"), state.get("_url"), repodata.get("_url")) if url]
-        repositories = {conda_channel(url) for url in urls if isinstance(url, str)}
-        if not urls or any(not isinstance(url, str) for url in urls) or len(repositories) != 1 or not repositories <= channels:
-            raise ValueError("the Conda index cache contains an unverified repository")
         if set(state) - {"url", "_url", "etag", "_etag", "mod", "_mod", "cache_control", "_cache_control", "mtime_ns",
                          "size", "refresh_ns", "has_zst", "has_shards", "has_repodata_shards", "has_jlap", "jlap",
                          "blake2_256_nominal", "blake2_256", "_blake2_256_actual"}:
             raise ValueError("the Conda index cache has unknown metadata")
+        if ("url" not in state and "_url" not in state and set(files) == {"json", "info.json"}
+                and files["json"].stat().st_size == 2 and files["json"].read_bytes() == b"{}"):
+            continue
+        urls = [url for url in (state.get("url"), state.get("_url"), repodata.get("_url")) if url]
+        repositories = {conda_channel(url) for url in urls if isinstance(url, str)}
+        if not urls or any(not isinstance(url, str) for url in urls) or len(repositories) != 1 or not repositories <= channels:
+            raise ValueError("the Conda index cache contains an unverified repository")
         if set(repodata) - {"_url", "_etag", "_mod", "_cache_control", "info", "packages", "packages.conda", "removed",
                             "repodata_version", "signatures"}:
             raise ValueError("the Conda index cache contains unknown metadata")
@@ -687,7 +799,7 @@ def cached_package_matches(data, records):
     return False
 
 
-def stock_conda_cache(cache, records, reference, owned_records, product):
+def stock_conda_cache(cache, records, reference, owned_records, product, stock_auth=False):
     ordinary(cache)
     if not metadata(cache):
         return
@@ -703,8 +815,11 @@ def stock_conda_cache(cache, records, reference, owned_records, product):
             urls.add(url)
             if record.get("md5"):
                 urls.add(f"{url}#{record['md5']}")
-            if channel := conda_channel(url.rsplit("/", 1)[0]):
+            channel = conda_channel(url.rsplit("/", 1)[0])
+            if channel and channel != ANACONDA_CLOUD:
                 channels.add(channel)
+    if stock_auth:
+        channels.add(ANACONDA_CLOUD)
     for item in cache.iterdir():
         ordinary(item)
         if item.name == "cache" and item.is_dir():
@@ -768,7 +883,7 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
         edits.append(config_edit)
     if metadata(root / "condarc"):
         raise ValueError("the prefix has custom Conda configuration")
-    stock_auth_config(root / "condarc.d", product)
+    stock_auth = stock_auth_config(root / "condarc.d", product)
     config = root / ".condarc"
     ordinary(config)
     if metadata(config) and (not (contents := read_config(config)).strip() or not stock_channels(contents, product)):
@@ -842,7 +957,7 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
         ordinary(cache)
         if metadata(cache):
             owned_records = read_owned_env_records(root, runtime, links)
-            stock_conda_cache(cache, records, reference, owned_records, product)
+            stock_conda_cache(cache, records, reference, owned_records, product, stock_auth)
     for path, info in tree_files(root, allow_links=True, skip=(("envs",),)):
         name = path.relative_to(root).as_posix()
         if linked(info) and (WINDOWS or not path.is_symlink() or not path.resolve(strict=True).is_relative_to(root)):
@@ -1041,11 +1156,13 @@ def verified_nsis(path, registration, reference):
 def embedder_proof(path, runtime_model, event):
     locks = path.parent / ".locks" / MODEL
     ordinary(locks)
-    source = resolved_model_files(path)
+    shared = {}
+    source = resolved_model_files(path, shared=shared)
     target = resolved_model_files(runtime_model, copied_blobs=True)
     if source.keys() != target.keys() or not original_file(path / "refs" / "main", event):
         raise ValueError("its current revision does not match the recorded download and runtime copy")
-    hashes, verified = {}, {}
+    hashes = {file: data["sha256"] for file, data in shared.items()}
+    verified = {}
     for name, file in source.items():
         if file not in hashes:
             hashes[file] = digest(file)
@@ -1056,6 +1173,7 @@ def embedder_proof(path, runtime_model, event):
             raise ValueError("the runtime model copy differs from the download")
         verified[name.as_posix()] = hashes[file]
     lock_names = {file.name + ".lock" for file in source.values() if file.is_relative_to(path / "blobs")}
+    lock_names.update(data["sha256"] + ".lock" for data in shared.values())
     if metadata(locks):
         # The cache can store snapshot files directly on systems without symlinks.
         for name, file in source.items():
@@ -1063,7 +1181,8 @@ def embedder_proof(path, runtime_model, event):
                 lock_names.add(hashes[file] + ".lock")
                 if name.suffix != ".safetensors":
                     lock_names.add(git_blob_digest(file) + ".lock")
-    return {"locks": model_locks(locks, lock_names) if metadata(locks) else None, "model": verified}
+    return {"locks": model_locks(locks, lock_names) if metadata(locks) else None, "model": verified,
+            "shared_blobs": {file.relative_to(path.parent).as_posix(): data for file, data in shared.items()}}
 
 
 def model_locks(folder, allowed):
@@ -1335,6 +1454,110 @@ def limited_tree_removal(path, record):
             lock.rmdir()
 
 
+@contextmanager
+def shared_blob_lock(target):
+    """Use the Hugging Face writer lock while checking and unlinking a shared payload."""
+    path = target.with_name(target.name + ".lock")
+    soft = target.with_name(target.name + ".lock.soft")
+    ordinary(path)
+    flags = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    created = False
+    if metadata(soft):
+        yield False
+        return
+    try:
+        fd = os.open(path, flags | os.O_CREAT | os.O_EXCL, 0o600)
+        created = True
+    except FileExistsError:
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("the shared model blob has an unexpected lock")
+        fd = os.open(path, flags)
+    info = os.fstat(fd)
+    key = [info.st_dev, info.st_ino]
+    acquired = False
+    try:
+        if info.st_size or instance(path) != key:
+            raise ValueError("the shared model blob lock changed")
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            pass
+        else:
+            acquired = not metadata(soft) and instance(path) == key
+        yield acquired
+    finally:
+        os.close(fd)
+        if acquired and created and metadata(path) and instance(path) == key:
+            try:
+                path.unlink()
+            except PermissionError:
+                pass  # Another Hugging Face process may have opened the lock.
+
+
+def hub_references(hub, target):
+    for link, info in tree_files(hub, allow_links=True):
+        if linked(info):
+            if not stat.S_ISLNK(info.st_mode):
+                return True
+            try:
+                reference = read_link_target(link)
+            except ValueError:
+                return True
+            if not reference.is_relative_to(hub) or target.is_relative_to(reference):
+                return True
+            if os.name == "nt" and any("~" in part for part in reference.relative_to(hub).parts):
+                return True  # A Windows short name may refer to the blob or a parent.
+    return False
+
+
+def retire_shared_model_blobs(hub, record, checkpoint):
+    blobs = record.get("shared_blobs", {})
+    mounts = linux_mounts() if blobs else set()
+    for relative, blob in blobs.items():
+        target = hub / relative
+        ordinary(target)
+        if not shared_blob_name(hub, target):
+            raise ValueError("the recorded shared model blob path is invalid")
+        if blob["phase"] in {"retained", "removed", "absent"}:
+            continue
+        if not metadata(target):
+            blob["phase"] = "absent"
+        else:
+            info = regular_shared_blob(hub, target, mounts)
+            if instance(target) != blob["key"] or instance(target.parent) != blob["parent"]:
+                raise ValueError("the shared model blob was replaced")
+            with shared_blob_lock(target) as acquired:
+                if not acquired or info.st_nlink != 1:
+                    blob["phase"] = "retained"
+                else:
+                    current = regular_shared_blob(hub, target, mounts)
+                    if (instance(target) != blob["key"] or instance(target.parent) != blob["parent"]
+                            or current.st_nlink != 1 or digest(target) != blob["sha256"]):
+                        raise ValueError("the shared model blob changed after verification")
+                    if hub_references(hub, target):
+                        blob["phase"] = "retained"
+                    else:
+                        blob["phase"] = "deleting"
+                        checkpoint("shared-blobs")
+                        final = regular_shared_blob(hub, target, mounts)
+                        if (instance(target) != blob["key"] or final.st_nlink != 1
+                                or (final.st_size, final.st_mtime_ns) != (current.st_size, current.st_mtime_ns)):
+                            raise ValueError("the unreferenced shared blob changed before removal")
+                        target.unlink()
+                        blob["phase"] = "removed"
+        if (blob["phase"] in {"removed", "absent"} and metadata(target.parent)
+                and instance(target.parent) == blob["parent"] and not any(target.parent.iterdir())):
+            target.parent.rmdir()
+        checkpoint("shared-blobs")
+
+
 def vendor_stage(runtime, record):
     token = record.get("vendor_token", "")
     if not re.fullmatch(r"[a-f0-9]{12}", token):
@@ -1454,7 +1677,8 @@ def removal_finished(kind, path, scope, record):
             ordinary(lock)
             if metadata(lock):
                 return False
-        return True
+        return all(blob["phase"] in {"retained", "removed", "absent"}
+                   for blob in record.get("shared_blobs", {}).values())
     if "registration" in record:
         saved = Registration(**record["registration"])
         return not remaining_registrations(kind, path, scope, saved)
@@ -1473,6 +1697,9 @@ def vendor_remainders(kind, path, scope, record):
         saved = Registration(**record["registration"])
         locations.extend(f"Windows uninstall entry {entry.key}" for entry in remaining_registrations(kind, path, scope, saved))
     locations.extend(edit["path"] for edit in record.get("edits", ()) if metadata(Path(edit["path"])))
+    if kind == "embedder":
+        locations.extend(str(path.parent / relative) for relative, blob in record.get("shared_blobs", {}).items()
+                         if blob["phase"] in {"pending", "deleting"} and shared_blob_name(path.parent, path.parent / relative))
     return locations
 
 
@@ -1619,10 +1846,7 @@ def remove_conda_links(path, record, links):
 
 
 def process_removal(kind, path, scope, record, links, home, reference, runtime, checkpoint):
-    if record["method"] == "tree" and metadata(quarantine(path)):
-        limited_tree_removal(path, record)
-        return
-    if kind == "conda":
+    if kind == "conda" and not (record["method"] == "tree" and metadata(quarantine(path))):
         saved = record.get("conda_event", {})
         event = Event("conda", path, parse_date(saved["time"]), parse_date(saved["started"]) if saved["started"] else None,
                       record["product"], unix_undated=saved["unix_undated"], shell_init=saved["shell_init"],
@@ -1632,6 +1856,8 @@ def process_removal(kind, path, scope, record, links, home, reference, runtime, 
         remove_conda_links(path, record, links)
     if record["method"] == "tree":
         limited_tree_removal(path, record)
+        if kind == "embedder":
+            retire_shared_model_blobs(path.parent, record, checkpoint)
     else:
         vendor_removal(kind, path, scope, record, runtime, checkpoint)
 
@@ -1855,7 +2081,11 @@ def cleanup(args):
                 changes.pop(old, None)
             save_json(receipt, changes)
             save_json(journal, pending)
-            show_result(kind, path, record["size"], removed=True)
+            size = record["size"]
+            if size is not None:
+                size += sum(blob["bytes"] for blob in record.get("shared_blobs", {}).values()
+                            if blob["phase"] == "removed") / GIB
+            show_result(kind, path, size, removed=True)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             if kind == "conda" and record.get("phase") in {"prepared", "vendor-exited"}:
                 try:
@@ -1869,6 +2099,15 @@ def cleanup(args):
 
 
 def main():
+    if sys.argv[1:2] == ["--copy-embedder"]:
+        parser = argparse.ArgumentParser(description="Copy a verified Hugging Face model into the runtime.")
+        parser.add_argument("--copy-embedder", type=Path, nargs=2, required=True, metavar=("SOURCE", "DESTINATION"))
+        try:
+            copy_embedder(*parser.parse_args().copy_embedder)
+        except (OSError, ValueError) as exc:
+            print(f"  Could not copy the memory model: {exc}", file=sys.stderr)
+            return 1
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("install", "home", "hf-home", "active-conda"):
         parser.add_argument(f"--{option}", type=Path, required=True)

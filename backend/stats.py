@@ -13,6 +13,7 @@ clamping, the settings display, and the tier mapping all become automatic.
 """
 import os
 import sqlite3
+from threading import RLock
 from datetime import datetime, timezone
 
 DATA_DIR = "data"
@@ -68,6 +69,7 @@ STAT_DEFS = [
 ]
 
 _BY_KEY = {d["key"]: d for d in STAT_DEFS}
+_stat_lock = RLock()
 
 
 def _now():
@@ -110,7 +112,7 @@ def _write_file(d, v) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        f.write(f"{v:g}\n")
+        f.write(f"{v:.15g}\n")
     os.replace(tmp, path)
 
 
@@ -144,34 +146,37 @@ def load_stat(key: float):
     if d is None:
         raise KeyError(key)
     if d.get("file"):
-        return _load_file_stat(d)
+        with _stat_lock:
+            return _load_file_stat(d)
     return _db_value(d)
 
 
 def set_stat(key, value) -> float:
     """Store a stat, clamped to its [min, max]."""
-    d = _BY_KEY.get(key)
-    if d is None:
-        raise KeyError(key)
-    v = _clamp(d, value)
-    if d.get("file"):
-        _write_file(d, v)
-        _last_good[key] = v
+    with _stat_lock:
+        d = _BY_KEY.get(key)
+        if d is None:
+            raise KeyError(key)
+        v = _clamp(d, value)
+        if d.get("file"):
+            _write_file(d, v)
+            _last_good[key] = v
+            return v
+        conn = _conn()
+        conn.execute(
+            "INSERT INTO stats (key, value, updated_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+            (key, v, _now()),
+        )
+        conn.commit()
+        conn.close()
         return v
-    conn = _conn()
-    conn.execute(
-        "INSERT INTO stats (key, value, updated_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        (key, v, _now()),
-    )
-    conn.commit()
-    conn.close()
-    return v
 
 
 def adjust_stat(key, delta) -> float:
     """Move a stat by delta, clamped to its [min, max]."""
-    return set_stat(key, load_stat(key) + delta)
+    with _stat_lock:
+        return set_stat(key, load_stat(key) + delta)
 
 
 def tier_label(key, value=None):

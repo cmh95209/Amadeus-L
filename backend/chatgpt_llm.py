@@ -381,12 +381,16 @@ def _chat_result(response, access_token):
     return ChatResult(generations=[ChatGeneration(message=message)])
 
 
+REPLY_TIMEOUT = 120.0
+
+
 class ChatGPTClient(ChatOpenAI):
     # Keep LangChain's standard message/tool bindings, and own the wire
     # format so SDK defaults can never add unsupported plan parameters.
     use_saved_reasoning: bool = False
-    plan_timeout: float = 120.0
+    plan_timeout: float = REPLY_TIMEOUT
     plan_model: str | None = None
+    single_call: bool = False
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         _check_background()
@@ -419,13 +423,15 @@ class ChatGPTClient(ChatOpenAI):
                     if refreshed or isinstance(exc, _WithdrawnScope):
                         chatgpt_auth.discard_session(token, generation)
                         raise
+                    if self.single_call:
+                        raise
                     refreshed = 1
                     _check_background()
                     token = chatgpt_auth.access_token(token, generation=generation)
                 except requests.RequestException as exc:
                     # Only the error's type is logged: never the request or the token.
                     kind = type(exc).__name__
-                    if network_retries >= NETWORK_RETRIES or isinstance(exc, requests.ReadTimeout):
+                    if self.single_call or network_retries >= NETWORK_RETRIES or isinstance(exc, requests.ReadTimeout):
                         print(f"[ChatGPT] Could not reach ChatGPT ({kind}).")
                         raise
                     network_retries += 1
@@ -442,8 +448,8 @@ class ChatGPTClient(ChatOpenAI):
             raise ChatGPTError("ChatGPT sent an unreadable reply. Please try again.") from None
 
 
-def client(*, model=None, use_saved_reasoning=False, timeout=120.0):
+def client(*, model=None, use_saved_reasoning=False, timeout=REPLY_TIMEOUT, single_call=False):
     return ChatGPTClient(model=model or selected_model() or DEFAULT_MODEL, plan_model=model,
                          use_saved_reasoning=use_saved_reasoning,
-                         plan_timeout=timeout, use_responses_api=False, max_retries=0,
+                         plan_timeout=timeout, single_call=single_call, use_responses_api=False, max_retries=0,
                          base_url=chatgpt_auth.RESOURCE, api_key="unused")

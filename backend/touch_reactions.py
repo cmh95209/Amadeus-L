@@ -1,0 +1,269 @@
+"""Recorded and generated Live2D reactions, scoped to the tapped conversation."""
+
+from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
+from dataclasses import dataclass, field
+from datetime import datetime
+import os
+from pathlib import Path
+import random
+from tempfile import NamedTemporaryFile
+from threading import Event, Lock
+import time
+
+import chat
+from chat_interactions import INTERACTION_RESPONSES, LEGACY_ARM_ID, RECORDED_BY_SPOT
+import display_lang
+import memory as store
+import stats
+
+# --- TUNABLES ---------------------------------------------------------------
+MAX_BURST_TAPS = 32
+MAX_BURST_MS = 1500
+MAX_BUSY_TAPS = 64
+MAX_BURSTS_PER_REACTION = 9
+MAX_SINCE_MS = 24 * 60 * 60 * 1000
+HEAD_TRUST_DELTA = 0.025
+GENERATION_WORKERS = 4
+# ---------------------------------------------------------------------------
+
+NATURAL = "natural"
+PRE_RECORDED = "pre-recorded"
+MODES = (NATURAL, PRE_RECORDED)
+_SETTING_FILE = "touch_reactions.txt"
+_MAX_PAGE_ID = (1 << 53) - 1
+
+_SPOT_ACTIONS = {
+    "chest": "touched your chest",
+    "head": "patted your head",
+    "neck": "tickled your neck",
+    "belly": "rubbed your belly",
+    "arm": "poked your arm",
+    "left_arm": "poked your left arm",
+    "right_arm": "poked your right arm",
+    "left_shoulder": "poked your left shoulder",
+    "right_shoulder": "poked your right shoulder",
+}
+
+_generation = ThreadPoolExecutor(GENERATION_WORKERS, thread_name_prefix="touch")
+_flight_lock = Lock()
+_queues = {}
+
+
+class Superseded(Exception):
+    """The conversation changed before the reaction could be saved."""
+
+
+def _setting_path():
+    return Path(store.PATH_TO_MEMORY).resolve().with_name(_SETTING_FILE)
+
+
+def load_mode():
+    try:
+        value = _setting_path().read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return NATURAL
+    return value if value in MODES else NATURAL
+
+
+def save_mode(value):
+    if value not in MODES:
+        raise ValueError("Unknown touch reaction mode")
+    path = _setting_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as temp:
+            temp_path = Path(temp.name)
+            temp.write(value + "\n")
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+    return value
+
+
+@dataclass(frozen=True)
+class Burst:
+    spot: str
+    count: int
+    elapsed_ms: int
+    since_ms: int | None
+
+
+@dataclass(frozen=True)
+class TouchRequest:
+    bursts: tuple[Burst, ...]
+    busy_taps: int
+    after_user_id: int
+
+
+@dataclass
+class _PendingReaction:
+    bursts: list[Burst]
+    busy_taps: int
+    after_user_id: int
+    accepting: bool = True
+    ready: Event = field(default_factory=Event)
+    result: Future = field(default_factory=Future)
+
+
+def _bounded_int(value, minimum, maximum):
+    if type(value) is not int or not minimum <= value <= maximum:
+        raise ValueError("Invalid touch burst")
+    return value
+
+
+def _validate_spot_burst(data):
+    if not isinstance(data, dict):
+        raise ValueError("Invalid touch burst")
+    spot = data.get("spot")
+    if not isinstance(spot, str) or spot not in _SPOT_ACTIONS:
+        raise ValueError("Unknown touch spot")
+    count = _bounded_int(data.get("count"), 1, MAX_BURST_TAPS)
+    elapsed = _bounded_int(data.get("elapsed_ms"), 0, MAX_BURST_MS)
+    if count == 1 and elapsed != 0:
+        raise ValueError("Invalid touch burst")
+    since = data.get("since_ms")
+    return Burst(spot, count, elapsed, None if since is None else _bounded_int(since, 0, MAX_SINCE_MS))
+
+
+def validate_burst(data):
+    if not isinstance(data, dict):
+        raise ValueError("Invalid touch burst")
+    bursts = data.get("bursts", [data])
+    if not isinstance(bursts, list) or not 1 <= len(bursts) <= MAX_BURSTS_PER_REACTION:
+        raise ValueError("Invalid touch burst count")
+    return TouchRequest(
+        tuple(_validate_spot_burst(burst) for burst in bursts),
+        _bounded_int(data.get("busy_taps", 0), 0, MAX_BUSY_TAPS),
+        _bounded_int(data.get("after_user_id"), 0, _MAX_PAGE_ID),
+    )
+
+
+def legacy_spot(interaction_id):
+    if interaction_id == LEGACY_ARM_ID:
+        return "arm"
+    return next((spot for spot, value in RECORDED_BY_SPOT.items() if value == interaction_id), None)
+
+
+def _event(bursts, busy_taps):
+    lines = []
+    for burst in bursts:
+        action = _SPOT_ACTIONS[burst.spot]
+        detail = f" ({burst.count} taps over {burst.elapsed_ms} ms)" if burst.count > 1 else ""
+        since = "unknown" if burst.since_ms is None else f"{burst.since_ms / 1000:g} seconds"
+        lines.append(f"The user {action}{detail}. Time since previous touch on this spot: {since}.")
+    if busy_taps:
+        lines.append(f"Earlier interruption: {busy_taps} taps while you were speaking. "
+                     "Those were separate from the current burst, and their pace is unknown.")
+    lines.append(f"Local time: {datetime.now().astimezone():%H:%M}.")
+    return "[Interaction event: " + "\n".join(lines) + "]"
+
+
+def _save(conversation_id, spot, event, display, japanese, *, audio=None,
+          after_user_id=None, deadline=None, head_pat=False):
+    ids = store.append_touch_reaction(
+        conversation_id, spot, event, display, japanese, audio=audio,
+        after_user_id=after_user_id, deadline=deadline,
+    )
+    if ids is None:
+        raise Superseded()
+    event_id, response_id = ids
+    if spot == "head" or head_pat:
+        try:
+            stats.adjust_stat("trust", HEAD_TRUST_DELTA)
+        except OSError:
+            # The conversation has already committed. A stats file I/O
+            # failure must not turn a saved reaction into an apparent failure.
+            print("[Touch] Could not update head-pat trust.")
+    return {"response": display, "japanese": japanese, "audio_url": audio,
+            "event_id": event_id, "response_id": response_id, "conversation_id": conversation_id}
+
+
+def recorded_reaction(conversation_id, spot, *, after_user_id=None):
+    variant = random.choice(INTERACTION_RESPONSES[RECORDED_BY_SPOT[spot]])
+    japanese = variant["japanese"]
+    event = f"[Interaction event: The user {_SPOT_ACTIONS[spot]}.]"
+    return _save(conversation_id, spot, event, display_lang.fixed(variant["text"], japanese),
+                 japanese, audio=variant["audio_url"], after_user_id=after_user_id)
+
+
+def _generate(conversation_id, pending, deadline):
+    if time.monotonic() >= deadline:
+        raise TimeoutError("Touch reaction expired")
+    if (not store.conversation_exists(conversation_id)
+            or store.latest_user_message_id(conversation_id) != pending.after_user_id):
+        raise Superseded()
+
+    def read_event(planned_revision=None):
+        with _flight_lock:
+            revision = len(pending.bursts)
+            if revision == planned_revision:
+                # The prompt fits and includes every accepted burst. From
+                # here on, new touches belong to the next model request.
+                pending.accepting = False
+                return None
+            bursts, busy = tuple(pending.bursts), pending.busy_taps
+        return revision, _event(bursts, busy)
+
+    return chat.generate_touch_pack(conversation_id, read_event, deadline)
+
+
+def natural_reaction(conversation_id, request):
+    with _flight_lock:
+        queue = _queues.setdefault(conversation_id, deque())
+        current = queue[-1] if queue else None
+        joined = (current is not None and current.accepting
+                  and current.after_user_id == request.after_user_id
+                  and len(current.bursts) + len(request.bursts) <= MAX_BURSTS_PER_REACTION
+                  and current.busy_taps + request.busy_taps <= MAX_BUSY_TAPS)
+        if joined:
+            current.bursts.extend(request.bursts)
+            current.busy_taps += request.busy_taps
+            pending = current
+        else:
+            pending = _PendingReaction(list(request.bursts), request.busy_taps, request.after_user_id)
+            queue.append(pending)
+            if len(queue) == 1:
+                pending.ready.set()
+
+    if joined:
+        return pending.result.result(), False
+
+    def release(_future=None):
+        with _flight_lock:
+            queue.popleft()
+            if queue:
+                queue[0].ready.set()
+            else:
+                del _queues[conversation_id]
+
+    future = None
+    try:
+        pending.ready.wait()
+        deadline = time.monotonic() + chat.reply_timeout()
+        future = _generation.submit(_generate, conversation_id, pending, deadline)
+        try:
+            pack, event = future.result(timeout=max(0, deadline - time.monotonic()))
+        except FutureTimeout:
+            # Python 3.10: the futures timeout is not the builtin TimeoutError.
+            raise TimeoutError("Touch reaction timed out") from None
+        # Only this request thread may write. A worker that finishes after
+        # the deadline cannot commit, even after a client disconnect.
+        reply = _save(conversation_id, pending.bursts[0].spot, event, pack.assistant_reply_ENG,
+                      pack.assistant_reply_JPS, after_user_id=pending.after_user_id, deadline=deadline,
+                      head_pat=any(burst.spot == "head" for burst in pending.bursts))
+        pending.result.set_result(reply)
+        return reply, True
+    except Exception as exc:
+        with _flight_lock:
+            pending.accepting = False
+        pending.result.set_exception(exc)
+        raise
+    finally:
+        if future is not None and not future.done():
+            future.cancel()
+            future.add_done_callback(release)
+        else:
+            release()

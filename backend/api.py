@@ -1093,12 +1093,25 @@ def request_message():
     request_id = client_context.request_uuid(content.get("request_id"))
     if content.get("request_id") is not None and request_id is None:
         abort(400)
+    return _request_turn(content, conv, request_id=request_id)
+
+
+@application.route("/conversations/<int:conv>/messages/<int:message_id>/ask-again", methods=["POST"])
+def ask_again(conv, message_id):
+    content = request.get_json(silent=True)
+    if content is not None and not isinstance(content, dict):
+        abort(400)
+    return _request_turn(content or {}, conv, existing_user_id=message_id)
+
+
+def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
     job = reply_jobs.claim(conv, request_id)
     if job is None:
         return _busy_reply(conv)
     handed_off = False
     try:
-        if content.get("conversation_id") is not None and not memory.conversation_exists(conv):
+        if ((existing_user_id is not None or content.get("conversation_id") is not None)
+                and not memory.conversation_exists(conv)):
             return jsonify({"message": "Conversation not found"}), 404
         user_id, saved = memory.load_request_turn(conv, request_id)
         if saved:
@@ -1109,13 +1122,21 @@ def request_message():
             return jsonify({"code": "reply_interrupted", "conversation_id": conv}), 409
         if not has_api_key():
             return jsonify({"message": "No API key. Add one in Settings."}), 400
-        user_input = content.get("user_input", "")
-        attachment_ids = content.get("attachment_ids") or None
-        if attachment_ids is not None:
-            problem = _check_attachments_for_send(attachment_ids, user_input)
-            if problem:
-                return jsonify({"message": problem}), 400
-        options = {"conversation_id": conv, "client": _request_client(content), "request_id": request_id}
+        attachment_ids = None
+        if existing_user_id is not None:
+            user_input = memory.load_unanswered_content(conv, existing_user_id)
+            if user_input is None:
+                return jsonify({"code": "reply_unavailable",
+                                "message": "Only the latest unanswered message can be asked again."}), 409
+            options = {"conversation_id": conv, "existing_user_id": existing_user_id}
+        else:
+            user_input = content.get("user_input", "")
+            attachment_ids = content.get("attachment_ids") or None
+            if attachment_ids is not None:
+                problem = _check_attachments_for_send(attachment_ids, user_input)
+                if problem:
+                    return jsonify({"message": problem}), 400
+            options = {"conversation_id": conv, "client": _request_client(content), "request_id": request_id}
         started = timing.now()
         timing.start_reports()
 
@@ -1127,7 +1148,7 @@ def request_message():
                                       pack.assistant_reply_ENG, pack.assistant_reply_JPS)
 
             response = _web_stream(lambda: getOutputPacked(user_input, attachment_ids, **options),
-                                   finish, with_aside=True, job=job)
+                                   finish, with_aside=existing_user_id is None, job=job)
             handed_off = True
             return response
 

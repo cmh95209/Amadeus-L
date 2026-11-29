@@ -1,11 +1,12 @@
 import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { refreshLanguage } from "./i18n";
-import { loadDevicePreference, parseDevice, saveDevicePreference } from "./clientContext";
+import { currentDevice, loadDevicePreference, parseDevice, saveDevicePreference } from "./clientContext";
 import type { DevicePreference } from "./clientContext";
 import {
-  beginPendingTurn, keepSentDevice, matchingTurn, newRequestId, optimisticUserMessage,
-  readDisplayedConversation, readPendingTurn, rememberDisplayedConversation,
-  SEND_TIMEOUT_MS, settlePendingTurn, waitForReply,
+  beginPendingTurn, editPendingTurn, keepSentDevice, markNotSent, newRequestId,
+  optimisticUserMessage, pendingResend, readDisplayedConversation, readPendingTurns,
+  reconcilePendingTurns, rememberDisplayedConversation, removePendingTurn,
+  SEND_TIMEOUT_MS, unansweredUserMessageId, waitForReply, withNotSentMessages,
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
 import Live2DCharacter from "./components/Live2DCharacter";
@@ -80,11 +81,12 @@ import {
   getMemory,
   getReplyStatus,
   REPLY_BUSY,
-  REPLY_INTERRUPTED,
   ReplyConflict,
   MemoryMessage,
   resetMemory,
   sendMessage,
+  askAgain,
+  type StreamHooks,
   getGreeting,
   getGreetingCooldown,
   setGreetingCooldown as saveGreetingCooldown,
@@ -241,7 +243,11 @@ const DEVICE_ICONS = { desktop: "🖥", phone: "📱", glasses: "👓" } as cons
 export default function App() {
   const [messages, setMessages] = useState<MemoryMessage[]>([]);
   const [retranslatingId, setRetranslatingId] = useState<number | null>(null);
-  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<number | string | null>(null);
+  const [notSentTurns, setNotSentTurns] = useState(() => {
+    const conversation = readDisplayedConversation();
+    return conversation == null ? [] : readPendingTurns(conversation).filter((turn) => turn.notSent);
+  });
   const [editDraft, setEditDraft] = useState("");
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
@@ -321,6 +327,7 @@ export default function App() {
   const [connTesting, setConnTesting] = useState(false);
   const [working, setLoading] = useState(false);
   const [replyBusy, setReplyBusy] = useState(false);
+  const [replyCheckedConv, setReplyCheckedConv] = useState<number | null>(null);
   const loading = working || replyBusy;
   const sendInFlight = useRef(false);
   const replySync = useRef<AbortController | null>(null);
@@ -474,6 +481,10 @@ export default function App() {
   messages.forEach((m, i) => {
     if (m.role !== "user") lastAssistantIndex = i;
   });
+  const unansweredId = replyCheckedConv === displayedConvId ? unansweredUserMessageId(messages) : undefined;
+  const visibleMessages = notSentTurns.length
+    ? withNotSentMessages(messages, notSentTurns)
+    : messages;
   // Settings -> System: live status + Restart (polls only while that section
   // is open or a restart is under way).
   const sys = useSystemStatus(settingsOpen && settingsSection === "system");
@@ -1748,6 +1759,11 @@ export default function App() {
       initState.current = "ok";
       void resumeConversation(conv, true);
     } catch {
+      const pinned = displayedConvIdRef.current ?? readDisplayedConversation();
+      if (pinned != null && !sendInFlight.current) {
+        reconcilePendingTurns(pinned, []);
+        refreshNotSent(pinned);
+      }
       // The footer says "Backend not running"; the connection probe re-runs
       // this the moment the backend answers again.
       initState.current = "failed";
@@ -1761,11 +1777,20 @@ export default function App() {
       replySync.current?.abort();
       replySync.current = null;
       setReplyBusy(false);
+      setReplyCheckedConv(null);
+      cancelEdit();
     }
     displayedConvIdRef.current = conv;
     rememberDisplayedConversation(conv);
     setDisplayedConvId(conv);
     setActiveConvId(conv);
+    refreshNotSent(conv);
+  }
+
+  function refreshNotSent(conv: number) {
+    if ((displayedConvIdRef.current ?? readDisplayedConversation()) === conv) {
+      setNotSentTurns(readPendingTurns(conv).filter((turn) => turn.notSent));
+    }
   }
 
   async function reconcileReply(conv: number, pending: PendingTurn | null) {
@@ -1780,16 +1805,14 @@ export default function App() {
       }, controller.signal);
       const fresh = await getMemory(conv, controller.signal);
       if (controller.signal.aborted || displayedConvIdRef.current !== conv) return null;
+      reconcilePendingTurns(conv, fresh);
+      refreshNotSent(conv);
+      setReplyCheckedConv(conv);
       setMessages((current) => {
         const sent = pending && current.find((message) => message.request_id === pending.id);
         return sent ? fresh.map((message) =>
           message.request_id === sent.request_id ? keepSentDevice(message, sent) : message) : fresh;
       });
-      if (pending) settlePendingTurn(conv, pending, report.state, composerRef.current);
-      if (pending && report.state !== "done") {
-        void pictures.restoreIds(pending.attachments, conv).catch(() => undefined);
-        if (report.state === "interrupted") setStatus(REPLY_INTERRUPTED);
-      }
       if (waited || report.state === "done") {
         greetedThisSession.current = true;
         settleGreetPhase("done");
@@ -1806,9 +1829,12 @@ export default function App() {
   async function resumeConversation(conv: number | null, greetAfter = false) {
     if (conv == null || sendInFlight.current || replySync.current) return;
     try {
-      await reconcileReply(conv, readPendingTurn(conv));
+      await reconcileReply(conv, null);
     } catch {
-      // The next reconnect or Send checks the same conversation again.
+      if (displayedConvIdRef.current === conv && !sendInFlight.current) {
+        reconcilePendingTurns(conv, []);
+        refreshNotSent(conv);
+      }
     }
     if (greetAfter && displayedConvIdRef.current === conv) void fireGreeting();
   }
@@ -1836,13 +1862,14 @@ export default function App() {
     return characterRef.current?.prepareSpeech().then(() => true, () => false);
   }
 
-  async function sendComposer(picked?: PickerMessage) {
+  async function sendComposer(picked?: PickerMessage, retry?: PendingTurn, savedUser?: MemoryMessage) {
     const draft = (composerRef.current?.text() ?? "").trim();
-    const text = picked?.text ?? draft;
+    const text = savedUser?.content ?? retry?.text ?? picked?.text ?? draft;
     const conv = displayedConvIdRef.current;
 
     // Words OR a ready picture (never while a picture is still being prepared).
-    if (conv == null || !canSend(text, pictures.cards) || loading || sendInFlight.current) {
+    if (conv == null || loading || sendInFlight.current ||
+        (!retry && !savedUser && !canSend(text, pictures.cards))) {
       return;
     }
 
@@ -1864,32 +1891,55 @@ export default function App() {
     sendInFlight.current = true;
     replySync.current?.abort();
     userSpokeSeq.current += 1;
-    const sent = pictures.takeForSend();
-    const pending = {
-      id: matchingTurn(readPendingTurn(conv), text, sent.ids)?.id ?? newRequestId(),
-      text, attachments: sent.ids, composer: draft === text,
+    const sent = savedUser ? null : pictures.takeForSend(retry?.attachments);
+    const attachmentIds = retry?.attachments ?? sent?.ids ?? [];
+    let pending = retry ?? (savedUser ? null : {
+      id: newRequestId(), text, attachments: attachmentIds,
+      pictures: sent?.pictures, client: currentDevice(),
+    });
+    if (pending && !retry) beginPendingTurn(conv, pending, draft === text ? composerRef.current : null);
+    let acknowledged = false;
+    const rememberFailure = () => {
+      if (!pending || acknowledged) return;
+      const id = pending.id;
+      markNotSent(conv, pending);
+      refreshNotSent(conv);
+      setMessages((current) => current.filter((message) =>
+        message.request_id !== id || message.id != null));
     };
-    beginPendingTurn(conv, pending, composerRef.current);
     setLoading(true);
     const stream = new AbortController();
     const timeout = window.setTimeout(() => stream.abort(), SEND_TIMEOUT_MS);
     try {
-      const before = await getReplyStatus(conv, pending.id);
-      if (before.busy || before.state !== "unknown") {
+      const before = await getReplyStatus(conv, pending?.id);
+      if (pending && (before.state === "done" || before.state === "interrupted")) {
+        acknowledged = true;
+        removePendingTurn(conv, pending.id);
+        refreshNotSent(conv);
+      }
+      if (before.busy || (pending && before.state !== "unknown")) {
         const report = await reconcileReply(conv, pending);
-        if (report?.state === "unknown") pictures.restore(sent.taken);
-        if (report?.state !== "interrupted") setStatus("Online");
+        if (report) setStatus("Online");
         return;
       }
-      const userMessage = optimisticUserMessage(pending, sent.pictures);
-      setMessages((current) => [...current, userMessage]);
-      setStatus(sent.ids.length ? "Amadeus is looking..." : "Amadeus is thinking...");
-      if (sent.ids.length) characterRef.current?.setLooking(true);
+      if (retry) {
+        pending = pendingResend({ ...retry, pictures: retry.pictures ?? sent?.pictures });
+        beginPendingTurn(conv, pending, null, retry.id);
+        refreshNotSent(conv);
+      }
+      const pendingId = pending?.id;
+      if (pending) {
+        const userMessage = optimisticUserMessage(pending);
+        setMessages((current) => [...current, userMessage]);
+      }
+      const hasPictures = attachmentIds.length > 0 || Boolean(savedUser?.attachments?.length);
+      setStatus(hasPictures ? "Amadeus is looking..." : "Amadeus is thinking...");
+      if (hasPictures) characterRef.current?.setLooking(true);
       // Her hold-on line (web ON) is spoken at once; her answer's voice waits
       // until it is finished, never cutting it off.
       let asideSpoken = false;
       setWebStatus("");
-      const turn = await sendMessage(text, {
+      const hooks: StreamHooks = {
         onStatus: (line) => setWebStatus(line),
         onTranslationError: (message) => setMessages((current) => [
           ...current, { role: "assistant", content: message },
@@ -1899,7 +1949,7 @@ export default function App() {
           setMessages((current) => {
             const next = [...current];
             for (let i = next.length - 1; i >= 0; i--) {
-              if (next[i].request_id === pending.id && next[i].id == null) {
+              if (pendingId && next[i].request_id === pendingId && next[i].id == null) {
                 next[i] = { ...next[i], id: aside.userId };
                 break;
               }
@@ -1923,7 +1973,16 @@ export default function App() {
             });
           }
         },
-      }, sent.ids, voiceEarly, { conversationId: conv, requestId: pending.id, signal: stream.signal });
+      };
+      const turn = savedUser?.id != null
+        ? await askAgain(conv, savedUser.id, hooks, voiceEarly, stream.signal)
+        : await sendMessage(text, hooks, attachmentIds, voiceEarly,
+          { conversationId: conv, requestId: pendingId!, signal: stream.signal });
+      acknowledged = turn.reply.assistantId != null;
+      if (pending && acknowledged) {
+        removePendingTurn(conv, pending.id);
+        refreshNotSent(conv);
+      }
       characterRef.current?.setLooking(false);
       let reply = turn.reply;
       // The English line is waiting for a retry after a rate limit: the
@@ -1957,7 +2016,7 @@ export default function App() {
       setMessages((current) => {
         const next = [...current];
         for (let i = next.length - 1; i >= 0; i--) {
-          if (next[i].request_id === pending.id && next[i].id == null) {
+          if (pendingId && next[i].request_id === pendingId && next[i].id == null) {
             next[i] = { ...next[i], id: reply.userId };
             break;
           }
@@ -1978,7 +2037,7 @@ export default function App() {
 
       setStatus("Online");
       setWebStatus("");
-      if (sent.ids.length) {
+      if (hasPictures) {
         // Her desk now holds them; their numbers in the chat come back with it.
         void pictures.refreshDesk(reply.conversationId ?? displayedConvIdRef.current)
           .then((desk) => setMessages((current) => current.map((m) =>
@@ -2029,7 +2088,11 @@ export default function App() {
         m.role === "assistant" && m.id === reply.assistantId
           ? { ...m, content: english, translating: false, translation: failed ? "failed" : undefined }
           : m));
-      settlePendingTurn(conv, pending, "done", composerRef.current);
+      if (pending && !acknowledged) {
+        removePendingTurn(conv, pending.id);
+        refreshNotSent(conv);
+      }
+      setReplyCheckedConv(conv);
       // The history response carries the authoritative timestamp and tag.
       void getMemory(conv).then((fresh) => {
         if (displayedConvIdRef.current !== conv || sendInFlight.current) return;
@@ -2043,13 +2106,16 @@ export default function App() {
       }).catch(() => undefined);
     } catch (error) {
       characterRef.current?.setLooking(false);
+      if (pending && error instanceof ReplyConflict && error.code === "reply_interrupted") {
+        acknowledged = true;
+        removePendingTurn(conv, pending.id);
+        refreshNotSent(conv);
+      }
       const report = await reconcileReply(conv, pending).catch(() => null);
-      if (report?.state === "done") {
+      if (!report) rememberFailure();
+      if (report?.state === "done" || report?.state === "interrupted") {
         setStatus("Online");
-      } else if (report?.state !== "interrupted") {
-        if (report?.state === "unknown") pictures.restore(sent.taken);
-        if (!report) setMessages((current) =>
-          current.filter((message) => message.request_id !== pending.id || message.id != null));
+      } else {
         setStatus(error instanceof ReplyConflict && error.code === "reply_busy" && report
           ? "Online" : error instanceof Error ? error.message : "Request failed");
       }
@@ -2683,8 +2749,9 @@ export default function App() {
   }
 
   function startEdit(message: MemoryMessage) {
-    if (message.id == null || loading) return;
-    setEditingId(message.id);
+    const key = message.not_sent ? message.request_id : message.id;
+    if (key == null || loading || sendInFlight.current) return;
+    setEditingId(key);
     setEditDraft(message.content);
   }
 
@@ -2693,9 +2760,20 @@ export default function App() {
     setEditDraft("");
   }
 
-  async function saveEdit(id: number) {
+  async function saveEdit(id: number | string) {
     const text = editDraft.trim();
-    if (!text || editSaving) return;
+    if (loading || sendInFlight.current || editSaving) return;
+    if (typeof id === "string") {
+      const conv = displayedConvIdRef.current ?? readDisplayedConversation();
+      if (conv == null) return;
+      const turn = readPendingTurns(conv).find((entry) => entry.id === id && entry.notSent);
+      if (!turn || (!text && !turn.attachments.length)) return;
+      editPendingTurn(conv, id, text);
+      refreshNotSent(conv);
+      cancelEdit();
+      return;
+    }
+    if (!text) return;
     const isHers = messages.some((m) => m.id === id && m.role !== "user");
     setEditSaving(true);
     if (isHers) setStatus("Saving edit - rewriting her Japanese line...");
@@ -2717,6 +2795,20 @@ export default function App() {
     } finally {
       setEditSaving(false);
     }
+  }
+
+  function resendNotSent(id: string) {
+    const conv = displayedConvIdRef.current;
+    if (conv == null || loading || sendInFlight.current || editingId === id) return;
+    const turn = readPendingTurns(conv).find((entry) => entry.id === id && entry.notSent);
+    if (turn) void sendComposer(undefined, turn);
+  }
+
+  function dismissNotSent(id: string) {
+    const conv = displayedConvIdRef.current ?? readDisplayedConversation();
+    if (conv == null || loading || sendInFlight.current) return;
+    removePendingTurn(conv, id);
+    refreshNotSent(conv);
   }
 
   async function removeMessage(message: MemoryMessage) {
@@ -3125,7 +3217,7 @@ export default function App() {
 
         {/* Messages */}
         <div className="messages">
-          {messages.length === 0 && (
+          {visibleMessages.length === 0 && (
             <div className="empty-state">
               <span>
                 AMADEUS SYSTEM READY
@@ -3137,20 +3229,26 @@ export default function App() {
             </div>
           )}
 
-          {firstShownIndex(messages.length, shownCount) > 0 && (
+          {firstShownIndex(visibleMessages.length, shownCount) > 0 && (
             <button type="button" className="show-earlier" onClick={showEarlier}>
-              Show earlier messages ({firstShownIndex(messages.length, shownCount)} more)
+              Show earlier messages ({firstShownIndex(visibleMessages.length, shownCount)} more)
             </button>
           )}
 
-          {messages.map((message, index) => index < firstShownIndex(messages.length, shownCount) ? null : (
+          {visibleMessages.map((message, index) => {
+            if (index < firstShownIndex(visibleMessages.length, shownCount)) return null;
+            const localId = message.not_sent ? message.request_id : undefined;
+            const editKey = localId ?? message.id;
+            const isEditing = editKey != null && editingId === editKey;
+            const unanswered = unansweredId != null && message.id === unansweredId;
+            return (
             <article
-              key={`${message.id ?? "message"}-${index}`}
+              key={message.request_id ?? `${message.id ?? "message"}-${index}`}
               className={`message ${
                 message.role === "user"
                   ? "user"
                   : "assistant"
-              }`}
+              }${localId ? " not-sent" : ""}${localId || unanswered ? " delivery-problem" : ""}`}
             >
               <div className="message-meta">
                 {message.role === "user"
@@ -3213,10 +3311,11 @@ export default function App() {
                       </span>
                     )}
 
-                  {message.id != null && !loading && editingId !== message.id && (
+                  {editKey != null && (!loading || localId || unanswered) && !isEditing && (
                     <>
                       <button
                         type="button"
+                        disabled={loading}
                         title="Edit this message"
                         onClick={() => startEdit(message)}
                       >
@@ -3225,12 +3324,26 @@ export default function App() {
 
                       <button
                         type="button"
+                        disabled={loading}
                         title="Delete this message"
-                        onClick={() => void removeMessage(message)}
+                        onClick={() => localId ? dismissNotSent(localId) : void removeMessage(message)}
                       >
                         🗑️ Delete
                       </button>
                     </>
+                  )}
+
+                  {localId && (
+                    <button type="button" disabled={loading || ceremonyPending || isEditing || displayedConvId == null}
+                      onClick={() => resendNotSent(localId)}>
+                      Resend
+                    </button>
+                  )}
+                  {unanswered && (
+                    <button type="button" disabled={loading || ceremonyPending || isEditing || editSaving}
+                      onClick={() => void sendComposer(undefined, undefined, message)}>
+                      Ask again
+                    </button>
                   )}
 
                   {/* Her greeting has no user message behind it, so the reply
@@ -3272,7 +3385,7 @@ export default function App() {
                 </span>
               </div>
 
-              {editingId === message.id ? (
+              {isEditing ? (
                 <div className="edit-box">
                   <textarea
                     value={editDraft}
@@ -3282,8 +3395,8 @@ export default function App() {
                   <div className="edit-actions">
                     <button
                       type="button"
-                      disabled={editSaving}
-                      onClick={() => void saveEdit(message.id!)}
+                      disabled={editSaving || loading}
+                      onClick={() => { if (editKey != null) void saveEdit(editKey); }}
                     >
                       {editSaving ? "Saving..." : "Save"}
                     </button>
@@ -3342,17 +3455,24 @@ export default function App() {
                 </div>
               )}
 
+              {(localId || (unanswered && !loading)) && (
+                <p className="message-delivery-note">
+                  {localId ? "Not sent" : "She didn't answer"}
+                </p>
+              )}
+
               {message.role !== "user" && message.sources && message.sources.length > 0 &&
-                editingId !== message.id && (
+                !isEditing && (
                 <SourcesBar sources={message.sources} />
               )}
-              {message.role !== "user" && message.doc_reads && editingId !== message.id && (
+              {message.role !== "user" && message.doc_reads && !isEditing && (
                 <p className="doc-reads" title="What she watched or read for this reply">
                   {readsLine(message.doc_reads)}
                 </p>
               )}
             </article>
-          ))}
+            );
+          })}
 
           {/* Typing Indicator */}
           {loading && (

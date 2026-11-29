@@ -1,6 +1,7 @@
 import { getReplyStatus } from "./api";
-import type { MemoryMessage, ReplyStatus } from "./api";
+import type { MemoryMessage } from "./api";
 import { currentDevice } from "./clientContext";
+import type { ClientDevice } from "./clientContext";
 import type { ComposerBoxHandle } from "./components/ComposerBox";
 
 // ---- TUNABLES ----
@@ -9,8 +10,16 @@ export const SEND_TIMEOUT_MS = 750_000;
 const DRAFT_PREFIX = "amadeus.pendingTurn.";
 const CONVERSATION_KEY = "amadeus.displayedConversation";
 
-export type PendingTurn = { id: string; text: string; attachments: number[]; composer: boolean };
-const pendingInMemory = new Map<number, PendingTurn>();
+export type PendingTurn = {
+  id: string;
+  text: string;
+  attachments: number[];
+  pictures?: MemoryMessage["attachments"];
+  client?: ClientDevice | null;
+  notSent?: boolean;
+  sentText?: string;
+};
+const pendingInMemory = new Map<number, PendingTurn[]>();
 
 export function newRequestId(): string {
   if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
@@ -21,56 +30,96 @@ export function newRequestId(): string {
   return hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, "$1-$2-$3-$4-$5");
 }
 
-export function matchingTurn(pending: PendingTurn | null, text: string, ids: number[]): PendingTurn | null {
-  return pending?.text === text && pending.attachments.length === ids.length &&
-    ids.every((id, index) => pending.attachments[index] === id) ? pending : null;
-}
-
-export function readPendingTurn(conversation: number): PendingTurn | null {
+export function readPendingTurns(conversation: number): PendingTurn[] {
   const memory = pendingInMemory.get(conversation);
   if (memory) return memory;
   try {
-    const turn = JSON.parse(sessionStorage.getItem(DRAFT_PREFIX + conversation) ?? "null");
-    if (typeof turn?.id === "string" && typeof turn.text === "string" &&
-        typeof turn.composer === "boolean" && Array.isArray(turn.attachments) &&
-        turn.attachments.every(Number.isInteger)) return turn;
+    const saved = JSON.parse(localStorage.getItem(DRAFT_PREFIX + conversation) ?? "null");
+    // Older pages stored a single pending turn per conversation.
+    return (Array.isArray(saved) ? saved : [saved]).filter((turn) =>
+      typeof turn?.id === "string" && typeof turn.text === "string" &&
+      Array.isArray(turn.attachments) && turn.attachments.every(Number.isInteger));
   } catch { /* Storage can be unavailable. */ }
-  return null;
+  return [];
 }
 
-export function beginPendingTurn(conversation: number, turn: PendingTurn, composer: ComposerBoxHandle | null) {
-  pendingInMemory.set(conversation, turn);
-  try { sessionStorage.setItem(DRAFT_PREFIX + conversation, JSON.stringify(turn)); } catch { /* In-memory fallback. */ }
-  if (turn.composer) composer?.clear();
+function writePendingTurns(conversation: number, turns: PendingTurn[]) {
+  try {
+    const key = DRAFT_PREFIX + conversation;
+    if (turns.length) localStorage.setItem(key, JSON.stringify(turns));
+    else localStorage.removeItem(key);
+    pendingInMemory.delete(conversation);
+  } catch {
+    pendingInMemory.set(conversation, turns);
+  }
 }
 
-function forgetPendingTurn(conversation: number, id: string) {
-  if (readPendingTurn(conversation)?.id !== id) return;
-  pendingInMemory.delete(conversation);
-  try { sessionStorage.removeItem(DRAFT_PREFIX + conversation); } catch { /* Storage can be unavailable. */ }
-}
-
-export function settlePendingTurn(
-  conversation: number, turn: PendingTurn, state: ReplyStatus["state"], composer: ComposerBoxHandle | null,
+export function beginPendingTurn(
+  conversation: number, turn: PendingTurn, composer: Pick<ComposerBoxHandle, "clear"> | null, replacedId = turn.id,
 ) {
-  if (state === "done" || state === "interrupted") forgetPendingTurn(conversation, turn.id);
-  if ((state === "unknown" || state === "interrupted") && turn.composer && turn.text &&
-      composer?.text() === "") {
-    composer.insert(turn.text);
+  const turns = readPendingTurns(conversation);
+  const index = turns.findIndex(({ id }) => id === replacedId);
+  if (index === -1) turns.push(turn);
+  else turns[index] = turn;
+  writePendingTurns(conversation, turns);
+  composer?.clear();
+}
+
+export function removePendingTurn(conversation: number, id: string) {
+  writePendingTurns(conversation, readPendingTurns(conversation).filter((turn) => turn.id !== id));
+}
+
+export function editPendingTurn(conversation: number, id: string, text: string) {
+  const turns = readPendingTurns(conversation);
+  writePendingTurns(conversation, turns.map((turn) => turn.id === id && turn.text !== text
+    ? { ...turn, text, sentText: turn.sentText ?? turn.text } : turn));
+}
+
+export function pendingResend(turn: PendingTurn, makeId = newRequestId): PendingTurn {
+  const { sentText, ...draft } = turn;
+  return { ...draft, id: sentText !== undefined && sentText !== draft.text ? makeId() : draft.id, notSent: false };
+}
+
+export function markNotSent(conversation: number, turn: PendingTurn) {
+  beginPendingTurn(conversation, { ...turn, notSent: true }, null);
+}
+
+export function reconcilePendingTurns(conversation: number, history: MemoryMessage[]) {
+  const saved = new Set(history.filter((message) => message.role === "user").map((message) => message.request_id));
+  const pending = readPendingTurns(conversation);
+  if (pending.length) {
+    writePendingTurns(conversation, pending.filter((turn) => !saved.has(turn.id))
+      .map((turn) => ({ ...turn, notSent: true })));
+  }
+}
+
+export function unansweredUserMessageId(history: MemoryMessage[]): number | undefined {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const message = history[i];
+    if (message.id == null) continue;
+    if (message.role === "user") return message.id;
+    if (message.role === "assistant" && !message.is_aside && !message.is_greeting) return undefined;
   }
 }
 
 export function optimisticUserMessage(
-  turn: PendingTurn, attachments: NonNullable<MemoryMessage["attachments"]>,
+  turn: PendingTurn,
 ): MemoryMessage {
-  const client = currentDevice();
+  const client = turn.client === undefined ? currentDevice() : turn.client;
   return {
     role: "user",
     content: turn.text,
     request_id: turn.id,
     ...(client ? { client } : {}),
-    ...(attachments.length ? { attachments } : {}),
+    ...(Array.isArray(turn.pictures) && turn.pictures.length ? { attachments: turn.pictures } : {}),
+    ...(turn.notSent ? { not_sent: true } : {}),
   };
+}
+
+export function withNotSentMessages(history: MemoryMessage[], turns: PendingTurn[]): MemoryMessage[] {
+  const visible = new Set(history.map((message) => message.request_id));
+  return [...history, ...turns.filter((turn) => turn.notSent && !visible.has(turn.id))
+    .map(optimisticUserMessage)];
 }
 
 export function keepSentDevice(saved: MemoryMessage, sent: MemoryMessage): MemoryMessage {

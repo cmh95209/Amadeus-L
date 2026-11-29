@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "Chưa gửi",
+  "She didn't answer": "Cô ấy không trả lời",
+  "Resend": "Gửi lại",
+  "Ask again": "Hỏi lại",
+  "Only the latest unanswered message can be asked again.": "Bạn chỉ có thể hỏi lại về tin nhắn mới nhất chưa được trả lời.",
   "Device for this browser": "Thiết bị cho trình duyệt này",
   "Detect automatically": "Tự động nhận diện",
   "Desktop": "Máy tính",

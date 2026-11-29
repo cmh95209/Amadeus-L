@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "Sin enviar",
+  "She didn't answer": "No respondió",
+  "Resend": "Reenviar",
+  "Ask again": "Volver a preguntar",
+  "Only the latest unanswered message can be asked again.": "Solo puedes volver a preguntar por el último mensaje sin respuesta.",
   "Device for this browser": "Dispositivo de este navegador",
   "Detect automatically": "Detectar automáticamente",
   "Desktop": "Ordenador",

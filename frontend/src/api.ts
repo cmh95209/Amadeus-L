@@ -21,6 +21,8 @@ export type MemoryMessage = {
   conversation_id?: number;
   client?: ClientDevice;
   request_id?: string;
+  /** A local user bubble with no confirmed server row. */
+  not_sent?: boolean;
   audio_url?: string;
   has_japanese?: boolean;
   /** Her spoken Japanese line (assistant rows; "" when none). */
@@ -126,11 +128,9 @@ export async function setApiKey(key: string): Promise<void> {
 }
 
 export const REPLY_BUSY = "She's still answering...";
-export const REPLY_INTERRUPTED = "The previous reply was interrupted. Your draft is ready to send again.";
-
 export class ReplyConflict extends Error {
   constructor(readonly code: "reply_busy" | "reply_interrupted") {
-    super(code === "reply_busy" ? REPLY_BUSY : REPLY_INTERRUPTED);
+    super(code === "reply_busy" ? REPLY_BUSY : "She didn't answer");
   }
 }
 
@@ -199,6 +199,22 @@ export async function sendMessage(
     signal: options?.signal,
   });
 
+  return readMessageTurn(response, hooks);
+}
+
+export async function askAgain(
+  conversationId: number, messageId: number, hooks: StreamHooks, voiceEarly: boolean, signal?: AbortSignal,
+): Promise<MessageTurn> {
+  const response = await fetch(`${API_BASE}/conversations/${conversationId}/messages/${messageId}/ask-again`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ voice_early: voiceEarly }),
+    signal,
+  });
+  return readMessageTurn(response, hooks);
+}
+
+async function readMessageTurn(response: Response, hooks: StreamHooks): Promise<MessageTurn> {
   // Voice-first (web OFF) streams two events: "voice" (start audio at once)
   // then "text" (the display line, filled by the backend's fast call 2).
   // Web ON streams status steps, maybe her hold-on line, then "reply".

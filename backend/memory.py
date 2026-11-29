@@ -712,7 +712,8 @@ def _collapse_line(text: str, limit: int = 120) -> str:
 
 
 def _last_user_timing(now: datetime | None = None,
-                      before_id: int | None = None) -> Dict[str, object]:
+                      before_id: int | None = None,
+                      conversation_id: int | None = None) -> Dict[str, object]:
     """Shared timing facts about the most recent user message.
 
     Used by load_internal_context() (per-reply timing context) and by the
@@ -727,8 +728,9 @@ def _last_user_timing(now: datetime | None = None,
     one, so the gap is measured from the user message before it.
     """
     now_local = (now or datetime.now().astimezone()).astimezone()
+    history = load_memory_raw(conversation_id) if conversation_id is not None else load_memory_raw()
     previous = next(
-        (m for m in reversed(load_memory_raw()) if m.get("role") == "user"
+        (m for m in reversed(history) if m.get("role") == "user"
          and (before_id is None or int(m.get("id") or 0) < int(before_id))),
         None,
     )
@@ -1714,7 +1716,8 @@ def load_internal_context(now: datetime | None = None, is_greeting=False,
     them (live 2026-09-22).
     """
     now_local = (now or datetime.now().astimezone()).astimezone()
-    facts = _last_user_timing(now, before_id=answering_id)
+    facts = _last_user_timing(now, before_id=answering_id,
+                              conversation_id=conversation_id if answering_id is not None else None)
     cross_lines: List[str] = []
     new_greeting = is_greeting and conversation_id is not None
     if new_greeting:
@@ -2809,13 +2812,21 @@ def load_memory_raw(conversation_id=None) -> List[Dict[str, str]]:
 #       every other info e.g., created_at also must be correctly placed
 def append_message(_role: str, _content: str, conversation_id=None, japanese=None,
                    is_greeting=False, aside=False, created_at=None, *,
-                   client=None, request_id=None, reply_to=None) -> int:
+                   client=None, request_id=None, reply_to=None, expected_question=None) -> int:
     # created_at: a stored "YYYY-MM-DD HH:MM" stamp to use instead of the
     # current time (a regenerated reply keeps its original time, 2026-11-16).
     conv = _active_conv_id(None) if conversation_id is None else int(conversation_id)
     conn = _connect_db()
     c = conn.cursor()
     _ensure_messages_table(c)
+
+    if expected_question is not None:
+        conn.commit()
+        c.execute("BEGIN IMMEDIATE")
+        if _unanswered_content(c, conv, reply_to) != expected_question:
+            conn.rollback()
+            conn.close()
+            raise ValueError("The unanswered message changed while the reply was being written.")
 
     c.execute(
         "INSERT INTO messages (role, content, conversation_id, japanese, greeting, aside, "
@@ -2868,6 +2879,36 @@ def load_request_turn(conversation_id, request_id):
             "ORDER BY a.active DESC, a.id DESC LIMIT 1", (conversation_id, request_id),
         ).fetchone()
         return (row[0], row[1:] if row[1] is not None else None) if row else (None, None)
+    finally:
+        conn.close()
+
+
+def _unanswered_content(c, conversation_id, message_id):
+    row = c.execute(
+        """
+        SELECT COALESCE(u.content, '') FROM messages u
+        WHERE u.conversation_id = ? AND u.id = ? AND u.role = 'user'
+          AND NOT EXISTS (
+            SELECT 1 FROM messages newer WHERE newer.conversation_id = u.conversation_id
+              AND newer.role = 'user' AND newer.id > u.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM messages a WHERE a.conversation_id = u.conversation_id
+              AND a.role = 'assistant' AND COALESCE(a.greeting, 0) = 0
+              AND COALESCE(a.aside, 0) = 0 AND (a.reply_to = u.id OR a.id > u.id)
+          )
+        """, (conversation_id, message_id),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def load_unanswered_content(conversation_id, message_id):
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        conn.commit()
+        return _unanswered_content(c, conversation_id, message_id)
     finally:
         conn.close()
 

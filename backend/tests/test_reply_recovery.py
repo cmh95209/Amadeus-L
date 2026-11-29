@@ -154,6 +154,78 @@ class ReplyRecoveryTests(_FreshAppTests):
         self.assertEqual(response.json["code"], "reply_interrupted")
         model.assert_not_called()
 
+    def ask_again_url(self, message_id):
+        return f"/conversations/{self.conv}/messages/{message_id}/ask-again"
+
+    def test_ask_again_reuses_the_saved_row_and_its_latest_text(self):
+        user_id = self.memory.append_message("user", "Original", self.conv, client="phone",
+                                             request_id=self.body["request_id"])
+        self.memory.update_message_content(user_id, "Edited question")
+        self.memory.append_message("assistant", "Hang on.", self.conv, aside=True)
+        self.memory.append_greeting_if_quiet(self.conv, "Hello", "こんにちは", user_id)
+        model = self.patch(self.chat, "getResponsePacked", return_value=self.pack)
+
+        reply = events(self.client.post(self.ask_again_url(user_id), json={}))[-1]
+        self.assertEqual(reply["phase"], "reply")
+        self.assertEqual(reply["user_id"], user_id)
+        self.assertEqual(reply["conversation_id"], self.conv)
+        model.assert_called_once()
+        self.assertEqual(model.call_args.args[0][-1]["content"], "Edited question")
+        history = self.memory.load_memory_raw(self.conv)
+        self.assertEqual([row["id"] for row in history if row["role"] == "user"], [user_id])
+        self.assertEqual(history[0]["client"], "phone")
+        self.assertEqual(self.status(self.body["request_id"])["assistant_id"], reply["assistant_id"])
+        self.assertEqual([call.args[1:] for call in self.mirror.call_args_list],
+                         [("user", "Edited question"), ("assistant", "こんにちは。")])
+
+    def test_two_ask_again_requests_start_one_model_call(self):
+        user_id = self.memory.append_message("user", "Legacy question", self.conv)
+        started, release = threading.Event(), threading.Event()
+
+        def generate(*args, **kwargs):
+            started.set()
+            if not release.wait(5):
+                raise AssertionError("test did not release the model")
+            return self.pack
+
+        model = self.patch(self.chat, "getResponsePacked", side_effect=generate)
+        response = self.client.post(self.ask_again_url(user_id), buffered=False)
+        try:
+            self.assertTrue(started.wait(2))
+            conflict = self.client.post(self.ask_again_url(user_id))
+            self.assertEqual(conflict.status_code, 409)
+            self.assertEqual(conflict.json["code"], "reply_busy")
+        finally:
+            release.set()
+            self.assertEqual(events(response)[-1]["user_id"], user_id)
+            response.close()
+        model.assert_called_once()
+        self.assertEqual([row["role"] for row in self.memory.load_memory_raw(self.conv)],
+                         ["user", "assistant"])
+
+    def test_ask_again_refuses_answered_or_older_users(self):
+        answered = self.memory.append_message("user", "Answered", self.conv)
+        self.memory.append_message("assistant", "Reply", self.conv)  # legacy reply without a link
+        model = self.patch(self.chat, "getResponsePacked", return_value=self.pack)
+        conflict = self.client.post(self.ask_again_url(answered))
+        self.assertEqual((conflict.status_code, conflict.json["code"]), (409, "reply_unavailable"))
+
+        older = self.memory.append_message("user", "Older unanswered question", self.conv)
+        self.memory.append_message("user", "Latest question", self.conv)
+        self.assertEqual(self.client.post(self.ask_again_url(older)).status_code, 409)
+        model.assert_not_called()
+
+    def test_ask_again_voice_first_failure_keeps_original_user(self):
+        user_id = self.memory.append_message("user", "Still saved", self.conv)
+        self.patch(self.memory, "load_web_access", return_value=False)
+        model = self.patch(self.chat, "getResponsePackedVoiceFirst", side_effect=RuntimeError("offline"))
+        response = self.client.post(self.ask_again_url(user_id))
+        self.assertEqual(response.status_code, 502)
+        self.assertFalse(self.status()["busy"])
+        self.assertEqual([row["id"] for row in self.memory.load_memory_raw(self.conv)], [user_id])
+        self.mirror.assert_not_called()
+        model.assert_called_once()
+
     def test_labels_live_only_in_response_wire_messages(self):
         from transcript_vector_index import _embedding_text, source_rows
 

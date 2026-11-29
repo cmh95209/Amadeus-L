@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "未发送",
+  "She didn't answer": "她没有回复",
+  "Resend": "重新发送",
+  "Ask again": "再问一次",
+  "Only the latest unanswered message can be asked again.": "只能对最后一条未获回复的消息再问一次。",
   "Device for this browser": "此浏览器的设备",
   "Detect automatically": "自动识别",
   "Desktop": "电脑",

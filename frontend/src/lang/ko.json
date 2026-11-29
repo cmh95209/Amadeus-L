@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "전송되지 않음",
+  "She didn't answer": "답변이 오지 않았어요",
+  "Resend": "다시 보내기",
+  "Ask again": "다시 묻기",
+  "Only the latest unanswered message can be asked again.": "답변이 없는 가장 최근 메시지만 다시 물을 수 있어요.",
   "Device for this browser": "이 브라우저의 기기",
   "Detect automatically": "자동 감지",
   "Desktop": "컴퓨터",

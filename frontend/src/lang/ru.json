@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "Не отправлено",
+  "She didn't answer": "Она не ответила",
+  "Resend": "Отправить снова",
+  "Ask again": "Спросить снова",
+  "Only the latest unanswered message can be asked again.": "Можно снова спросить только о последнем сообщении, оставшемся без ответа.",
   "Device for this browser": "Устройство для этого браузера",
   "Detect automatically": "Определять автоматически",
   "Desktop": "Компьютер",

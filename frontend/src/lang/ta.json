@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "அனுப்பப்படவில்லை",
+  "She didn't answer": "அவள் பதிலளிக்கவில்லை",
+  "Resend": "மீண்டும் அனுப்பு",
+  "Ask again": "மீண்டும் கேள்",
+  "Only the latest unanswered message can be asked again.": "பதிலில்லாத மிகச் சமீபத்திய செய்தியைப் பற்றி மட்டுமே மீண்டும் கேட்க முடியும்.",
   "Device for this browser": "இந்த உலாவிக்கான சாதனம்",
   "Detect automatically": "தானாகக் கண்டறி",
   "Desktop": "கணினி",

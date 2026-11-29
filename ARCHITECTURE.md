@@ -53,7 +53,11 @@ On reload, reconnect, or a cut stream, the page polls
 reloads that history. The worker owns the busy state through translation
 or failure. The persisted user request ID and answer linkage survive a backend
 restart, while the busy state is process-local. A request interrupted before
-the answer was stored returns an interrupted status and keeps the draft.
+the answer was stored shows the latest unanswered user row with **Ask again**.
+That action checks the conversation under the reply gate, reads the saved text
+and attachments, and links the new answer to the same user row. If no user row
+was saved, the page keeps a **Not sent** bubble with its text and attachments in
+session storage. Resend reuses its request ID while the text is unchanged.
 
 Other entry points in `chat.py`: `generate_greeting` (startup, tab switch, wake;
 greetings READ the sidecar but never WRITE to it), `regenerateReply`,
@@ -109,7 +113,7 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `main.py` | process entry: patches, UTF-8 console, default refresh, starts the Flask app |
-| `api.py` | HTTP routes, conversation-scoped chat admission, saved request replay and reply status |
+| `api.py` | HTTP routes, conversation-scoped chat admission, saved request replay, Ask again, and reply status |
 | `reply_jobs.py` | per-conversation worker ownership and cooperative reply deadline |
 | `client_context.py` | validated device metadata and response-prompt labels |
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
@@ -177,7 +181,7 @@ memory data in an issue, log paste or test fixture.
 | `App.tsx` | the whole screen: chat, tabs, Settings, status (the biggest file) |
 | `api.ts` | shared backend address (`API_BASE`), conversation-scoped chat and settings calls, reply stream |
 | `clientContext.ts` | per-browser device preference and default detection |
-| `replyRecovery.ts` | pending draft request IDs, displayed conversation, reply-status polling |
+| `replyRecovery.ts` | local unsent messages, retry request IDs, unanswered history, and reply-status polling |
 | `audio/SpeechPlayer.ts`, `audio/voicePacing.ts` | playing her voice smoothly |
 | `greetingFlow.ts` | placing greetings and the status bar text (`deriveFooter`) |
 | `attachments.ts`, `useAttachments.ts` | pictures, documents, videos in the composer |

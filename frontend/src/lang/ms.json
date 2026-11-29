@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "Tidak dihantar",
+  "She didn't answer": "Dia tidak menjawab",
+  "Resend": "Hantar semula",
+  "Ask again": "Tanya semula",
+  "Only the latest unanswered message can be asked again.": "Hanya mesej terakhir yang belum dijawab boleh ditanya semula.",
   "Device for this browser": "Peranti untuk pelayar ini",
   "Detect automatically": "Kesan secara automatik",
   "Desktop": "Komputer",

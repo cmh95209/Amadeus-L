@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "Not sent",
+  "She didn't answer": "She didn't answer",
+  "Resend": "Resend",
+  "Ask again": "Ask again",
+  "Only the latest unanswered message can be asked again.": "Only the latest unanswered message can be asked again.",
   "Device for this browser": "Device for this browser",
   "Detect automatically": "Detect automatically",
   "Desktop": "Desktop",

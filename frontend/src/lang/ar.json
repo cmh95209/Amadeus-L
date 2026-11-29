@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "لم تُرسل",
+  "She didn't answer": "لم تجب",
+  "Resend": "إعادة الإرسال",
+  "Ask again": "اسأل مجددًا",
+  "Only the latest unanswered message can be asked again.": "يمكنك إعادة طلب الرد على أحدث رسالة لم يُرد عليها فقط.",
   "Device for this browser": "الجهاز لهذا المتصفح",
   "Detect automatically": "التعرّف تلقائيًا",
   "Desktop": "كمبيوتر",

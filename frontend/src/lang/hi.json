@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "भेजा नहीं गया",
+  "She didn't answer": "उसने जवाब नहीं दिया",
+  "Resend": "दोबारा भेजें",
+  "Ask again": "फिर पूछें",
+  "Only the latest unanswered message can be asked again.": "आप सिर्फ़ सबसे नए अनुत्तरित संदेश के लिए फिर पूछ सकते हैं।",
   "Device for this browser": "इस ब्राउज़र का डिवाइस",
   "Detect automatically": "अपने आप पहचानें",
   "Desktop": "कंप्यूटर",

@@ -280,13 +280,13 @@ export function useAttachments({ conversationId, mayReact, onReaction }: Options
 
   /** Sending: the ready cards leave the tray (cards still preparing or
    *  refused stay); her reaction, if not said yet, is dropped. */
-  const takeForSend = useCallback((): { ids: number[]; pictures: PictureInfo[]; taken: TrayCard[] } => {
+  const takeForSend = useCallback((ids?: number[]): { ids: number[]; pictures: PictureInfo[] } => {
     cancelReaction();
-    const taken = cardsRef.current.filter((c) => c.state === "ready" && typeof c.id === "number");
+    const taken = cardsRef.current.filter((c) => c.state === "ready" && typeof c.id === "number" &&
+      (ids === undefined || ids.includes(c.id)));
     setCards((current) => current.filter((c) => !taken.includes(c)));
     return {
       ids: taken.map((c) => c.id as number),
-      taken,
       pictures: taken.map((c) => c.media ? { ...c.media, on_desk: true } : ({
         id: c.id as number, kind: c.kind ?? "picture", name: c.name, caption: "", on_desk: true,
         number: null, turn: null, thumb_url: c.thumbUrl ?? (c.kind === "document" ? null : ""), url: "",
@@ -296,22 +296,6 @@ export function useAttachments({ conversationId, mayReact, onReaction }: Options
       })),
     };
   }, [cancelReaction]);
-
-  /** Her reply failed: the backend put the pictures back in the tray - so does the screen. */
-  const restore = useCallback((taken: TrayCard[]) => {
-    taken.forEach((c) => typeof c.id === "number" && reacted.current.add(c.id));
-    setCards((current) => {
-      const ids = new Set(current.map((card) => card.id));
-      return [...taken.filter((card) => !ids.has(card.id)), ...current];
-    });
-  }, []);
-
-  async function restoreIds(ids: number[], conversation: number) {
-    if (!ids.length) return;
-    const items = await getCards(ids, conversation);
-    if (optionsRef.current.conversationId() !== conversation) return;
-    restore(items.map((item) => cardFrom(item, `card-${++cardSeq}`)));
-  }
 
   const refreshDesk = useCallback(async (conv?: number | null): Promise<PictureInfo[]> => {
     try {
@@ -422,7 +406,7 @@ export function useAttachments({ conversationId, mayReact, onReaction }: Options
 
   return {
     cards, desk, caps, privacyNote,
-    addFiles, addPrepared, removeCard, takeForSend, restore, restoreIds, refreshDesk, removeFromDesk, refreshCaps,
+    addFiles, addPrepared, removeCard, takeForSend, refreshDesk, removeFromDesk, refreshCaps,
     closePrivacyNote, cancelReaction,
   };
 }

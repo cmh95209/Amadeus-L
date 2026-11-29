@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "Tidak terkirim",
+  "She didn't answer": "Dia tidak menjawab",
+  "Resend": "Kirim ulang",
+  "Ask again": "Tanya lagi",
+  "Only the latest unanswered message can be asked again.": "Hanya pesan terbaru yang belum dijawab yang bisa ditanyakan lagi.",
   "Device for this browser": "Perangkat untuk peramban ini",
   "Detect automatically": "Deteksi otomatis",
   "Desktop": "Komputer",

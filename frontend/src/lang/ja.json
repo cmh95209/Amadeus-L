@@ -1,5 +1,10 @@
 {
  "page": {
+  "Not sent": "未送信",
+  "She didn't answer": "返事がありませんでした",
+  "Resend": "再送信",
+  "Ask again": "もう一度聞く",
+  "Only the latest unanswered message can be asked again.": "返事がなかった最新のメッセージだけ、もう一度聞けます。",
   "Device for this browser": "このブラウザーのデバイス",
   "Detect automatically": "自動で判別",
   "Desktop": "パソコン",

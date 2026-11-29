@@ -6117,12 +6117,15 @@ def _after_picture_turn(conv, user_id, user_text, her_line, her_id=None) -> None
 
 
 def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=None,
-                    client=None, request_id=None):
+                    client=None, request_id=None, existing_user_id=None):
     # Snapshot the previous turn before the new message becomes the latest one.
     conv_now = conversation_id if conversation_id is not None else store.load_active_conversation()
-    internal_context = store.load_internal_context(conversation_id=conv_now)
-    user_id = store.append_message("user", user_message, conversation_id=conv_now,
-                                  client=client, request_id=request_id)
+    timing_context = {"answering_id": existing_user_id} if existing_user_id is not None else {}
+    internal_context = store.load_internal_context(conversation_id=conv_now, **timing_context)
+    user_id = existing_user_id
+    if user_id is None:
+        user_id = store.append_message("user", user_message, conversation_id=conv_now,
+                                      client=client, request_id=request_id)
 
     def _drop_aside():
         aside_id = close_aside()
@@ -6131,7 +6134,10 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
 
     aside_id = None
     try:
-        pictures = attachments.claim(attachment_ids, user_id, conv_now) if attachment_ids else []
+        if existing_user_id is not None:
+            pictures = store.attachments_where("message_id = ?", (user_id,))
+        else:
+            pictures = attachments.claim(attachment_ids, user_id, conv_now) if attachment_ids else []
         context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
         pack = _with_picture_retry(
             lambda: getResponsePacked(context, internal_context=internal_context),
@@ -6141,14 +6147,16 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
         assistant_id = store.append_message(
             "assistant", pack.assistant_reply_ENG, conversation_id=conv_now,
             japanese=pack.assistant_reply_JPS, reply_to=user_id,
+            expected_question=user_message if existing_user_id is not None else None,
         )
     except Exception:
         _drop_aside()
         if aside_id is not None:
             store.delete_message(aside_id)
-        if attachment_ids:
-            attachments.release(user_id)
-        store.delete_message(user_id)
+        if existing_user_id is None:
+            if attachment_ids:
+                attachments.release(user_id)
+            store.delete_message(user_id)
         raise
     store.set_message_sources(assistant_id, take_turn_sources())
     store.set_message_doc_reads(assistant_id, attachments.take_turn_reads())
@@ -6499,13 +6507,19 @@ def retranslate_message(message_id: int) -> str:
 # - on call-1 failure the user turn is removed (the memory stays clean) and
 #   the exception propagates, exactly like getOutputPacked
 def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, conversation_id=None,
-                              client=None, request_id=None, job=None) -> VoiceFirstTurn:
+                              client=None, request_id=None, job=None, existing_user_id=None) -> VoiceFirstTurn:
     conv_now = conversation_id if conversation_id is not None else store.load_active_conversation()
-    internal_context = store.load_internal_context(conversation_id=conv_now)
-    user_id = store.append_message("user", user_message, conversation_id=conv_now,
-                                  client=client, request_id=request_id)
+    timing_context = {"answering_id": existing_user_id} if existing_user_id is not None else {}
+    internal_context = store.load_internal_context(conversation_id=conv_now, **timing_context)
+    user_id = existing_user_id
+    if user_id is None:
+        user_id = store.append_message("user", user_message, conversation_id=conv_now,
+                                      client=client, request_id=request_id)
     try:
-        pictures = attachments.claim(attachment_ids, user_id, conv_now) if attachment_ids else []
+        if existing_user_id is not None:
+            pictures = store.attachments_where("message_id = ?", (user_id,))
+        else:
+            pictures = attachments.claim(attachment_ids, user_id, conv_now) if attachment_ids else []
         context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
         pack = _with_picture_retry(
             lambda: getResponsePackedVoiceFirst(context, internal_context=internal_context))
@@ -6514,11 +6528,13 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
         assistant_id = store.append_message(
             "assistant", "", conversation_id=conv_now,
             japanese=pack.assistant_reply_JPS, reply_to=user_id,
+            expected_question=user_message if existing_user_id is not None else None,
         )
     except Exception:
-        if attachment_ids:
-            attachments.release(user_id)
-        store.delete_message(user_id)
+        if existing_user_id is None:
+            if attachment_ids:
+                attachments.release(user_id)
+            store.delete_message(user_id)
         raise
     store.set_message_doc_reads(assistant_id, attachments.take_turn_reads())
     # CharacterMemory: mirror the line she actually spoke (same rule as the

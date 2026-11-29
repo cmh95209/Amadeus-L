@@ -9,6 +9,11 @@ apply_all_patches()
 import console_encoding
 console_encoding.force_utf8_stdio()
 
+# Linux/Mac: a Python moved into runtime/envs keeps its old certificate path (also when the
+# backend is started without the launcher). Before anything opens an HTTPS connection.
+import runtime_paths
+runtime_paths.fix_certificates()
+
 # After an update: her personality / voice files that are still an untouched
 # older default get the new default (edited ones are kept; Settings offers
 # the new default). Before anything reads them.

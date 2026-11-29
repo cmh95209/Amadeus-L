@@ -1,7 +1,45 @@
 """Install-relative paths and the installers' recorded fallbacks."""
+import os
+import ssl
+import sys
 from pathlib import Path
 
 RUNTIME_DIR = Path(__file__).resolve().parents[1] / ".runtime"
+
+
+def certificate_file(environ=os.environ, *, platform: str = sys.platform,
+                     prefix: str = sys.prefix, default_cafile: str | None = None) -> str | None:
+    """The certificate list to hand to Python's ssl, or None when its own one works.
+
+    A Linux/Mac conda Python keeps the certificate path of the folder it was installed in.
+    v3.3.1 moves those Pythons into runtime/envs, so that path points at a folder that is gone and
+    every urllib HTTPS call fails (update check, weather, web search). The moved folder still holds
+    its own copy (ssl/cert.pem); certifi is the fallback. Windows uses its own certificate store.
+    """
+    if platform == "win32":
+        return None
+    current = environ.get("SSL_CERT_FILE")
+    if current and os.path.isfile(current):
+        return None
+    if default_cafile is None:
+        default_cafile = ssl.get_default_verify_paths().openssl_cafile
+    if default_cafile and os.path.isfile(default_cafile):
+        return None
+    candidates = [os.path.join(prefix, "ssl", "cert.pem")]
+    try:
+        import certifi
+        candidates.append(certifi.where())
+    except ImportError:
+        pass
+    return next((path for path in candidates if os.path.isfile(path)), None)
+
+
+def fix_certificates(environ=os.environ) -> str | None:
+    """Point SSL_CERT_FILE at a working certificate list when needed (inherited by child processes)."""
+    path = certificate_file(environ)
+    if path:
+        environ["SSL_CERT_FILE"] = path
+    return path
 
 
 def install_runtime(runtime_dir: Path) -> Path:

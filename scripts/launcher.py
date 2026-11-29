@@ -21,7 +21,7 @@ BACKEND_DIR = PROJECT_ROOT / "backend"
 sys.path[:0] = [str(BACKEND_DIR), str(PROJECT_ROOT / "scripts")]
 
 import launcher_update
-from runtime_paths import (env_suffix as read_env_suffix, install_runtime,
+from runtime_paths import (env_suffix as read_env_suffix, fix_certificates, install_runtime,
                            installed_voice_python, recorded_tool, runtime_path)
 from update_check import (REQUEST_NAME as UPDATE_REQUEST_NAME, UPDATE_DOWNLOAD_FAILED_NAME,
                           UPDATE_RESUME_NAME, UpdateCheck)
@@ -2726,6 +2726,10 @@ def main() -> int:
 
     open_launcher_log()
     install_close_handler()
+    # Before the update check: every service started below inherits it.
+    certificates = fix_certificates()
+    if certificates:
+        note(f"Certificates: using {certificates} (this Python's own path is missing)")
     try:
         if not (RUNTIME_DIR / UPDATE_RESUME_NAME).is_file():
             tag = launcher_update.check_at_start(RUNTIME_DIR, say)

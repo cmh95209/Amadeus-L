@@ -153,7 +153,7 @@ memory data in an issue, log paste or test fixture.
 | `display_lang.py` | the "Your language" setting |
 | `start_gptsovits.py` | starts the voice engine with Windows audio fixes |
 | `restart_control.py` | restart from Settings and the parts' live status (via the launcher) |
-| `runtime_paths.py` | existing paths recorded by the installers and per-tool lookups |
+| `runtime_paths.py` | existing paths recorded by the installers and per-tool lookups; on Linux/Mac points a moved Python at its own certificate list (SSL_CERT_FILE, set by the launcher and main.py) |
 | `update_check.py` | installed version, anonymous GitHub release check, short release intros and shared update state |
 | `update_routes.py` | origin-guarded Settings update routes and launcher handoff |
 | `remote_access.py` | phone access through Tailscale and ChatGPT's device-owner check (`docs/remote-access.md`) |

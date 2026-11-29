@@ -2691,12 +2691,21 @@ validate_voice() {
     voice_torch_ready "$1" && voice_packages_work "$1" && voice_hardware_works "$1"
 }
 
+# A moved conda Python keeps its old certificate path; the launcher then uses the folder's own
+# ssl/cert.pem (runtime_paths.certificate_file). The move must leave one of the two in place.
+python_has_certificates() {
+    "$1" -I -B -c 'import os, ssl, sys
+own = ssl.get_default_verify_paths().openssl_cafile
+sys.exit(0 if (own and os.path.isfile(own)) or os.path.isfile(os.path.join(sys.prefix, "ssl", "cert.pem")) else 1)'
+}
+
 validate_part() {
     local role="$1" prefix="$2" venv="${3:-}" tool
     case "$role" in
         app|cm|voice)
             python_prefix_works "$prefix/bin/python" "$prefix" && \
                 "$prefix/bin/python" -I -B -m pip --version && \
+                python_has_certificates "$prefix/bin/python" && \
                 { [ -z "$venv" ] || python_prefix_works "$venv/bin/python" "$venv"; } ;;
         node) "$prefix/bin/node" --version && PATH="$prefix/bin:$PATH" "$prefix/bin/npm" --version ;;
         ffmpeg) "$prefix/bin/ffmpeg" -version && "$prefix/bin/ffprobe" -version ;;

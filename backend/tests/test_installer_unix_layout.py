@@ -406,10 +406,12 @@ cat >"$old_app/bin/python" <<'PYTHON'
 case "$*" in
     *'import sys, site, encodings'*'sys.prefix'*) [ "${0%/bin/python}" = "$5" ] ;;
     *'-m pip --version') printf 'pip fixture\n' ;;
+    *'get_default_verify_paths'*) [ -f "${0%/bin/python}/ssl/cert.pem" ] ;;
     *'import torch, torchaudio,'*) [ -f "${0%/bin/python}/voice-installed" ] ;;
     *) exit 1 ;;
 esac
 PYTHON
+mkdir -p "$old_app/ssl" && : >"$old_app/ssl/cert.pem"
 printf '#!/bin/sh\nexit 1\n' >"$old_voice/bin/python"
 chmod +x "$old_app/bin/python" "$old_voice/bin/python"
 move_python() { :; }

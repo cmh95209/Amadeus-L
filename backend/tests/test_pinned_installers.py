@@ -59,6 +59,20 @@ fi
 
 
 class PatchTests(unittest.TestCase):
+    def test_current_installers_verify_the_pin_before_moving_runtime(self):
+        win = (_ROOT / "scripts/install_windows.ps1").read_text(encoding="utf-8")
+        pinned = maker.pin_windows(win, "v3.3.1", SHA)
+        self.assertIn('and $pinnedState -ne "same")', pinned)
+        self.assertLess(pinned.index('(Get-ProjectRevision $proj "HEAD") -ne $PinnedCommit'),
+                        pinned.index("if (Invoke-RuntimeMove $move)"))
+        for name, title in (("install_linux.sh", "LINUX"), ("install_macos.sh", "MAC OS")):
+            with self.subTest(installer=name):
+                code = (_ROOT / "scripts" / name).read_text(encoding="utf-8")
+                pinned = maker.pin_sh(code, "v3.3.1", SHA, title)
+                self.assertIn('[ "$_pin_state" != same ] && ! preflight_project_update', pinned)
+                self.assertLess(pinned.index("The pinned Amadeus project is no longer at the requested revision."),
+                                pinned.index("\nmove_tool_files ||"))
+
     def test_windows_patch(self):
         out = maker.pin_windows(WIN_SAMPLE, "v3.0.4", SHA)
         self.assertIn('[string]$Branch = "v3.0.4",', out)

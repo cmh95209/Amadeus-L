@@ -83,9 +83,23 @@ class WiringTests(unittest.TestCase):
     def test_installers_check_certificates_after_a_move(self):
         for name in ("install_linux.sh", "install_macos.sh"):
             text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
-            block = re.search(r"validate_part\(\) \{.*?;;", text, re.S).group(0)
-            self.assertIn('python_has_certificates "$prefix/bin/python"', block, name)
-            self.assertIn('os.path.join(sys.prefix, "ssl", "cert.pem")', text, name)
+            validate, app, memory, voice = (
+                re.search(rf"^{function}\(\) \{{.*?^\}}", text, re.M | re.S).group(0)
+                for function in ("validate_part", "app_smoke", "memory_smoke", "validate_voice")
+            )
+            certificates = re.search(r"(?ms)^move_certificate_probe='(.*?)^'", text).group(1)
+            prefix = re.search(r"(?ms)^move_prefix_probe=\"\$move_certificate_probe\"'(.*?)^'", text).group(1)
+            with self.subTest(installer=name):
+                self.assertIn('app) app_smoke "$prefix" move', validate)
+                self.assertIn('memory_smoke "$venv" "$prefix"', validate)
+                self.assertIn('voice) validate_voice "$prefix/bin/python" "$prefix"', validate)
+                self.assertIn('$move_prefix_probe$probe', app)
+                self.assertIn('$move_prefix_probe$probe', voice)
+                self.assertIn('assert python_has_certificates(sys.prefix)', prefix)
+                self.assertIn('probe="$move_certificate_probe"', memory)
+                self.assertIn('assert python_has_certificates(sys.base_prefix)', memory)
+                self.assertIn('ssl.get_default_verify_paths().openssl_cafile', certificates)
+                self.assertIn('os.path.isfile(os.path.join(prefix, "ssl", "cert.pem"))', certificates)
 
 
 if __name__ == "__main__":

@@ -78,6 +78,52 @@ def runtime_path(*parts: str, record: str, runtime_dir: Path,
     return read_path(runtime_dir / record, directory=directory)
 
 
+def memory_venv(runtime_dir: Path, cm_dir: Path) -> Path:
+    suffix = env_suffix(runtime_dir / "env_suffix.txt")
+    local_name = f"amadeus-cm{suffix}-venv"
+    registered = runtime_path("envs", local_name, record="cm_venv.txt",
+                              runtime_dir=runtime_dir, directory=True)
+    if registered is not None:
+        return registered
+    envs = install_runtime(runtime_dir) / "envs"
+    legacy = cm_dir / "venv"
+    if legacy.is_dir() or not (envs / f"amadeus{suffix}").is_dir():
+        return legacy
+    return envs / local_name
+
+
+def resolve_bundled_model_paths(config: dict, project_root: Path) -> dict:
+    """Rebase missing files from the installer's models directory after a move."""
+    server = Path(str(config.get("server_exe") or ""))
+    release = config.get("llama_release")
+    if not server.is_absolute() or not isinstance(release, str) or not release:
+        return config
+    for parent in server.parents:
+        if parent.name == "llama.cpp" and parent.parent.name == "models":
+            if server.relative_to(parent).parts[0].startswith(release + "-"):
+                old_models = parent.parent
+                break
+    else:
+        return config
+
+    models = project_root.parent / "models"
+    resolved = config.copy()
+    for key in ("server_exe", "model_file", "selected_file"):
+        value = config.get(key)
+        if not isinstance(value, str) or not value:
+            continue
+        path = Path(value)
+        if not path.is_relative_to(old_models) or path.is_file():
+            continue
+        relative = path.relative_to(old_models)
+        if ".." in relative.parts:
+            continue
+        local = models / relative
+        if local.is_file():
+            resolved[key] = str(local)
+    return resolved
+
+
 def installed_voice_python(runtime_dir: Path, suffix: str, *, windows: bool) -> Path | None:
     envs = install_runtime(runtime_dir) / "envs"
     executable = "python.exe" if windows else "bin/python"

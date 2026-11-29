@@ -22,7 +22,8 @@ sys.path[:0] = [str(BACKEND_DIR), str(PROJECT_ROOT / "scripts")]
 
 import launcher_update
 from runtime_paths import (env_suffix as read_env_suffix, fix_certificates, install_runtime,
-                           installed_voice_python, recorded_tool, runtime_path)
+                           installed_voice_python, memory_venv, recorded_tool,
+                           resolve_bundled_model_paths, runtime_path)
 from update_check import (REQUEST_NAME as UPDATE_REQUEST_NAME, UPDATE_DOWNLOAD_FAILED_NAME,
                           UPDATE_RESUME_NAME, UpdateCheck)
 
@@ -359,7 +360,7 @@ def load_builtin_config() -> dict | None:
         return None
     if not isinstance(data, dict) or data.get("mode") != "builtin":
         return None
-    return data
+    return resolve_bundled_model_paths(data, PROJECT_ROOT)
 
 
 # The one name her model is served under (llama-server --alias); the same
@@ -613,16 +614,7 @@ def voice_speed_env(cfg: dict | None) -> dict:
 
 
 def _cm_venv() -> Path:
-    envs = install_runtime(RUNTIME_DIR) / "envs"
-    local = envs / f"{env_name('amadeus-cm')}-venv"
-    venv = runtime_path("envs", local.name, record="cm_venv.txt",
-                        runtime_dir=RUNTIME_DIR, directory=True)
-    if venv is not None:
-        return venv
-    legacy = CM_DIR / "venv"
-    if legacy.is_dir() or not (envs / env_name("amadeus")).is_dir():
-        return legacy
-    return local
+    return memory_venv(RUNTIME_DIR, CM_DIR)
 
 
 def _cm_python(venv: Path | None = None) -> Path:
@@ -820,7 +812,7 @@ def _cm_venv_python_ok(venv: Path | None = None) -> bool:
 
 
 def ensure_cm_sidecar(base_python: Path | None = None,
-                      passthrough: bool = False) -> bool:
+                      passthrough: bool = False, *, venv: Path | None = None) -> bool:
     """Install the memory sidecar if it is not installed yet: create its
     venv and pip-install its pinned requirements. The installer runs this
     (`launcher.py --setup-memory`, base_python = its 'amadeus-cm'
@@ -836,7 +828,7 @@ def ensure_cm_sidecar(base_python: Path | None = None,
     req = CM_DIR / "requirements.txt"
     if not req.exists():
         return False
-    venv = _cm_venv()
+    venv = venv or _cm_venv()
     python = _cm_python(venv)
     marker = _cm_marker(venv)
     if not _rebase_cm_venv(venv):
@@ -2673,7 +2665,7 @@ def describe_model_change(prev: dict | None, now: dict) -> str | None:
     return "  Her built-in model: unloaded - its graphics memory is free."
 
 
-def setup_memory(cm_python: str | None) -> int:
+def setup_memory(cm_python: str | None, cm_venv: Path | None = None) -> int:
     """`launcher.py --setup-memory`: the installer's memory step. Prints
     pip's own output (the installer logs it and draws its progress bar from
     it); exit 0 when her memory is ready to start."""
@@ -2681,7 +2673,7 @@ def setup_memory(cm_python: str | None) -> int:
     if base is not None and not base.is_file():
         say(f"The memory environment's Python was not found: {base}")
         return 1
-    return 0 if ensure_cm_sidecar(base_python=base, passthrough=True) else 1
+    return 0 if ensure_cm_sidecar(base_python=base, passthrough=True, venv=cm_venv) else 1
 
 
 def main() -> int:
@@ -2715,6 +2707,7 @@ def main() -> int:
         help="With --setup-memory: the Python to build the memory venv from "
              "(the installer passes its 'amadeus-cm' environment).",
     )
+    parser.add_argument("--cm-venv", type=Path, help="With --setup-memory: reuse the installer-resolved venv path.")
     args = parser.parse_args()
 
     if args.setup_memory:
@@ -2722,7 +2715,7 @@ def main() -> int:
         global LAUNCHER_LOG
         LAUNCHER_LOG = LOG_DIR / "memory-setup.log"
         open_launcher_log()
-        return setup_memory(args.cm_python)
+        return setup_memory(args.cm_python, args.cm_venv)
 
     open_launcher_log()
     install_close_handler()

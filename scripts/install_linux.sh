@@ -284,6 +284,7 @@ SPACE_CONDA=0.9
 SPACE_LLAMA=0.8
 SPACE_MARGIN=1.10
 NODE_MIN_MAJOR=18
+INSTALL_LOCK_GRACE_SECONDS=10
 BYTES_PER_GB=1000000000
 BYTES_PER_KIB=1024
 
@@ -1074,12 +1075,12 @@ expand_tar_safe() {
 # libgomp.so.1. Returns 1 when it cannot be had.
 provide_libgomp() {
     local libs="$TOOLS_DIR/libs" lib
-    lib="$(ls "$libs/lib/"libgomp.so.1* 2>/dev/null | head -1)"
+    lib="$(find_libgomp "$libs")"
     if [ -z "$lib" ]; then
         [ -n "${CONDA:-}" ] || return 1
         rm -rf "$libs"
         "$CONDA" create -y -q -p "$libs" -c conda-forge --override-channels libgomp >>"$INSTALL_LOG" 2>&1 || return 1
-        lib="$(ls "$libs/lib/"libgomp.so.1* 2>/dev/null | head -1)"
+        lib="$(find_libgomp "$libs")"
         [ -n "$lib" ] || return 1
     fi
     cp -L "$lib" "$1/libgomp.so.1"
@@ -1624,15 +1625,7 @@ try:
 except Exception:
     print("NONE")
 '
-voice_torch_ready() {
-    local info tag available
-    [ -x "$1" ] || return 1
-    info="$(PYTHONDONTWRITEBYTECODE=1 "$1" -c "$torch_probe" 2>/dev/null | tail -1)"
-    case "$info" in T\|*) ;; *) return 1 ;; esac
-    IFS='|' read -r _ _ tag available <<< "$info"
-    if [ "$VOICE_BUILD" = cuda ]; then [ "$available" = True ]
-    else [ "$tag" = cpu ]; fi
-}
+# >>> INSTALL LAYOUT FUNCTIONS (keep in sync with the other Unix installer)
 
 gpu_probe='
 import torch
@@ -1645,13 +1638,6 @@ else:
     except Exception as e:
         print("GPU_FAIL|" + (str(e).strip().splitlines() or [""])[0])
 '
-
-voice_hardware_works() {
-    [ "$VOICE_BUILD" = cuda ] || return 0
-    [ "$(PYTHONDONTWRITEBYTECODE=1 "$1" -c "$gpu_probe" 2>&1 | tail -1)" = GPU_OK ]
-}
-
-# >>> INSTALL LAYOUT FUNCTIONS (keep in sync with the other Unix installer)
 
 # >>> PROJECT UPDATE FUNCTIONS
 project_personal_paths() {
@@ -1676,14 +1662,14 @@ fetch_project_update() {
 }
 
 only_project_commits() {
-    local authors
-    git -C "$PROJ" merge-base HEAD "$update_target" >/dev/null 2>&1 || return 1
-    authors="$(git -C "$PROJ" log --format=%an "$update_target..HEAD" 2>/dev/null)" || return 1
+    local authors target="${update_revision:-$update_target}"
+    git -C "$PROJ" merge-base HEAD "$target" >/dev/null 2>&1 || return 1
+    authors="$(git -C "$PROJ" log --format=%an "$target..HEAD" 2>/dev/null)" || return 1
     ! grep -q -v -x -e '' -e 'cmh95209' -e 'Amadeus Local Build' <<< "$authors"
 }
 
 check_project_update() {
-    local current status tag switch=0
+    local current status tag switch=0 target="${update_revision:-${update_target:-}}"
     project_update_action=fast-forward
     project_update_reason="Could not check the existing Amadeus checkout."
     current="$(git -C "$PROJ" rev-parse --abbrev-ref HEAD 2>/dev/null)" || return 1
@@ -1705,13 +1691,13 @@ check_project_update() {
         project_update_reason="This folder has unsaved local changes."
         return 1
     fi
-    if [ -z "${update_target:-}" ]; then
+    if [ -z "$target" ]; then
         project_update_reason="Could not fetch the Amadeus update."
         return 1
     fi
     if [ "$switch" = 0 ]; then
-        if git -C "$PROJ" merge-base --is-ancestor HEAD "$update_target" >/dev/null 2>&1; then return 0; fi
-        if git -C "$PROJ" merge-base --is-ancestor "$update_target" HEAD >/dev/null 2>&1; then
+        if git -C "$PROJ" merge-base --is-ancestor HEAD "$target" >/dev/null 2>&1; then return 0; fi
+        if git -C "$PROJ" merge-base --is-ancestor "$target" HEAD >/dev/null 2>&1; then
             project_update_reason="This folder is ahead of the requested revision."
             return 1
         fi
@@ -1729,7 +1715,11 @@ preflight_project_update() {
         recorded="$(runtime_value tools_dir)"
         case "$recorded" in "$legacy"|/*/runtime/tools) ;; *) recorded="$legacy" ;; esac
         local PATH="$own/git/bin:$own/bin:$recorded/git/bin:$recorded/bin:$legacy/git/bin:$legacy/bin:$PATH"
-        fetch_project_update >>"$INSTALL_LOG" 2>&1 || update_target=""
+        update_revision=""
+        if fetch_project_update >>"$INSTALL_LOG" 2>&1; then
+            update_revision="$(git -C "$PROJ" rev-parse --verify "$update_target^{commit}" 2>/dev/null)" || update_revision=""
+        fi
+        [ -n "$update_revision" ] || update_target=""
         if check_project_update; then return 0; fi
     elif [ -f "$PROJ/backend/main.py" ]; then
         project_update_reason="This project has no Git checkout to update."
@@ -1738,15 +1728,12 @@ preflight_project_update() {
     fi
     step 3 "Checking the Amadeus project"
     log "  $project_update_reason"
-    log "Her program files stay where they are, because this folder's code is not being updated (see step 3)."
+    log "The update did not apply. Her program files stay where they are."
     copy_install_log
     return 1
 }
 
 project_update_failed() {
-    if [ "${LEGACY_LAYOUT_MIGRATED:-0}" = 1 ]; then
-        log "  WARNING: Her program files moved, but her code update did not finish. She may not start. Run the installer again or ask on Discord."
-    fi
     defaults_not_replaced
     die "$1" "Run the installer again after the project can be updated."
 }
@@ -1767,7 +1754,8 @@ find_conda_for_install() {
     local candidate
     for candidate in "$OWN_CONDA_HOME/bin/conda" "$RUNTIME_ROOT/miniforge3/bin/conda" \
             "$(runtime_value conda_exe)" "${CONDA_EXE:-}" "$(type -P conda)" \
-            "$HOME_ROOT/.amadeus-tools/miniconda3/bin/conda" "${CONDA_CANDIDATES[@]}"; do
+            "$HOME_ROOT/.amadeus-tools/miniconda3/bin/conda" "$HOME_ROOT/.amadeus-tools/miniforge3/bin/conda" \
+            "${CONDA_CANDIDATES[@]}"; do
         if [ -n "$candidate" ] && [ -x "$candidate" ] && "$candidate" --version >/dev/null 2>&1; then
             (cd "$(dirname "$candidate")" && printf '%s/%s' "$(pwd -P)" "$(basename "$candidate")")
             return
@@ -1775,19 +1763,71 @@ find_conda_for_install() {
     done
 }
 
-find_named_env() {
-    local name="$1" candidate listed
-    listed="$(printf '%s\n' "$CONDA_ENVS" | awk -v n="$name" '
-        $1 == n { sub(/^[^ \t]+[ \t*]+/, ""); print; exit }
-    ')"
-    for candidate in "$listed" "$CONDA_HOME/envs/$name" "$HOME_ROOT/.conda/envs/$name" \
-            "$HOME_ROOT/.amadeus-tools/miniconda3/bin/conda" "${CONDA_CANDIDATES[@]}"; do
-        case "$candidate" in */bin/conda) candidate="${candidate%/bin/conda}/envs/$name" ;; esac
-        if [ -n "$candidate" ] && [ -x "$candidate/bin/python" ]; then
-            printf '%s' "$candidate"
-            return
-        fi
+owned_conda_for_envs() (
+    local root="$1" item
+    case "$root" in
+        "$HOME_ROOT/.amadeus-tools/miniconda3"|"$HOME_ROOT/.amadeus-tools/miniforge3")
+            ! shared_amadeus_tools; return ;;
+    esac
+    [ -d "$root/envs" ] && [ -r "$root/envs" ] && [ ! -L "$root/envs" ] || return 1
+    legacy_conda_from_log "$root" || return 1
+    shopt -s nullglob dotglob
+    for item in "$root/envs/"*; do
+        [ ! -L "$item" ] || return 1
+        [ -d "$item" ] || continue
+        case "${item##*/}" in
+            "amadeus$ENV_SUFFIX"|"amadeus-cm$ENV_SUFFIX"|"GPTSoVITS$ENV_SUFFIX"|"GPTSoVits$ENV_SUFFIX") ;;
+            *) return 1 ;;
+        esac
     done
+)
+
+unshared_legacy_env() {
+    local path="$1"
+    [ -d "$path" ] && [ ! -L "$path" ] && [ "$(cd "$path" && pwd -P)" = "$path" ] || return 1
+    case "$path" in
+        "$RUNTIME_ROOT/envs/"*) return 0 ;;
+        */runtime/envs/*) return 1 ;;
+        "$HOME_ROOT/.amadeus-tools/"*) ! shared_amadeus_tools ;;
+    esac
+}
+
+find_owned_named_env() {
+    local name="$1" alternate="$2" root name_variant candidate found="" listed conda
+    local roots=("$HOME_ROOT/.amadeus-tools/miniconda3" "$HOME_ROOT/.amadeus-tools/miniforge3" "$CONDA_HOME")
+    for conda in "${CONDA_CANDIDATES[@]}" "$(runtime_value conda_exe)"; do
+        case "$conda" in /*/bin/conda) roots+=("${conda%/bin/conda}") ;; esac
+    done
+    for root in "${roots[@]}"; do
+        owned_conda_for_envs "$root" || continue
+        for name_variant in "$name" "$alternate"; do
+            [ -n "$name_variant" ] || continue
+            candidate="$root/envs/$name_variant"
+            if is_conda_env_dir "$candidate" && [ -x "$candidate/bin/python" ] && unshared_legacy_env "$candidate"; then
+                if [ -n "$found" ] && [ "$found" != "$candidate" ]; then return 0; fi
+                found="$candidate"
+            fi
+        done
+    done
+    if [ -n "$found" ]; then printf '%s' "$found"; return; fi
+
+    # A saved suffix identifies the install, provided it matches exactly one prefix.
+    [ -n "$ENV_SUFFIX" ] || return 0
+    listed="$(printf '%s\n' "$CONDA_ENVS" | awk -v n="$name" -v a="$alternate" '
+        $1 == n || (a != "" && $1 == a) { sub(/^[^ \t]+[ \t*]+/, ""); print }
+    ')"
+    roots+=("$HOME_ROOT/.conda")
+    for root in "${roots[@]}"; do
+        for name_variant in "$name" "$alternate"; do
+            if [ -n "$name_variant" ]; then listed="$listed"$'\n'"$root/envs/$name_variant"; fi
+        done
+    done
+    while IFS= read -r candidate; do
+        [ -n "$candidate" ] && [ -x "$candidate/bin/python" ] && is_conda_env_dir "$candidate" || continue
+        if [ -n "$found" ] && [ "$found" != "$candidate" ]; then return 0; fi
+        found="$candidate"
+    done <<< "$listed"
+    if [ -n "$found" ] && unshared_legacy_env "$found"; then printf '%s' "$found"; fi
 }
 
 existing_env() {
@@ -1801,17 +1841,20 @@ existing_env() {
         printf '%s' "$RUNTIME_ROOT/envs/$alternate"
         return
     fi
+    [ "${existing_install:-0}" = 1 ] || return 0
     python="$(runtime_value "${role}_python")"
     case "$python" in
         /*/bin/python)
             prefix="${python%/bin/python}"
             case "${prefix##*/}" in
-                "$name"|"$alternate") if [ -x "$python" ]; then printf '%s' "$prefix"; return; fi ;;
+                "$name"|"$alternate")
+                    if [ -x "$python" ] && is_conda_env_dir "$prefix" && unshared_legacy_env "$prefix"; then
+                        printf '%s' "$prefix"
+                        return
+                    fi ;;
             esac ;;
     esac
-    python="$(find_named_env "$name")"
-    if [ -n "$python" ]; then printf '%s' "$python"
-    elif [ -n "$alternate" ]; then find_named_env "$alternate"; fi
+    find_owned_named_env "$name" "$alternate"
 }
 
 embedder_cached() {
@@ -1889,7 +1932,9 @@ plan_install_layout() {
     if [ -n "$CONDA" ]; then
         base="$("$CONDA" info --base 2>/dev/null)"
         if [ -d "$base" ]; then CONDA_HOME="$base"; else CONDA_HOME="${CONDA%/bin/conda}"; fi
-        CONDA_ENVS="$("$CONDA" env list 2>/dev/null)"
+        if [ "${existing_install:-0}" = 1 ] && [ -n "$ENV_SUFFIX" ]; then
+            CONDA_ENVS="$("$CONDA" env list 2>/dev/null)"
+        fi
     fi
     OLD_APP_PREFIX="$(existing_env "amadeus$ENV_SUFFIX" app)"
     OLD_CM_PREFIX="$(existing_env "amadeus-cm$ENV_SUFFIX" cm)"
@@ -1908,24 +1953,25 @@ plan_install_layout() {
         *) OLD_TOOLS_DIR="" ;;
     esac
     [ -d "$OLD_TOOLS_DIR" ] || OLD_TOOLS_DIR="$HOME_ROOT/.amadeus-tools"
-    OLD_CONDA_HOME="$(managed_conda_source)"
+    OLD_CONDA_HOME=""
+    if [ "${existing_install:-0}" = 1 ]; then OLD_CONDA_HOME="$(managed_conda_source)"; fi
 
     OLD_EMBED_REPO="$(find_embedder_repo)"
     LEGACY_EMBED_REPO="$(find_embedder_repo external)"
-    LEGACY_LAYOUT_MIGRATED=0
-    MOVED_CONDA_HOME=""
     LEGACY_CONDA_ROOTS=()
-    local prefix
+    local prefix root
     for prefix in "$OLD_APP_PREFIX" "$OLD_CM_PREFIX" "$OLD_VOICE_PREFIX"; do
-        remember_legacy_conda_root "$prefix"
+        case "$prefix" in /*/envs/*)
+            root="${prefix%/envs/*}"
+            if [ "$prefix" = "$root/envs/${prefix##*/}" ]; then remember_legacy_conda_root "$root"; fi ;;
+        esac
     done
 }
 
 remember_legacy_conda_root() {
-    local prefix="$1" root known
-    case "$prefix" in "$RUNTIME_ROOT/"*) return 0 ;; esac
-    case "$prefix" in /*/envs/*) root="${prefix%/envs/*}" ;; *) return 0 ;; esac
-    [ "$prefix" = "$root/envs/${prefix##*/}" ] && [ -x "$root/bin/conda" ] || return 0
+    local root="$1" known
+    case "$root/" in "$RUNTIME_ROOT/"*) return 0 ;; esac
+    [ -x "$root/bin/conda" ] || return 0
     for known in ${LEGACY_CONDA_ROOTS[@]+"${LEGACY_CONDA_ROOTS[@]}"}; do
         [ "$known" != "$root" ] || return 0
     done
@@ -1936,18 +1982,27 @@ shared_amadeus_tools() {
     [ "${AMADEUS_SHARED_TOOLS:-}" = 1 ] || [ -f "$HOME_ROOT/.amadeus-tools/.shared" ]
 }
 
+legacy_conda_from_log() {
+    local root="$1" line
+    case "$root" in "$RUNTIME_ROOT/"*) return 1 ;; esac
+    while IFS= read -r line; do
+        case "$line" in
+            "  Miniconda installed at $root."|"  Miniforge installed at $root.") return 0 ;;
+        esac
+    done <<< "${LEGACY_CONDA_LOG:-}"
+    return 1
+}
+
 managed_conda_source() {
     local candidate
     [ ! -e "$OWN_CONDA_HOME" ] || return 0
     for candidate in "$RUNTIME_ROOT/miniforge3" "$HOME_ROOT/.amadeus-tools/miniconda3" \
-            "$CONDA_HOME" "$HOME_ROOT/miniconda3" "$HOME_ROOT/miniforge3"; do
-        [ -x "$candidate/bin/conda" ] && [ ! -L "$candidate" ] || continue
-        if shared_amadeus_tools && [ "$candidate" -ef "$HOME_ROOT/.amadeus-tools/miniconda3" ]; then continue; fi
+            "$HOME_ROOT/.amadeus-tools/miniforge3" "$CONDA_HOME"; do
+        [ -x "$candidate/bin/conda" ] && [ "$(cd "$candidate" && pwd -P)" = "$candidate" ] || continue
         case "$candidate" in
-            "$HOME_ROOT/.amadeus-tools/miniconda3") ;;
-            "$HOME_ROOT/miniconda3")
-                [ -f "$candidate/.amadeus-managed" ] || [ "${LEGACY_MINICONDA_FROM_LOG:-0}" = 1 ] || continue ;;
-            *) [ -f "$candidate/.amadeus-managed" ] || continue ;;
+            "$HOME_ROOT/.amadeus-tools/"*) shared_amadeus_tools && continue ;;
+            "$RUNTIME_ROOT/miniforge3") [ -f "$candidate/.amadeus-managed" ] || continue ;;
+            *) legacy_conda_from_log "$candidate" || continue ;;
         esac
         printf '%s' "$candidate"
         return
@@ -1979,7 +2034,10 @@ cleanup_install_scratch() {
     restore_runtime
     recover_memory_rebuild
     [ -z "${RUNTIME_STAGE:-}" ] || rm -rf "$RUNTIME_STAGE"
-    rm -rf "$TMPDIR" "$INSTALL_CACHE"
+    if [ -n "${INSTALL_SCRATCH:-}" ] && [ ! -L "$INSTALL_SCRATCH" ] && \
+            [ -f "$INSTALL_SCRATCH/.amadeus-installer" ] && [ ! -L "$INSTALL_SCRATCH/.amadeus-installer" ]; then
+        rm -rf "$INSTALL_SCRATCH"
+    fi
     rm -f "$INSTALL_LOCK/pid.$$"
     rmdir "$INSTALL_LOCK"
 }
@@ -1987,45 +2045,58 @@ cleanup_install_scratch() {
 begin_install_scratch() {
     local downloads="$INSTALL_DIR/downloads"
     INSTALL_LOCK="$downloads/.installer-lock"
-    INSTALL_CACHE="$downloads/cache"
-    TMP="$downloads/temp"
-    if [ -L "$downloads" ] || [ -L "$INSTALL_CACHE" ] || [ -L "$TMP" ]; then
-        die "The installer's scratch folders are links to other folders." "Choose an install folder with its own downloads folder."
-    fi
-    if { [ -e "$INSTALL_CACHE" ] && [ ! -d "$INSTALL_CACHE" ]; } ||
-            { [ -e "$TMP" ] && [ ! -d "$TMP" ]; }; then
-        die "A file is in the way of the installer's scratch folders." "Choose an install folder with its own downloads folder."
+    if [ -L "$downloads" ]; then
+        die "The installer's downloads folder is a link to another folder." "Choose an install folder with its own downloads folder."
     fi
     mkdir -p "$downloads" || die "Could not create the installer's downloads folder."
     if ! claim_install_lock; then
         die "The installer's scratch folder is locked or cannot be created." \
             "Close any other installer for this folder before trying again."
     fi
-    export CONDA_PKGS_DIRS="$INSTALL_CACHE/conda"
-    export TMP TMPDIR="$TMP" TEMP="$TMP" PIP_CACHE_DIR="$INSTALL_CACHE/pip" UV_CACHE_DIR="$INSTALL_CACHE/uv"
-    export npm_config_cache="$INSTALL_CACHE/npm" HOMEBREW_CACHE="$INSTALL_CACHE/homebrew" HOMEBREW_TEMP="$TMP"
-    export HOMEBREW_NO_INSTALL_CLEANUP=1 HF_XET_CACHE="$INSTALL_CACHE/hf-xet"
     trap cleanup_install_scratch EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
     trap 'exit 129' HUP
-    : >"$INSTALL_LOCK/pid.$$" && mkdir -p "$TMPDIR" "$INSTALL_CACHE" || \
-        die "Could not create the installer's scratch folders." "Check that you can write to $INSTALL_DIR."
+    INSTALL_SCRATCH="$(mktemp -d "$downloads/.amadeus-scratch.XXXXXX")" || \
+        die "Could not create the installer's scratch folder."
+    : >"$INSTALL_SCRATCH/.amadeus-installer" || die "Could not mark the installer's scratch folder."
+    INSTALL_CACHE="$INSTALL_SCRATCH/cache"
+    TMP="$INSTALL_SCRATCH/temp"
+    mkdir "$TMP" "$INSTALL_CACHE" || die "Could not create the installer's scratch folders."
+    export CONDA_PKGS_DIRS="$INSTALL_CACHE/conda"
+    export TMP TMPDIR="$TMP" TEMP="$TMP" PIP_CACHE_DIR="$INSTALL_CACHE/pip" UV_CACHE_DIR="$INSTALL_CACHE/uv"
+    export npm_config_cache="$INSTALL_CACHE/npm" HOMEBREW_CACHE="$INSTALL_CACHE/homebrew" HOMEBREW_TEMP="$TMP"
+    export HOMEBREW_NO_INSTALL_CLEANUP=1 HF_XET_CACHE="$INSTALL_CACHE/hf-xet"
 }
 
 claim_install_lock() {
-    local owner pid
+    local owner pid modified now
     [ ! -L "$INSTALL_LOCK" ] || return 1
-    mkdir "$INSTALL_LOCK" 2>/dev/null && return 0
-    # On an interrupted run, only the process that removes the old PID
-    # marker may reclaim the lock. A live installer keeps its scratch.
+    if ! mkdir "$INSTALL_LOCK" 2>/dev/null; then
+        [ -d "$INSTALL_LOCK" ] || return 1
+        set -- "$INSTALL_LOCK"/pid.*
+        [ "$#" = 1 ] || return 1
+        owner="$1"
+        if [ -e "$owner" ]; then
+            [ -f "$owner" ] && [ ! -L "$owner" ] || return 1
+            pid="${owner##*.}"
+            case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
+            if kill -0 "$pid" 2>/dev/null; then return 1; fi
+        fi
+        if [ "$INSTALL_OS" = Darwin ]; then modified="$(stat -f %m "$INSTALL_LOCK")"
+        else modified="$(stat -c %Y "$INSTALL_LOCK")"; fi
+        case "$modified" in ''|*[!0-9]*) return 1 ;; esac
+        now="$(date +%s)"
+        [ "$(( now - modified ))" -ge "$INSTALL_LOCK_GRACE_SECONDS" ] || return 1
+        if [ -f "$owner" ]; then rm "$owner" 2>/dev/null || return 1; fi
+        rmdir "$INSTALL_LOCK" 2>/dev/null && mkdir "$INSTALL_LOCK" 2>/dev/null || return 1
+    fi
+    owner="$INSTALL_LOCK/pid.$$"
+    (set -C; : >"$owner") || return 1
     set -- "$INSTALL_LOCK"/pid.*
-    [ "$#" = 1 ] && [ -f "$1" ] || return 1
-    owner="$1"
-    pid="${owner##*.}"
-    case "$pid" in ''|0|*[!0-9]*) return 1 ;; esac
-    ! kill -0 "$pid" 2>/dev/null && rm "$owner" 2>/dev/null && \
-        rmdir "$INSTALL_LOCK" && mkdir "$INSTALL_LOCK"
+    if [ "$#" = 1 ] && [ "$1" = "$owner" ]; then return 0; fi
+    rm -f "$owner"
+    return 1
 }
 
 # Register a filesystem once, even when both paths are on it.
@@ -2080,7 +2151,7 @@ check_install_space() {
         fi
     done
     [ -d "$PROJ/frontend/node_modules" ] || space_add "$INSTALL_DIR" "$SPACE_NODE_MODULES" "$INSTALL_DIR"
-    if [ ! -f "$CM_DIR/.venv_installed" ]; then
+    if [ ! -f "$CM_PREFIX-venv/.venv_installed" ] && [ ! -f "$CM_DIR/.venv_installed" ]; then
         space_add "$INSTALL_DIR" "$memory_gb" "$INSTALL_DIR"
     fi
     if [ -n "$OLD_EMBED_REPO" ]; then
@@ -2147,63 +2218,36 @@ voice_models_space() {
     LC_ALL=C awk -v missing="$missing" -v total="$total" -v gb="$SPACE_VOICE_MODELS" 'BEGIN { print gb*missing/total }'
 }
 
-cleanup_kib() {
+cache_kib() {
     [ -d "$1" ] && [ ! -L "$1" ] || { printf '0'; return; }
     du -sk "$1" 2>/dev/null | awk '{print $1} END {if (!NR) print 0}'
 }
 
-cleanup_step() {
-    local label="$1" path="$2" extra="$3" before after freed note="" line
-    shift 3
-    shared_amadeus_tools && return 0
-    before=$(( $(cleanup_kib "$path") + $(cleanup_kib "$extra") ))
-    "$@" >>"$INSTALL_LOG" 2>&1 || note=" Note: see the install log."
-    after=$(( $(cleanup_kib "$path") + $(cleanup_kib "$extra") ))
-    freed=$(( before > after ? before - after : 0 ))
-    LEGACY_FREED_KIB=$(( LEGACY_FREED_KIB + freed ))
-    line="  $label freed about $(LC_ALL=C awk -v n="$freed" -v k="$BYTES_PER_KIB" -v g="$BYTES_PER_GB" 'BEGIN {printf "%.2f GB", n*k/g}').$note"
-    if [ -n "$note" ]; then printf '%s%s%s\n' "$C_YEL" "$line" "$C_RESET"; printf '%s\n' "$line" >>"$INSTALL_LOG"
-    else log "$line"; fi
+show_saved_cache() {
+    local label="$1" path="$2" size
+    case "$path" in /*) ;; *) return 0 ;; esac
+    case "$path/" in "${RUNTIME_ROOT%/runtime}/"*) return 0 ;; esac
+    [ -d "$path" ] || return 0
+    size="$(cache_kib "$path")"
+    log "  $label: $(LC_ALL=C awk -v n="$size" -v k="$BYTES_PER_KIB" -v g="$BYTES_PER_GB" \
+        'BEGIN {printf "%.2f GB", n*k/g}') at $path"
 }
 
-run_legacy_conda_clean() {
-    [ "$(cd "$2" && pwd -P)" = "$2" ] || return 1
-    CONDA_PKGS_DIRS="$2" "$1/bin/conda" clean --all -y
-}
-
-run_legacy_pip_purge() {
-    [ "$(cd "$2" && pwd -P)" = "$2" ] || return 1
-    "$1" -m pip --isolated --cache-dir "$2" cache purge
-}
-
-cleanup_legacy_install() {
-    shared_amadeus_tools && return 0
-    local source="${LEGACY_EMBED_REPO:-}" root pkgs target="$EMBED_HOME/$EMBED_MODEL_DIR" lock pip_cache
-    LEGACY_FREED_KIB=0
-    if [ -n "$source" ] && embedder_repo_cached "$source" && embedder_repo_cached "$target"; then
-        lock="${source%/*}/.locks/${EMBED_MODEL_DIR##*/}"
-        cleanup_step "Old Hugging Face embedder cache" "$source" "$lock" \
-            move_python cleanup-embedder "$source" "$target" "$lock" "$HOME_ROOT/.amadeus-tools/.shared" ""
-    fi
-    for root in ${LEGACY_CONDA_ROOTS[@]+"${LEGACY_CONDA_ROOTS[@]}"}; do
-        if [ "$root" = "${MOVED_CONDA_HOME:-}" ]; then root="$OWN_CONDA_HOME"; fi
-        pkgs="$root/pkgs"
-        if [ -d "$pkgs" ]; then
-            cleanup_step "Old Conda cache in $root" "$pkgs" "" run_legacy_conda_clean "$root" "$pkgs"
-        fi
-    done
-    if [ "${LEGACY_LAYOUT_MIGRATED:-0}" = 1 ]; then
+show_saved_caches() {
+    local root pip_cache="${ORIGINAL_PIP_CACHE:-}"
+    if [ -z "$pip_cache" ]; then
         case "$INSTALL_OS" in
             Darwin) pip_cache="$HOME_ROOT/Library/Caches/pip" ;;
             *) pip_cache="${XDG_CACHE_HOME:-$HOME_ROOT/.cache}/pip" ;;
         esac
-        case "$pip_cache" in
-            "${RUNTIME_ROOT%/runtime}"/*) ;;
-            /*) if [ -d "$pip_cache" ]; then
-                    cleanup_step "Old pip download cache" "$pip_cache" "" run_legacy_pip_purge "$app_py" "$pip_cache"
-                fi ;;
-        esac
     fi
+    show_saved_cache "Python's download cache (pip)" "$pip_cache"
+    show_saved_cache "Older copy of her memory model" "${LEGACY_EMBED_REPO:-}"
+    remember_legacy_conda_root "$CONDA_HOME"
+    if [ -n "$OLD_CONDA_HOME" ]; then remember_legacy_conda_root "$OLD_CONDA_HOME"; fi
+    for root in ${LEGACY_CONDA_ROOTS[@]+"${LEGACY_CONDA_ROOTS[@]}"}; do
+        show_saved_cache "Conda's download cache" "$root/pkgs"
+    done
 }
 
 show_install_storage() {
@@ -2211,13 +2255,13 @@ show_install_storage() {
     if [ ! -x "$python" ]; then python="$CONDA_HOME/bin/python"; fi
     if [ ! -x "$python" ]; then return 0; fi
     if shared_amadeus_tools; then shared_tools="$HOME_ROOT/.amadeus-tools"; fi
-    "$python" -IS - "$INSTALL_DIR" "$BYTES_PER_KIB" "$BYTES_PER_GB" "${LEGACY_FREED_KIB:-}" \
+    "$python" -IS - "$INSTALL_DIR" "$BYTES_PER_KIB" "$BYTES_PER_GB" \
         "$CONDA_HOME" "$shared_tools" <<'PY_STORAGE' | tee_to
 from pathlib import Path
 import subprocess
 import sys
 
-install, kib, gb, freed, *external_paths = sys.argv[1:]
+install, kib, gb, *external_paths = sys.argv[1:]
 root = Path(install).resolve()
 
 def size(path):
@@ -2248,8 +2292,6 @@ for path in sorted(paths):
         places.append(f"{path} ({amount:.1f} GB)")
 if places:
     print(f"  About {outside:.1f} GB is outside it: {', '.join(places)}.")
-if freed:
-    print(f"  Legacy cleanup freed about {int(freed) * int(kib) / int(gb):.2f} GB.")
 PY_STORAGE
 }
 
@@ -2289,13 +2331,11 @@ move_python() {
     done
     [ -n "${py:-}" ] || return 1
     "$py" -IS - "$@" <<'PY_MOVE'
-import filecmp
 import json
 import os
 from pathlib import Path
 import re
 import shlex
-import shutil
 import stat
 import sys
 
@@ -2418,26 +2458,7 @@ def repair_prefix():
             edit(path, data.replace(old + b"/", new + b"/"))
 
 
-if action == "cleanup-embedder":
-    locks = journal
-    if source != source.resolve() or target != target.resolve() or locks != locks.resolve():
-        sys.exit("The old model, its lock directory, or its runtime copy points elsewhere.")
-    if source == target or source.name != target.name or locks != source.parent / ".locks" / source.name:
-        sys.exit("Unexpected model cache paths.")
-    for entry, (kind, _) in inventory(source).items():
-        if kind == stat.S_IFDIR:
-            continue
-        old = (source / entry).resolve()
-        new = (target / entry).resolve()
-        if (source not in old.parents or target not in new.parents or
-                not old.is_file() or not new.is_file() or not filecmp.cmp(old, new, shallow=False)):
-            sys.exit(f"The old model has a file that differs from its runtime copy: {entry}")
-    if os.environ.get("AMADEUS_SHARED_TOOLS") == "1" or Path(role).is_file():
-        sys.exit("Shared Amadeus tools are enabled.")
-    shutil.rmtree(source)
-    if locks.is_dir():
-        shutil.rmtree(locks)
-elif action == "size":
+if action == "size":
     print(sum(value for kind, value in inventory(source).values() if kind == stat.S_IFREG))
 elif action == "verify":
     sys.exit(inventory(source) != inventory(target))
@@ -2484,11 +2505,13 @@ recover_move() {
     check_owned_path "$to"
     stage="$to.amadeus-moving"
     retired="$from.amadeus-moved"
-    if [ -f "$MOVE_JOURNAL/committed" ]; then
+    if [ -f "$MOVE_JOURNAL/committed" ] &&
+            { [ "$mode" != rename ] || [ -f "$MOVE_JOURNAL/validated" ] || path_exists "$from"; }; then
         path_exists "$to" || return 1
         if [ "$mode" = transfer ]; then
-            if [ "${from%/*}" = "$HOME_ROOT/.amadeus-tools" ] && shared_amadeus_tools; then
-                # This journal can predate the shared-tools switch.
+            if [ ! -f "$MOVE_JOURNAL/validated" ] ||
+                { [[ "$from" = "$HOME_ROOT/.amadeus-tools/"* ]] && shared_amadeus_tools; }; then
+                # Preserve a source from an older journal or a shared directory.
                 if ! path_exists "$from" && path_exists "$retired"; then
                     mv "$retired" "$from" || return 1
                 fi
@@ -2521,7 +2544,7 @@ begin_move() {
 }
 
 commit_move() {
-    : >"$MOVE_JOURNAL/committed" || die "Could not commit the runtime move."
+    : >"$MOVE_JOURNAL/validated" && : >"$MOVE_JOURNAL/committed" || die "Could not commit the runtime move."
     recover_move || die "Could not finish the runtime move." "See $MOVE_JOURNAL and $INSTALL_LOG."
 }
 
@@ -2534,7 +2557,11 @@ move_part() {
     [ ! -L "$from" ] || return 1
     case "$role" in
         app|cm|voice)
-            [ -f "$from/conda-meta/history" ] && [ ! -x "$from/bin/conda" ] || return 1
+            local owned
+            case "$role" in
+                app) owned="$OLD_APP_PREFIX" ;; cm) owned="$OLD_CM_PREFIX" ;; voice) owned="$OLD_VOICE_PREFIX" ;;
+            esac
+            [ "$from" = "$owned" ] && is_conda_env_dir "$from" && unshared_legacy_env "$from" || return 1
             case "${from##*/}:$role" in
                 amadeus-cm:app|amadeus-cm-*:app) return 1 ;;
                 amadeus:app|amadeus-*:app|amadeus-cm:cm|amadeus-cm-*:cm|GPTSoVITS:voice|GPTSoVITS-*:voice|GPTSoVits:voice|GPTSoVits-*:voice) ;;
@@ -2546,7 +2573,12 @@ move_part() {
         from_device="$(device_id "$from")" && to_device="$(device_id "$(dirname "$to")")" || return 1
         if [ "$from_device" = "$to_device" ]; then mode=rename; else mode=transfer; fi
     fi
-    if [ "$role" = cm ] && [ "$(memory_base_path)" = "$from" ]; then venv="$CM_DIR/venv"; fi
+    if [ "$role" = cm ]; then
+        case "${MEMORY_VENV:-}" in
+            "$CM_PREFIX-venv"|"$CM_DIR/venv")
+                if [ "$(memory_base_path "$MEMORY_VENV")" = "$from" ]; then venv="$MEMORY_VENV"; fi ;;
+        esac
+    fi
     begin_move "$mode" "$from" "$to" || die "Could not journal the move of $role."
     log "  Moving $role into $to..."
     if {
@@ -2559,69 +2591,16 @@ move_part() {
     } && repair_moved_part "$role" "$from" "$to" "$venv" \
         && validate_part "$role" "$to" "$venv" >>"$INSTALL_LOG" 2>&1; then
         commit_move
-        LEGACY_LAYOUT_MIGRATED=1
         return 0
     fi
     recover_move || die "Could not restore $role after its move failed." "See $MOVE_JOURNAL and $INSTALL_LOG."
-    remember_replaced_env "$role" "$from" "$to" || die "Could not journal the move of $role."
     log "  The move of $role failed its checks. Its original files were kept."
     return 1
-}
-
-is_replaced_env_path() {
-    local role="$1" from="$2" target="$3" name="${2##*/}" expected="${3##*/}"
-    case "$role:$target" in
-        "app:$APP_PREFIX"|"cm:$CM_PREFIX"|"voice:$VOICE_PREFIX") ;;
-        *) return 1 ;;
-    esac
-    if [ "$name" != "$expected" ]; then
-        case "$role:$expected:$name" in
-            "voice:GPTSoVITS$ENV_SUFFIX:GPTSoVits$ENV_SUFFIX"|"voice:GPTSoVits$ENV_SUFFIX:GPTSoVITS$ENV_SUFFIX") ;;
-            *) return 1 ;;
-        esac
-    fi
-    case "$from/" in "$target/"*|"$PROJ/"*|*$'\n'*) return 1 ;; /*) ;; *) return 1 ;; esac
-    case "$target/" in "$from/"*) return 1 ;; esac
-    [ "$from" != "$CONDA_HOME" ] && [ "$(cd "${from%/*}" && pwd -P)" = "${from%/*}" ] && [ ! -L "$from" ]
 }
 
 is_conda_env_dir() {
     [ -f "$1/conda-meta/history" ] && ! path_exists "$1/bin/conda" &&
         ! path_exists "$1/condabin/conda" && ! path_exists "$1/envs"
-}
-
-# Keep the rollback source on record across retries until its replacement passes.
-remember_replaced_env() {
-    local role="$1" from="$2" target="$3" record stage
-    case "$role" in app|cm|voice) ;; *) return 0 ;; esac
-    if path_exists "$target" || path_exists "$from.amadeus-replaced" ||
-            ! is_replaced_env_path "$role" "$from" "$target" || ! is_conda_env_dir "$from"; then return 0; fi
-    record="$RUNTIME_ROOT/.replace-$role"
-    check_owned_path "$record"
-    stage="$(mktemp "$record.XXXXXX")" || return 1
-    printf '%s\n' "$from" >"$stage" && mv -f "$stage" "$record"
-}
-
-remove_replaced_env() {
-    local role="$1" target="$2" ready="$3" from retired record="$RUNTIME_ROOT/.replace-$1"
-    [ "$ready" = 1 ] && [ -f "$record" ] || return 0
-    check_owned_path "$record"
-    check_owned_path "$target"
-    IFS= read -r from <"$record" || return 1
-    is_replaced_env_path "$role" "$from" "$target" || return 0
-    case "$from" in "$HOME_ROOT/.amadeus-tools/"*) if shared_amadeus_tools; then return 0; fi ;; esac
-    retired="$from.amadeus-replaced"
-    if path_exists "$from"; then
-        if ! is_conda_env_dir "$from" || path_exists "$retired"; then return 0; fi
-        mv "$from" "$retired" || return 1
-    fi
-    if path_exists "$retired"; then
-        [ -d "$retired" ] && [ ! -L "$retired" ] && rm -rf "$retired" || return 1
-        LEGACY_LAYOUT_MIGRATED=1
-        remember_legacy_conda_root "$from"
-        printf '  Removed the old Amadeus environment at %s\n' "$from" >>"$INSTALL_LOG"
-    fi
-    rm -f "$record"
 }
 
 repair_moved_part() {
@@ -2656,6 +2635,7 @@ check_rebuild_space() {
 tool_source() {
     local folder="$1" directory
     if path_exists "$TOOLS_DIR/$folder"; then printf '%s/%s' "$TOOLS_DIR" "$folder"; return; fi
+    [ "${existing_install:-0}" = 1 ] || shared_amadeus_tools || return 0
     for directory in "$OLD_TOOLS_DIR" "$HOME_ROOT/.amadeus-tools"; do
         [ -n "$directory" ] && path_exists "$directory/$folder" || continue
         printf '%s/%s' "$directory" "$folder"
@@ -2664,49 +2644,81 @@ tool_source() {
 }
 
 tool_move_mode() {
-    if [ "${1%/*}" = "$HOME_ROOT/.amadeus-tools" ] && shared_amadeus_tools; then printf copy
-    else printf move; fi
+    case "${1%/*}" in
+        "$HOME_ROOT/.amadeus-tools") if shared_amadeus_tools; then printf copy; else printf move; fi ;;
+        "$TOOLS_DIR"|"") printf move ;;
+        *) printf copy ;;
+    esac
 }
 
+move_certificate_probe='
+import os, ssl, sys
+
+def python_has_certificates(prefix):
+    cafile = ssl.get_default_verify_paths().openssl_cafile
+    return (cafile and os.path.isfile(cafile)) or os.path.isfile(os.path.join(prefix, "ssl", "cert.pem"))
+'
+move_prefix_probe="$move_certificate_probe"'
+import pip
+assert os.path.abspath(sys.prefix) == os.path.abspath(sys.argv[1])
+assert python_has_certificates(sys.prefix)
+'
+app_imports='import api, ddgs, e2k, PIL, pypdf, docx'
+
 app_smoke() {
-    (cd "$PROJ/backend" && PYTHONDONTWRITEBYTECODE=1 "$1/bin/python" -c \
-        "import api; import ddgs; import e2k; import PIL; import pypdf; import docx; print('SMOKE_OK')")
+    local probe="$app_imports"
+    if [ "${2:-}" = move ]; then probe="$move_prefix_probe$probe"; fi
+    (cd "$PROJ/backend" && "$1/bin/python" -B -c "$probe" "$1")
 }
 
 memory_smoke() {
-    PYTHONDONTWRITEBYTECODE=1 "$CM_DIR/venv/bin/python" -c \
-        'import numpy, torch, sentence_transformers' >/dev/null
+    local venv="$1" base="${2:-}" probe='import numpy, torch, sentence_transformers'
+    if [ -n "$base" ]; then
+        probe="$move_certificate_probe"'
+assert os.path.abspath(sys.base_prefix) == os.path.abspath(sys.argv[1])
+assert python_has_certificates(sys.base_prefix)
+'"$probe"
+    fi
+    "$venv/bin/python" -I -B -c "$probe" "$base"
 }
 
-python_prefix_works() {
-    "$1" -I -B -c 'import sys, site, encodings, os; sys.exit(os.path.abspath(sys.prefix) != os.path.abspath(sys.argv[1]))' "$2"
-}
-
-voice_packages_work() {
-    PYTHONDONTWRITEBYTECODE=1 "$1" -c \
-        'import torch, torchaudio, torchvision, librosa, transformers, gradio, soundfile'
-}
+voice_imports='import torch, torchaudio, torchvision, librosa, transformers, gradio, soundfile'
 
 validate_voice() {
-    voice_torch_ready "$1" && voice_packages_work "$1" && voice_hardware_works "$1"
+    local python="$1" prefix="${2:-}" probe="$voice_imports" expected=SMOKE_OK out
+    if [ -n "$prefix" ]; then probe="$move_prefix_probe$probe"; fi
+    if [ "$VOICE_BUILD" = cuda ]; then
+        probe="$probe$gpu_probe"
+        expected=GPU_OK
+    else
+        probe="$probe"$'\n''assert torch.version.cuda is None
+if sys.platform == "darwin" and torch.backends.mps.is_available():
+    assert float((torch.ones(8, device="mps") * 2).sum()) == 16.0
+print("SMOKE_OK")'
+        probe="import sys"$'\n'"$probe"
+    fi
+    out="$(PATH="${python%/*}:$PATH" "$python" -I -B -c "$probe" "$prefix" 2>&1)" || {
+        printf '%s\n' "$out"
+        return 1
+    }
+    printf '%s\n' "$out"
+    grep -qx "$expected" <<< "$out"
 }
 
-# A moved conda Python keeps its old certificate path; the launcher then uses the folder's own
-# ssl/cert.pem (runtime_paths.certificate_file). The move must leave one of the two in place.
-python_has_certificates() {
-    "$1" -I -B -c 'import os, ssl, sys
-own = ssl.get_default_verify_paths().openssl_cafile
-sys.exit(0 if (own and os.path.isfile(own)) or os.path.isfile(os.path.join(sys.prefix, "ssl", "cert.pem")) else 1)'
+find_libgomp() {
+    local lib
+    for lib in "$1/lib/"libgomp.so.1*; do
+        if [ -f "$lib" ]; then printf '%s\n' "$lib"; return 0; fi
+    done
+    return 1
 }
 
 validate_part() {
     local role="$1" prefix="$2" venv="${3:-}" tool
     case "$role" in
-        app|cm|voice)
-            python_prefix_works "$prefix/bin/python" "$prefix" && \
-                "$prefix/bin/python" -I -B -m pip --version && \
-                python_has_certificates "$prefix/bin/python" && \
-                { [ -z "$venv" ] || python_prefix_works "$venv/bin/python" "$venv"; } ;;
+        app) app_smoke "$prefix" move ;;
+        cm) [ -n "$venv" ] && memory_smoke "$venv" "$prefix" ;;
+        voice) validate_voice "$prefix/bin/python" "$prefix" ;;
         node) "$prefix/bin/node" --version && PATH="$prefix/bin:$PATH" "$prefix/bin/npm" --version ;;
         ffmpeg) "$prefix/bin/ffmpeg" -version && "$prefix/bin/ffprobe" -version ;;
         git-lfs)
@@ -2721,7 +2733,7 @@ validate_part() {
                 [ ! -x "$prefix/bin/$tool" ] || "$prefix/bin/$tool" --version || return 1
             done
             [ ! -x "$prefix/bin/git-lfs" ] || "$prefix/bin/git-lfs" version ;;
-        libs) [ -e "$prefix/lib/libgomp.so.1" ] ;;
+        libs) find_libgomp "$prefix" >/dev/null ;;
         conda) "$prefix/bin/conda" --version && "$prefix/bin/conda" info --base ;;
         embedder) embedder_cached "$EMBED_HOME" ;;
         speech) [ -s "$prefix/faster-whisper-small/.verified" ] ;;
@@ -2758,7 +2770,11 @@ move_tool_files() {
     for folder in git curl git-lfs; do
         [ ! -x "$TOOLS_DIR/basics/bin/$folder" ] || write_tool_wrapper "$TOOLS_DIR/basics" "$TOOLS_DIR/bin" "$folder"
     done
-    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR:$PATH"
+    local legacy=""
+    if [ "${existing_install:-0}" = 1 ]; then
+        legacy="$OLD_TOOLS_DIR/git/bin:$OLD_TOOLS_DIR/git-lfs/bin:$OLD_TOOLS_DIR/bin:$OLD_TOOLS_DIR:"
+    fi
+    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR:$legacy$PATH"
 }
 
 write_tool_wrapper() {
@@ -2784,7 +2800,7 @@ repair_existing_part() {
     if [ "$old" = "$target" ] && [ -z "$venv" ]; then return 0; fi
     begin_move repair "$old" "$target" || die "Could not journal the repair of $target."
     if MOVE_FROM="$old" MOVE_TO="$target" move_python repair "$old" "$target" "$MOVE_JOURNAL" "$role" "$venv" && \
-            { [ "$role" != cm ] || [ -z "$venv" ] || memory_smoke >>"$INSTALL_LOG" 2>&1; }; then
+            { [ "$role" != cm ] || [ -z "$venv" ] || memory_smoke "$venv" "$target" >>"$INSTALL_LOG" 2>&1; }; then
         commit_move
         return 0
     fi
@@ -2813,7 +2829,7 @@ prepare_embedder() {
     mkdir -p "$EMBED_HOME" || return 1
     log "  Downloading the memory model into $EMBED_HOME..."
     HF_HOME="$EMBED_HOME" HF_HUB_CACHE="$EMBED_HOME/hub" HF_HUB_DISABLE_IMPLICIT_TOKEN=1 \
-        "$CM_DIR/venv/bin/python" -c '
+        "$MEMORY_VENV/bin/python" -B -c '
 import sys
 import torch
 from sentence_transformers import SentenceTransformer
@@ -2825,52 +2841,77 @@ SentenceTransformer(sys.argv[1], device="cpu",
 # The marker and venv are paired. An interrupted rebuild keeps its backup
 # until the replacement has passed the memory import check.
 recover_memory_rebuild() {
-    local completed="$CM_BACKUP.done"
+    [ ! -L "$CM_DIR" ] || return 1
+    restore_memory_backup "$CM_DIR/venv" "$CM_DIR/.venv_installed" "$CM_BACKUP" || return 1
+    local runtime_venv="$INSTALL_DIR/runtime/envs/amadeus-cm$(read_env_suffix)-venv"
+    [ ! -L "$INSTALL_DIR/runtime" ] && [ ! -L "$INSTALL_DIR/runtime/envs" ] || return 1
+    restore_memory_backup "$runtime_venv" "$runtime_venv/.venv_installed" "$runtime_venv.amadeus-backup"
+}
+
+restore_memory_backup() {
+    local venv="$1" marker="$2" backup="$3" completed="$3.done"
+    [ ! -L "$backup" ] && [ ! -L "$completed" ] || return 1
     if [ -d "$completed" ]; then rm -rf "$completed" || return 1; fi
-    [ -d "$CM_BACKUP" ] || return 0
-    if [ -f "$CM_BACKUP/committed" ]; then
-        mv "$CM_BACKUP" "$completed" && rm -rf "$completed"
+    [ -d "$backup" ] || return 0
+    if [ -f "$backup/committed" ]; then
+        mv "$backup" "$completed" && rm -rf "$completed"
         return
     fi
-    if [ -d "$CM_BACKUP/venv" ]; then
-        rm -rf "$CM_DIR/venv" || return 1
-        mv "$CM_BACKUP/venv" "$CM_DIR/venv" || return 1
+    if [ -d "$backup/venv" ]; then
+        rm -rf "$venv" || return 1
+        mv "$backup/venv" "$venv" || return 1
     fi
-    if [ -f "$CM_BACKUP/.venv_installed" ]; then
-        mv -f "$CM_BACKUP/.venv_installed" "$CM_DIR/.venv_installed" || return 1
+    if [ -f "$backup/.venv_installed" ]; then
+        mv -f "$backup/.venv_installed" "$marker" || return 1
     fi
-    rm -rf "$CM_BACKUP"
+    rm -rf "$backup"
+}
+
+resolve_memory_venv() {
+    "$app_py" -I -B -c '
+from pathlib import Path
+import sys
+project = Path(sys.argv[1]).resolve()
+sys.path.insert(0, str(project / "backend"))
+from runtime_paths import memory_venv
+print(memory_venv(project / ".runtime", project / "memory_sidecar"))
+' "$PROJ"
 }
 
 memory_base_path() {
     local home
-    [ -f "$CM_DIR/venv/pyvenv.cfg" ] || return 0
-    home="$(sed -n 's/^home[[:space:]]*=[[:space:]]*//p' "$CM_DIR/venv/pyvenv.cfg" | head -1)"
+    [ -f "$1/pyvenv.cfg" ] || return 0
+    home="$(sed -n 's/^home[[:space:]]*=[[:space:]]*//p' "$1/pyvenv.cfg" | head -1)"
     case "$home" in */bin) printf '%s' "${home%/bin}" ;; esac
 }
 
 setup_memory() {
-    local base rc
-    base="$(memory_base_path)"
-    if [ -f "$CM_DIR/.venv_installed" ]; then
-        if [ "$base" = "$CM_PREFIX" ] && memory_smoke >>"$INSTALL_LOG" 2>&1; then return 0; fi
-        if [ -n "$base" ] && repair_existing_part cm "$base" "$CM_PREFIX" "$CM_DIR/venv"; then return 0; fi
-        check_rebuild_space "$CM_DIR" "$SPACE_MEMORY_VENV" "the memory toolbox"
-        mkdir "$CM_BACKUP" || return 1
-        mv "$CM_DIR/.venv_installed" "$CM_BACKUP/" || return 1
-        if [ -d "$CM_DIR/venv" ]; then
-            mv "$CM_DIR/venv" "$CM_BACKUP/" || return 1
+    local base rc marker backup
+    case "$MEMORY_VENV" in
+        "$CM_DIR/venv") marker="$CM_DIR/.venv_installed"; backup="$CM_BACKUP" ;;
+        "$CM_PREFIX-venv") marker="$MEMORY_VENV/.venv_installed"; backup="$MEMORY_VENV.amadeus-backup" ;;
+        *) memory_smoke "$MEMORY_VENV" >>"$INSTALL_LOG" 2>&1; return ;;
+    esac
+    base="$(memory_base_path "$MEMORY_VENV")"
+    if [ -f "$marker" ]; then
+        if [ "$base" = "$CM_PREFIX" ] && memory_smoke "$MEMORY_VENV" >>"$INSTALL_LOG" 2>&1; then return 0; fi
+        if [ -n "$base" ] && repair_existing_part cm "$base" "$CM_PREFIX" "$MEMORY_VENV"; then return 0; fi
+        check_rebuild_space "$MEMORY_VENV" "$SPACE_MEMORY_VENV" "the memory toolbox"
+        mkdir "$backup" || return 1
+        if [ "$MEMORY_VENV" = "$CM_DIR/venv" ]; then
+            mv "$marker" "$backup/" || return 1
         fi
+        if [ -d "$MEMORY_VENV" ]; then mv "$MEMORY_VENV" "$backup/venv" || return 1; fi
     fi
     HF_HOME="$EMBED_HOME" HF_HUB_CACHE="$EMBED_HOME/hub" "$app_py" \
-        "$PROJ/scripts/launcher.py" --setup-memory --cm-python "$cm_py" 2>&1 \
+        "$PROJ/scripts/launcher.py" --setup-memory --cm-python "$cm_py" --cm-venv "$MEMORY_VENV" 2>&1 \
         | grep -v '^Progress [0-9]* of [0-9]*$' | tee_to >/dev/null
     rc=${PIPESTATUS[0]}
-    if [ "$rc" = 0 ] && memory_smoke >>"$INSTALL_LOG" 2>&1; then
-        if [ -d "$CM_BACKUP" ]; then : >"$CM_BACKUP/committed" || return 1; fi
+    if [ "$rc" = 0 ] && memory_smoke "$MEMORY_VENV" >>"$INSTALL_LOG" 2>&1; then
+        if [ -d "$backup" ]; then : >"$backup/committed" || return 1; fi
         return 0
     fi
-    if [ -d "$CM_BACKUP/venv" ]; then rm -f "$CM_DIR/.venv_installed"; fi
+    if [ -d "$backup" ]; then rm -f "$marker"; fi
     return 1
 }
 
@@ -2895,7 +2936,6 @@ migrate_managed_conda() {
         return
     fi
     if move_part conda "$OLD_CONDA_HOME" "$OWN_CONDA_HOME"; then
-        MOVED_CONDA_HOME="$OLD_CONDA_HOME"
         CONDA_HOME="$OWN_CONDA_HOME"
         CONDA="$CONDA_HOME/bin/conda"
         : >"$CONDA_HOME/.amadeus-managed" || return 1
@@ -2957,11 +2997,10 @@ if [ "$HARDWARE_CHECK_ONLY" = 1 ]; then
     exit 0
 fi
 
-# Preserve ownership evidence from the previous run before rotating its log.
-LEGACY_MINICONDA_FROM_LOG=0
-if [ -f "$INSTALL_LOG" ] && grep -Fq ' AMADEUS INSTALLER for ' "$INSTALL_LOG" && \
-        grep -Fxq "  Miniconda installed at $HOME/miniconda3." "$INSTALL_LOG"; then
-    LEGACY_MINICONDA_FROM_LOG=1
+# Keep successful Conda install messages before rotating the log.
+LEGACY_CONDA_LOG=""
+if [ -f "$INSTALL_LOG" ] && grep -Fq ' AMADEUS INSTALLER for ' "$INSTALL_LOG"; then
+    LEGACY_CONDA_LOG="$(grep -E '^  (Miniconda|Miniforge) installed at /' "$INSTALL_LOG")"
 fi
 
 # The folder first: the banner below already goes to the install log.
@@ -3004,7 +3043,7 @@ fi
 # ----------------------------------------------------------------------------
 #  STEP 0: how should she think? (before anything is downloaded)
 # ----------------------------------------------------------------------------
-if [ "$LLM_SCREENS_ONLY" != 1 ] && ! preflight_project_update; then exit "$FROM_LAUNCHER"; fi
+if [ "$LLM_SCREENS_ONLY" != 1 ] && ! preflight_project_update; then exit 1; fi
 if [ "$FROM_LAUNCHER" = 0 ]; then select_app_language; fi
 hardware_check
 llm_choice_step
@@ -3014,10 +3053,11 @@ if [ "$LLM_SCREENS_ONLY" = 1 ]; then
     exit 0
 fi
 INSTALL_OS="$(uname -s)"
+ORIGINAL_PIP_CACHE="${PIP_CACHE_DIR:-}"
 begin_install_scratch
 recover_memory_rebuild || die "Could not restore the memory toolbox after an interrupted update."
 existing_install=0
-if [ -f "$PROJ/backend/main.py" ]; then existing_install=1; fi
+if [ -e "$PROJ/.git" ] || [ -f "$PROJ/backend/main.py" ]; then existing_install=1; fi
 plan_install_layout
 choose_voice_build
 check_install_space
@@ -3098,7 +3138,9 @@ if [ -z "$CONDA" ]; then
 else
     log "  Conda: found an existing installation at $CONDA_HOME - reusing it."
 fi
-move_tool_files || die "Could not finish setting up the Amadeus tools."
+if [ "$existing_install" = 1 ]; then
+    export PATH="$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR:$OLD_TOOLS_DIR/git/bin:$OLD_TOOLS_DIR/git-lfs/bin:$OLD_TOOLS_DIR/bin:$OLD_TOOLS_DIR:$PATH"
+fi
 
 
 # --- 2b. git, curl and Git-LFS (the voice models are stored with Git-LFS).
@@ -3151,6 +3193,101 @@ else
 fi
 # The model files the background download could not start without curl.
 [ "${BG_TRIED:-0}" = 1 ] || start_background_downloads
+
+# ----------------------------------------------------------------------------
+#  STEP 3: the app itself (from the fork, main branch)
+# ----------------------------------------------------------------------------
+step 3 "Getting Amadeus (the project files)"
+
+if [ -e "$PROJ/.git" ]; then
+    log "  Found an existing Amadeus at $PROJ - updating it..."
+    if [ -z "${update_target:-}" ]; then
+        fetch_project_update || project_update_failed "Could not reach the project repository."
+    fi
+    if [ -z "${update_revision:-}" ]; then
+        update_revision="$(git -C "$PROJ" rev-parse --verify "$update_target^{commit}" 2>/dev/null)" ||
+            project_update_failed "Could not resolve the fetched Amadeus update."
+    fi
+    check_project_update || project_update_failed "$project_update_reason"
+    # Personal live-value files (her saved connection, personality) are kept
+    # out of the update - the same rule as the Windows installer. Only files
+    # that are actually changed are shelved, and only a shelf made here is
+    # put back afterwards.
+    personal="$(git -C "$PROJ" diff --name-only HEAD 2>/dev/null \
+                | grep -E "(^|/)$(project_personal_paths)$" || true)"
+    stashed=""
+    if [ -n "$personal" ] && git -C "$PROJ" stash push --quiet -m "amadeus-installer-personal" -- $personal; then
+        stashed="$(git -C "$PROJ" rev-parse --verify --quiet 'stash@{0}' || true)"
+    fi
+    # The user's own versions go back over whatever the update brought (not
+    # 'stash pop', which merged a changed shipped personality.txt into theirs).
+    restore_personal() {
+        [ -n "$stashed" ] || return 0
+        local f
+        for f in $personal; do
+            if git -C "$PROJ" cat-file -e "$stashed:$f" 2>/dev/null; then
+                git -C "$PROJ" show "$stashed:$f" > "$PROJ/$f"
+            fi
+        done
+        if [ "$(git -C "$PROJ" rev-parse --verify --quiet 'stash@{0}' || true)" = "$stashed" ]; then
+            git -C "$PROJ" stash drop --quiet >/dev/null 2>&1 || true
+        fi
+        stashed=""
+    }
+    if [ "$project_update_action" = switch ]; then
+        if git -C "$PROJ" checkout --quiet -B "$BRANCH" "$update_revision"; then
+            if [ "$update_target" != FETCH_HEAD ]; then
+                git -C "$PROJ" branch --quiet --set-upstream-to "$update_target" "$BRANCH" >/dev/null 2>&1 || true
+            fi
+            if [ "$BRANCH" != "$LEGACY_BRANCH" ]; then
+                git -C "$PROJ" branch --quiet -D "$LEGACY_BRANCH" >/dev/null 2>&1 || true
+            fi
+            log "  (switched this copy to the $BRANCH branch)"
+        else
+            restore_personal
+            project_update_failed "Could not switch the project to the requested branch."
+        fi
+    else
+        if ! git -C "$PROJ" merge --ff-only --quiet "$update_revision" 2>/dev/null; then
+            if only_project_commits && git -C "$PROJ" reset --quiet --keep "$update_revision"; then
+                log "  (the project's history was cleaned up - moved this copy onto it)"
+            else
+                restore_personal
+                project_update_failed "Your existing Amadeus copy has diverged and cannot be updated automatically."
+            fi
+        fi
+    fi
+    restore_personal
+    head_revision="$(git -C "$PROJ" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || head_revision=""
+    if [ -z "$head_revision" ] || [ "$head_revision" != "$update_revision" ]; then
+        project_update_failed "The update did not apply to this project."
+    fi
+    if [ "${REPLACE_DEFAULTS:-0}" = 1 ]; then apply_new_defaults; fi
+    log "  Updated to the latest version on the $BRANCH branch."
+elif [ -n "${update_target:-}" ]; then
+    project_update_failed "The installed project has no Git checkout to update."
+else
+    log "  Downloading the project (a few dozen MB)..."
+    clone_or_update "${SOURCE_DIR:-$REPO_URL}" "$PROJ" "$BRANCH"
+    log "  Project files ready."
+fi
+chmod +x "$PROJ/start_linux.sh" "$PROJ/start_linux_no_model.sh" 2>/dev/null || true
+# Her reference voice (and the project's other Git-LFS files) must be real
+# files, not Git-LFS placeholders - a copy made before Git-LFS was set up
+# has placeholders, and her voice then fails on every line (2026-11-08 test).
+REF_WAV="$PROJ/backend/assets/reference_audio/kurisu10s.wav"
+if [ -f "$REF_WAV" ] && head -c 100 "$REF_WAV" | grep -q "git-lfs"; then
+    log "  (her voice files arrived as Git-LFS placeholders - fetching the real files...)"
+    git -C "$PROJ" lfs pull >>"$INSTALL_LOG" 2>&1 || true
+fi
+if [ -f "$REF_WAV" ] && head -c 100 "$REF_WAV" | grep -q "git-lfs"; then
+    die "Her voice files could not be downloaded (Git-LFS)." \
+        "Check your internet connection, then re-run the installer."
+fi
+
+# Keep old tools available until the fetched project has been checked out.
+move_tool_files || die "Could not finish setting up the Amadeus tools."
+hash -r
 
 # --- 2c. Node.js (runs the web page). Prefers what you already have.
 node_ok() {
@@ -3262,98 +3399,6 @@ else
 fi
 
 # ----------------------------------------------------------------------------
-#  STEP 3: the app itself (from the fork, main branch)
-# ----------------------------------------------------------------------------
-step 3 "Getting Amadeus (the project files)"
-
-if [ -e "$PROJ/.git" ]; then
-    log "  Found an existing Amadeus at $PROJ - updating it..."
-    if [ -z "${update_target:-}" ]; then
-        fetch_project_update || project_update_failed "Could not reach the project repository."
-    fi
-    check_project_update || project_update_failed "$project_update_reason"
-    # Personal live-value files (her saved connection, personality) are kept
-    # out of the update - the same rule as the Windows installer. Only files
-    # that are actually changed are shelved, and only a shelf made here is
-    # put back afterwards.
-    personal="$(git -C "$PROJ" diff --name-only HEAD 2>/dev/null \
-                | grep -E "(^|/)$(project_personal_paths)$" || true)"
-    stashed=""
-    if [ -n "$personal" ] && git -C "$PROJ" stash push --quiet -m "amadeus-installer-personal" -- $personal; then
-        stashed="$(git -C "$PROJ" rev-parse --verify --quiet 'stash@{0}' || true)"
-    fi
-    # The user's own versions go back over whatever the update brought (not
-    # 'stash pop', which merged a changed shipped personality.txt into theirs).
-    restore_personal() {
-        [ -n "$stashed" ] || return 0
-        local f
-        for f in $personal; do
-            if git -C "$PROJ" cat-file -e "$stashed:$f" 2>/dev/null; then
-                git -C "$PROJ" show "$stashed:$f" > "$PROJ/$f"
-            fi
-        done
-        if [ "$(git -C "$PROJ" rev-parse --verify --quiet 'stash@{0}' || true)" = "$stashed" ]; then
-            git -C "$PROJ" stash drop --quiet >/dev/null 2>&1 || true
-        fi
-        stashed=""
-    }
-    if [ "$project_update_action" = switch ]; then
-        if git -C "$PROJ" checkout --quiet -B "$BRANCH" "$update_target"; then
-            if [ "$update_target" != FETCH_HEAD ]; then
-                git -C "$PROJ" branch --quiet --set-upstream-to "$update_target" "$BRANCH" >/dev/null 2>&1 || true
-            fi
-            if [ "$BRANCH" != "$LEGACY_BRANCH" ]; then
-                git -C "$PROJ" branch --quiet -D "$LEGACY_BRANCH" >/dev/null 2>&1 || true
-            fi
-            log "  (switched this copy to the $BRANCH branch)"
-        else
-            restore_personal
-            project_update_failed "Could not switch the project to the requested branch."
-        fi
-    else
-        if ! git -C "$PROJ" merge --ff-only --quiet "$update_target" 2>/dev/null; then
-            if only_project_commits && git -C "$PROJ" reset --quiet --keep "$update_target"; then
-                log "  (the project's history was cleaned up - moved this copy onto it)"
-            else
-                restore_personal
-                project_update_failed "Your existing Amadeus copy has diverged and cannot be updated automatically."
-            fi
-        fi
-    fi
-    restore_personal
-    if [ "$(git -C "$PROJ" rev-parse HEAD)" != "$(git -C "$PROJ" rev-parse "$update_target")" ]; then
-        project_update_failed "The installed project could not be updated to the requested revision."
-    fi
-    if [ "${REPLACE_DEFAULTS:-0}" = 1 ]; then
-        if [ "$(git -C "$PROJ" rev-parse HEAD 2>/dev/null)" = "$(git -C "$PROJ" rev-parse "$update_target" 2>/dev/null)" ]; then
-            apply_new_defaults
-        else
-            defaults_not_replaced
-        fi
-    fi
-    log "  Updated to the latest version on the $BRANCH branch."
-elif [ -n "${update_target:-}" ]; then
-    project_update_failed "The installed project has no Git checkout to update."
-else
-    log "  Downloading the project (a few dozen MB)..."
-    clone_or_update "${SOURCE_DIR:-$REPO_URL}" "$PROJ" "$BRANCH"
-    log "  Project files ready."
-fi
-chmod +x "$PROJ/start_linux.sh" "$PROJ/start_linux_no_model.sh" 2>/dev/null || true
-# Her reference voice (and the project's other Git-LFS files) must be real
-# files, not Git-LFS placeholders - a copy made before Git-LFS was set up
-# has placeholders, and her voice then fails on every line (2026-11-08 test).
-REF_WAV="$PROJ/backend/assets/reference_audio/kurisu10s.wav"
-if [ -f "$REF_WAV" ] && head -c 100 "$REF_WAV" | grep -q "git-lfs"; then
-    log "  (her voice files arrived as Git-LFS placeholders - fetching the real files...)"
-    git -C "$PROJ" lfs pull >>"$INSTALL_LOG" 2>&1 || true
-fi
-if [ -f "$REF_WAV" ] && head -c 100 "$REF_WAV" | grep -q "git-lfs"; then
-    die "Her voice files could not be downloaded (Git-LFS)." \
-        "Check your internet connection, then re-run the installer."
-fi
-
-# ----------------------------------------------------------------------------
 #  STEP 4: the voice engine (GPT-SoVITS) + her voice patches
 # ----------------------------------------------------------------------------
 save_app_language
@@ -3402,24 +3447,30 @@ elif [ -n "$OLD_APP_PREFIX" ] && [ "$OLD_APP_PREFIX" != "$APP_PREFIX" ] && [ ! -
 fi
 repair_existing_part app "$(relocated_prefix app "$APP_PREFIX")" "$APP_PREFIX" || \
     die "Could not repair the app toolbox paths."
-if ! move_part cm "$OLD_CM_PREFIX" "$CM_PREFIX" && [ ! -x "$CM_PREFIX/bin/python" ]; then
-    check_rebuild_space "$CM_PREFIX" "$SPACE_APP_PYTHON" "the memory base toolbox"
-fi
 ensure_env amadeus
-ensure_env amadeus-cm 3.13
-if [ "$app_moved" = 0 ] || ! app_smoke "$APP_PREFIX" >>"$INSTALL_LOG" 2>&1; then
+if [ "$app_moved" = 0 ]; then
     pip_in_env amadeus install Flask flask-cors requests tqdm langchain langchain-openai pydantic ddgs e2k pillow pypdf python-docx \
         || die "Could not install the app's packages." "See the install log for details: $INSTALL_LOG"
 fi
-if ! app_smoke "$APP_PREFIX" >>"$INSTALL_LOG" 2>&1; then
+if [ "$app_moved" = 0 ] && ! app_smoke "$APP_PREFIX" >>"$INSTALL_LOG" 2>&1; then
     app_ok=0
     log "  WARNING: the app startup smoke test failed. See $INSTALL_LOG."
     [ "$FROM_LAUNCHER" = 0 ] || die "The app toolbox did not pass its startup test."
 fi
 log "  App toolbox checked."
 
-cm_py="$(env_python amadeus-cm)"
 app_py="$(env_python amadeus)"
+MEMORY_VENV="$(resolve_memory_venv)" || die "Could not resolve the memory toolbox path."
+case "$MEMORY_VENV" in
+    "$CM_PREFIX-venv") check_owned_path "$MEMORY_VENV" ;;
+    "$CM_DIR/venv") [ ! -L "$CM_DIR" ] && [ ! -L "$MEMORY_VENV" ] ||
+        die "The memory toolbox is linked to another folder." ;;
+esac
+if ! move_part cm "$OLD_CM_PREFIX" "$CM_PREFIX" && [ ! -x "$CM_PREFIX/bin/python" ]; then
+    check_rebuild_space "$CM_PREFIX" "$SPACE_APP_PYTHON" "the memory base toolbox"
+fi
+ensure_env amadeus-cm 3.13
+cm_py="$(env_python amadeus-cm)"
 repair_existing_part cm "$(relocated_prefix cm "$CM_PREFIX")" "$CM_PREFIX" || \
     die "Could not repair the memory base toolbox paths."
 log "  Setting up her memory..."
@@ -3456,7 +3507,7 @@ repair_existing_part voice "$(relocated_prefix voice "$VOICE_PREFIX")" "$VOICE_P
 ensure_env "$VOICE_ENV"
 PIP_LOG="$INSTALL_DIR/voice_pip.log"
 : > "$PIP_LOG"
-pip_in_env "$VOICE_ENV" install --quiet --upgrade pip >/dev/null 2>&1 || true
+[ "$voice_moved" = 1 ] || pip_in_env "$VOICE_ENV" install --quiet --upgrade pip >/dev/null 2>&1 || true
 
 # --- 6a. PyTorch FIRST, with the build that matches this PC (the Windows
 #         rule): an NVIDIA card with a working driver, generation 7.5 or
@@ -3467,7 +3518,8 @@ pip_in_env "$VOICE_ENV" install --quiet --upgrade pip >/dev/null 2>&1 || true
 if [ "$HAS_NVIDIA" = 1 ]; then
     log "  Graphics card: $CARD_NAME - $CARD_VRAM_GB GB, driver $CARD_DRIVER$([ -n "${CARD_CUDA:-}" ] && echo ", CUDA $CARD_CUDA"), generation ${CARD_CAP:-unknown}"
 fi
-torch_info="$(run_in_env "$VOICE_ENV" "$torch_probe" 2>/dev/null | tail -1)"
+torch_info=""
+if [ "$voice_moved" = 0 ]; then torch_info="$(run_in_env "$VOICE_ENV" "$torch_probe" 2>/dev/null | tail -1)"; fi
 printf '%s\n' "  PyTorch check: $torch_info (NVIDIA card: $HAS_NVIDIA, voice build: $VOICE_BUILD)" >> "$INSTALL_LOG"
 torch_ready=0
 case "$torch_info" in
@@ -3483,7 +3535,9 @@ install_torch() {   # $1 = cu128 / cpu
     pip_in_env "$VOICE_ENV" install torch torchvision torchaudio --index-url "https://download.pytorch.org/whl/$1" 2>&1 | tee -a "$PIP_LOG" >/dev/null
     return "${PIPESTATUS[0]}"
 }
-if [ $torch_ready = 1 ]; then
+if [ "$voice_moved" = 1 ]; then
+    log "  PyTorch is ready in the relocated voice toolbox."
+elif [ $torch_ready = 1 ]; then
     log "  PyTorch $(printf '%s' "$torch_info" | cut -d'|' -f2) is already in place for this PC - skipping the download."
 else
     if [ "$VOICE_BUILD" = "cuda" ]; then
@@ -3507,7 +3561,7 @@ else
     log "  PyTorch installed."
 fi
 
-if [ "$voice_moved" = 0 ] || ! voice_packages_work "$VOICE_PREFIX/bin/python" >>"$INSTALL_LOG" 2>&1; then
+if [ "$voice_moved" = 0 ]; then
     # --- 6b. The rest of the voice engine's packages (from its list, already
     #         carrying Amadeus' voice patches).
     log "  Installing the voice engine's remaining packages..."
@@ -3544,7 +3598,9 @@ step 7 "Checking the voice engine's hardware support"
 
 # A real calculation on the card, not just "is a card there?": a card too
 # old for this PyTorch says "available" and then fails here.
-if [ "$VOICE_BUILD" = "cuda" ]; then
+if [ "$voice_moved" = 1 ]; then
+    log "  The relocated voice toolbox passed its startup test."
+elif [ "$VOICE_BUILD" = "cuda" ]; then
     gpu_check="$(run_in_env "$VOICE_ENV" "$gpu_probe" 2>&1 | tail -1)"
     printf '%s\n' "  PyTorch GPU check: $gpu_check" >> "$INSTALL_LOG"
     case "$gpu_check" in
@@ -3566,7 +3622,7 @@ else
 fi
 
 voice_ok=1
-if ! validate_voice "$VOICE_PREFIX/bin/python" >>"$INSTALL_LOG" 2>&1; then
+if [ "$voice_moved" = 0 ] && ! validate_voice "$VOICE_PREFIX/bin/python" >>"$INSTALL_LOG" 2>&1; then
     voice_ok=0
     if [ "$FROM_LAUNCHER" = 1 ]; then
         die "The voice toolbox did not pass its startup test." "See $PIP_LOG and $INSTALL_LOG."
@@ -3666,7 +3722,6 @@ if install_local_llm "$PROJ"; then LLM_READY=1; fi
 # ----------------------------------------------------------------------------
 step 10 "Preparing the web page"
 
-frontend_ok=1
 if [ -d "$PROJ/frontend/node_modules" ]; then
     log "  Web page already prepared - skipping."
 else
@@ -3674,7 +3729,6 @@ else
     if ( cd "$PROJ/frontend" && PATH="$NODE_BIN_DIR:$PATH" "$NPM" install --no-audit --no-fund ); then
         log "  Web page ready."
     else
-        frontend_ok=0
         [ "$FROM_LAUNCHER" = 0 ] || die "Could not finish preparing the web page." "See $INSTALL_LOG."
         log "  WARNING: the web page's package download did not finish."
         log "  (If the page does not open later, re-run this installer - it resumes where it stopped.)"
@@ -3691,22 +3745,12 @@ fi
 # ----------------------------------------------------------------------------
 migrate_managed_conda || die "Could not finish migrating Amadeus Conda."
 write_runtime || die "Could not save the Amadeus runtime paths." "Check that you can write to $PROJ/.runtime."
-remove_replaced_env app "$APP_PREFIX" "$app_ok" && \
-    remove_replaced_env cm "$CM_PREFIX" "$memory_ok" && \
-    remove_replaced_env voice "$VOICE_PREFIX" "$voice_ok" || die "Could not finish the runtime move." "See $INSTALL_LOG."
 write_layout_marker || die "Could not save the runtime layout marker."
-
-if [ "$existing_install" = 1 ] && [ "$app_ok" = 1 ] && [ "$memory_ok" = 1 ] &&
-        [ "$voice_ok" = 1 ] && [ "$speech_ok" = 1 ] && [ "$frontend_ok" = 1 ] &&
-        embedder_cached "$EMBED_HOME" && ! path_exists "$MOVE_JOURNAL" &&
-        { ffmpeg_works "$FFMPEG_BIN" || { ffmpeg -version >/dev/null 2>&1 && ffprobe -version >/dev/null 2>&1; }; } &&
-        { [ "$CHOICE_MODE" != builtin ] || [ "$LLM_READY" = 1 ]; }; then
-    cleanup_legacy_install
-fi
 
 step 11 "All done"
 
 show_install_storage
+show_saved_caches
 
 printf '%s\n' "" | tee_to
 printf '%s%s AMADEUS IS READY! %s%s\n' "$C_BOLD" "$C_GRN" "$C_BOLD" "$C_RESET" | tee_to

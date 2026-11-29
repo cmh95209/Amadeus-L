@@ -168,6 +168,9 @@ WIN_STEP3_NEW = (
     '        Log ("  Amadeus " + $PinnedVersion + " is already here - keeping it (pinned installer).") "Green"\n'
     '    } elseif (Test-Complete $proj @("backend\\main.py","start_windows.bat")) {'
 )
+WIN_UPDATE_PREFLIGHT = 'if (-not $LlmScreensOnly -and $existingInstall) {'
+WIN_UPDATE_CHECKOUT = 'if ($existingInstall -or (Test-Complete $proj @("backend\\main.py","start_windows.bat"))) {'
+WIN_MOVE_GATE = '    # A rejected checkout leaves the legacy runtime in place.'
 
 WIN_BAT = r'''@echo off
 rem ==========================================================================
@@ -214,10 +217,24 @@ def pin_windows(text: str, tag: str, sha: str) -> str:
     text = sub(text, r"(ONE-SHOT INSTALLER FOR WINDOWS\s+)v[\d.]+",
                lambda m: m.group(1) + f"{tag}-pinned (installs exactly Amadeus {tag})",
                what="title comment")
-    anchor = "$InstallDir = $InstallDir.TrimEnd('\\')\n"
+    anchor = ("$InstallDir = [IO.Path]::GetFullPath($InstallDir)\n" if WIN_UPDATE_CHECKOUT in text
+              else "$InstallDir = $InstallDir.TrimEnd('\\')\n")
     guard = WIN_GUARD.replace("__TAG__", ps_quote(tag)).replace("__SHA__", sha)
     text = replace(text, anchor, anchor + guard, what="InstallDir anchor")
-    text = replace(text, WIN_STEP3_OLD, WIN_STEP3_NEW, what="step 3 update check")
+    if WIN_UPDATE_CHECKOUT in text:
+        text = replace(text, WIN_UPDATE_PREFLIGHT,
+                       'if (-not $LlmScreensOnly -and $existingInstall -and $pinnedState -ne "same") {',
+                       what="update preflight")
+        checklist = ('if ($pinnedState -eq "same") {\n'
+                     '        Log "  Checking the pinned Amadeus revision."\n'
+                     '    } elseif' + WIN_UPDATE_CHECKOUT[2:])
+        text = replace(text, WIN_UPDATE_CHECKOUT, checklist, what="step 3 update check")
+        text = replace(text, WIN_MOVE_GATE,
+                       '    if ((Get-ProjectRevision $proj "HEAD") -ne $PinnedCommit) {\n'
+                       '        Die "The pinned Amadeus project is no longer at the requested revision."\n'
+                       '    }\n' + WIN_MOVE_GATE, what="pin verification before migration")
+    else:
+        text = replace(text, WIN_STEP3_OLD, WIN_STEP3_NEW, what="step 3 update check")
     return text
 
 
@@ -299,6 +316,9 @@ SH_STEP3_NEW = (
     'elif [ -d "$PROJ/.git" ]; then\n'
     '    log "  Found an existing Amadeus at $PROJ - updating it..."'
 )
+SH_UPDATE_PREFLIGHT = 'if [ "$LLM_SCREENS_ONLY" != 1 ] && ! preflight_project_update;'
+SH_UPDATE_CHECKOUT = 'if [ -e "$PROJ/.git" ]; then\n    log "  Found an existing Amadeus at $PROJ - updating it..."'
+SH_MOVE_GATE = '# Keep old tools available until the fetched project has been checked out.'
 
 
 def pin_sh(text: str, tag: str, sha: str, title: str) -> str:
@@ -313,7 +333,20 @@ def pin_sh(text: str, tag: str, sha: str, title: str) -> str:
         raise PatchError("PROJ anchor: pattern not found")
     guard = SH_GUARD.replace("__TAG__", tag).replace("__SHA__", sha)
     text = text[:anchor_m.end()] + guard + text[anchor_m.end():]
-    text = replace(text, SH_STEP3_OLD, SH_STEP3_NEW, what="step 3 update check")
+    if SH_UPDATE_CHECKOUT in text:
+        text = replace(text, SH_UPDATE_PREFLIGHT,
+                       'if [ "$LLM_SCREENS_ONLY" != 1 ] && [ "$_pin_state" != same ] && ! preflight_project_update;',
+                       what="update preflight")
+        checklist = ('if [ "$_pin_state" = same ]; then\n'
+                     '    log "  Checking the pinned Amadeus revision."\n'
+                     'el' + SH_UPDATE_CHECKOUT)
+        text = replace(text, SH_UPDATE_CHECKOUT, checklist, what="step 3 update check")
+        text = replace(text, SH_MOVE_GATE,
+                       '[ "$(git -C "$PROJ" rev-parse --verify \'HEAD^{commit}\' 2>/dev/null)" = "$PINNED_COMMIT" ] ||\n'
+                       '    project_update_failed "The pinned Amadeus project is no longer at the requested revision."\n' +
+                       SH_MOVE_GATE, what="pin verification before migration")
+    else:
+        text = replace(text, SH_STEP3_OLD, SH_STEP3_NEW, what="step 3 update check")
     return text
 
 

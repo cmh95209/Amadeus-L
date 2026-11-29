@@ -141,7 +141,7 @@ param($Installer, $Out)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
 $names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRewrittenHistory',
            'Join-ProcessArgs', 'Resolve-Exe', 'Invoke-Tool', 'Update-MovedRemotes', 'Copy-InstallLogToProject',
-           'Test-RewrittenHistory', 'Get-ProjectUpdateTarget', 'Get-ProjectUpdateDecision')
+           'Test-RewrittenHistory', 'Get-ProjectUpdateTarget', 'Get-ProjectRevision', 'Get-ProjectUpdateDecision')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw ('expected ' + $names.Count + ' functions, found ' + @($defs).Count) }
 Set-Content -Path $Out -Value ((@($defs) | ForEach-Object { $_.Extent.Text }) -join "`n`n") -Encoding utf8
@@ -237,7 +237,7 @@ $names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRe
            'Join-ProcessArgs', 'Resolve-Exe', 'Invoke-Tool', 'Read-Answer', 'Die', 'Write-Utf8File',
            'ConvertTo-NormalText', 'Get-GitFileText', 'Get-NewDefaultText', 'Get-DefaultsToOffer',
            'Confirm-NewDefaults', 'Apply-NewDefaults', 'Update-MovedRemotes', 'Copy-InstallLogToProject',
-           'Test-RewrittenHistory', 'Get-ProjectUpdateTarget', 'Get-ProjectUpdateDecision')
+           'Test-RewrittenHistory', 'Get-ProjectUpdateTarget', 'Get-ProjectRevision', 'Get-ProjectUpdateDecision')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw ('expected ' + $names.Count + ' functions, found ' + @($defs).Count) }
 $variables = @('$DefaultsFiles', '$Utf8NoBom')

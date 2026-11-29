@@ -585,8 +585,13 @@ class _FunctionBase(_Base):
 
     def setUp(self):
         super().setUp()
-        (self.tmp / "defs.sh").write_text(_block("BUILT-IN MODEL FUNCTIONS") + _block("APP MENU FUNCTIONS"),
-                                          encoding="utf-8")
+        # llama.cpp and runtime migration use the same libgomp lookup.
+        layout = _block("INSTALL LAYOUT FUNCTIONS")
+        libgomp = re.search(r"(?ms)^find_libgomp\(\) \{.*?^\}\n", layout).group()
+        (self.tmp / "defs.sh").write_text(
+            _block("BUILT-IN MODEL FUNCTIONS") + libgomp + _block("APP MENU FUNCTIONS"),
+            encoding="utf-8",
+        )
         self.log = self.tmp / "install.log"
 
     def run_bash(self, body, extra_setup=""):

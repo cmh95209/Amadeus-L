@@ -200,7 +200,8 @@ ChatGPT bridge when the user has signed in and enabled background use.
 |---|---|
 | `scripts/launcher.py` | starts, watches and stops every part; builds the page; sidecar venv |
 | `scripts/launcher_update.py` | startup prompt, installer download and handoff markers |
-| `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers (follow `main`) |
+| `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers, checkout verification and journaled runtime migration |
+| `backend/runtime_paths.py` | shared runtime and memory-venv lookup, and rebasing bundled model paths after a move |
 | `scripts/make_pinned_installers.py` | each release's pinned installers |
 | `scripts/llm_tiers.py` | built-in model tiers by graphics memory (`local_llm_tiers.json`) |
 | `scripts/lang_her.py` | collects her fixed lines and error texts into `frontend/src/lang/en.json` |
@@ -226,6 +227,13 @@ same window, cleans up the handoff files and relaunches Amadeus. Settings
 keeps the current page open and waits for the relaunched app. The launcher
 uses `.runtime/update_resume.txt` to skip its startup update prompt and reuse
 the open page after a Settings-initiated update.
+
+The installers check space and verify the checkout against the fetched commit
+before moving runtime components. Each move is journaled and committed only
+after the relocated component passes its startup check. A failed check restores
+the source in place. If an update stops later, the start script tries the
+checkout that is on disk. The installers preserve shared download caches and
+report their locations and sizes.
 
 Runtime readers look for environments, tools and the Hugging Face cache under
 `<install>/runtime/`, then use valid paths recorded in the project's

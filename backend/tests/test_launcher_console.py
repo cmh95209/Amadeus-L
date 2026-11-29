@@ -166,7 +166,50 @@ class ConsoleTests(unittest.TestCase):
             ensure.assert_not_called()
         with patch.object(self.launcher, "ensure_cm_sidecar", return_value=True) as ensure:
             self.assertEqual(self.launcher.setup_memory(None), 0)
-            ensure.assert_called_once_with(base_python=None, passthrough=True)
+            ensure.assert_called_once_with(base_python=None, passthrough=True, venv=None)
+
+    def test_memory_resolver_uses_relative_then_recorded_then_legacy_layout(self):
+        project = self.tmp / "Amadeus-Project"
+        runtime = project / ".runtime"
+        runtime.mkdir(parents=True)
+        (runtime / "env_suffix.txt").write_text("-test", encoding="utf-8")
+        self.launcher.RUNTIME_DIR = runtime
+        legacy = self._sidecar() / "venv"
+        envs = self.tmp / "runtime" / "envs"
+        (envs / "amadeus-test").mkdir(parents=True)
+        local = envs / "amadeus-cm-test-venv"
+        self.assertEqual(self.launcher._cm_venv(), local)
+        legacy.mkdir()
+        self.assertEqual(self.launcher._cm_venv(), legacy)
+        recorded = self.tmp / "recorded-venv"
+        recorded.mkdir()
+        (runtime / "cm_venv.txt").write_text(str(recorded), encoding="utf-8")
+        self.assertEqual(self.launcher._cm_venv(), recorded)
+        local.mkdir()
+        self.assertEqual(self.launcher._cm_venv(), local)
+
+    def test_bundled_model_paths_follow_a_moved_install_and_keep_an_external_choice(self):
+        old_models = self.tmp / "old install" / "models"
+        project = self.tmp / "moved install" / "Amadeus-Project"
+        models = project.parent / "models"
+        server = Path("llama.cpp/b11400-linux-cpu/bin/llama-server")
+        model = Path("model.gguf")
+        external = self.tmp / "external" / "model.gguf"
+        for path in (models / server, models / model, external):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        settings = self.tmp / "test_model_config.json"
+        settings.write_text(json.dumps({
+            "mode": "builtin", "server_ok": True, "llama_release": "b11400",
+            "server_exe": str(old_models / server), "model_file": str(old_models / model),
+            "selected_file": str(external),
+        }), encoding="utf-8")
+        with patch.object(self.launcher, "PROJECT_ROOT", project), patch.object(self.launcher, "BUILTIN_CONFIG", settings):
+            config = self.launcher.load_builtin_config()
+        self.assertEqual(config["server_exe"], str(models / server))
+        self.assertEqual(config["model_file"], str(models / model))
+        self.assertEqual(config["selected_file"], str(external))
+        self.assertEqual(self.launcher.builtin_files_ready(config), (True, ""))
 
 
 class ShutdownTests(unittest.TestCase):

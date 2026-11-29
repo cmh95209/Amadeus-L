@@ -74,7 +74,7 @@ if not defined UPDATE_FAILED (
     goto :missing_python
 )
 if defined AMADEUS_PY (
-    echo The update did not finish - starting the version you had.
+    echo The update did not finish. Trying to start Amadeus from this folder.
     goto :launch
 )
 echo The update did not finish. See "%INSTALL_DIR%\install_log.txt".

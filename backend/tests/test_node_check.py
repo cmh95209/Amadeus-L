@@ -109,7 +109,7 @@ class InstallerNodeCheckTests(unittest.TestCase):
 
 
 class InstallerNodeWiringTests(unittest.TestCase):
-    """The step 2 / step 9 code around the two functions (read as text)."""
+    """The Node.js setup after migration and the web-page setup (read as text)."""
 
     @classmethod
     def setUpClass(cls):
@@ -127,15 +127,15 @@ class InstallerNodeWiringTests(unittest.TestCase):
         # v4.13.1 brought the Node.js check; later hotfixes keep it.
         self.assertRegex(self.text, r'\$InstallerVersion = "v3\.\d+\.\d+"')
 
-    def test_step2_uses_own_copy_when_the_pc_node_has_a_problem(self):
-        start = self.text.index("# ---------- STEP 2:")
-        end = self.text.index("# ---------- STEP 3:", start)
-        step2 = self.text[start:end]
-        self.assertIn("$sysNodeProblem = Get-NodeProblem $sysNode.Source", step2)
-        self.assertIn("if ($sysNode -and -not $sysNodeProblem -and -not $failedMoves.node)", step2)
-        self.assertIn("$script:NodeSwitched = $true", step2)
-        self.assertIn('Get-NodeProblem (Join-Path $NodeDir "node.exe")', step2)
-        self.assertIn("$nowProblem = Get-NodeProblem $nowNode.Source", step2)
+    def test_node_setup_uses_own_copy_when_the_pc_node_has_a_problem(self):
+        start = self.text.index("# A Node.js the PC already has")
+        end = self.text.index("# FFmpeg (her voice engine", start)
+        setup = self.text[start:end]
+        self.assertIn("$sysNodeProblem = Get-NodeProblem $sysNode.Source", setup)
+        self.assertIn("if ($sysNode -and -not $sysNodeProblem -and -not $failedMoves.node)", setup)
+        self.assertIn("$script:NodeSwitched = $true", setup)
+        self.assertIn('Get-NodeProblem (Join-Path $NodeDir "node.exe")', setup)
+        self.assertIn("$nowProblem = Get-NodeProblem $nowNode.Source", setup)
 
     def test_step9_sets_parts_up_again_on_a_change(self):
         self.assertIn('".amadeus-node.txt"', self.text)

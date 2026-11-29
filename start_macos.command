@@ -153,7 +153,7 @@ while :; do
             echo "The update did not finish. See $INSTALL_LOG."
             exit "$UPDATE_RESULT"
         fi
-        echo "The update did not finish - starting the version you had."
+        echo "The update did not finish. Trying to start Amadeus from this folder."
     fi
 done
 

@@ -19,11 +19,16 @@ _POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
 
 def _ffmpeg_block() -> str:
     text = _WIN.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+    def definition(anchor):
+        start = text.index(anchor)
+        return text[start:text.index("\n}\n", start) + len("\n}\n")]
+
     pair = next(line for line in text.splitlines() if line.startswith("function Test-FfmpegPair "))
-    portable = text.split("\nfunction Install-OwnFfmpeg(", 1)[1].split("\n}\n", 1)[0]
     start = text.index("    # FFmpeg (her voice engine reads audio with it")
     end = text.index("    # Speech model for videos", start)
-    return pair + "\nfunction Install-OwnFfmpeg(" + portable + "\n}\n" + text[start:end]
+    return (definition("$ToolMarkers = ") + definition("function Test-ToolPart(") + pair + "\n"
+            + definition("function Install-OwnFfmpeg(") + text[start:end])
 
 
 @unittest.skipUnless(_POWERSHELL, "Windows PowerShell needed")
@@ -54,7 +59,8 @@ class FfmpegStepTests(unittest.TestCase):
             f"$failPortable = ${str(fail_portable).lower()}\n"
             "$failedMoves = @{}\n"
             f"$env:PATH = '{self.other}' + ';' + $env:SystemRoot + '\\System32'\n"
-            f"$FfmpegDir = '{self.tools}'\n"
+            f"$ToolsDir = '{self.tools.parent}'\n"
+            "$FfmpegDir = Join-Path $ToolsDir 'ffmpeg'\n"
             + _ffmpeg_block() + "Write-Output 'RESULT=OK'\n",
             encoding="utf-8-sig")
         out = subprocess.run([_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],

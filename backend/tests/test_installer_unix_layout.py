@@ -43,7 +43,10 @@ class LayoutStructureTests(unittest.TestCase):
                 self.assertIn('HF_HOME="$EMBED_HOME" HF_HUB_CACHE="$EMBED_HOME/hub"', code)
                 self.assertNotIn("--move-to-install-dir", code)
                 self.assertLess(code.index("\nwrite_runtime ||"), code.index("\nwrite_layout_marker ||"))
-                self.assertLess(code.index("\nwrite_layout_marker ||"), code.index("\n    cleanup_legacy_install\n"))
+                self.assertLess(code.index("\nwrite_layout_marker ||"), code.index("\nshow_saved_caches\n"))
+                head_check = code.index('head_revision="$(git -C')
+                self.assertLess(code.index("\ncheck_install_space\n"), head_check)
+                self.assertLess(head_check, code.index("\nmove_tool_files ||"))
 
     def test_start_scripts_prefer_runtime_paths_and_keep_legacy_fallback(self):
         for path in (STARTS[0], STARTS[2]):
@@ -59,6 +62,8 @@ class LayoutStructureTests(unittest.TestCase):
                 self.assertIn('python -c \'import sys; print(sys.executable)\'', code)
                 self.assertIn('bash "$UPDATER" "$INSTALL_DIR" --from-launcher', code)
                 self.assertIn('rm -f "$PENDING" "$PENDING_ARGS" "$UPDATER"', code)
+                self.assertIn("Trying to start Amadeus from this folder.", code)
+                self.assertNotIn("starting the version you had", code)
         self.assertIn('/start_linux.sh" --no-model "$@"', script_text(STARTS[1]))
         self.assertIn('/start_macos.command" --no-model "$@"', script_text(STARTS[3]))
 
@@ -117,6 +122,8 @@ PROJ="$INSTALL_DIR/Amadeus-Project"; INSTALL_LOG="$INSTALL_DIR/install.log"
 CM_DIR="$PROJ/memory_sidecar"; CM_BACKUP="$CM_DIR/.amadeus-venv-backup"
 VOICE_ENV=GPTSoVITS; INSTALL_OS="$(uname -s)"
 EMBED_MODEL_DIR=hub/models--Qwen--Qwen3-Embedding-0.6B
+existing_install=1
+CONDA_CANDIDATES=("$HOME/no-conda")
 mkdir -p "$HOME" "$INSTALL_DIR"
 unset HF_HOME HF_HUB_CACHE HUGGINGFACE_HUB_CACHE XDG_CACHE_HOME AMADEUS_SHARED_TOOLS
 log() { printf '%s\n' "$1"; }
@@ -205,62 +212,154 @@ if [ -x "$OLD_TOOLS_DIR/node/bin/node" ]; then printf 'kept\n'; fi
                 self.assertEqual("program files stay" in output, not allowed)
                 self.assertRegex(output, r"record=.*/runtime/tools\n" if allowed else r"record=.*/\.amadeus-tools\n")
 
-    def test_cleanup_keeps_shared_caches_and_purges_pip_only_on_migration(self):
+    def test_summary_lists_shared_caches_with_sizes_and_keeps_the_files(self):
         output = self.run_layout(r"""
-tee_to() { cat; }
-C_YEL='' C_RESET=''
 HOME_ROOT="$(cd "$HOME" && pwd -P)"
-RUNTIME_ROOT="$(cd "$INSTALL_DIR" && pwd -P)/runtime"
-OWN_CONDA_HOME="$RUNTIME_ROOT/miniconda3"
+RUNTIME_ROOT="$INSTALL_DIR/runtime"
 EMBED_HOME="$RUNTIME_ROOT/cache/huggingface"
-legacy="$HOME_ROOT/miniconda3"
-LEGACY_CONDA_ROOTS=("$legacy")
+CONDA_HOME="$HOME_ROOT/miniconda3"
+LEGACY_CONDA_ROOTS=("$CONDA_HOME")
+OLD_CONDA_HOME=""
 LEGACY_EMBED_REPO="$HOME_ROOT/.cache/huggingface/$EMBED_MODEL_DIR"
 hub="${LEGACY_EMBED_REPO%/*}"
-lock="$hub/.locks/${EMBED_MODEL_DIR##*/}"
+locks="$hub/.locks/${EMBED_MODEL_DIR##*/}"
 target="$EMBED_HOME/$EMBED_MODEL_DIR"
-pip_cache="$HOME_ROOT/.cache/pip"
-mkdir -p "$LEGACY_EMBED_REPO/snapshots/abc" "$LEGACY_EMBED_REPO/refs" "$hub/models--other" \
-    "$lock" "$legacy/pkgs" "$legacy/bin" "$pip_cache" "$EMBED_HOME/hub" "$HOME_ROOT/.amadeus-tools"
-printf 'abc' >"$LEGACY_EMBED_REPO/refs/main"
-for name in model.safetensors config.json tokenizer.json modules.json; do
-    printf 'verified' >"$LEGACY_EMBED_REPO/snapshots/abc/$name"
+ORIGINAL_PIP_CACHE="$HOME_ROOT/my pip cache"
+mkdir -p "$LEGACY_EMBED_REPO" "$locks" "$CONDA_HOME/pkgs" "$ORIGINAL_PIP_CACHE" "$target"
+for folder in "$LEGACY_EMBED_REPO" "$locks" "$CONDA_HOME/pkgs" "$ORIGINAL_PIP_CACHE" "$target"; do
+    printf 'keep' >"$folder/file"
 done
-cp -r "$LEGACY_EMBED_REPO" "$target"
-printf 'keep' >"$hub/models--other/file"
-printf 'old' >"$legacy/pkgs/download"
-printf 'old' >"$pip_cache/download"
-cat >"$legacy/bin/conda" <<'STUB'
-#!/bin/bash
-[[ "$*" = 'clean --all -y' && "$CONDA_PKGS_DIRS" = "${0%/bin/conda}/pkgs" ]] || exit 1
-rm -f "$CONDA_PKGS_DIRS/download"
-printf 'conda called\n'
-STUB
-chmod +x "$legacy/bin/conda"
-app_py=pip_stub
-pip_stub() {
-    [[ "$1 $2 $3 $4" = '-m pip --isolated --cache-dir' && "$5" = "$pip_cache" && "$6 $7" = 'cache purge' ]] || return 1
-    rm -f "$5/download"
-    printf 'pip called\n'
-}
-INSTALL_OS=Linux
-AMADEUS_SHARED_TOOLS=1 LEGACY_LAYOUT_MIGRATED=1 cleanup_legacy_install
-: >"$HOME_ROOT/.amadeus-tools/.shared"
-LEGACY_LAYOUT_MIGRATED=1 cleanup_legacy_install
-[[ -d "$lock" && -f "$legacy/pkgs/download" && -f "$pip_cache/download" ]] || exit 2
-rm "$HOME_ROOT/.amadeus-tools/.shared"
-printf 'different' >"$target/snapshots/abc/model.safetensors"
-LEGACY_LAYOUT_MIGRATED=0 cleanup_legacy_install
-[[ -d "$LEGACY_EMBED_REPO" && -d "$lock" && ! -e "$legacy/pkgs/download" && -f "$pip_cache/download" ]] || exit 3
-printf 'verified' >"$target/snapshots/abc/model.safetensors"
-LEGACY_LAYOUT_MIGRATED=1 cleanup_legacy_install
-[[ ! -e "$LEGACY_EMBED_REPO" && ! -e "$lock" && -f "$hub/models--other/file" && ! -e "$pip_cache/download" ]] || exit 4
-[[ -x "$legacy/bin/conda" && -f "$target/snapshots/abc/model.safetensors" ]] || exit 5
-grep -c 'pip called' "$INSTALL_LOG"
+show_saved_caches
+for folder in "$LEGACY_EMBED_REPO" "$locks" "$CONDA_HOME/pkgs" "$ORIGINAL_PIP_CACHE" "$target"; do
+    [[ "$(cat "$folder/file")" = keep ]] || exit 2
+done
 """)
-        self.assertIn("Note: see the install log.", output)
-        self.assertIn("Old Hugging Face embedder cache freed", output)
-        self.assertTrue(output.endswith("1\n"))
+        lines = output.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertRegex(lines[0], r"Python's download cache \(pip\): [\d.]+ GB at .*/my pip cache$")
+        self.assertRegex(lines[1], r"Older copy of her memory model: [\d.]+ GB at .*/models--Qwen--Qwen3-Embedding-0.6B$")
+        self.assertRegex(lines[2], r"Conda's download cache: [\d.]+ GB at .*/miniconda3/pkgs$")
+
+    def test_checked_out_head_must_match_the_fetched_commit_before_tool_moves(self):
+        for installer in INSTALLERS:
+            code = script_text(installer)
+            start = code.index('if [ -e "$PROJ/.git" ]; then\n    log "  Found an existing Amadeus')
+            end = code.index("\n# Keep old tools available", start)
+            for scenario in ("matching", "mismatch", "unreadable", "checkout-failed"):
+                with self.subTest(installer=installer.name, scenario=scenario):
+                    fixture = f"scenario={scenario}\n" + r"""
+BRANCH=main FROM_LAUNCHER=1
+update_target=origin/main
+update_revision=fetched-revision
+old="$HOME/old tools"
+mkdir -p "$old" "$PROJ/.git"
+check_project_update() { project_update_action=fast-forward; }
+only_project_commits() { return 1; }
+defaults_not_replaced() { :; }
+git() {
+    shift 2
+    case "$1" in
+        diff) return 0 ;;
+        merge)
+            [ "$*" = "merge --ff-only --quiet $update_revision" ] || exit 5
+            [ "$scenario" != checkout-failed ] ;;
+        rev-parse)
+            case "$scenario" in
+                matching) printf '%s\n' "$update_revision" ;;
+                mismatch) printf 'old-head\n' ;;
+                *) return 1 ;;
+            esac ;;
+        *) return 2 ;;
+    esac
+}
+die() {
+    [ -d "$old" ] || exit 3
+    printf 'Failed: %s\n' "$1"
+    exit 0
+}
+"""
+                    output = self.run_layout(fixture + code[start:end] + '\nprintf "would move tools\\n"\n')
+                    ok = scenario == "matching"
+                    self.assertEqual("Updated to the latest version" in output, ok)
+                    self.assertEqual("would move tools" in output, ok)
+                    self.assertEqual("Failed:" in output, not ok)
+
+    def test_fresh_install_never_looks_up_legacy_envs(self):
+        self.run_layout(r"""
+legacy="$HOME/.amadeus-tools/miniconda3"
+env="$legacy/envs/amadeus-test"
+CONDA_EXE="$legacy/bin/conda"
+CONDA_CANDIDATES=("$CONDA_EXE")
+mkdir -p "$PROJ/.runtime" "$legacy/bin" "$env/bin" "$env/conda-meta"
+printf '%s' '-test' >"$PROJ/.runtime/env_suffix.txt"
+printf '%s' "$env/bin/python" >"$PROJ/.runtime/app_python.txt"
+cat >"$CONDA_EXE" <<'CONDA'
+#!/bin/bash
+case "$*" in
+    'env list') : >"$HOME/queried-envs" ;;
+    'info --base') printf '%s\n' "${0%/bin/conda}" ;;
+esac
+CONDA
+printf '#!/bin/sh\nexit 0\n' >"$env/bin/python"
+chmod +x "$CONDA_EXE" "$env/bin/python"
+: >"$env/conda-meta/history"
+existing_install=0
+plan_install_layout
+[ -z "$OLD_APP_PREFIX$OLD_CM_PREFIX$OLD_VOICE_PREFIX$OLD_CONDA_HOME" ] || exit 2
+[ ! -e "$HOME/queried-envs" ] && [ -x "$env/bin/python" ]
+""")
+
+    def test_same_named_env_needs_a_record_or_an_owned_conda_root(self):
+        self.run_layout(r"""
+base="$HOME/Anaconda"
+own="$HOME/.amadeus-tools/miniforge3"
+other="$HOME/other/runtime"
+CONDA_EXE="$base/bin/conda"
+CONDA_CANDIDATES=("$CONDA_EXE")
+mkdir -p "$base/bin" "$PROJ/.runtime"
+cat >"$CONDA_EXE" <<'CONDA'
+#!/bin/bash
+case "$*" in
+    'info --base') printf '%s\n' "${0%/bin/conda}" ;;
+    'env list') printf '%s\n' "amadeus-test   ${0%/bin/conda}/envs/amadeus-test" ;;
+esac
+CONDA
+chmod +x "$CONDA_EXE"
+make_env() {
+    mkdir -p "$1/bin" "$1/conda-meta"
+    printf '#!/bin/sh\nexit 0\n' >"$1/bin/python"
+    chmod +x "$1/bin/python"
+    : >"$1/conda-meta/history"
+}
+legacy="$base/envs/amadeus"
+make_env "$legacy"
+plan_install_layout
+[ -z "$OLD_APP_PREFIX" ] || exit 2
+LEGACY_CONDA_LOG="  Miniforge installed at $base."
+plan_install_layout
+[ "$OLD_APP_PREFIX" = "$legacy" ] || exit 3
+mkdir "$base/envs/unrelated"
+plan_install_layout
+[ -z "$OLD_APP_PREFIX" ] || exit 4
+printf '%s' "$legacy/bin/python" >"$PROJ/.runtime/app_python.txt"
+plan_install_layout
+[ "$OLD_APP_PREFIX" = "$legacy" ] || exit 5
+rm "$PROJ/.runtime/app_python.txt"
+make_env "$other/envs/amadeus"
+printf '%s' "$other/envs/amadeus/bin/python" >"$PROJ/.runtime/app_python.txt"
+plan_install_layout
+[ -z "$OLD_APP_PREFIX" ] || exit 6
+make_env "$own/envs/amadeus"
+plan_install_layout
+[ "$OLD_APP_PREFIX" = "$own/envs/amadeus" ] || exit 7
+AMADEUS_SHARED_TOOLS=1
+plan_install_layout
+[ -z "$OLD_APP_PREFIX" ] || exit 8
+make_env "$base/envs/amadeus-test"
+printf '%s' '-test' >"$PROJ/.runtime/env_suffix.txt"
+plan_install_layout
+[ "$OLD_APP_PREFIX" = "$base/envs/amadeus-test" ] && [ -x "$legacy/bin/python" ]
+""")
 
     def test_voice_space_uses_bytes_before_sha256(self):
         output = self.run_layout(r"""
@@ -286,10 +385,11 @@ chmod +x "$CONDA_EXE"
 plan_install_layout
 [ -z "$OLD_CONDA_HOME" ] || exit 2
 printf 'fresh=%s|%s|%s\n' "$APP_PREFIX" "$TOOLS_DIR" "$EMBED_HOME"
-: >"$HOME/miniconda3/.amadeus-managed"
+LEGACY_CONDA_LOG="  Miniconda installed at $HOME/miniconda3."
 printf '%s' '-test' >"$PROJ/.runtime/env_suffix.txt"
 legacy="$HOME/miniconda3/envs/amadeus-test"
-mkdir -p "$legacy/bin" "$HOME/.amadeus-tools/node"
+mkdir -p "$legacy/bin" "$legacy/conda-meta" "$HOME/.amadeus-tools/node"
+: >"$legacy/conda-meta/history"
 cp "$CONDA_EXE" "$legacy/bin/python"
 printf '%s' "$legacy/bin/python" >"$PROJ/.runtime/app_python.txt"
 repo="$HOME/.cache/huggingface/$EMBED_MODEL_DIR"
@@ -390,61 +490,132 @@ migrate_managed_conda || exit 2
 [ -x "$foreign_env/bin/python" ] && [ -x "$legacy/bin/conda" ] && [ -d "$OWN_CONDA_HOME" ]
 """)
 
-    def test_old_env_moves_and_broken_env_is_retired_only_after_rebuild(self):
-        output = self.run_layout(r"""
-CONDA_CANDIDATES=("")
+    def test_app_memory_and_voice_smokes_gate_moves_and_restore_failed_parts(self):
+        self.run_layout(r"""
 plan_install_layout
 base="$HOME_ROOT/miniconda3"
-old_app="$base/envs/amadeus"
-old_voice="$base/envs/$VOICE_ENV"
-mkdir -p "$base/bin" "$old_app/bin" "$old_app/conda-meta" "$old_voice/bin" "$old_voice/conda-meta"
-: >"$base/bin/conda"
-: >"$old_app/conda-meta/history"
-: >"$old_voice/conda-meta/history"
-cat >"$old_app/bin/python" <<'PYTHON'
-#!/bin/sh
+OLD_APP_PREFIX="$base/envs/amadeus"
+OLD_CM_PREFIX="$base/envs/amadeus-cm"
+OLD_VOICE_PREFIX="$base/envs/$VOICE_ENV"
+export VOICE_LOG="$INSTALL_DIR/voice-check"
+for env in "$OLD_APP_PREFIX" "$OLD_CM_PREFIX" "$OLD_VOICE_PREFIX"; do
+    mkdir -p "$env/bin" "$env/conda-meta"
+    : >"$env/conda-meta/history"
+    cat >"$env/bin/python" <<'PYTHON'
+#!/bin/bash
 case "$*" in
-    *'import sys, site, encodings'*'sys.prefix'*) [ "${0%/bin/python}" = "$5" ] ;;
-    *'-m pip --version') printf 'pip fixture\n' ;;
-    *'get_default_verify_paths'*) [ -f "${0%/bin/python}/ssl/cert.pem" ] ;;
-    *'import torch, torchaudio,'*) [ -f "${0%/bin/python}/voice-installed" ] ;;
+    *'import api, ddgs,'*) [ -f "${0%/bin/python}/app-installed" ] ;;
+    *'import torch, torchaudio,'*'device="cuda"'*)
+        printf 'called\n' >>"$VOICE_LOG"
+        if [ -f "${0%/bin/python}/gpu-ready" ]; then printf 'GPU_OK\n'
+        else printf 'GPU_FAIL|test\n'; fi ;;
     *) exit 1 ;;
 esac
 PYTHON
-mkdir -p "$old_app/ssl" && : >"$old_app/ssl/cert.pem"
-printf '#!/bin/sh\nexit 1\n' >"$old_voice/bin/python"
-chmod +x "$old_app/bin/python" "$old_voice/bin/python"
-move_python() { :; }
-mkdir -p "$PROJ/backend"
-move_part app "$old_app" "$APP_PREFIX" || exit 2
-[ ! -e "$old_app" ] && [ -x "$APP_PREFIX/bin/python" ] || exit 2
-if app_smoke "$APP_PREFIX"; then exit 2; fi
-if move_part voice "$old_voice" "$VOICE_PREFIX"; then exit 2; fi
-[ -x "$old_voice/bin/python" ] && [ ! -e "$VOICE_PREFIX" ] || exit 2
-mkdir -p "$VOICE_PREFIX/bin"
-cp "$APP_PREFIX/bin/python" "$VOICE_PREFIX/bin/python"
-voice_torch_ready() { :; }
-voice_hardware_works() { :; }
-voice_ok=0
-if validate_voice "$VOICE_PREFIX/bin/python"; then voice_ok=1; fi
-remove_replaced_env voice "$VOICE_PREFIX" "$voice_ok" || exit 2
-[ -x "$old_voice/bin/python" ] || exit 2
-: >"$VOICE_PREFIX/voice-installed"
-validate_voice "$VOICE_PREFIX/bin/python" || exit 2
-remove_replaced_env voice "$VOICE_PREFIX" 1 || exit 2
-[ ! -e "$old_voice" ] && [ -f "$base/bin/conda" ] && [ ! -e "$RUNTIME_ROOT/.replace-voice" ] || exit 2
-grep -F 'Removed the old Amadeus environment' "$INSTALL_LOG"
+    chmod +x "$env/bin/python"
+done
+mkdir -p "$PROJ/backend" "$CM_DIR/venv/bin"
+MEMORY_VENV="$CM_DIR/venv"
+printf 'home = %s/bin\n' "$OLD_CM_PREFIX" >"$MEMORY_VENV/pyvenv.cfg"
+cat >"$MEMORY_VENV/bin/python" <<'PYTHON'
+#!/bin/bash
+[[ "$*" = *'import numpy, torch, sentence_transformers'* ]] || exit 1
+[ "$(cat "${0%/bin/python}/pyvenv.cfg")" != "home = $5/bin" ]
+PYTHON
+chmod +x "$MEMORY_VENV/bin/python"
+move_python() {
+    case "$1:$5" in
+        repair:cm)
+            mkdir -p "$MOVE_JOURNAL/undo"
+            cp "$6/pyvenv.cfg" "$MOVE_JOURNAL/undo/config.json"
+            printf 'home = %s/bin\n' "$3" >"$6/pyvenv.cfg" ;;
+        restore:*) cp "$MOVE_JOURNAL/undo/config.json" "$MEMORY_VENV/pyvenv.cfg" ;;
+    esac
+}
+if move_part app "$OLD_APP_PREFIX" "$APP_PREFIX"; then exit 2; fi
+[ -x "$OLD_APP_PREFIX/bin/python" ] && [ ! -e "$APP_PREFIX" ] || exit 3
+: >"$OLD_APP_PREFIX/app-installed"
+move_part app "$OLD_APP_PREFIX" "$APP_PREFIX" || exit 4
+[ ! -e "$OLD_APP_PREFIX" ] && [ -x "$APP_PREFIX/bin/python" ] || exit 5
+if move_part cm "$OLD_CM_PREFIX" "$CM_PREFIX"; then exit 6; fi
+[ "$(memory_base_path "$MEMORY_VENV")" = "$OLD_CM_PREFIX" ] && [ -x "$OLD_CM_PREFIX/bin/python" ] && [ ! -e "$CM_PREFIX" ] || exit 7
+VOICE_BUILD=cuda
+if move_part voice "$OLD_VOICE_PREFIX" "$VOICE_PREFIX"; then exit 8; fi
+[ -x "$OLD_VOICE_PREFIX/bin/python" ] && [ ! -e "$VOICE_PREFIX" ] && [ "$(wc -l <"$VOICE_LOG")" -eq 1 ] || exit 9
+: >"$OLD_VOICE_PREFIX/gpu-ready"
+move_part voice "$OLD_VOICE_PREFIX" "$VOICE_PREFIX" || exit 10
+[ ! -e "$OLD_VOICE_PREFIX" ] && [ -x "$VOICE_PREFIX/bin/python" ] && [ "$(wc -l <"$VOICE_LOG")" -eq 2 ] && [ ! -e "$MOVE_JOURNAL" ]
 """)
-        self.assertIn("Removed the old Amadeus environment", output)
+
+    def test_libgomp_move_accepts_the_same_versioned_file_as_the_llama_installer(self):
+        output = self.run_layout(r"""
+prefix="$INSTALL_DIR/libs"
+mkdir -p "$prefix/lib"
+: >"$prefix/lib/libgomp.so.1.0.0"
+validate_part libs "$prefix" || exit 2
+find_libgomp "$prefix"
+""")
+        self.assertTrue(output.endswith("/lib/libgomp.so.1.0.0\n"))
+        self.assertIn('lib="$(find_libgomp "$libs")"', script_text(INSTALLERS[0]))
+
+    def test_memory_setup_smoke_and_embedder_use_the_resolved_runtime_venv(self):
+        self.run_layout(r"""
+tee_to() { cat; }
+plan_install_layout
+MEMORY_VENV="$CM_PREFIX-venv"
+cm_py="$CM_PREFIX/bin/python"
+EMBED_REPO=fixture-model
+export MEMORY_CALLS="$INSTALL_DIR/memory-calls"
+mkdir -p "$MEMORY_VENV/bin" "$CM_DIR/venv/bin"
+printf '#!/bin/bash\nexit 9\n' >"$CM_DIR/venv/bin/python"
+cat >"$MEMORY_VENV/bin/python" <<'PYTHON'
+#!/bin/bash
+case "$*" in
+    *'import numpy, torch, sentence_transformers'*) printf 'smoke\n' >>"$MEMORY_CALLS" ;;
+    *'SentenceTransformer(sys.argv[1]'*fixture-model) printf 'embedder\n' >>"$MEMORY_CALLS" ;;
+    *) exit 2 ;;
+esac
+PYTHON
+chmod +x "$MEMORY_VENV/bin/python" "$CM_DIR/venv/bin/python"
+app_py=setup_stub
+setup_stub() {
+    [ "$2" = --setup-memory ] && [ "$4" = "$cm_py" ] && [ "$6" = "$MEMORY_VENV" ] || return 1
+    printf 'setup\n' >>"$MEMORY_CALLS"
+}
+setup_memory && prepare_embedder || exit 2
+[ "$(cat "$MEMORY_CALLS")" = $'setup\nsmoke\nembedder' ]
+""")
+
+    def test_stale_install_lock_is_reclaimed_after_grace_period(self):
+        self.run_layout(r"""
+INSTALL_LOCK="$INSTALL_DIR/downloads/.installer-lock"
+mkdir -p "$INSTALL_LOCK"
+if claim_install_lock; then exit 2; fi
+touch -t 200101010000 "$INSTALL_LOCK"
+claim_install_lock || exit 3
+[ -f "$INSTALL_LOCK/pid.$$" ] || exit 4
+touch -t 200101010000 "$INSTALL_LOCK"
+if claim_install_lock; then exit 5; fi
+rm "$INSTALL_LOCK/pid.$$"
+: >"$INSTALL_LOCK/pid.99999999"
+touch -t 200101010000 "$INSTALL_LOCK"
+claim_install_lock || exit 6
+[ -f "$INSTALL_LOCK/pid.$$" ] && [ ! -e "$INSTALL_LOCK/pid.99999999" ]
+""")
 
     def test_scratch_cleanup_runtime_and_interrupted_move(self):
         self.run_layout(r"""
+mkdir -p "$INSTALL_DIR/downloads/temp" "$INSTALL_DIR/downloads/cache"
+printf 'user' >"$INSTALL_DIR/downloads/temp/keep"
+printf 'user' >"$INSTALL_DIR/downloads/cache/keep"
 begin_install_scratch
-[ "$TMPDIR" = "$INSTALL_DIR/downloads/temp" ] || exit 2
-[ "$PIP_CACHE_DIR" = "$INSTALL_DIR/downloads/cache/pip" ] || exit 2
-[ "$UV_CACHE_DIR" = "$INSTALL_DIR/downloads/cache/uv" ] || exit 2
-[ "$npm_config_cache" = "$INSTALL_DIR/downloads/cache/npm" ] || exit 2
-[ "$CONDA_PKGS_DIRS" = "$INSTALL_DIR/downloads/cache/conda" ] || exit 2
+case "$INSTALL_SCRATCH" in "$INSTALL_DIR/downloads/.amadeus-scratch."*) ;; *) exit 2 ;; esac
+[ -f "$INSTALL_SCRATCH/.amadeus-installer" ] || exit 2
+[ "$TMPDIR" = "$INSTALL_SCRATCH/temp" ] || exit 2
+[ "$PIP_CACHE_DIR" = "$INSTALL_SCRATCH/cache/pip" ] || exit 2
+[ "$UV_CACHE_DIR" = "$INSTALL_SCRATCH/cache/uv" ] || exit 2
+[ "$npm_config_cache" = "$INSTALL_SCRATCH/cache/npm" ] || exit 2
+[ "$CONDA_PKGS_DIRS" = "$INSTALL_SCRATCH/cache/conda" ] || exit 2
 CONDA_CANDIDATES=("$HOME/fake-conda")
 plan_install_layout
 CONDA="$HOME/fake-conda"
@@ -470,13 +641,15 @@ recover_move || exit 2
 
 begin_move transfer "$source" "$target" || exit 2
 cp -a "$source" "$target" || exit 2
+: >"$MOVE_JOURNAL/validated"
 : >"$MOVE_JOURNAL/committed"
 recover_move || exit 2
 [ ! -e "$source" ] && [ -f "$target/node-data" ] && [ ! -e "$MOVE_JOURNAL" ] || exit 2
 
 cleanup_install_scratch
 trap - EXIT
-[ ! -e "$TMPDIR" ] && [ ! -e "$INSTALL_CACHE" ] && [ ! -e "$INSTALL_LOCK" ]
+[ ! -e "$INSTALL_SCRATCH" ] && [ ! -e "$INSTALL_LOCK" ] && \
+    [ "$(cat "$INSTALL_DIR/downloads/temp/keep")" = user ] && [ "$(cat "$INSTALL_DIR/downloads/cache/keep")" = user ]
 """)
 
     def test_space_grouping(self):

@@ -165,11 +165,16 @@ class CondaWiringTests(unittest.TestCase):
         self.assertLess(self.text.index(own_first), self.text.index('$paths += @($spots |'))
 
     def test_existing_conda_is_checked(self):
-        self.assertIn("$condaProblem = Get-CondaProblem $foundVer (Test-CondaHasAmadeusEnvs $found)", self.text)
-        self.assertIn('if (-not $condaProblem) { return $exe }', self.text)
+        start = self.text.index("function Find-UsableConda(")
+        check = self.text[start:self.text.index("\n}\n", start)]
+        self.assertIn("$foundVer = Get-CondaVersion $exe", check)
+        self.assertIn("$condaProblem = Get-CondaProblem $foundVer (Test-CondaHasAmadeusEnvs $found)", check)
+        self.assertIn('if (-not $condaProblem) { return $exe }', check)
+        start = self.text.index("$conda = Find-UsableConda @(Get-InstallCondaCandidates |")
+        setup = self.text[start:self.text.index("\n    $condaHome =", start)]
         self.assertRegex(
-            self.text,
-            r'(?s)\$conda = Find-UsableConda \$candidates.*?'
+            setup,
+            r'(?s)\$conda = Find-UsableConda @\(Get-InstallCondaCandidates\b.*?'
             r'if \(-not \$conda\) \{\n'
             r'(?: +if \(\$failedMoves\.conda[^\n]+\n +Remove-MoveDirectory \$Layout\.Conda\n +\}\n)?'
             r' +if \(-not \(Install-MinicondaDirect \$Layout\.Conda\)\) \{ Die [^\n]+\n'

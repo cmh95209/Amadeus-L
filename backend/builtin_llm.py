@@ -15,6 +15,7 @@ import re
 from pathlib import Path
 
 import memory
+from runtime_paths import resolve_bundled_model_paths
 
 PORT = 8091
 # The one name llama-server serves her model under (--alias), whichever
@@ -46,7 +47,8 @@ def load_config():
             # utf-8-sig: tolerate a byte-order mark from hand edits.
             with open(path, "r", encoding="utf-8-sig") as f:
                 data = json.load(f)
-            _cache["data"] = data if isinstance(data, dict) else None
+            _cache["data"] = (resolve_bundled_model_paths(data, Path(__file__).resolve().parents[1])
+                              if isinstance(data, dict) else None)
         except (OSError, ValueError):
             _cache["data"] = None
         _cache["key"] = key

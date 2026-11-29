@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "อุปกรณ์สำหรับเบราว์เซอร์นี้",
+  "Detect automatically": "ตรวจหาอัตโนมัติ",
+  "Desktop": "คอมพิวเตอร์",
+  "Phone": "โทรศัพท์",
+  "Glasses": "แว่นตา",
+  "Untagged": "ไม่มีป้ายกำกับ",
+  "She's still answering...": "เธอยังตอบอยู่…",
+  "The previous reply was interrupted. Your draft is ready to send again.": "คำตอบก่อนหน้าถูกขัดจังหวะ คุณส่งข้อความร่างอีกครั้งได้",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "ออกจากระบบบนคอมพิวเตอร์เครื่องนี้แล้ว OpenAI ยังไม่ยืนยันว่าเซสชันสิ้นสุดแล้ว ให้ยกเลิกการเชื่อมต่อ Amadeus ในการตั้งค่า ChatGPT",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "รวมถึงการทักทาย การตอบสนองต่อไฟล์แนบก่อนส่ง และการเรียนรู้จากบทสนทนา",
   "Signed out of ChatGPT.": "ออกจากระบบ ChatGPT แล้ว",

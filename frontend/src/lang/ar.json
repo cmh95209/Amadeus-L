@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "الجهاز لهذا المتصفح",
+  "Detect automatically": "التعرّف تلقائيًا",
+  "Desktop": "كمبيوتر",
+  "Phone": "هاتف",
+  "Glasses": "نظارة",
+  "Untagged": "بلا تصنيف",
+  "She's still answering...": "ما زالت تكتب الرد...",
+  "The previous reply was interrupted. Your draft is ready to send again.": "انقطع الرد السابق. يمكنك إرسال مسودتك مجددًا.",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "تم تسجيل الخروج على هذا الكمبيوتر. لم تؤكد OpenAI إنهاء الجلسة. افصل Amadeus في إعدادات ChatGPT.",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "تشمل التحيات والتفاعل مع المرفقات قبل إرسالها والتعلّم من المحادثات.",
   "Signed out of ChatGPT.": "تم تسجيل الخروج من ChatGPT.",

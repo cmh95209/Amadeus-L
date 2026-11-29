@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "이 브라우저의 기기",
+  "Detect automatically": "자동 감지",
+  "Desktop": "컴퓨터",
+  "Phone": "휴대전화",
+  "Glasses": "안경",
+  "Untagged": "태그 없음",
+  "She's still answering...": "아직 답변 중이에요…",
+  "The previous reply was interrupted. Your draft is ready to send again.": "이전 답변이 중단되었어요. 작성 중인 메시지를 다시 보낼 수 있어요.",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "이 컴퓨터에서 로그아웃했습니다. OpenAI에서 세션 종료를 확인하지 못했습니다. ChatGPT 설정에서 Amadeus 연결을 해제하세요.",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "인사, 전송 전 첨부 파일에 대한 반응, 대화 학습이 포함됩니다.",
   "Signed out of ChatGPT.": "ChatGPT에서 로그아웃했습니다.",

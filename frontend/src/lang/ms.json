@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "Peranti untuk pelayar ini",
+  "Detect automatically": "Kesan secara automatik",
+  "Desktop": "Komputer",
+  "Phone": "Telefon",
+  "Glasses": "Cermin mata",
+  "Untagged": "Tiada tag",
+  "She's still answering...": "Dia masih menjawab...",
+  "The previous reply was interrupted. Your draft is ready to send again.": "Jawapan sebelumnya terputus. Draf anda sedia untuk dihantar semula.",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "Anda telah log keluar pada komputer ini. OpenAI tidak mengesahkan sesi telah tamat. Putuskan sambungan Amadeus dalam Tetapan ChatGPT.",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "Termasuk sapaan, reaksi terhadap lampiran sebelum dihantar dan pembelajaran daripada perbualan.",
   "Signed out of ChatGPT.": "Anda telah log keluar daripada ChatGPT.",

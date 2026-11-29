@@ -14,7 +14,6 @@ from chat import (
     resetMemory,
     setLLMModel,
     getLLMModel,
-    get_raw_memory,
     SpecialInteraction,
     setPersonality,
     getPersonality,
@@ -34,6 +33,7 @@ import video
 import builtin_llm
 import builtin_server
 import ceremony
+import client_context
 import chatgpt_auth
 import chatgpt_llm
 import concerns
@@ -55,6 +55,7 @@ import timing
 import voice_gate
 import providers
 import reply_errors
+import reply_jobs
 import vertex_auth
 import vertex_priority
 
@@ -511,7 +512,7 @@ def _sse(payload: dict) -> str:
     return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
 
 
-def _web_stream(work, finish, with_aside: bool):
+def _web_stream(work, finish, with_aside: bool, job=None):
     """Run `work()` (one reply, in a worker thread) and stream its progress;
     `finish(result)` builds the final "reply" event."""
     events = queue.Queue()
@@ -529,7 +530,11 @@ def _web_stream(work, finish, with_aside: bool):
             ("status", {"phase": "status", "step": step, "text": text}))
         chat._turn.aside_emit = on_aside if with_aside else None
         try:
-            result = work()
+            if job is None:
+                result = work()
+            else:
+                with reply_jobs.work(job):
+                    result = work()
         except Exception as exc:          # noqa: BLE001 - reported to the screen
             events.put(("error", exc))
         else:
@@ -537,6 +542,8 @@ def _web_stream(work, finish, with_aside: bool):
         finally:
             chat._turn.progress = None
             chat._turn.aside_emit = None
+            if job is not None:
+                reply_jobs.finish(job)
 
     threading.Thread(target=runner, daemon=True).start()
 
@@ -719,8 +726,10 @@ def remove_attachment(attachment_id):
     # in her own words (MH 2026-10-27). Never blocks the removal itself.
     if (result == "deleted" and request.args.get("react") == "1"
             and chatgpt_llm.background_allowed() and has_api_key()):
+        conv = (row or {}).get("conversation_id")
         try:
-            line = chat.generate_withdraw_reaction(row, row.get("conversation_id"))
+            line = None if reply_jobs.current(conv) else chat.generate_withdraw_reaction(
+                row, conv, client=client_context.request_device(request.args.get("client"), request.headers))
         except GreetingSuperseded:
             line = None
         except Exception as exc:
@@ -970,9 +979,11 @@ def attachments_react():
     ids = data.get("attachment_ids")
     if not isinstance(ids, list) or not ids:
         return jsonify({"message": "Missing 'attachment_ids'"}), 400
-    conv = data.get("conversation_id") if type(data.get("conversation_id")) is int else None
+    conv = _conversation_from(data)
+    if reply_jobs.current(conv) is not None:
+        return jsonify({"status": "skipped", "busy": True})
     try:
-        result = chat.generate_attach_reaction(ids, conv)
+        result = chat.generate_attach_reaction(ids, conv, client=_request_client(data))
     except GreetingSuperseded:
         return jsonify({"status": "superseded"}), 409
     except ValueError as exc:
@@ -1024,58 +1035,115 @@ def set_greeting_cooldown():
     return jsonify({"status": "ok", "value": value})
 
 
+def _conversation_from(body, *, check_exists=True):
+    if not isinstance(body, dict):
+        abort(400)
+    conv = body.get("conversation_id")
+    if conv is None:
+        return memory.load_active_conversation()
+    if type(conv) is not int or conv < 1:
+        abort(400)
+    if check_exists and not memory.conversation_exists(conv):
+        abort(404)
+    return conv
+
+
+def _request_client(body):
+    if "client" in body:
+        return client_context.valid_device(body["client"])
+    return client_context.request_device(None, request.headers)
+
+
+def _busy_reply(conv):
+    return jsonify({"code": "reply_busy", "busy": True, "conversation_id": conv}), 409
+
+
+def _reply_payload(conv, user_id, assistant_id, display, spoken):
+    speech_id = _mint_speech_id_text(spoken, assistant_id) if spoken else None
+    return {
+        "phase": "reply", "response": display or spoken or "", "japanese": spoken,
+        "speech_id": speech_id, "user_id": user_id, "assistant_id": assistant_id,
+        "conversation_id": conv,
+        "sources": memory.sources_for_ui(memory.load_message_sources(assistant_id)),
+        "doc_reads": memory.load_message_doc_reads(assistant_id),
+    }
+
+
+@application.route("/conversations/<int:conversation_id>/reply-status", methods=["GET"])
+def reply_status(conversation_id):
+    if not memory.conversation_exists(conversation_id):
+        abort(404)
+    busy = reply_jobs.current(conversation_id) is not None
+    request_id = client_context.request_uuid(request.args.get("request_id"))
+    user_id, reply = (None, None) if busy else memory.load_request_turn(conversation_id, request_id)
+    busy = busy or reply_jobs.current(conversation_id) is not None
+    state = "busy" if busy else "done" if reply else "interrupted" if user_id else "unknown"
+    response = jsonify({"busy": busy, "state": state, "conversation_id": conversation_id,
+                        "user_id": user_id, "assistant_id": reply[0] if reply else None})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @application.route("/", methods=["POST"])
 def request_message():
-    if not has_api_key():
-        return jsonify({"message": "No API key. Add one in Settings."}), 400
-    print("[Flask] / route triggered")
-    content = request.get_json()
-    user_input = content.get("user_input", "")
-    # Pictures attached to this message (ids from POST /attachments), if any.
-    attachment_ids = content.get("attachment_ids") or None
-    if attachment_ids is not None:
-        problem = _check_attachments_for_send(attachment_ids, user_input)
-        if problem:
-            return jsonify({"message": problem}), 400
-    started = timing.now()
-    timing.start_reports()
-
-    if chat.store.load_web_access():
-        # Web access ON: the reply is the original single call (both lines at
-        # once), streamed with its live progress (see _web_stream).
-        def finish(result):
-            pack, user_id, assistant_id, conv_id = result
-            timing.line_ready(assistant_id, started, "her reply (web access on, both lines)")
-            print("\n[Flask]: ENG:", pack.assistant_reply_ENG)
-            print("[Flask]: JPS:", pack.assistant_reply_JPS)
-            speech_id = uuid.uuid4().hex
-            _register_speech(speech_id, pack.assistant_reply_JPS, assistant_id)
-            return {
-                "phase": "reply",
-                "response": pack.assistant_reply_ENG,
-                "japanese": pack.assistant_reply_JPS,
-                "speech_id": speech_id,
-                "user_id": user_id,
-                "assistant_id": assistant_id,
-                "conversation_id": conv_id,
-                # The links she used (shown under her reply); [] when none.
-                "sources": memory.sources_for_ui(memory.load_message_sources(assistant_id)),
-                # What she read of a long document (Phase 4b); "" when none.
-                "doc_reads": memory.load_message_doc_reads(assistant_id),
-            }
-        return _web_stream(lambda: (getOutputPacked(user_input, attachment_ids) if attachment_ids
-                                    else getOutputPacked(user_input)), finish, with_aside=True)
-
-    # Web access OFF: voice-first (see the doc block above).
+    content = request.get_json(silent=True)
+    if not isinstance(content, dict) or not isinstance(content.get("user_input", ""), str):
+        abort(400)
+    conv = _conversation_from(content, check_exists=False)
+    request_id = client_context.request_uuid(content.get("request_id"))
+    if content.get("request_id") is not None and request_id is None:
+        abort(400)
+    job = reply_jobs.claim(conv, request_id)
+    if job is None:
+        return _busy_reply(conv)
+    handed_off = False
     try:
-        turn = (chat.getOutputPackedVoiceFirst(user_input, attachment_ids) if attachment_ids
-                else chat.getOutputPackedVoiceFirst(user_input))
+        if content.get("conversation_id") is not None and not memory.conversation_exists(conv):
+            return jsonify({"message": "Conversation not found"}), 404
+        user_id, saved = memory.load_request_turn(conv, request_id)
+        if saved:
+            return jsonify(_reply_payload(conv, user_id, *saved))
+        if user_id is not None:
+            # A restart left the outcome unknown. Preserve this ID so an
+            # automatic replay cannot launch generation again.
+            return jsonify({"code": "reply_interrupted", "conversation_id": conv}), 409
+        if not has_api_key():
+            return jsonify({"message": "No API key. Add one in Settings."}), 400
+        user_input = content.get("user_input", "")
+        attachment_ids = content.get("attachment_ids") or None
+        if attachment_ids is not None:
+            problem = _check_attachments_for_send(attachment_ids, user_input)
+            if problem:
+                return jsonify({"message": problem}), 400
+        options = {"conversation_id": conv, "client": _request_client(content), "request_id": request_id}
+        started = timing.now()
+        timing.start_reports()
+
+        if chat.store.load_web_access():
+            def finish(result):
+                pack, user_id, assistant_id, conv_id = result
+                timing.line_ready(assistant_id, started, "her reply (web access on, both lines)")
+                return _reply_payload(conv_id, user_id, assistant_id,
+                                      pack.assistant_reply_ENG, pack.assistant_reply_JPS)
+
+            response = _web_stream(lambda: getOutputPacked(user_input, attachment_ids, **options),
+                                   finish, with_aside=True, job=job)
+            handed_off = True
+            return response
+
+        with reply_jobs.work(job):
+            turn = chat.getOutputPackedVoiceFirst(user_input, attachment_ids, job=job, **options)
+        handed_off = getattr(turn, "job", None) is job
+        return _voice_first_response(turn, content, started)
     except Exception as exc:
-        # Call 1 failed before the stream could start: the route has not
-        # switched to streaming yet, so the original JSON error protocol
-        # still applies.
-        print("[Flask] LLM failure (voice-first call 1):", repr(exc))
+        print("[Flask] LLM failure during send:", repr(exc))
         return _llm_error_response(exc)
+    finally:
+        if not handed_off:
+            reply_jobs.finish(job)
+
+
+def _voice_first_response(turn, content, started):
     timing.line_ready(turn.assistant_id, started)
     print("\n[Flask]: JPS (voice-first call 1):", turn.pack.assistant_reply_JPS)
 
@@ -1120,12 +1188,14 @@ def request_message():
         else:
             english = turn.wait_en(timeout=180.0)
         failed = bool(getattr(turn, "en_failed", False))
+        incomplete = pending is not None and not turn._en_event.is_set()
         error = getattr(turn, "en_error", "")
         yield "data: " + json.dumps(
             {"phase": "text", "assistant_id": turn.assistant_id, "response": english,
              # True: no English line - "response" is her Japanese line (old
              # clients show it); the page shows "Translate again" instead.
-             "translation_failed": failed, **({"message": error} if error else {})},
+             "translation_failed": failed, "incomplete": incomplete,
+             **({"message": error} if error else {})},
             ensure_ascii=False) + "\n\n"
 
     response = Response(generate(), mimetype="text/event-stream")
@@ -1269,11 +1339,11 @@ def getCurrLLMModel():
 @application.route("/getMemory", methods=["POST"])
 def getMemory():
     print("[Flask] /getMemory triggered")
-    msgs = get_raw_memory()
-    # The session this batch belongs to, so the UI can always verify the
-    # pane it is showing matches the backend's active conversation.
-    return jsonify({"status":"ok","messages": msgs,
-                    "conversation_id": memory.load_active_conversation()})
+    conv = _conversation_from(request.get_json(silent=True) or {})
+    response = jsonify({"status": "ok", "messages": memory.load_memory_raw(conv),
+                        "conversation_id": conv})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @application.route("/getPersonality", methods=["GET"])
@@ -1549,7 +1619,10 @@ def delete_message(message_id):
 #       of it) is removed so the user can rephrase and retry
 @application.route("/memory/undo", methods=["POST"])
 def undo_last_reply():
-    result = memory.undo_last_assistant()
+    conv = _conversation_from(request.get_json(silent=True) or {})
+    if reply_jobs.current(conv) is not None:
+        return _busy_reply(conv)
+    result = memory.undo_last_assistant(conv)
     if result is None:
         return jsonify({"message": "No reply to undo"}), 404
     if result["action"] in ("deleted", "deleted_version"):
@@ -1583,46 +1656,38 @@ def translate_message(message_id):
 
 @application.route("/regenerate", methods=["POST"])
 def regenerate():
-    if not has_api_key():
-        return jsonify({"message": "No API key. Add one in Settings."}), 400
-    if chat.store.load_web_access():
-        # Web ON: the same live progress as a new reply (no hold-on line -
-        # the first one is still in the chat).
-        last = memory.get_last_message()
-        if last is not None and last["role"] == "assistant" and (
-                memory.get_message_is_greeting(last["id"])
-                or memory.get_message_is_aside(last["id"])):
-            return jsonify({"message": "Nothing to regenerate here"}), 400
+    conv = _conversation_from(request.get_json(silent=True) or {})
+    job = reply_jobs.claim(conv)
+    if job is None:
+        return _busy_reply(conv)
+    handed_off = False
 
-        def finish(result):
-            pack, new_id = result
-            speech_id = uuid.uuid4().hex
-            with _speech_requests_lock:
-                _speech_requests[speech_id] = (time.monotonic(), pack.assistant_reply_JPS, new_id, "")
-            voice_gate.expect(speech_id)
-            return {"phase": "reply", "response": pack.assistant_reply_ENG,
-                    "japanese": pack.assistant_reply_JPS, "speech_id": speech_id,
-                    "assistant_id": new_id,
-                    "sources": memory.sources_for_ui(memory.load_message_sources(new_id))}
-        return _web_stream(regenerateReply, finish, with_aside=False)
+    def finish(result):
+        pack, new_id = result
+        return _reply_payload(conv, None, new_id, pack.assistant_reply_ENG, pack.assistant_reply_JPS)
+
     try:
-        pack, new_id = regenerateReply()
+        if not has_api_key():
+            return jsonify({"message": "No API key. Add one in Settings."}), 400
+        if chat.store.load_web_access():
+            last = memory.get_last_message(conversation_id=conv)
+            if last is not None and last["role"] == "assistant" and (
+                    memory.get_message_is_greeting(last["id"])
+                    or memory.get_message_is_aside(last["id"])):
+                return jsonify({"message": "Nothing to regenerate here"}), 400
+            response = _web_stream(lambda: regenerateReply(conv), finish, with_aside=False, job=job)
+            handed_off = True
+            return response
+        with reply_jobs.work(job):
+            return jsonify(finish(regenerateReply(conv)))
     except ValueError as exc:
         return jsonify({"message": str(exc)}), 400
     except Exception as exc:
         print("[Flask] LLM failure during regenerate:", repr(exc))
         return _llm_error_response(exc)
-
-    speech_id = uuid.uuid4().hex
-    with _speech_requests_lock:
-        _speech_requests[speech_id] = (time.monotonic(), pack.assistant_reply_JPS, new_id, "")
-    voice_gate.expect(speech_id)
-
-    return jsonify({
-        "response": pack.assistant_reply_ENG,
-        "speech_id": speech_id,
-        "assistant_id": new_id,
-    })
+    finally:
+        if not handed_off:
+            reply_jobs.finish(job)
 
 
 # pre: JSON body contains "message_id" of a stored assistant reply
@@ -2787,7 +2852,7 @@ def _connection_settings_present() -> bool:
 
 
 def _serve_ceremony_line(kind: str, ready: Dict[str, object],
-                         new_state: str):
+                         new_state: str, conv, device):
     """Deliver one of the fixed first-launch lines (intro / trying /
     reminder): store it as a greeting line, mint the speech id from the
     SPOKEN text (separate from the shown Japanese for these lines - see
@@ -2796,7 +2861,7 @@ def _serve_ceremony_line(kind: str, ready: Dict[str, object],
     with nothing configured yet."""
     en, ja_display, ja_voice = ceremony.line(kind)
     pack = AmadeusPack(assistant_reply_ENG=en, assistant_reply_JPS=ja_display)
-    assistant_id, conv_id = _store_greeting_line(pack)
+    assistant_id, conv_id = _store_greeting_line(pack, conv, client=device)
     ceremony.note(kind, new_state)
     speech_id = _mint_speech_id_text(ja_voice, assistant_id, fixed_english=en)
     return jsonify({
@@ -2812,7 +2877,7 @@ def _serve_ceremony_line(kind: str, ready: Dict[str, object],
     })
 
 
-def _serve_wake_up():
+def _serve_wake_up(conv, device):
     """Deliver the wake-up line and end the ceremony for good.
 
     The line is GENERATED (not fixed), through the same guard ladder as
@@ -2832,7 +2897,7 @@ def _serve_wake_up():
         kind = "wake"
         fixed_en = ""
         try:
-            pack, assistant_id, conv_id = generate_greeting(mode="wake")
+            pack, assistant_id, conv_id = generate_greeting(mode="wake", conversation_id=conv, client=device)
             voice = pack.assistant_reply_JPS
         except (context_window.PromptTooLarge, chatgpt_llm.ChatGPTError) as exc:
             return _llm_error_response(exc)
@@ -2841,7 +2906,7 @@ def _serve_wake_up():
             kind = "builtin_fallback" if builtin_llm.active() else "fallback"
             en, ja_display, ja_voice = ceremony.line(kind)
             pack = AmadeusPack(assistant_reply_ENG=en, assistant_reply_JPS=ja_display)
-            assistant_id, conv_id = _store_greeting_line(pack)
+            assistant_id, conv_id = _store_greeting_line(pack, conv, client=device)
             voice = ja_voice
             fixed_en = en
         ceremony.note(kind, memory.CEREMONY_DONE)
@@ -2882,10 +2947,15 @@ def greet():
         return jsonify({"ready": False, "reason": chatgpt_llm.BACKGROUND_DISABLED,
                         "superseded": True, "ceremony": memory.CEREMONY_DONE})
     body = request.get_json(silent=True)
-    just_saved = bool(body.get("just_saved")) if isinstance(body, dict) else False
+    body = body if isinstance(body, dict) else {}
+    just_saved = bool(body.get("just_saved"))
     # The page reloaded after a restart from Settings: she says she is back.
-    restarted = bool(body.get("restarted")) if isinstance(body, dict) else False
+    restarted = bool(body.get("restarted"))
     state = memory.load_ceremony_state()
+    conv = _conversation_from(body) if body.get("conversation_id") is not None else None
+    device = _request_client(body)
+    if conv is not None and reply_jobs.current(conv) is not None:
+        return jsonify({"ready": False, "busy": True, "ceremony": state})
 
     if state != memory.CEREMONY_DONE:
         ready = model_ready()
@@ -2911,10 +2981,13 @@ def greet():
                 state, bool(ready["ready"]), _connection_settings_present(),
                 just_saved=just_saved,
                 name_set=bool(memory.load_username().strip()))
-        if kind in ceremony.FIXED_KINDS:
-            return _serve_ceremony_line(kind, ready, new_state)
-        if kind == "wake":
-            return _serve_wake_up()
+        if kind in ceremony.FIXED_KINDS or kind == "wake":
+            conv = conv if conv is not None else memory.load_active_conversation()
+            if reply_jobs.current(conv) is not None:
+                return jsonify({"ready": False, "busy": True, "ceremony": state})
+            if kind == "wake":
+                return _serve_wake_up(conv, device)
+            return _serve_ceremony_line(kind, ready, new_state, conv, device)
         if kind == "normal":
             # Brand-new install whose model is already running: record the
             # ceremony as done and run the normal greeting below.
@@ -2942,15 +3015,17 @@ def greet():
     # sees the cooldown. The page treats "superseded" as "greeted, no line,
     # no retry". Applies to startup AND restart mode; the first-launch
     # ceremony lines above and the tab-switch route are untouched.
-    conv = memory.load_active_conversation()
+    conv = conv if conv is not None else memory.load_active_conversation()
     with greeting_cooldown.gate:
+        if reply_jobs.current(conv) is not None:
+            return jsonify({"ready": False, "busy": True, "ceremony": state})
         if greeting_cooldown.recent_greeting(conv) is not None:
             return jsonify({"ready": False, "reason": "recent greeting",
                             "superseded": True, "cooldown": True,
                             "ceremony": memory.CEREMONY_DONE})
         try:
             pack, assistant_id, conv_id = generate_greeting(
-                mode="restart" if restarted else "startup")
+                mode="restart" if restarted else "startup", conversation_id=conv, client=device)
         except GreetingSuperseded:
             # The user spoke first while the line was being written: no line,
             # not an error - the conversation is already going.
@@ -3009,7 +3084,8 @@ def greet_conversation(conversation_id):
     # switch, which load_previous_tab_summary drops). Missing / invalid /
     # unknown -> None: the line simply can't name the previous tab.
     body = request.get_json(silent=True)
-    raw_previous = body.get("previous_id") if isinstance(body, dict) else None
+    body = body if isinstance(body, dict) else {}
+    raw_previous = body.get("previous_id")
     if isinstance(raw_previous, int) and not isinstance(raw_previous, bool):
         previous_id = raw_previous
     else:
@@ -3024,10 +3100,12 @@ def greet_conversation(conversation_id):
     ready = model_ready()
     if not ready["ready"]:
         return jsonify({"ready": False, "reason": ready["reason"]})
+    if reply_jobs.current(conversation_id) is not None:
+        return jsonify({"ready": False, "busy": True})
     try:
         pack, assistant_id, conv_id = generate_greeting(
             mode="switch", conversation_id=conversation_id,
-            previous_conversation_id=previous_id)
+            previous_conversation_id=previous_id, client=_request_client(body))
     except GreetingSuperseded:
         return jsonify({"ready": False, "reason": "user spoke first",
                         "superseded": True})
@@ -3064,9 +3142,12 @@ def poke_conversation(conversation_id):
     ready = model_ready()
     if not ready["ready"]:
         return jsonify({"ready": False, "reason": ready["reason"]})
+    if reply_jobs.current(conversation_id) is not None:
+        return jsonify({"ready": False, "busy": True})
     try:
         pack, assistant_id, conv_id = generate_greeting(
-            mode="poke", conversation_id=conversation_id)
+            mode="poke", conversation_id=conversation_id,
+            client=_request_client(request.get_json(silent=True) or {}))
     except GreetingSuperseded:
         return jsonify({"ready": False, "reason": "user spoke first",
                         "superseded": True})
@@ -3099,8 +3180,21 @@ def regenerate_greeting_route(message_id):
     ready = model_ready()
     if not ready["ready"]:
         return jsonify({"message": f"The AI server isn't ready: {ready['reason']}"}), 503
+    row = memory.load_greeting_row(message_id)
+    if row is None:
+        return jsonify({"message": "Message not found"}), 404
+    conv = row["conversation_id"]
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        abort(400)
+    if body.get("conversation_id") is not None and _conversation_from(body) != conv:
+        abort(404)
+    job = reply_jobs.claim(conv)
+    if job is None:
+        return _busy_reply(conv)
     try:
-        pack, assistant_id, conv_id = regenerate_greeting(message_id)
+        with reply_jobs.work(job):
+            pack, assistant_id, conv_id = regenerate_greeting(message_id)
     except LookupError:
         return jsonify({"message": "Message not found"}), 404
     except ValueError as exc:
@@ -3111,6 +3205,8 @@ def regenerate_greeting_route(message_id):
     except Exception as exc:
         print("[Flask] Greeting-regenerate failure:", repr(exc))
         return _llm_error_response(exc)
+    finally:
+        reply_jobs.finish(job)
     speech_id = _mint_speech_id(pack, assistant_id)
     return jsonify({
         "ready": True,

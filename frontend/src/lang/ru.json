@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "Устройство для этого браузера",
+  "Detect automatically": "Определять автоматически",
+  "Desktop": "Компьютер",
+  "Phone": "Телефон",
+  "Glasses": "Очки",
+  "Untagged": "Без метки",
+  "She's still answering...": "Она ещё отвечает…",
+  "The previous reply was interrupted. Your draft is ready to send again.": "Предыдущий ответ прервался. Черновик можно отправить снова.",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "Вы вышли из аккаунта на этом компьютере. OpenAI не подтвердила завершение сеанса. Отключите Amadeus в настройках ChatGPT.",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "Включает приветствия, реакции на вложения до отправки и обучение на основе бесед.",
   "Signed out of ChatGPT.": "Вы вышли из аккаунта ChatGPT.",

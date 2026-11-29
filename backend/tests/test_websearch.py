@@ -737,12 +737,13 @@ class SourcesInChatTests(unittest.TestCase):
         self.assertNotIn("sources", rows[-1])
 
     def test_web_on_reply_sends_its_sources(self):
-        def fake_turn(text):
-            uid = store.append_message("user", text, conversation_id=1)
-            aid = store.append_message("assistant", "Ineffa.", conversation_id=1, japanese="イネファよ。")
+        def fake_turn(text, attachment_ids, *, conversation_id, client, request_id):
+            uid = store.append_message("user", text, conversation_id=conversation_id)
+            aid = store.append_message("assistant", "Ineffa.", conversation_id=conversation_id,
+                                       japanese="イネファよ。")
             store.set_message_sources(aid, self.SOURCES)
             pack = SimpleNamespace(assistant_reply_ENG="Ineffa.", assistant_reply_JPS="イネファよ。")
-            return pack, uid, aid, 1
+            return pack, uid, aid, conversation_id
         with patch.object(api, "has_api_key", return_value=True), \
              patch.object(chat.store, "load_web_access", return_value=True), \
              patch.object(api, "getOutputPacked", side_effect=fake_turn):
@@ -754,14 +755,16 @@ class SourcesInChatTests(unittest.TestCase):
         self.assertEqual(data["sources"][0]["results"][0]["date"], "2026-10-24")
 
     def test_web_on_reply_without_a_search_sends_an_empty_list(self):
-        def fake_turn(text):
-            aid = store.append_message("assistant", "Hi.", conversation_id=1, japanese="やあ。")
+        def fake_turn(text, attachment_ids, *, conversation_id, client, request_id):
+            aid = store.append_message("assistant", "Hi.", conversation_id=conversation_id,
+                                       japanese="やあ。")
             pack = SimpleNamespace(assistant_reply_ENG="Hi.", assistant_reply_JPS="やあ。")
-            return pack, 0, aid, 1
+            return pack, 0, aid, conversation_id
         with patch.object(api, "has_api_key", return_value=True), \
              patch.object(chat.store, "load_web_access", return_value=True), \
              patch.object(api, "getOutputPacked", side_effect=fake_turn):
             data = stream_events(api.application.test_client().post("/", json={"user_input": "hi"}))[-1]
+        self.assertEqual(data["phase"], "reply")
         self.assertEqual(data["sources"], [])
 
 

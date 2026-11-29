@@ -245,16 +245,17 @@ class StreamTests(_Db):
             return api.application.test_client().post(path, json=body or {"user_input": "banner?"})
 
     def test_events_arrive_in_order(self):
-        def work(text):
+        def work(text, attachment_ids, *, conversation_id, client, request_id):
             chat._progress("searching", 'Searching the web: "Genshin banner"')
-            aid = store.append_message("assistant", "Hang on.", conversation_id=1,
+            aid = store.append_message("assistant", "Hang on.", conversation_id=conversation_id,
                                        japanese="待って。", aside=True)
             chat._turn.aside_emit(aid, chat.AmadeusPack(assistant_reply_JPS="待って。",
                                                         assistant_reply_ENG="Hang on."))
             chat._progress("thinking", "Amadeus is thinking...")
-            rid = store.append_message("assistant", "Skirk.", conversation_id=1, japanese="スカーク。")
+            rid = store.append_message("assistant", "Skirk.", conversation_id=conversation_id,
+                                       japanese="スカーク。")
             return (chat.AmadeusPack(assistant_reply_JPS="スカーク。", assistant_reply_ENG="Skirk."),
-                    7, rid, 1)
+                    7, rid, conversation_id)
         resp = self.post(work=work)
         self.assertTrue(resp.mimetype.startswith("text/event-stream"))
         events = stream_events(resp)
@@ -264,13 +265,19 @@ class StreamTests(_Db):
         self.assertTrue(events[1]["speech_id"])
         self.assertEqual(events[3]["response"], "Skirk.")
         self.assertEqual(events[3]["user_id"], 7)
+        self.assertEqual(events[3]["conversation_id"], 1)
         self.assertEqual(events[3]["sources"], [])
         self.assertIsNone(getattr(chat._turn, "progress", None))   # request thread untouched
 
     def test_an_error_is_the_last_event(self):
-        def work(text):
+        received = []
+
+        def work(text, attachment_ids, *, conversation_id, client, request_id):
+            received.append(text)
             raise RuntimeError("Connection refused")
+
         events = stream_events(self.post(work=work))
+        self.assertEqual(received, ["banner?"])
         self.assertEqual(events[-1]["phase"], "error")
         self.assertTrue(events[-1]["message"])
 
@@ -279,12 +286,14 @@ class StreamTests(_Db):
         store.append_message("assistant", "Skirk.", conversation_id=1)
         seen = {}
 
-        def work():
+        def work(conversation_id):
+            seen["conversation_id"] = conversation_id
             seen["aside"] = chat._turn.aside_emit
             chat._progress("searching", "Searching the web: \"x\"")
             return chat.AmadeusPack(assistant_reply_JPS="a", assistant_reply_ENG="b"), 5
         events = stream_events(self.post("/regenerate", work=work))
         self.assertIsNone(seen["aside"])
+        self.assertEqual(seen["conversation_id"], 1)
         self.assertEqual([e["phase"] for e in events], ["status", "reply"])
         self.assertEqual(events[-1]["assistant_id"], 5)
 

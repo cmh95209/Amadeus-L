@@ -300,8 +300,18 @@ export function useAttachments({ conversationId, mayReact, onReaction }: Options
   /** Her reply failed: the backend put the pictures back in the tray - so does the screen. */
   const restore = useCallback((taken: TrayCard[]) => {
     taken.forEach((c) => typeof c.id === "number" && reacted.current.add(c.id));
-    setCards((current) => [...taken, ...current]);
+    setCards((current) => {
+      const ids = new Set(current.map((card) => card.id));
+      return [...taken.filter((card) => !ids.has(card.id)), ...current];
+    });
   }, []);
+
+  async function restoreIds(ids: number[], conversation: number) {
+    if (!ids.length) return;
+    const items = await getCards(ids, conversation);
+    if (optionsRef.current.conversationId() !== conversation) return;
+    restore(items.map((item) => cardFrom(item, `card-${++cardSeq}`)));
+  }
 
   const refreshDesk = useCallback(async (conv?: number | null): Promise<PictureInfo[]> => {
     try {
@@ -412,7 +422,7 @@ export function useAttachments({ conversationId, mayReact, onReaction }: Options
 
   return {
     cards, desk, caps, privacyNote,
-    addFiles, addPrepared, removeCard, takeForSend, restore, refreshDesk, removeFromDesk, refreshCaps,
+    addFiles, addPrepared, removeCard, takeForSend, restore, restoreIds, refreshDesk, removeFromDesk, refreshCaps,
     closePrivacyNote, cancelReaction,
   };
 }

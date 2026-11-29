@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "Appareil pour ce navigateur",
+  "Detect automatically": "Détecter automatiquement",
+  "Desktop": "Ordinateur",
+  "Phone": "Téléphone",
+  "Glasses": "Lunettes",
+  "Untagged": "Sans étiquette",
+  "She's still answering...": "Elle répond encore…",
+  "The previous reply was interrupted. Your draft is ready to send again.": "La réponse précédente a été interrompue. Tu peux renvoyer ton brouillon.",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "Déconnexion effectuée sur cet ordinateur. OpenAI n’a pas confirmé la fin de la session. Déconnectez Amadeus dans les paramètres de ChatGPT.",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "Inclut les salutations, les réactions aux pièces jointes avant l’envoi et l’apprentissage à partir des conversations.",
   "Signed out of ChatGPT.": "Déconnecté de ChatGPT.",

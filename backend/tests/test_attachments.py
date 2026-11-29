@@ -1340,14 +1340,19 @@ class SendRouteTests(TempStore):
         a = self.upload()
         seen = {}
 
-        def voice_first(text, ids=None):
+        def voice_first(text, ids, *, job, conversation_id, client, request_id):
             seen["args"] = (text, ids)
+            seen["context"] = (conversation_id, client, request_id)
+            seen["job_claimed"] = job is api.reply_jobs.current(conversation_id)
             raise RuntimeError("stop")
         with patch.object(chat, "getOutputPackedVoiceFirst", voice_first), \
              patch.object(chat.store, "load_web_access", return_value=False):
             r = self.client.post("/", json={"user_input": "", "attachment_ids": [a["id"]]})
         self.assertEqual(seen["args"], ("", [a["id"]]))
+        self.assertEqual(seen["context"], (1, None, None))
+        self.assertTrue(seen["job_claimed"])
         self.assertEqual(r.status_code, 502)
+        self.assertIsNone(api.reply_jobs.current(1))
 
     def test_delete_route(self):
         a = self.upload()

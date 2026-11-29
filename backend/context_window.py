@@ -14,6 +14,8 @@ from urllib.parse import quote, urlsplit
 
 import requests
 
+import client_context
+
 
 # TUNABLES
 VERBATIM_SHARE = 0.85
@@ -454,7 +456,7 @@ def _part_cost(part, encoding):
 
 
 def message_cost(message, encoding=None):
-    content = message.get("content") or ""
+    content = client_context.prompt_content(message) or ""
     cost = (sum(_part_cost(part, encoding) if isinstance(part, dict)
                 else count_text(str(part), encoding) for part in content)
             if isinstance(content, list) else count_text(str(content), encoding))
@@ -511,7 +513,10 @@ def prompt_owner(messages):
 
 
 def _wire(message):
-    return {k: v for k, v in message.items() if not k.startswith("_window_")}
+    wire = {k: v for k, v in message.items() if not k.startswith("_window_")}
+    if "_window_show_client" in message:
+        wire["content"] = client_context.prompt_content(message)
+    return wire
 
 
 def provider_messages(messages):

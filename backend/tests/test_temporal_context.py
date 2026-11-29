@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import reply_jobs
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('temporal_memory', ROOT / 'memory.py')
 store = importlib.util.module_from_spec(spec)
@@ -97,6 +99,7 @@ class TemporalContextTests(unittest.TestCase):
             # machine must not ingest test turns.
             scope = {'store': store, 'AmadeusPack': object, 'getResponsePacked': respond,
                      'context_window': store.window, '_llm_module': SimpleNamespace(),
+                     'reply_jobs': reply_jobs,
                      '_is_local': lambda client: False,
                      'maybe_schedule_trust_rescore': lambda: None,
                      '_note_reply_feelings': lambda: None,

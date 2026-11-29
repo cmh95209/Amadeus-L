@@ -3,6 +3,7 @@
 // is attached (a "card" in the tray), sent by id with the message, and then
 // sits "on her desk" until you take it off. See backend/attachments.py.
 import { API_BASE } from "./api";
+import { currentDevice } from "./clientContext";
 
 /** One picture as the backend describes it (a sent one has a number + turn). */
 export type PictureInfo = {
@@ -379,7 +380,8 @@ export async function removeAttachment(id: number): Promise<"deleted" | "off_des
 /** Take back a card not sent yet; her line about it when she had already
  *  reacted to it (null otherwise). */
 export async function withdrawAttachment(id: number): Promise<ReactionReply | null> {
-  const data = await parse(await fetch(`${API_BASE}/attachments/${id}?react=1`, { method: "DELETE" }));
+  const query = new URLSearchParams({ react: "1", client: currentDevice() ?? "" });
+  const data = await parse(await fetch(`${API_BASE}/attachments/${id}?${query}`, { method: "DELETE" }));
   return reactionFrom(data.reaction);
 }
 
@@ -446,7 +448,7 @@ export async function reactToAttachments(
   const response = await fetch(`${API_BASE}/attachments/react`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ attachment_ids: ids, conversation_id: conversationId }),
+    body: JSON.stringify({ attachment_ids: ids, conversation_id: conversationId, client: currentDevice() }),
     signal,
   });
   if (response.status === 409) return null;   // you sent first - the line was dropped

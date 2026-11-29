@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "इस ब्राउज़र का डिवाइस",
+  "Detect automatically": "अपने आप पहचानें",
+  "Desktop": "कंप्यूटर",
+  "Phone": "फ़ोन",
+  "Glasses": "चश्मा",
+  "Untagged": "बिना टैग",
+  "She's still answering...": "वह अभी जवाब दे रही है...",
+  "The previous reply was interrupted. Your draft is ready to send again.": "पिछला जवाब बीच में रुक गया। आप अपना ड्राफ़्ट फिर से भेज सकते हैं।",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "इस कंप्यूटर पर साइन आउट हो गया। OpenAI ने सत्र बंद होने की पुष्टि नहीं की। ChatGPT की सेटिंग में Amadeus को डिस्कनेक्ट करें।",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "इसमें अभिवादन, भेजने से पहले अटैचमेंट पर प्रतिक्रियाएँ और बातचीत से सीखना शामिल है।",
   "Signed out of ChatGPT.": "ChatGPT से साइन आउट हो गया।",

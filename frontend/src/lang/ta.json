@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "இந்த உலாவிக்கான சாதனம்",
+  "Detect automatically": "தானாகக் கண்டறி",
+  "Desktop": "கணினி",
+  "Phone": "கைபேசி",
+  "Glasses": "கண்ணாடி",
+  "Untagged": "குறிச்சொல் இல்லை",
+  "She's still answering...": "அவள் இன்னும் பதிலளித்துக் கொண்டிருக்கிறாள்...",
+  "The previous reply was interrupted. Your draft is ready to send again.": "முந்தைய பதில் இடையில் நின்றது. உங்கள் வரைவை மீண்டும் அனுப்பலாம்.",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "இந்தக் கணினியில் வெளியேறிவிட்டீர்கள். அமர்வு முடிந்ததை OpenAI உறுதிப்படுத்தவில்லை. ChatGPT அமைப்புகளில் Amadeus இணைப்பைத் துண்டிக்கவும்.",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "வாழ்த்துகள், இணைப்புகளை அனுப்புமுன் அவற்றுக்கான எதிர்வினைகள் மற்றும் உரையாடல்களிலிருந்து கற்றல் ஆகியவை இதில் அடங்கும்.",
   "Signed out of ChatGPT.": "ChatGPT இலிருந்து வெளியேறிவிட்டீர்கள்.",

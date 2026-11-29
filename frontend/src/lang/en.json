@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "Device for this browser",
+  "Detect automatically": "Detect automatically",
+  "Desktop": "Desktop",
+  "Phone": "Phone",
+  "Glasses": "Glasses",
+  "Untagged": "Untagged",
+  "She's still answering...": "She's still answering...",
+  "The previous reply was interrupted. Your draft is ready to send again.": "The previous reply was interrupted. Your draft is ready to send again.",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "Includes greetings, reactions to attachments before you send them, and memory learning.",
   "Signed out of ChatGPT.": "Signed out of ChatGPT.",

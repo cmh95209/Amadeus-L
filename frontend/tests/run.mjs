@@ -21,6 +21,7 @@ try {
   await server.ssrLoadModule("/tests/providers.test.ts");
   await server.ssrLoadModule("/tests/nameList.test.ts");
   await server.ssrLoadModule("/tests/voiceFirst.test.ts");
+  await server.ssrLoadModule("/tests/replyRecovery.test.ts");
   await server.ssrLoadModule("/tests/sources.test.ts");
   await server.ssrLoadModule("/tests/linkText.test.ts");
   await server.ssrLoadModule("/tests/webStream.test.ts");

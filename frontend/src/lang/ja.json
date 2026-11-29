@@ -1,5 +1,13 @@
 {
  "page": {
+  "Device for this browser": "このブラウザーのデバイス",
+  "Detect automatically": "自動で判別",
+  "Desktop": "パソコン",
+  "Phone": "スマートフォン",
+  "Glasses": "グラス",
+  "Untagged": "タグなし",
+  "She's still answering...": "まだ返事を書いています…",
+  "The previous reply was interrupted. Your draft is ready to send again.": "前の返事が中断されました。下書きをもう一度送れます。",
   "Signed out on this PC. OpenAI didn’t confirm the session ended. Disconnect Amadeus in ChatGPT Settings.": "このPCではログアウトしました。OpenAIでセッションが終了したことを確認できませんでした。ChatGPTの設定からAmadeusの連携を解除してください。",
   "Includes greetings, reactions to attachments before you send them, and memory learning.": "あいさつ、送信前の添付ファイルへのリアクション、会話からの学習が含まれます。",
   "Signed out of ChatGPT.": "ChatGPTからログアウトしました。",

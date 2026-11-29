@@ -99,7 +99,7 @@ $defaultLayout = Get-InstallLayout (Join-Path $Fixture 'other\..\amadeus\') $Fix
                 self.assertEqual(Path(layout["HfHome"]), root / "runtime" / "cache" / "huggingface")
                 scratch = Path(layout["Scratch"])
                 self.assertEqual(scratch.parent, root / "downloads")
-                self.assertTrue(scratch.name.startswith(".amadeus-scratch."))
+                self.assertRegex(scratch.name, r"^\.am[0-9a-f]{6}$")
                 self.assertEqual(Path(layout["Temp"]), scratch / "temp")
                 self.assertEqual(Path(layout["Cache"]), scratch / "cache")
 
@@ -710,7 +710,7 @@ $env:PIP_CACHE_DIR = Join-Path $Fixture 'existing pip'
 $env:CONDA_PKGS_DIRS = Join-Path $Fixture 'existing conda pkgs'
 $downloads = Split-Path $Layout.Scratch -Parent
 $userFolders = @((Join-Path $downloads 'temp'), (Join-Path $downloads 'cache'),
-    (Join-Path $downloads '.amadeus-scratch.user'))
+    (Join-Path $downloads '.amuser1'))
 foreach ($folder in $userFolders) {
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
     [IO.File]::WriteAllText((Join-Path $folder 'keep'), 'user')
@@ -785,5 +785,5 @@ $log = @("The package located at $mine appears to be corrupted",
 """)
         scratch = Path(found["Scratch"])
         self.assertEqual(scratch.parent, self.tmp / "Chosen folder" / "downloads")
-        self.assertTrue(scratch.name.startswith(".amadeus-scratch."))
+        self.assertRegex(scratch.name, r"^\.am[0-9a-f]{6}$")
         self.assertEqual(found["Match"], [str(scratch / "cache" / "conda-pkgs" / "pip-test")])

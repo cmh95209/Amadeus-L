@@ -351,7 +351,9 @@ function Test-SamePath($a, $b){
 function Get-InstallLayout($dir, $profile){
     $dir = [IO.Path]::GetFullPath($dir)
     $runtime = Join-Path $dir "runtime"
-    $scratch = Join-Path $dir ("downloads\.amadeus-scratch." + [guid]::NewGuid().ToString("N"))
+    # Short on purpose: pip builds packages several folders deep in here, and Windows without long paths
+    # stops at 260 characters (a 32-character name broke the voice packages in the 2026-11-29 test).
+    $scratch = Join-Path $dir ("downloads\.am" + [guid]::NewGuid().ToString("N").Substring(0, 6))
     return [pscustomobject]@{
         Runtime = $runtime
         LegacyTools = Join-Path $profile ".amadeus-tools"

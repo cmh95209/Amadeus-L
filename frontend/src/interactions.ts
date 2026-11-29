@@ -22,17 +22,43 @@ export const interactions = {
   left_arm: {
     motion: "PokeReaction",
     label: "Poke her left arm",
-    position: { top: "58%", left: "32%", width: "5%", height: "40%" },
+    position: { top: "54%", left: "32%", width: "5%", height: "32%" },
   },
   right_arm: {
     motion: "PokeReaction",
     label: "Poke her right arm",
-    position: { top: "58%", left: "67%", width: "5%", height: "40%" },
+    position: { top: "54%", left: "67%", width: "5%", height: "32%" },
   },
   belly: {
     motion: "BellyRubReaction",
     label: "Rub her belly",
-    position: { top: "65%", left: "50%", width: "25%", height: "15%" },
+    position: { top: "66%", left: "50%", width: "18%", height: "13%" },
+  },
+  // Spots follow her normal arms-down pose (the crossed "thinking" pose moves the hands).
+  // Hands and waist can be held down (Natural mode only; Pre-recorded plays the motion).
+  left_hand: {
+    motion: "PokeReaction",
+    label: "Touch her left hand",
+    position: { top: "80%", left: "31.5%", width: "7%", height: "10%" },
+    hold: true,
+  },
+  right_hand: {
+    motion: "PokeReaction",
+    label: "Touch her right hand",
+    position: { top: "80%", left: "67.5%", width: "7%", height: "10%" },
+    hold: true,
+  },
+  left_waist: {
+    motion: "PokeReaction",
+    label: "Touch her waist",
+    position: { top: "57%", left: "40%", width: "5%", height: "7%" },
+    hold: true,
+  },
+  right_waist: {
+    motion: "PokeReaction",
+    label: "Touch her waist",
+    position: { top: "57%", left: "60%", width: "5%", height: "7%" },
+    hold: true,
   },
   left_shoulder: {
     motion: "TapReaction",
@@ -47,3 +73,10 @@ export const interactions = {
 };
 
 export type InteractionName = keyof typeof interactions;
+
+/** The motion a held spot plays while it is held. */
+export const HOLD_MOTION = "PatReaction";
+
+export function canHold(name: InteractionName): boolean {
+  return "hold" in interactions[name];
+}

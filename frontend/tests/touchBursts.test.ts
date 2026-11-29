@@ -102,3 +102,18 @@ function setup() {
   assert.equal(got[0][0].count, TOUCH_TUNABLES.maxTaps);
   assert.equal(got[0][0].since_ms, null);
 }
+
+{
+  // A hold joins the window like a tap, is capped, and a longer second hold on the same spot wins.
+  const { bursts, advance } = setup();
+  const got: TouchBurst[][] = [];
+  bursts.hold("left_hand", 2_000, (b) => got.push(b));
+  advance(300);
+  bursts.hold("left_hand", 9_999, () => assert.fail("A second hold opened a new window"));
+  bursts.tap("head", () => assert.fail("A tap should join the hold's window"));
+  advance(TOUCH_TUNABLES.windowMs);
+  assert.equal(got.length, 1);
+  const hand = got[0].find((b) => b.spot === "left_hand");
+  assert.equal(hand?.hold_ms, TOUCH_TUNABLES.holdCapMs);
+  assert.equal(got[0].find((b) => b.spot === "head")?.hold_ms, undefined);
+}

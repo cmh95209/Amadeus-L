@@ -1379,6 +1379,8 @@ def touch_conversation(conversation_id):
         return jsonify({"mode": mode, "superseded": True}), 409
     try:
         if mode == touch_reactions.PRE_RECORDED:
+            if not touch_reactions.has_recording(burst.bursts[0].spot):
+                return jsonify({"message": "No recorded line for this spot"}), 400
             return _recorded_touch_response(touch_reactions.recorded_reaction(
                 conversation_id, burst.bursts[0].spot, after_user_id=burst.after_user_id,
             ))

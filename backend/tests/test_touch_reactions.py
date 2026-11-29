@@ -226,6 +226,43 @@ class TouchReactionTests(_Base):
                     self.assertEqual(self.post(**changes).status_code, 400)
         llm.assert_not_called()
 
+    def test_hand_and_waist_taps_and_holds_are_described_truthfully(self):
+        cases = (
+            ({"spot": "left_hand", "count": 1, "elapsed_ms": 0}, "touched your left hand."),
+            ({"spot": "right_hand", "count": 1, "elapsed_ms": 0, "hold_ms": 2340},
+             "held your right hand for 2.3 seconds."),
+            ({"spot": "left_waist", "count": 1, "elapsed_ms": 0, "hold_ms": 3000},
+             "held your waist for 3 seconds."),
+            ({"spot": "right_waist", "count": 2, "elapsed_ms": 500}, "touched your waist (2 taps over 500 ms)."),
+        )
+        for changes, fact in cases:
+            with self.subTest(changes=changes):
+                fake = _FakeLLM(eng="Hm?", jps="ん？")
+                with self.patched(fake):
+                    response = self.post(busy_taps=0, **changes)
+                self.assertEqual(response.status_code, 200, response.json)
+                self.assertIn(fact, self.prompt_text(fake))
+
+    def test_holds_are_capped_and_only_for_hands_and_waist(self):
+        with patch.object(self.chat, "get_llm") as llm:
+            for changes in ({"spot": "left_hand", "count": 1, "elapsed_ms": 0, "hold_ms": 3001},
+                            {"spot": "left_hand", "count": 1, "elapsed_ms": 0, "hold_ms": 0},
+                            {"spot": "head", "count": 1, "elapsed_ms": 0, "hold_ms": 1000}):
+                with self.subTest(changes=changes):
+                    self.assertEqual(self.post(**changes).status_code, 400)
+        llm.assert_not_called()
+
+    def test_pre_recorded_has_no_line_for_hands_or_waist(self):
+        self.client.post("/touchReactionSetting", json={"value": "pre-recorded"})
+        before = self.rows()
+        with patch.object(self.chat, "get_llm") as llm:
+            for spot in ("left_hand", "right_waist"):
+                with self.subTest(spot=spot):
+                    response = self.post(spot=spot, mode="pre-recorded", count=1, elapsed_ms=0)
+                    self.assertEqual(response.status_code, 400)
+        llm.assert_not_called()
+        self.assertEqual(self.rows(), before)
+
     def test_legacy_arm_alias_and_recorded_shoulders(self):
         clips = Path(self.directory.name) / "touch_clips"
         clips.mkdir()

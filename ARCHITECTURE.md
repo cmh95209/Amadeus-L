@@ -73,6 +73,11 @@ the running call after dispatch. Each reaction saves the event and reply
 together. Touch events are hidden from the chat
 page. Neither row is exported to sidecar learning or transcript embeddings.
 The legacy `/doSpecialInteraction` route always uses recordings.
+Pre-recorded taps and replay use the current voice language, falling back to
+the original Japanese WAV when a localized file is missing. Saved reaction
+rows keep the original line's path so they can follow later language changes.
+Japanese WAVs keep their original names. The other recordings add the voice
+code before `.wav` in `backend/assets/reaction_audio/`.
 
 ## 3. Her prompt
 
@@ -157,7 +162,7 @@ memory data in an issue, log paste or test fixture.
 | `transcribe_helper.py` | the faster-whisper step, run with the voice engine's Python |
 | `ceremony.py` | the first-launch ceremony and its saved state |
 | `greeting_cooldown.py` | no second greeting right after a reopen |
-| `chat_interactions.py` | touch/pat/tap events and her recorded answers |
+| `chat_interactions.py` | touch/pat/tap events, display keys and spoken scripts for the recordings |
 | `touch_reactions.py` | touch mode preference, recorded and generated reactions, burst validation and deadlines |
 | `ja_voice.py` | her editable voice rules and the closeness-tier context |
 | `stats.py` | key-value stats (trust and others) in `stats.db` |
@@ -176,7 +181,7 @@ memory data in an issue, log paste or test fixture.
 | `tts.py` | voice client for GPT-SoVITS: streaming to the page, saved files |
 | `speech_text.py` | rewriting text into speakable form (numbers, names, English words) |
 | `voice_gate.py` | lets background model work wait while her voice is made |
-| `voice_lang.py` | the "Voice language" setting |
+| `voice_lang.py` | the "Voice language" setting and selection of saved touch clips |
 | `display_lang.py` | the "Your language" setting |
 | `start_gptsovits.py` | starts the voice engine with Windows audio fixes |
 | `restart_control.py` | restart from Settings and the parts' live status (via the launcher) |
@@ -230,11 +235,17 @@ ChatGPT bridge when the user has signed in and enabled background use.
 | `scripts/llm_tiers.py` | built-in model tiers by graphics memory (`local_llm_tiers.json`) |
 | `scripts/lang_her.py` | collects her fixed lines and error texts into `frontend/src/lang/en.json` |
 | `scripts/lang_fill.py` | translates the lines a language file is missing (`--check` lists them) |
+| `scripts/record_touch_lines.py` | records localized touch WAVs with the app's TTS settings against a running GPT-SoVITS engine |
 | `scripts/measure_asks.py`, `scripts/measure_meaning.py` | measuring tools for `meaning.py` against the running sidecar (development only) |
 | `scripts/bench_embed_order.py` | measures embedding latency for web search result ordering |
 
 New page text: write the English, run `node frontend/scripts/lang_extract.mjs`,
 then `scripts/lang_her.py` and `scripts/lang_fill.py`.
+
+Run `python scripts/record_touch_lines.py --dry-run` to list missing localized
+WAVs. Drop `--dry-run` to generate them with a running GPT-SoVITS engine at
+`http://127.0.0.1:9882`, or pass its base URL with `--engine`. Use `--force`
+to replace existing localized WAVs.
 
 Root start files: `start_windows.bat`, `start_linux.sh`, `start_macos.command`
 (plus "no model" variants), `Update Amadeus.bat`, `check_amadeus.bat`.

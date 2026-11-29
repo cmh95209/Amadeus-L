@@ -23,7 +23,8 @@ route tests drive the real Flask app against the shared temp-data harness
   5. the routes: /voice_language GET/POST incl. 400; /speech decides at
      request time (display line, voice-first translation, fixed line,
      failure fallback), sends X-Amadeus-Voice-Lang, and saves the clip
-     under its language; replay never serves a ja clip for an en voice.
+     under its language; generated clips match the voice language and touch
+     recordings fall back to the original clip.
 """
 import importlib.util
 import io
@@ -524,7 +525,22 @@ class ClipTests(unittest.TestCase):
         self.assertEqual(voice_lang.clip_language("generated/voice_12.wav"), "ja")
         self.assertEqual(voice_lang.clip_language("generated/voice_12_en.wav"), "en")
         self.assertEqual(voice_lang.clip_language("generated/voice_12_klingon.wav"), "ja")
-        self.assertEqual(voice_lang.clip_language("assets/reaction_audio/poke1.wav"), "ja")
+        self.assertEqual(voice_lang.clip_language("assets/reaction_audio/kurisu_head_1.wav"), "ja")
+        self.assertEqual(voice_lang.clip_language("assets/reaction_audio/kurisu_head_1_klingon.wav"), "ja")
+        for code in voice_lang.VOICES.keys() - {voice_lang.DEFAULT}:
+            with self.subTest(code=code):
+                path = f"assets/reaction_audio/kurisu_head_1_{code}.wav"
+                self.assertEqual(voice_lang.clip_language(path), code)
+
+    def test_recording_scripts_cover_every_voice_language(self):
+        from chat_interactions import INTERACTION_RESPONSES
+
+        self.assertEqual([len(lines) for lines in INTERACTION_RESPONSES.values()], [10, 11, 8, 8, 8])
+        for lines in INTERACTION_RESPONSES.values():
+            for line in lines:
+                with self.subTest(clip=line["audio_url"]):
+                    self.assertEqual(line["spoken"].keys(), voice_lang.VOICES.keys() - {voice_lang.DEFAULT})
+                    self.assertTrue(all(text.strip() for text in line["spoken"].values()))
 
 
 # --- 6. The routes (real Flask app, temp data dir) ------------------------------
@@ -800,9 +816,41 @@ class RouteTests(_FreshAppTests):
         self.assertNotIn("audio_url", self.memory._message_item(row))
         en_row = row[:4] + ("generated/voice_5_en.wav",) + row[5:]
         self.assertIn("audio_url", self.memory._message_item(en_row))
-        # Pre-recorded interaction lines are Japanese clips.
-        reaction = row[:4] + ("assets/reaction_audio/poke1.wav",) + row[5:]
-        self.assertNotIn("audio_url", self.memory._message_item(reaction))
+
+    def test_saved_reaction_replay_resolves_current_clip_and_fallback(self):
+        mid = self.store_line()
+        original = "assets/reaction_audio/kurisu_head_1.wav"
+        localized = "assets/reaction_audio/kurisu_head_1_en.wav"
+        self.memory.set_message_audio(mid, original)
+        directory = (self.tmp_backend / original).parent
+        directory.mkdir(parents=True)
+        (self.tmp_backend / original).write_bytes(b"Japanese")
+        (self.tmp_backend / localized).write_bytes(b"English")
+
+        with patch.object(voice_lang, "REACTION_AUDIO_DIR", directory):
+            self.voice("en")
+            row, = self.memory.load_memory_raw()
+            replay_url = row["audio_url"]
+            self.assertEqual(replay_url, "/message_audio/" + localized)
+            for route in ("speak", "voice"):
+                resp = self.client.post(f"/memory/{mid}/{route}")
+                self.assertEqual(resp.json, {"status": "ok", "audio_url": replay_url})
+            with self.client.get(replay_url) as clip:
+                self.assertEqual(clip.data, b"English")
+
+            self.voice("ko")  # No Korean fixture, including on replay of the old URL.
+            row, = self.memory.load_memory_raw()
+            self.assertEqual(row["audio_url"], "/message_audio/" + original)
+            resp = self.client.post(f"/memory/{mid}/speak")
+            self.assertEqual(resp.json["audio_url"], row["audio_url"])
+            with self.client.get(replay_url) as clip:
+                self.assertEqual(clip.data, b"Japanese")
+            self.assertEqual(self.memory.get_message_voice(mid)[1], original)
+
+            (self.tmp_backend / original).unlink()
+            row, = self.memory.load_memory_raw()
+            self.assertNotIn("audio_url", row)
+            self.assertEqual(self.client.post(f"/memory/{mid}/speak").status_code, 404)
 
     def test_prune_counts_language_clips(self):
         gen = Path(self.directory.name) / "gen"

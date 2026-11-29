@@ -187,7 +187,7 @@ const eyeOffIcon = (
   </svg>
 );
 
-import { interactions } from "./interactions";
+import { interactions, canHold, HOLD_MOTION } from "./interactions";
 import type { InteractionName } from "./interactions";
 import { TOUCH_TUNABLES, TouchBursts } from "./touchBursts";
 import type { TouchBurst, TouchMode } from "./touchBursts";
@@ -2547,14 +2547,68 @@ export default function App() {
     return loadingRef.current || (characterRef.current?.isSpeechBusy() ?? false);
   }
 
-  function handleInteraction(spot: InteractionName) {
+  // Press-and-hold on hands/waist (Natural): a press shorter than holdMinMs stays a tap
+  // (the click handles it); a longer one becomes "held for X s", capped at holdCapMs.
+  const touchHold = useRef<{ spot: InteractionName; start: number; timers: number[] } | null>(null);
+  const suppressTouchClick = useRef<InteractionName | null>(null);
+
+  function clearTouchHold() {
+    touchHold.current?.timers.forEach((t) => window.clearTimeout(t));
+    touchHold.current = null;
+  }
+
+  function startTouchHold(spot: InteractionName) {
+    if (!canHold(spot) || touchMode !== "natural") return;
+    clearTouchHold();
+    const start = performance.now();
+    const timers = [
+      window.setTimeout(() => {
+        if (touchHold.current?.spot !== spot || !touchBursts.canStartMotion(spot)) return;
+        if (characterRef.current?.playMotion(HOLD_MOTION) === "started") touchBursts.motionStarted(spot);
+      }, TOUCH_TUNABLES.holdMinMs),
+      window.setTimeout(() => {
+        if (touchHold.current?.spot !== spot) return;
+        clearTouchHold();
+        suppressTouchClick.current = spot;
+        handleInteraction(spot, TOUCH_TUNABLES.holdCapMs);
+      }, TOUCH_TUNABLES.holdCapMs),
+    ];
+    touchHold.current = { spot, start, timers };
+  }
+
+  function endTouchHold(spot: InteractionName) {
+    const hold = touchHold.current;
+    if (!hold || hold.spot !== spot) return;
+    const held = performance.now() - hold.start;
+    clearTouchHold();
+    if (held >= TOUCH_TUNABLES.holdMinMs) {
+      suppressTouchClick.current = spot;
+      handleInteraction(spot, held);
+    }
+  }
+
+  function clickTouch(spot: InteractionName) {
+    if (suppressTouchClick.current === spot) {
+      suppressTouchClick.current = null;
+      return;
+    }
+    handleInteraction(spot);
+  }
+
+  function handleInteraction(spot: InteractionName, holdMs?: number) {
     const convId = displayedConvIdRef.current;
     const mode = touchMode;
     if (convId == null || mode == null || sessionsBusyRef.current || touchSettingBusy) return;
     if (mode === "natural" && ceremonyPendingRef.current) return;
     setTouchNotice(false);
 
-    const motion = mode === "pre-recorded" && spot.endsWith("_shoulder")
+    // Hands and waist have no recorded lines yet: Pre-recorded plays the motion only.
+    if (mode === "pre-recorded" && canHold(spot)) {
+      characterRef.current?.playMotion(interactions[spot].motion);
+      return;
+    }
+    const motion = holdMs ? HOLD_MOTION
+      : mode === "pre-recorded" && spot.endsWith("_shoulder")
       ? "PokeReaction" : interactions[spot].motion;
     if (mode === "pre-recorded" && loadingRef.current) return;
     if (mode === "pre-recorded" || touchBursts.canStartMotion(spot)) {
@@ -2577,7 +2631,8 @@ export default function App() {
     const deliver = (bursts: TouchBurst[]) => void deliverTouch(
       convId, mode, scope, spokeBefore, playbackBefore, afterUserId, speechReady, bursts,
     );
-    if (mode === "natural") touchBursts.tap(spot, deliver);
+    if (mode === "natural" && holdMs) touchBursts.hold(spot, holdMs, deliver);
+    else if (mode === "natural") touchBursts.tap(spot, deliver);
     else deliver([{ spot, count: 1, elapsed_ms: 0, since_ms: null }]);
   }
 
@@ -2832,7 +2887,7 @@ export default function App() {
       return;
     }
     try {
-      if (message.audio_url) {
+      if (message.audio_url && !message.audio_url.startsWith("/reaction_audio/")) {
         await characterRef.current?.playSpeech(API_BASE + message.audio_url).catch((error) => {
           setStatus(error instanceof Error ? error.message : "Replay failed");
         });
@@ -3130,7 +3185,12 @@ export default function App() {
                   aria-label={interaction.label}
                   disabled={touchMode === null || sessionsBusy || touchSettingBusy ||
                     (touchMode === "natural" && ceremonyPending)}
-                  onClick={() => handleInteraction(name)}
+                  onClick={() => clickTouch(name)}
+                  onPointerDown={() => startTouchHold(name)}
+                  onPointerUp={() => endTouchHold(name)}
+                  onPointerLeave={() => endTouchHold(name)}
+                  onPointerCancel={() => endTouchHold(name)}
+                  onContextMenu={canHold(name) ? (event) => event.preventDefault() : undefined}
                 >
                   {interaction.label}
                 </button>

@@ -226,17 +226,64 @@ class TouchReactionTests(_Base):
                     self.assertEqual(self.post(**changes).status_code, 400)
         llm.assert_not_called()
 
+    def test_hand_and_waist_taps_and_holds_are_described_truthfully(self):
+        cases = (
+            ({"spot": "left_hand", "count": 1, "elapsed_ms": 0}, "touched your left hand."),
+            ({"spot": "right_hand", "count": 1, "elapsed_ms": 0, "hold_ms": 2340},
+             "held your right hand for 2.3 seconds."),
+            ({"spot": "left_waist", "count": 1, "elapsed_ms": 0, "hold_ms": 3000},
+             "held your waist for 3 seconds."),
+            ({"spot": "right_waist", "count": 2, "elapsed_ms": 500}, "touched your waist (2 taps over 500 ms)."),
+        )
+        for changes, fact in cases:
+            with self.subTest(changes=changes):
+                fake = _FakeLLM(eng="Hm?", jps="ん？")
+                with self.patched(fake):
+                    response = self.post(busy_taps=0, **changes)
+                self.assertEqual(response.status_code, 200, response.json)
+                self.assertIn(fact, self.prompt_text(fake))
+
+    def test_holds_are_capped_and_only_for_hands_and_waist(self):
+        with patch.object(self.chat, "get_llm") as llm:
+            for changes in ({"spot": "left_hand", "count": 1, "elapsed_ms": 0, "hold_ms": 3001},
+                            {"spot": "left_hand", "count": 1, "elapsed_ms": 0, "hold_ms": 0},
+                            {"spot": "head", "count": 1, "elapsed_ms": 0, "hold_ms": 1000}):
+                with self.subTest(changes=changes):
+                    self.assertEqual(self.post(**changes).status_code, 400)
+        llm.assert_not_called()
+
+    def test_pre_recorded_has_no_line_for_hands_or_waist(self):
+        self.client.post("/touchReactionSetting", json={"value": "pre-recorded"})
+        before = self.rows()
+        with patch.object(self.chat, "get_llm") as llm:
+            for spot in ("left_hand", "right_waist"):
+                with self.subTest(spot=spot):
+                    response = self.post(spot=spot, mode="pre-recorded", count=1, elapsed_ms=0)
+                    self.assertEqual(response.status_code, 400)
+        llm.assert_not_called()
+        self.assertEqual(self.rows(), before)
+
     def test_legacy_arm_alias_and_recorded_shoulders(self):
+        clips = Path(self.directory.name) / "touch_clips"
+        clips.mkdir()
+        (clips / "kurisu_arm_1.wav").touch()
+        (clips / "kurisu_arm_1_yue.wav").touch()
         with patch.object(self.chat, "get_llm") as llm, \
-                patch.object(self.touch.random, "choice", side_effect=lambda variants: variants[0]):
+                patch.object(self.touch.random, "choice", side_effect=lambda variants: variants[0]), \
+                patch.object(self.api.voice_lang, "REACTION_AUDIO_DIR", clips), \
+                patch.object(self.api.voice_lang, "get", return_value="yue") as voice:
             legacy = self.client.post("/doSpecialInteraction", json={"interaction_value": 3})
             self.assertEqual(legacy.status_code, 200)
-            self.assertEqual(legacy.json["audio_url"], "/reaction_audio/kurisu_arm_1.wav")
+            self.assertEqual(legacy.json["audio_url"], "/reaction_audio/kurisu_arm_1_yue.wav")
             self.assertEqual(legacy.json["japanese"], "ん？どうしたの？")
             self.client.post("/touchReactionSetting", json={"value": "pre-recorded"})
             shoulder = self.post(spot="left_shoulder", mode="pre-recorded", count=1, elapsed_ms=0)
             self.assertEqual(shoulder.status_code, 200)
             self.assertEqual(shoulder.json["audio_url"], legacy.json["audio_url"])
+            voice.return_value = "ko"
+            arm = self.post(spot="arm", mode="pre-recorded", count=1, elapsed_ms=0)
+            self.assertEqual(arm.status_code, 200)
+            self.assertEqual(arm.json["audio_url"], "/reaction_audio/kurisu_arm_1.wav")
         llm.assert_not_called()
 
     def test_rows_are_hidden_and_excluded_from_index_and_regenerate(self):

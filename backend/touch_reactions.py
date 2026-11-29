@@ -22,6 +22,7 @@ MAX_BURST_TAPS = 32
 MAX_BURST_MS = 1500
 MAX_BUSY_TAPS = 64
 MAX_BURSTS_PER_REACTION = 9
+MAX_HOLD_MS = 3000          # a held hand/waist counts up to this long
 MAX_SINCE_MS = 24 * 60 * 60 * 1000
 HEAD_TRUST_DELTA = 0.025
 GENERATION_WORKERS = 4
@@ -43,6 +44,16 @@ _SPOT_ACTIONS = {
     "right_arm": "poked your right arm",
     "left_shoulder": "poked your left shoulder",
     "right_shoulder": "poked your right shoulder",
+    "left_hand": "touched your left hand",
+    "right_hand": "touched your right hand",
+    "left_waist": "touched your waist",
+    "right_waist": "touched your waist",
+}
+
+# Spots that can be held down (Natural mode): what she is told she was held by.
+_HOLD_PARTS = {
+    "left_hand": "your left hand", "right_hand": "your right hand",
+    "left_waist": "your waist", "right_waist": "your waist",
 }
 
 _generation = ThreadPoolExecutor(GENERATION_WORKERS, thread_name_prefix="touch")
@@ -89,6 +100,7 @@ class Burst:
     count: int
     elapsed_ms: int
     since_ms: int | None
+    hold_ms: int | None = None
 
 
 @dataclass(frozen=True)
@@ -125,7 +137,12 @@ def _validate_spot_burst(data):
     if count == 1 and elapsed != 0:
         raise ValueError("Invalid touch burst")
     since = data.get("since_ms")
-    return Burst(spot, count, elapsed, None if since is None else _bounded_int(since, 0, MAX_SINCE_MS))
+    hold = data.get("hold_ms")
+    if hold is not None:
+        if spot not in _HOLD_PARTS:
+            raise ValueError("This spot cannot be held")
+        hold = _bounded_int(hold, 1, MAX_HOLD_MS)
+    return Burst(spot, count, elapsed, None if since is None else _bounded_int(since, 0, MAX_SINCE_MS), hold)
 
 
 def validate_burst(data):
@@ -150,7 +167,10 @@ def legacy_spot(interaction_id):
 def _event(bursts, busy_taps):
     lines = []
     for burst in bursts:
-        action = _SPOT_ACTIONS[burst.spot]
+        if burst.hold_ms:
+            action = f"held {_HOLD_PARTS[burst.spot]} for {round(burst.hold_ms / 1000, 1):g} seconds"
+        else:
+            action = _SPOT_ACTIONS[burst.spot]
         detail = f" ({burst.count} taps over {burst.elapsed_ms} ms)" if burst.count > 1 else ""
         since = "unknown" if burst.since_ms is None else f"{burst.since_ms / 1000:g} seconds"
         lines.append(f"The user {action}{detail}. Time since previous touch on this spot: {since}.")
@@ -179,6 +199,10 @@ def _save(conversation_id, spot, event, display, japanese, *, audio=None,
             print("[Touch] Could not update head-pat trust.")
     return {"response": display, "japanese": japanese, "audio_url": audio,
             "event_id": event_id, "response_id": response_id, "conversation_id": conversation_id}
+
+
+def has_recording(spot):
+    return spot in RECORDED_BY_SPOT
 
 
 def recorded_reaction(conversation_id, spot, *, after_user_id=None):

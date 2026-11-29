@@ -38,6 +38,7 @@ for every language (verified by ear 2026-11-20).
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import re
 import threading
 from typing import Dict, List, Optional, Tuple
@@ -325,6 +326,12 @@ def voice_text(jps: str, display_line: str, context=None,
 
 
 # --- Saved voice clips --------------------------------------------------------
+_REACTION_AUDIO_REL = "assets/reaction_audio/"
+REACTION_AUDIO_DIR = Path(__file__).resolve().parent / _REACTION_AUDIO_REL
+_REACTION_CLIP_RE = re.compile(r"(kurisu_[a-z]+_\d+)(?:_(?P<code>[a-z]+))?\.wav")
+_GENERATED_CLIP_RE = re.compile(r"voice_\d+(?:_(?P<code>[a-z]+))?\.wav")
+
+
 def clip_name(assistant_id, lang: str) -> str:
     """A saved voice clip's file name: Japanese keeps the old name exactly;
     another language adds its code so a ja clip is never replayed for an en
@@ -335,12 +342,35 @@ def clip_name(assistant_id, lang: str) -> str:
 
 
 def clip_language(audio_path: str) -> str:
-    """The voice language a saved audio file was spoken in: generated clips
-    carry it in the name (voice_12_en.wav); the pre-recorded interaction
-    lines (assets/reaction_audio) are Japanese."""
+    """Voice code from a generated or pre-recorded WAV name."""
     name = os.path.basename(str(audio_path or ""))
-    m = re.fullmatch(r"voice_\d+(?:_([a-z]+))?\.wav", name)
-    if m:
-        lang = m.group(1) or DEFAULT
-        return lang if lang in VOICES else DEFAULT
-    return DEFAULT
+    match = _GENERATED_CLIP_RE.fullmatch(name) or _REACTION_CLIP_RE.fullmatch(name)
+    code = match["code"] if match else None
+    return code if code in VOICES else DEFAULT
+
+
+def is_reaction_clip(audio_path: str | None) -> bool:
+    """Whether a saved audio path identifies a pre-recorded touch line."""
+    return bool(audio_path and audio_path.startswith(_REACTION_AUDIO_REL)
+                and _REACTION_CLIP_RE.fullmatch(audio_path[len(_REACTION_AUDIO_REL):]))
+
+
+def reaction_clip_name(filename: str, code: str) -> str:
+    """Name the same pre-recorded line in the given voice language."""
+    match = _REACTION_CLIP_RE.fullmatch(filename)
+    if match is None or code not in VOICES:
+        raise ValueError("Invalid reaction clip name or voice language")
+    suffix = "" if code == DEFAULT else f"_{code}"
+    return f"{match[1]}{suffix}.wav"
+
+
+def reaction_clip_path(audio_path: str, code: str | None = None) -> str | None:
+    """Select an existing clip by voice code, falling back to the original."""
+    filename = os.path.basename(audio_path)
+    preferred = reaction_clip_name(filename, code if code is not None else get())
+    if (REACTION_AUDIO_DIR / preferred).is_file():
+        return _REACTION_AUDIO_REL + preferred
+    original = reaction_clip_name(filename, DEFAULT)
+    if (REACTION_AUDIO_DIR / original).is_file():
+        return _REACTION_AUDIO_REL + original
+    return None

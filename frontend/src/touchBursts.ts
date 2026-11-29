@@ -3,6 +3,9 @@ import type { InteractionName } from "./interactions";
 // Keep payload bounds in sync with backend/touch_reactions.py.
 export const TOUCH_TUNABLES = {
   windowMs: 1_500,
+  // Press-and-hold on hands/waist: shorter presses are taps; holds count up to the cap.
+  holdMinMs: 400,
+  holdCapMs: 3_000,
   motionCooldownMs: 4_000,
   maxTaps: 32,
   maxBusyTaps: 64,
@@ -17,6 +20,7 @@ export type TouchBurst = {
   count: number;
   elapsed_ms: number;
   since_ms: number | null;
+  hold_ms?: number;
 };
 
 type Timer = ReturnType<typeof setTimeout>;
@@ -76,6 +80,34 @@ export class TouchBursts {
     }
     const burst: TouchBurst = {
       spot, count: 1, elapsed_ms: 0,
+      since_ms: previous === undefined ? null : Math.min(TOUCH_TUNABLES.maxSinceMs, Math.round(now - previous)),
+    };
+    if (!this.pending) {
+      const pending: Pending = {
+        first: now, spots: new Map(), deliver,
+        timer: this.time.set(() => this.finish(pending), TOUCH_TUNABLES.windowMs),
+      };
+      this.pending = pending;
+    }
+    this.pending.spots.set(spot, { first: now, burst });
+  }
+
+  /** A finished hold (ms, capped) joins the current window like a tap would. */
+  hold(spot: InteractionName, ms: number, deliver: (bursts: TouchBurst[]) => void) {
+    const holdMs = Math.max(1, Math.min(TOUCH_TUNABLES.holdCapMs, Math.round(ms)));
+    const now = this.time.now();
+    const previous = this.lastTap.get(spot);
+    this.lastTap.set(spot, now);
+    if (this.pending && now - this.pending.first >= TOUCH_TUNABLES.windowMs) {
+      this.finish(this.pending);
+    }
+    const activeSpot = this.pending?.spots.get(spot);
+    if (activeSpot) {
+      activeSpot.burst.hold_ms = Math.max(activeSpot.burst.hold_ms ?? 0, holdMs);
+      return;
+    }
+    const burst: TouchBurst = {
+      spot, count: 1, elapsed_ms: 0, hold_ms: holdMs,
       since_ms: previous === undefined ? null : Math.min(TOUCH_TUNABLES.maxSinceMs, Math.round(now - previous)),
     };
     if (!this.pending) {

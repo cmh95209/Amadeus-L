@@ -1614,6 +1614,10 @@ button {
   border-radius: 12px;
   color: transparent;
   cursor: pointer;
+  /* long-press on a phone holds her hand instead of opening a menu or selecting text */
+  -webkit-touch-callout: none;
+  user-select: none;
+  touch-action: manipulation;
 }
 
 .touch-button:focus-visible {

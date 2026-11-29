@@ -790,10 +790,10 @@ function Find-UsableConda($candidates){
 }
 
 # Install Miniconda (Anaconda's official "-latest" download) into $dest, for
-# this user only, without touching PATH or the PC's default Python. The
-# silent installer wants /D= LAST and WITHOUT quotes (also with spaces).
+# this user only, without registering the private copy or adding shortcuts.
+# The silent installer wants /D= LAST and WITHOUT quotes (also with spaces).
 # Returns $true when $dest\Scripts\conda.exe is there afterwards.
-function Get-MinicondaArgs($dest){ return ("/InstallationType=JustMe /AddToPath=0 /RegisterPython=0 /S /D=" + $dest) }
+function Get-MinicondaArgs($dest){ return ("/S /InstallationType=JustMe /NoRegistry=1 /RegisterPython=0 /AddToPath=0 /NoShortcuts=1 /D=" + $dest) }
 function Install-MinicondaDirect($dest, $failureColor = "Red"){
     $mcUrl = "https://repo.anaconda.com/miniconda/Miniconda3-latest-Windows-x86_64.exe"
     $mcExe = Join-Path $env:TEMP "Miniconda3-latest-Windows-x86_64.exe"
@@ -3423,7 +3423,10 @@ function Invoke-OutsideCleanup {
         if ($env:ProgramFiles) { $arguments += '--machine-packages', (Join-Path $env:ProgramFiles 'WinGet\Packages') }
         if (-not $existingInstall) { $arguments += '--receipts-only' }
         elseif (Test-CleanupStartup) { $arguments += '--apply', '--own-ffmpeg-ready' }
-        & $amPy -I -B $helper @arguments | ForEach-Object { Log $_ 'Cyan' }
+        & $amPy -I -B $helper @arguments 2>&1 | ForEach-Object {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-LogOnly ($_.ToString()) }
+            else { Log $_ 'Cyan' }
+        }
         $script:OutsideCleanupReported = $LASTEXITCODE -eq 0
     } catch { Log '  Could not finish checking older installations. Any unfinished cleanup will be checked on the next run.' 'Yellow' }
 }

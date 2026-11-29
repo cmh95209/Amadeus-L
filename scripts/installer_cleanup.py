@@ -31,7 +31,7 @@ GIB = 1024**3
 WINDOWS = os.name == "nt"
 REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
-LABELS = {"ffmpeg": "Gyan FFmpeg", "conda": "Conda", "embedder": "older copy of her memory model"}
+LABELS = {"ffmpeg": "FFmpeg", "conda": "Conda", "embedder": "older copy of her memory model"}
 WINDOWS_LOG_HEADER = re.compile(r"Amadeus install \(installer (v\d+\.\d+\.\d+(?:-pinned)?)\) started (.+)")
 UNIX_LOG_BANNER = re.compile(r"AMADEUS INSTALLER for (?:LINUX|MAC OS)\s+(v\d+\.\d+\.\d+(?:-pinned)?)")
 LEGACY_EMBED_VERSIONS = re.compile(r"v3\.(?:2\.\d+|3\.0)(?:-pinned)?")
@@ -508,7 +508,7 @@ def size_of(path):
 
 
 def matching_registration(records, kind, path, scope):
-    by_path = [entry for entry in records if entry.path and Path(entry.path) == path and entry.scope == scope]
+    by_path = [entry for entry in records if entry.scope == scope and registration_prefix(entry, kind) == path]
     if len(by_path) != 1:
         return None
     entry = by_path[0]
@@ -516,16 +516,36 @@ def matching_registration(records, kind, path, scope):
         return None
     if kind == "ffmpeg" and entry.package == FFMPEG_ID:
         return entry
-    if kind == "conda" and re.match(r"^(?:Miniconda3|Miniforge3)(?:\s|$)", entry.name):
+    if kind == "conda":
         return entry
     return None
 
 
-def registered_uninstaller(path, entry):
+def conda_uninstaller_path(entry):
+    product = entry.name.split(maxsplit=1)[0] if entry.name else ""
+    if product not in {"Miniconda3", "Miniforge3"}:
+        return None
     match = re.match(r'^\s*"?(.+?\.exe)(?:"|\s|$)', entry.uninstaller, re.IGNORECASE)
     executable = Path(match[1]) if match else None
-    if (executable is None or executable.parent != path
-            or executable.name.lower() not in {"uninstall-miniconda3.exe", "uninstall-miniforge3.exe"}):
+    if executable and executable.is_absolute() and executable.name.lower() == f"uninstall-{product.lower()}.exe":
+        return executable
+    return None
+
+
+def registration_prefix(entry, kind):
+    location = Path(entry.path) if entry.path else None
+    if kind != "conda":
+        return location
+    # Constructor's NSIS uninstall entry can omit InstallLocation.
+    executable = conda_uninstaller_path(entry)
+    if executable and (location is None or executable.parent == location):
+        return executable.parent
+    return None
+
+
+def registered_uninstaller(path, entry):
+    executable = conda_uninstaller_path(entry)
+    if not executable or executable.parent != path:
         raise ValueError("the original Conda uninstaller could not be verified")
     ordinary(executable)
     if not executable.is_file():
@@ -588,17 +608,16 @@ def proof(kind, path, events, registration, runtime_model, links, home, size):
                   if event.kind == kind and event.path in (None, path) and near_event(path, event)), None)
     if event is None:
         raise ValueError("the current installation could not be matched to an Amadeus install event")
-    if registration and registration.date and registration.date != event.time.strftime("%Y%m%d"):
+    if registration and (registration.date or kind == "ffmpeg") and registration.date != event.time.strftime("%Y%m%d"):
         raise ValueError("the registered install date differs from the Amadeus log")
     result = {"key": instance(path), "method": "tree", "size": size}
     if kind == "ffmpeg":
         if registration is None:
             raise ValueError("there is no matching WinGet installation record")
-        files = [file for file, _ in tree_files(path)]
-        executables = [file for file in files if file.name.lower() in ("ffmpeg.exe", "ffprobe.exe")]
-        if (sorted(file.name.lower() for file in executables) != ["ffmpeg.exe", "ffprobe.exe"]
-                or any(not original_file(file, event) for file in files)):
-            raise ValueError("the WinGet payload does not match the original installation")
+        # WinGet can preserve the zip's timestamps. Only the package directory dates this install.
+        executables = [file for file, _ in tree_files(path) if file.name.lower() in ("ffmpeg.exe", "ffprobe.exe")]
+        if sorted(file.name.lower() for file in executables) != ["ffmpeg.exe", "ffprobe.exe"]:
+            raise ValueError("the WinGet folder lacks a unique ffmpeg.exe and ffprobe.exe")
         result.update(method="winget", files={str(file): instance(file) for file in executables}, tree=tree_inventory(path))
     elif kind == "conda":
         if WINDOWS and registration is None:
@@ -610,21 +629,22 @@ def proof(kind, path, events, registration, runtime_model, links, home, size):
         if registration and not registration.name.startswith(event.product + " ") and registration.name != event.product:
             raise ValueError("the registered Conda distribution differs from the log")
         stock_conda(path, links, home, event.product)
-        if not original_file(path / "conda-meta" / "history", event):
-            raise ValueError("the base metadata does not match the recorded installation")
         executable = registered_uninstaller(path, registration) if WINDOWS else path / "uninstall.sh"
         ordinary(executable)
+        # The vendor can ship history and its uninstaller support files with build-time timestamps.
+        conda_files = [path / "conda-meta" / "history"]
         if executable.is_file():
-            if not original_file(executable, event):
-                raise ValueError("the Conda uninstaller has changed")
-            result.update(method="conda-uninstaller", files={str(executable): instance(executable)})
+            conda_files.append(executable)
             if WINDOWS:
-                for name in ("pre_uninstall.bat", "_conda.exe"):
-                    payload = path / name
-                    if metadata(payload):
-                        if not original_file(payload, event):
-                            raise ValueError("the Conda uninstaller files have changed")
-                        result["files"][str(payload)] = instance(payload)
+                conda_files.extend(path / name for name in ("pre_uninstall.bat", "_conda.exe") if metadata(path / name))
+            result["method"] = "conda-uninstaller"
+        for file in conda_files:
+            ordinary(file)
+            if not file.is_file() or datetime.fromtimestamp(file.stat().st_mtime) > event.time + LOG_RESOLUTION:
+                raise ValueError("Conda's history or uninstaller files changed after installation")
+        if result["method"] == "conda-uninstaller":
+            result["files"] = {str(file): instance(file) for file in conda_files}
+            result["file_mtimes"] = {str(file): file.stat().st_mtime_ns for file in conda_files}
         result["product"] = event.product
         result["links"] = {str(old): str(new) for old, new in links.items() if old.parent == path / "envs"}
     else:
@@ -642,8 +662,10 @@ def verify_payload(path, record):
     if instance(path) != record["key"]:
         raise ValueError("the installation at this location changed")
     for file, key in record.get("files", {}).items():
+        mtime = record.get("file_mtimes", {}).get(file)
         file = Path(file)
-        if not file.is_relative_to(path) or instance(file) != key:
+        if (not file.is_relative_to(path) or instance(file) != key
+                or (mtime is not None and file.stat().st_mtime_ns != mtime)):
             raise ValueError("the installed files changed")
 
 
@@ -764,29 +786,33 @@ def removal_finished(kind, path, scope, record):
         return not metadata(stage)
     if "registration" in record:
         saved = Registration(**record["registration"])
-        return not any(entry.scope == scope and (entry.key == saved.key or (entry.path and Path(entry.path) == path))
+        return not any(entry.scope == scope and (entry.key == saved.key or registration_prefix(entry, kind) == path)
                        for entry in windows_registrations())
     return True
 
 
-def manual(kind, path, registration):
+def manual(kind, registration):
     if kind == "ffmpeg" and registration:
         return f"If you no longer need it, run winget uninstall --id {FFMPEG_ID} --exact --scope {registration.scope}."
     if kind == "conda":
-        return ("If you no longer need it, remove it in Windows Settings > Apps." if WINDOWS else
-                "If you no longer need it, follow the Conda distribution's uninstall instructions for this prefix.")
+        if WINDOWS and registration:
+            return "If you no longer need it, remove it in Windows Settings > Apps."
+        return "If you no longer need it, follow Conda's manual uninstall instructions for this folder."
     return "If you no longer need it, you can remove this folder yourself."
 
 
-def show_result(kind, path, size, *, removed=False, reason="", registration=None):
-    location = f"{LABELS[kind]}, {size:.2f} GB at {path}" if size is not None else f"{LABELS[kind]} at {path} (size unavailable)"
+def show_result(kind, path, size, *, removed=False, reason="", registration=None, incomplete=False):
+    amount = f"{size:.2f} GB" if size is not None else "size unavailable"
+    location = f"{LABELS[kind]} ({amount}, {path})"
     if removed:
         warning = " Update any other Amadeus copy that used this Conda." if kind == "conda" else ""
         print(f"  Removed {location}. Amadeus installed it in an earlier version and now uses its own copy.{warning}")
     else:
-        warning = " Other Amadeus copies that used this Conda may need to update." if (
-            kind == "conda" and "incomplete" in reason.lower()) else ""
-        print(f"  Kept {location}. {reason.rstrip('.')}. {manual(kind, path, registration)}{warning}")
+        print(f"  Cleanup detail for {LABELS[kind]} at {path}: {reason}", file=sys.stderr)
+        explanation = ("cleanup is incomplete and will be checked on the next run" if incomplete else
+                       "Amadeus could not verify this copy is safe to remove")
+        warning = " Other Amadeus copies that used this Conda may need to update." if kind == "conda" and incomplete else ""
+        print(f"  Kept {location} because {explanation}. {manual(kind, registration)}{warning}")
 
 
 def record_outside_changes(receipt, changes, links, install, menu):
@@ -926,10 +952,7 @@ def cleanup(args):
                 raise ValueError("the original uninstall information changed")
             eligible[kind, path, scope] = (new_record, registration)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
-            reason = str(exc) if isinstance(exc, ValueError) else "its files or install records could not be checked"
-            if record:
-                reason = "Cleanup is incomplete. " + reason
-            show_result(kind, path, size, reason=reason, registration=registration)
+            show_result(kind, path, size, reason=str(exc), registration=registration, incomplete=bool(record))
 
     if len(discovered_portables) == 1:
         path, matching = next(iter(discovered_portables.items()))
@@ -954,14 +977,13 @@ def cleanup(args):
             save_json(receipt, changes)
             save_json(journal, pending)
             show_result(kind, path, record["size"], removed=True)
-        except (OSError, ValueError, subprocess.SubprocessError):
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
             if kind == "conda":
                 try:
                     restore_links(path, record, links)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     pass
-            show_result(kind, path, record["size"], reason="cleanup is incomplete and will be checked on the next run",
-                        registration=registration)
+            show_result(kind, path, record["size"], reason=str(exc), registration=registration, incomplete=True)
 
 
 def main():
@@ -976,7 +998,8 @@ def main():
     args = parser.parse_args()
     try:
         cleanup(args)
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        print(f"  Outside cleanup could not continue: {exc}", file=sys.stderr)
         print("  Could not check the outside-install records. Any unfinished cleanup will be checked on the next run.")
         return 1
     return 0

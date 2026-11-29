@@ -132,10 +132,10 @@ class CondaVersionTests(unittest.TestCase):
                          "A=True")
 
     def test_silent_install_arguments(self):
-        out = self.run_ps("Get-MinicondaArgs 'C:\\Users\\Jo Smith\\.amadeus-tools\\miniconda3'")
-        self.assertTrue(out.endswith("/D=C:\\Users\\Jo Smith\\.amadeus-tools\\miniconda3"), out)
+        out = self.run_ps("Get-MinicondaArgs 'C:\\Users\\Jo Smith\\Amadeus\\runtime\\miniconda3'")
+        self.assertTrue(out.endswith("/D=C:\\Users\\Jo Smith\\Amadeus\\runtime\\miniconda3"), out)
         self.assertNotIn('"', out)
-        for flag in ("/InstallationType=JustMe", "/AddToPath=0", "/RegisterPython=0", "/S "):
+        for flag in ("/InstallationType=JustMe", "/NoRegistry=1", "/AddToPath=0", "/RegisterPython=0", "/NoShortcuts=1", "/S "):
             self.assertIn(flag, out)
 
 

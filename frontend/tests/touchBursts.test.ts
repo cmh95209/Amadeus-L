@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { canHold, hasRecording, interactions } from "../src/interactions";
+import type { InteractionName } from "../src/interactions";
 import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "../src/touchBursts";
 import type { TouchBurst } from "../src/touchBursts";
 import { latestRealUserId, mergeTouchRows, touchLines } from "../src/touchMessages";
@@ -173,4 +175,84 @@ function setup() {
   const hand = got[0].find((b) => b.spot === "left_hand");
   assert.equal(hand?.hold_ms, TOUCH_TUNABLES.holdCapMs);
   assert.equal(got[0].find((b) => b.spot === "head")?.hold_ms, undefined);
+}
+
+{
+  for (const part of ["hand", "arm", "shoulder", "waist", "cheek", "breast"] as const) {
+    assert.ok(parseFloat(interactions[`left_${part}`].position.left) > 50, `left_${part}`);
+    assert.ok(parseFloat(interactions[`right_${part}`].position.left) < 50, `right_${part}`);
+  }
+}
+
+{
+  const motionOnly = new Set(["left_hand", "right_hand", "left_waist", "right_waist",
+    "lips", "left_cheek", "right_cheek"]);
+  for (const spot of Object.keys(interactions) as InteractionName[]) {
+    assert.equal(canHold(spot), true, spot);
+    assert.equal(hasRecording(spot), !motionOnly.has(spot), spot);
+  }
+  for (const spot of ["lips", "left_cheek", "right_cheek", "left_breast", "right_breast"] as const) {
+    const { hold, bursts, advance } = setup();
+    const got: TouchBurst[][] = [];
+    let motions = 0;
+    hold.start(spot, () => motions++);
+    advance(TOUCH_TUNABLES.holdMinMs);
+    assert.equal(motions, 1);
+    const held = hold.release(spot);
+    assert.equal(held, TOUCH_TUNABLES.holdMinMs);
+    assert.equal(hold.consumeClick(spot), true);
+    bursts.hold(spot, held!, (batch) => got.push(batch));
+    advance(TOUCH_TUNABLES.windowMs);
+    assert.deepEqual(got, [[{
+      spot, count: 1, elapsed_ms: 0, since_ms: null, hold_ms: TOUCH_TUNABLES.holdMinMs,
+    }]]);
+  }
+}
+
+{
+  const { bursts, advance } = setup();
+  const received: { spots: TouchBurst[]; chest?: TouchBurst }[] = [];
+  const deliver = (spots: TouchBurst[], chest?: TouchBurst) => received.push({ spots, chest });
+  bursts.tap("right_breast"); // While speaking, this updates recency for the combined spot.
+  advance(130);
+  bursts.tap("left_breast", deliver);
+  advance(230);
+  bursts.tap("chest", deliver);
+  advance(170);
+  bursts.hold("right_breast", 1800, deliver);
+  advance(300);
+  bursts.tap("right_breast", deliver);
+  advance(TOUCH_TUNABLES.windowMs);
+  assert.deepEqual(received, [{
+    spots: [
+      { spot: "left_breast", count: 1, elapsed_ms: 0, since_ms: null },
+      { spot: "chest", count: 1, elapsed_ms: 0, since_ms: null },
+      { spot: "right_breast", count: 2, elapsed_ms: 300, since_ms: 530, hold_ms: 1800 },
+    ],
+    chest: { spot: "chest", count: 3, elapsed_ms: 700, since_ms: 130, hold_ms: 1800 },
+  }]);
+}
+
+{
+  const translate = (key: string, vars?: Record<string, string>) =>
+    (fr.page[key as keyof typeof fr.page] ?? key).replace("{1}", vars?.["1"] ?? "{1}");
+  assert.deepEqual(touchLines([
+    { spot: "chest", count: 1, hold_ms: 2340 },
+    { spot: "lips", count: 1 },
+    { spot: "head", count: 1, hold_ms: 2340 },
+    { spot: "right_cheek", count: 1 },
+    { spot: "left_breast", count: 1, hold_ms: 2340 },
+    { spot: "left_waist", count: 1 },
+    { spot: "right_arm", count: 1, hold_ms: 2340 },
+    { spot: "left_shoulder", count: 1, hold_ms: 2340 },
+  ], translate, "fr"), [
+    "Tu as gardé la main au-dessus de sa poitrine pendant 2,3 s",
+    "Tu lui as touché les lèvres doucement",
+    "Tu lui as caressé la tête pendant 2,3 s",
+    "Tu lui as donné un petit coup de doigt sur la joue droite",
+    "Tu lui as touché le sein gauche pendant 2,3 s",
+    "Tu lui as touché le côté gauche de la taille",
+    "Tu lui as tenu le bras droit pendant 2,3 s",
+    "Tu lui as massé l’épaule gauche pendant 2,3 s",
+  ]);
 }

@@ -771,6 +771,7 @@ export async function sendTouchReaction(
   bursts: TouchBurst[],
   afterUserId: number,
   busyTaps: number,
+  chestBurst?: TouchBurst,
 ): Promise<{ reply: MessageReply & { assistantId: number; userId: number; japanese: string };
              detail?: TouchDetail[] } |
            { superseded: true; mode?: TouchMode }> {
@@ -779,7 +780,7 @@ export async function sendTouchReaction(
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ ...(mode === "natural" ? { bursts } : bursts[0]),
+    body: JSON.stringify({ ...(mode === "natural" ? { bursts, chest_burst: chestBurst } : bursts[0]),
       mode, after_user_id: afterUserId, busy_taps: busyTaps }),
   });
 

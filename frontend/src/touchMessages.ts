@@ -7,6 +7,11 @@ export type TouchDetail = { spot: TouchSpot; count: number; hold_ms?: number | n
 const TAP: Record<TouchSpot, string> = {
   head: "You patted her head",
   chest: "You touched her chest",
+  left_breast: "You brushed your hand against her left breast",
+  right_breast: "You brushed your hand against her right breast",
+  lips: "You touched her lips gently",
+  left_cheek: "You poked her left cheek",
+  right_cheek: "You poked her right cheek",
   neck: "You tickled her neck",
   belly: "You rubbed her belly",
   arm: "You poked her arm",
@@ -16,15 +21,28 @@ const TAP: Record<TouchSpot, string> = {
   right_shoulder: "You poked her right shoulder",
   left_hand: "You touched her left hand",
   right_hand: "You touched her right hand",
-  left_waist: "You touched her waist",
-  right_waist: "You touched her waist",
+  left_waist: "You touched the left side of her waist",
+  right_waist: "You touched the right side of her waist",
 };
 
 const HOLD: Partial<Record<TouchSpot, string>> = {
+  chest: "You held your hand over her chest for {1} s",
+  left_breast: "You touched her left breast for {1} s",
+  right_breast: "You touched her right breast for {1} s",
+  lips: "You gently brushed your finger across her lips for {1} s",
+  left_cheek: "You caressed her left cheek for {1} s",
+  right_cheek: "You caressed her right cheek for {1} s",
+  head: "You stroked her head for {1} s",
+  left_arm: "You held her left arm for {1} s",
+  right_arm: "You held her right arm for {1} s",
+  neck: "You caressed her neck for {1} s",
+  belly: "You rubbed her belly for {1} s",
+  left_shoulder: "You massaged her left shoulder for {1} s",
+  right_shoulder: "You massaged her right shoulder for {1} s",
   left_hand: "You held her left hand for {1} s",
   right_hand: "You held her right hand for {1} s",
-  left_waist: "You held her by the waist for {1} s",
-  right_waist: "You held her by the waist for {1} s",
+  left_waist: "You held the left side of her waist for {1} s",
+  right_waist: "You held the right side of her waist for {1} s",
 };
 
 const SECONDS_PRECISION = 1;

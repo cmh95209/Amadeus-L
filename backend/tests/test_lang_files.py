@@ -55,6 +55,50 @@ class LangFileTests(unittest.TestCase):
             missing = set(self.en["codes"]) - set(load(code).get("codes") or {})
             self.assertEqual(missing, set(), code)
 
+    def test_touch_labels_and_bubbles_are_translated(self):
+        keys = (
+            "Touch her lips",
+            "You touched her lips gently",
+            "You held your hand over her chest for {1} s",
+            "You gently brushed your finger across her lips for {1} s",
+            "You stroked her head for {1} s",
+            "You caressed her neck for {1} s",
+            "You rubbed her belly for {1} s",
+            "Touch her left cheek",
+            "Touch her right cheek",
+            "Touch her left breast",
+            "Touch her right breast",
+            "Touch the left side of her waist",
+            "Touch the right side of her waist",
+            "Poke her left shoulder",
+            "Poke her right shoulder",
+            "You brushed your hand against her left breast",
+            "You brushed your hand against her right breast",
+            "You poked her left cheek",
+            "You poked her right cheek",
+            "You touched the left side of her waist",
+            "You touched the right side of her waist",
+            "You touched her left breast for {1} s",
+            "You touched her right breast for {1} s",
+            "You caressed her left cheek for {1} s",
+            "You caressed her right cheek for {1} s",
+            "You held her left arm for {1} s",
+            "You held her right arm for {1} s",
+            "You massaged her left shoulder for {1} s",
+            "You massaged her right shoulder for {1} s",
+            "You held the left side of her waist for {1} s",
+            "You held the right side of her waist for {1} s",
+        )
+        for code in display_lang.LANGUAGES:
+            page = load(code)["page"]
+            for key in keys:
+                with self.subTest(code=code, key=key):
+                    value = page[key]
+                    self.assertTrue(value.strip())
+                    self.assertEqual(SLOT.findall(value), SLOT.findall(key))
+                    if code != "en":
+                        self.assertNotEqual(value, key)
+
     def test_report_missing_lines(self):
         # Information only: lines added since the last fill show in English.
         for code in display_lang.LANGUAGES:

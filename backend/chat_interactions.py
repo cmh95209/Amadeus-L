@@ -12,6 +12,7 @@ RECORDED_BY_SPOT = {
     "chest": 1, "head": 2, "neck": 6, "belly": 5,
     "arm": 4, "left_arm": 4, "right_arm": 4,
     "left_shoulder": 4, "right_shoulder": 4,
+    "left_breast": 1, "right_breast": 1,
 }
 
 

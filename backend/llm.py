@@ -599,6 +599,18 @@ class _QuickTestChatOpenAI(_ThoughtFreeChatOpenAI):
     _busy_retry: ClassVar[bool] = False
 
 
+class TouchBlocked(ValueError):
+    """The provider returned no reply for a touch (a safety filter, usually).
+
+    `reasons` are the provider's finish reasons; `details` any extra fields it
+    sent (e.g. a block reason), kept only for the log line."""
+
+    def __init__(self, reasons, details=None):
+        self.reasons = list(reasons)
+        self.details = dict(details or {})
+        super().__init__("Touch reaction returned no message")
+
+
 class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
     """A strict one-call client for generated touch reactions."""
 
@@ -613,7 +625,10 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
         data = response if isinstance(response, dict) else response.model_dump()
         choices = data.get("choices")
         if not data.get("error") and (not choices or any(choice.get("message") is None for choice in choices)):
-            raise ValueError("Touch reaction returned no message")
+            reasons = [str(choice.get("finish_reason")) for choice in choices or []]
+            extra = {k: v for k, v in data.items()
+                     if k not in ("choices", "id", "object", "created", "model", "usage")}
+            raise TouchBlocked(reasons or ["no choices"], extra)
         return super()._create_chat_result(response, generation_info)
 
 

@@ -6661,7 +6661,7 @@ def _regenerate_moment(answering_id, excluded):
 # ---------- NATURAL TOUCH REPLIES ----------
 
 @chatgpt_llm.user_message
-def generate_touch_pack(conversation_id, read_event, deadline):
+def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0):
     """Read normal chat context, then turn the pending taps into one user message."""
     internal_context = store.load_internal_context(conversation_id=conversation_id)
     context = store.build_prompt_messages(conversation_id=conversation_id, unstored_user="")
@@ -6692,11 +6692,23 @@ def generate_touch_pack(conversation_id, read_event, deadline):
 
     tools = [convert_to_openai_tool(AmadeusPack)]
     bound = client.bind_tools(tools, tool_choice="required")
-    reply = _invoke_prompt(bound, prepare(), base_client=client, schema=tools,
-                          deadline=deadline, refresh=refresh)
-    metadata = getattr(reply, "response_metadata", None) or {}
-    finish_reason = str(metadata.get("finish_reason") or "").lower()
-    if finish_reason in ("content_filter", "safety", "length"):
+    for attempt in range(block_retries + 1):
+        try:
+            reply = _invoke_prompt(bound, prepare(), base_client=client, schema=tools,
+                                  deadline=deadline, refresh=refresh)
+            metadata = getattr(reply, "response_metadata", None) or {}
+            finish_reason = str(metadata.get("finish_reason") or "").lower()
+            if finish_reason in ("content_filter", "safety", "prohibited_content"):
+                raise _llm_module.TouchBlocked([finish_reason])
+            break
+        except _llm_module.TouchBlocked as blocked:
+            # Log what the provider said (no user text), then ask once more:
+            # these filters are not consistent from one call to the next.
+            print(f"[Touch] Reply blocked by the model provider (attempt {attempt + 1}): "
+                  f"finish_reason={blocked.reasons} details={str(blocked.details)[:300]}")
+            if attempt >= block_retries or time.monotonic() >= deadline:
+                raise
+    if finish_reason == "length":
         raise ValueError("Touch reaction did not complete")
     calls = getattr(reply, "tool_calls", None) or []
     if len(calls) != 1 or calls[0].get("name") != "AmadeusPack":

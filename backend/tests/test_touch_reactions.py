@@ -69,7 +69,7 @@ class TouchReactionTests(_Base):
             response = self.post(spot="chest", count=1, elapsed_ms=0, busy_taps=0)
         self.assertEqual(response.status_code, 200, response.json)
         event = fake.messages[-1]["content"]
-        self.assertRegex(event, r"^\[Interaction event: The user touched your chest\. "
+        self.assertRegex(event, r"^\[Touch event - The user touched your chest\. "
                                 r"Time since previous touch on this spot: 2\.1 seconds\.\n"
                                 r"Local time: \d{2}:\d{2}\.\]$")
         prompt = self.prompt_text(fake)
@@ -159,6 +159,15 @@ class TouchReactionTests(_Base):
             original = first.result(timeout=5)
         self.assertEqual((original.status_code, result.status_code), (200, 200))
         self.assertEqual(original.json["response_id"], result.json["response_id"])
+        self.assertEqual(original.json["event_id"], result.json["event_id"])
+        self.assertEqual(original.json["touch_detail"], result.json["touch_detail"])
+        self.assertEqual(original.json["touch_detail"], [
+            {"spot": "chest", "count": 4, "hold_ms": None},
+            {"spot": "head", "count": 4, "hold_ms": None},
+        ])
+        visible = self.memory.load_memory_raw(self.tab_a)
+        self.assertEqual(visible[-2]["id"], original.json["event_id"])
+        self.assertEqual(visible[-2]["touch_detail"], original.json["touch_detail"])
         self.assertIn("speech_id", original.json)
         self.assertNotIn("speech_id", result.json)
         fake.invoke.assert_called_once()
@@ -211,7 +220,9 @@ class TouchReactionTests(_Base):
         first_call, second_call = fake.invoke.call_args_list
         self.assertIn("tickled your neck", first_call.args[0][-1]["content"])
         self.assertIn("rubbed your belly", second_call.args[0][-1]["content"])
-        self.assertIn("tickled your neck", str(second_call.args[0][:-1]))
+        self.assertIn({"role": "user", "content": "[Touch event - the user tickled your neck (4 times).]"},
+                      second_call.args[0][:-1])
+        self.assertNotIn("Time since previous touch", str(second_call.args[0][:-1]))
 
     def test_burst_validation_rejects_bad_inputs_before_generation(self):
         invalid = (
@@ -242,6 +253,9 @@ class TouchReactionTests(_Base):
                     response = self.post(busy_taps=0, **changes)
                 self.assertEqual(response.status_code, 200, response.json)
                 self.assertIn(fact, self.prompt_text(fake))
+                self.assertEqual(response.json["touch_detail"], [{
+                    "spot": changes["spot"], "count": changes["count"], "hold_ms": changes.get("hold_ms"),
+                }])
 
     def test_holds_are_capped_and_only_for_hands_and_waist(self):
         with patch.object(self.chat, "get_llm") as llm:
@@ -274,6 +288,9 @@ class TouchReactionTests(_Base):
                 patch.object(self.api.voice_lang, "get", return_value="yue") as voice:
             legacy = self.client.post("/doSpecialInteraction", json={"interaction_value": 3})
             self.assertEqual(legacy.status_code, 200)
+            self.assertEqual(set(legacy.json), {
+                "status", "response", "japanese", "audio_url", "event_id", "response_id", "conversation_id",
+            })
             self.assertEqual(legacy.json["audio_url"], "/reaction_audio/kurisu_arm_1_yue.wav")
             self.assertEqual(legacy.json["japanese"], "ん？どうしたの？")
             self.client.post("/touchReactionSetting", json={"value": "pre-recorded"})
@@ -286,7 +303,7 @@ class TouchReactionTests(_Base):
             self.assertEqual(arm.json["audio_url"], "/reaction_audio/kurisu_arm_1.wav")
         llm.assert_not_called()
 
-    def test_rows_are_hidden_and_excluded_from_index_and_regenerate(self):
+    def test_rows_are_visible_and_excluded_from_index_and_regenerate(self):
         from transcript_vector_index import source_rows
 
         tab = self.memory.create_conversation()
@@ -301,15 +318,44 @@ class TouchReactionTests(_Base):
                                   (tab,)).fetchall()
             self.assertEqual(marked, [("user", "head"), ("assistant", "head")])
             self.assertEqual(source_rows(conn, [reply["event_id"], reply["response_id"]]), [])
-        visible, = self.memory.load_memory_raw(tab)
-        self.assertTrue(visible["is_touch"])
-        self.assertEqual(visible["id"], reply["response_id"])
-        self.assertIn("reaction_audio", visible["audio_url"])
+        event, answer = self.memory.load_memory_raw(tab)
+        self.assertTrue(event["is_touch"] and answer["is_touch"])
+        self.assertEqual((event["id"], answer["id"]), (reply["event_id"], reply["response_id"]))
+        self.assertEqual(event["touch_detail"], reply["touch_detail"])
+        self.assertIn("reaction_audio", answer["audio_url"])
         with self.assertRaisesRegex(ValueError, "Nothing to regenerate"):
             self.chat.regenerateReply()
         self.memory.append_message("user", "The actual first message", conversation_id=tab)
         title = next(row["title"] for row in self.memory.list_conversations() if row["id"] == tab)
         self.assertEqual(title, "The actual first message")
+
+    def test_two_consecutive_touches_share_the_real_user_anchor_and_delete_from_either_side(self):
+        self.touch.save_mode("pre-recorded")
+        real_id = self.memory.latest_user_message_id(self.tab_a)
+        first = self.post(mode="pre-recorded", after_user_id=real_id)
+        second = self.post(mode="pre-recorded", after_user_id=real_id, spot="neck")
+        self.assertEqual((first.status_code, second.status_code), (200, 200))
+        self.assertEqual(self.memory.latest_user_message_id(self.tab_a), real_id)
+        for response, half in ((first, "event_id"), (second, "response_id")):
+            removed = self.client.delete(f"/memory/{response.json[half]}")
+            self.assertEqual(removed.status_code, 200)
+            self.assertCountEqual(removed.json["deleted_ids"],
+                                  [response.json["event_id"], response.json["response_id"]])
+        self.assertFalse(any(row.get("is_touch") for row in self.memory.load_memory_raw(self.tab_a)))
+
+    def test_legacy_event_is_visible_without_structured_detail_and_compacted_for_history(self):
+        event_id, _ = self.memory.append_touch_reaction(
+            self.tab_a, "head",
+            "[Interaction event: The user patted your head (3 taps over 500 ms). "
+            "Time since previous touch on this spot: unknown.\nLocal time: 13:15.]",
+            "That tickles.", "くすぐったいよ。",
+        )
+        event = self.memory.load_memory_raw(self.tab_a)[-2]
+        self.assertEqual(event["id"], event_id)
+        self.assertTrue(event["is_touch"])
+        self.assertNotIn("touch_detail", event)
+        saved = self.memory.load_memory_for_prompt(self.tab_a)[-2]
+        self.assertEqual(saved["content"], "[Touch event - the user patted your head (3 times).]")
 
     def test_generation_stays_pinned_and_yields_to_a_newer_user_turn(self):
         tab_b = self.memory.create_conversation("Other chat")

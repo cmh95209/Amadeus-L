@@ -195,10 +195,12 @@ class ReplyRecoveryTests(_FreshAppTests):
 
         self.assertEqual(self.memory.load_request_turn(self.conv, request_id), (user_id, None))
         self.assertIsNone(self.memory.load_unanswered_content(self.conv, event_id))
-        question, reaction = self.memory.load_memory_raw(self.conv)
+        # Touch bubbles are visible: the event row shows between the two.
+        question, event, reaction = self.memory.load_memory_raw(self.conv)
         self.assertEqual((question["id"], question["client"], question["request_id"]),
                          (user_id, "phone", request_id))
         self.assertNotIn("is_touch", question)
+        self.assertEqual((event["id"], event["is_touch"]), (event_id, True))
         self.assertEqual(reaction["id"], touch_id)
         self.assertTrue(reaction["is_touch"])
 

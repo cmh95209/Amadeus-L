@@ -1,5 +1,5 @@
-import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { refreshLanguage } from "./i18n";
+import { FormEvent, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
 import { currentDevice, loadDevicePreference, parseDevice, saveDevicePreference } from "./clientContext";
 import type { DevicePreference } from "./clientContext";
 import {
@@ -189,8 +189,10 @@ const eyeOffIcon = (
 
 import { interactions, canHold, HOLD_MOTION } from "./interactions";
 import type { InteractionName } from "./interactions";
-import { TOUCH_TUNABLES, TouchBursts } from "./touchBursts";
+import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "./touchBursts";
 import type { TouchBurst, TouchMode } from "./touchBursts";
+import { latestRealUserId, mergeTouchRows, touchLines } from "./touchMessages";
+import type { TouchDetail } from "./touchMessages";
 
 // Server tags can carry an "org/" prefix (e.g. "unsloth/Qwen3.8-27B-GGUF")
 // while the model Amadeus actually talks to is the bare name. Compare on the
@@ -243,6 +245,10 @@ const REASONING_CHOICES: Array<[ReasoningLevel, string]> = [
 
 const DEVICE_LABELS = { desktop: "Desktop", phone: "Phone", glasses: "Glasses" } as const;
 const DEVICE_ICONS = { desktop: "🖥", phone: "📱", glasses: "👓" } as const;
+function TouchEventText({ detail }: { detail?: TouchDetail[] }) {
+  const language = useSyncExternalStore(subscribe, currentLanguage);
+  return <em translate="no">{touchLines(detail, t, language).join("\n")}</em>;
+}
 
 export default function App() {
   const [messages, setMessages] = useState<MemoryMessage[]>([]);
@@ -598,6 +604,8 @@ export default function App() {
   const [touchSettingBusy, setTouchSettingBusy] = useState(false);
   const [touchNotice, setTouchNotice] = useState(false);
   const [touchBursts] = useState(() => new TouchBursts());
+  const [touchHold] = useState(() => new TouchHold());
+  const deletedTouchRows = useRef(new Set<number>());
   const touchScope = useRef(0);
   const recordedTouchRequests = useRef(new Set<number>());
   const touchSpeech = useRef<{ done: Promise<void>; revision?: number; id?: number }>({
@@ -700,8 +708,11 @@ export default function App() {
 
   useLayoutEffect(() => {
     resetTouchScope();
-    return () => touchBursts.reset();
-  }, [displayedConvId, touchMode, touchBursts]);
+    return () => {
+      touchBursts.reset();
+      touchHold.cancel();
+    };
+  }, [displayedConvId, touchMode, touchBursts, touchHold]);
 
   useEffect(() => {
     if (!touchNotice) return;
@@ -712,6 +723,7 @@ export default function App() {
   function resetTouchScope() {
     touchScope.current += 1;
     touchBursts.reset();
+    touchHold.cancel();
     touchSpeech.current = { done: Promise.resolve() };
     setTouchNotice(false);
   }
@@ -2549,50 +2561,21 @@ export default function App() {
 
   // Press-and-hold on hands/waist (Natural): a press shorter than holdMinMs stays a tap
   // (the click handles it); a longer one becomes "held for X s", capped at holdCapMs.
-  const touchHold = useRef<{ spot: InteractionName; start: number; timers: number[] } | null>(null);
-  const suppressTouchClick = useRef<InteractionName | null>(null);
-
-  function clearTouchHold() {
-    touchHold.current?.timers.forEach((t) => window.clearTimeout(t));
-    touchHold.current = null;
-  }
-
   function startTouchHold(spot: InteractionName) {
     if (!canHold(spot) || touchMode !== "natural") return;
-    clearTouchHold();
-    const start = performance.now();
-    const timers = [
-      window.setTimeout(() => {
-        if (touchHold.current?.spot !== spot || !touchBursts.canStartMotion(spot)) return;
-        if (characterRef.current?.playMotion(HOLD_MOTION) === "started") touchBursts.motionStarted(spot);
-      }, TOUCH_TUNABLES.holdMinMs),
-      window.setTimeout(() => {
-        if (touchHold.current?.spot !== spot) return;
-        clearTouchHold();
-        suppressTouchClick.current = spot;
-        handleInteraction(spot, TOUCH_TUNABLES.holdCapMs);
-      }, TOUCH_TUNABLES.holdCapMs),
-    ];
-    touchHold.current = { spot, start, timers };
+    touchHold.start(spot, () => {
+      if (!touchBursts.canStartMotion(spot)) return;
+      if (characterRef.current?.playMotion(HOLD_MOTION) === "started") touchBursts.motionStarted(spot);
+    });
   }
 
   function endTouchHold(spot: InteractionName) {
-    const hold = touchHold.current;
-    if (!hold || hold.spot !== spot) return;
-    const held = performance.now() - hold.start;
-    clearTouchHold();
-    if (held >= TOUCH_TUNABLES.holdMinMs) {
-      suppressTouchClick.current = spot;
-      handleInteraction(spot, held);
-    }
+    const held = touchHold.release(spot);
+    if (held !== undefined) handleInteraction(spot, held);
   }
 
   function clickTouch(spot: InteractionName) {
-    if (suppressTouchClick.current === spot) {
-      suppressTouchClick.current = null;
-      return;
-    }
-    handleInteraction(spot);
+    if (!touchHold.consumeClick(spot)) handleInteraction(spot);
   }
 
   function handleInteraction(spot: InteractionName, holdMs?: number) {
@@ -2624,8 +2607,7 @@ export default function App() {
     const scope = touchScope.current;
     const spokeBefore = userSpokeSeq.current;
     const playbackBefore = characterRef.current?.speechRevision();
-    const afterUserId = messages.reduce((last, row) =>
-      row.role === "user" ? Math.max(last, row.id ?? 0) : last, 0);
+    const afterUserId = latestRealUserId(messages);
     // Unlock Web Audio during a real gesture, before the timer or request.
     const speechReady = prepareReplyAudio();
     const deliver = (bursts: TouchBurst[]) => void deliverTouch(
@@ -2662,18 +2644,19 @@ export default function App() {
       }
       saved = true;
       if (!tabStillShown()) return;
-      const { reply } = result;
+      const { reply, detail } = result;
       const id = reply.assistantId;
-      const row: MemoryMessage = {
+      if (deletedTouchRows.current.has(id)) return;
+      const row = {
         role: "assistant", content: reply.response, id, conversation_id: convId,
         japanese: reply.japanese, has_japanese: !!reply.japanese,
         audio_url: reply.audioRelUrl, is_touch: true,
       };
-      setMessages((current) => {
-        if (current.some((message) => message.id === id)) return current;
-        const next = current.findIndex((message) => message.id == null || message.id > id);
-        return next < 0 ? [...current, row] : [...current.slice(0, next), row, ...current.slice(next)];
-      });
+      const event = {
+        role: "user", content: "", id: reply.userId, conversation_id: convId,
+        is_touch: true, touch_detail: detail,
+      };
+      setMessages((current) => mergeTouchRows(current, [event, row], deletedTouchRows.current));
       void refreshConversations();
       if (mode === "natural" && reply.speechUrl && stillCurrent()) {
         const queue = touchSpeech.current;
@@ -2887,33 +2870,19 @@ export default function App() {
       return;
     }
     try {
-      if (message.audio_url && !message.audio_url.startsWith("/reaction_audio/")) {
-        await characterRef.current?.playSpeech(API_BASE + message.audio_url).catch((error) => {
-          setStatus(error instanceof Error ? error.message : "Replay failed");
-        });
-      } else {
-        // No saved clip (cut off, never played, or cleared by the cap):
-        // stream her saved line again - first sound in seconds, not after
-        // the whole clip is made - and keep it once heard to the end.
-        const replay = await speakMessage(message.id);
-        if (replay.audioUrl) {
-          const audioUrl = replay.audioUrl;
-          setMessages((current) =>
-            current.map((m) => (m.id === message.id ? { ...m, audio_url: audioUrl } : m))
-          );
-          await characterRef.current?.playSpeech(API_BASE + audioUrl).catch((error) => {
-            setStatus(error instanceof Error ? error.message : "Replay failed");
-          });
-        } else if (replay.speechUrl) {
-          setStatus("Voicing her line...");
-          let started = true;
-          await characterRef.current?.playSpeech(replay.speechUrl).catch((error) => {
-            started = false;
-            setStatus(error instanceof Error ? error.message : "Replay failed");
-          });
-          if (started) setStatus("Online");
-          rememberVoiceLine(message.id);
-        }
+      // Resolve the current voice clip and dialogue at the same boundary as live speech.
+      const replay = await speakMessage(message.id);
+      if (replay.audioUrl) {
+        const audioUrl = replay.audioUrl;
+        setMessages((current) =>
+          current.map((m) => (m.id === message.id ? { ...m, audio_url: audioUrl } : m))
+        );
+        await characterRef.current?.playSpeech(API_BASE + audioUrl);
+      } else if (replay.speechUrl) {
+        setStatus("Voicing her line...");
+        await characterRef.current?.playSpeech(replay.speechUrl);
+        setStatus("Online");
+        rememberVoiceLine(message.id);
       }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Replay failed");
@@ -2996,13 +2965,14 @@ export default function App() {
     const withHers = hers.length > 0 && window.confirm(
       `Also delete her reply about this ${what}?\n\nOK = delete her reply too. Cancel = keep her reply.`);
     try {
-      await deleteMessage(message.id);
+      const removed = new Set(await deleteMessage(message.id));
+      if (message.is_touch) removed.forEach((id) => deletedTouchRows.current.add(id));
       for (const id of withHers ? hers : []) await deleteMessage(id);
       // Deleting a line with versions removes ALL of its versions on the
       // server (a greeting by group, a reply by turn): reload so no sibling
       // version is left on screen.
       if (withHers || (message.total_versions ?? 1) > 1) setMessages(await getMemory(displayedConvIdRef.current));
-      else setMessages((current) => current.filter((m) => m.id !== message.id));
+      else setMessages((current) => current.filter((m) => m.id == null || !removed.has(m.id)));
       if (message.attachments?.length) {
         void pictures.refreshDesk();   // its pictures went with it
         void refreshConversations();   // a "Picture: ..." title may be gone too
@@ -3189,7 +3159,7 @@ export default function App() {
                   onPointerDown={() => startTouchHold(name)}
                   onPointerUp={() => endTouchHold(name)}
                   onPointerLeave={() => endTouchHold(name)}
-                  onPointerCancel={() => endTouchHold(name)}
+                  onPointerCancel={() => touchHold.cancel(name)}
                   onContextMenu={canHold(name) ? (event) => event.preventDefault() : undefined}
                 >
                   {interaction.label}
@@ -3478,14 +3448,14 @@ export default function App() {
 
                   {editKey != null && (!loading || localId || unanswered) && !isEditing && (
                     <>
-                      <button
+                      {!(message.role === "user" && message.is_touch) && <button
                         type="button"
                         disabled={loading}
                         title="Edit this message"
                         onClick={() => startEdit(message)}
                       >
                         ✏️ Edit
-                      </button>
+                      </button>}
 
                       <button
                         type="button"
@@ -3583,7 +3553,9 @@ export default function App() {
                     // English place says what is happening (2026-11-19).
                     const missing = untranslatedState(message);
                     return (<>
-                      {!missing && (
+                      {message.role === "user" && message.is_touch ? (
+                        <TouchEventText detail={message.touch_detail} />
+                      ) : !missing && (
                         <LinkedText text={message.content}
                           known={message.role === "user" ? undefined : knownLinkKeys(message.sources)} />
                       )}

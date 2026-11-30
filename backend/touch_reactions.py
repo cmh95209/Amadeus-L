@@ -11,6 +11,7 @@ from tempfile import NamedTemporaryFile
 from threading import Event, Lock
 import time
 
+import action_lines
 import chat
 from chat_interactions import INTERACTION_RESPONSES, LEGACY_ARM_ID, RECORDED_BY_SPOT
 import display_lang
@@ -167,10 +168,7 @@ def legacy_spot(interaction_id):
 def _event(bursts, busy_taps):
     lines = []
     for burst in bursts:
-        if burst.hold_ms:
-            action = f"held {_HOLD_PARTS[burst.spot]} for {round(burst.hold_ms / 1000, 1):g} seconds"
-        else:
-            action = _SPOT_ACTIONS[burst.spot]
+        action = _action(burst)
         detail = f" ({burst.count} taps over {burst.elapsed_ms} ms)" if burst.count > 1 else ""
         since = "unknown" if burst.since_ms is None else f"{burst.since_ms / 1000:g} seconds"
         lines.append(f"The user {action}{detail}. Time since previous touch on this spot: {since}.")
@@ -178,19 +176,35 @@ def _event(bursts, busy_taps):
         lines.append(f"Earlier interruption: {busy_taps} taps while you were speaking. "
                      "Those were separate from the current burst, and their pace is unknown.")
     lines.append(f"Local time: {datetime.now().astimezone():%H:%M}.")
-    return "[Interaction event: " + "\n".join(lines) + "]"
+    return action_lines.touch_note("\n".join(lines))
 
 
-def _save(conversation_id, spot, event, display, japanese, *, audio=None,
-          after_user_id=None, deadline=None, head_pat=False):
+def _action(burst):
+    if burst.hold_ms:
+        return f"held {_HOLD_PARTS[burst.spot]} for {round(burst.hold_ms / 1000, 1):g} seconds"
+    return _SPOT_ACTIONS[burst.spot]
+
+
+def _compact_event(bursts):
+    return action_lines.touch_note(" ".join(
+        f"the user {_action(burst)}"
+        + (f" ({burst.count} times)" if burst.count > 1 else "") + "."
+        for burst in bursts
+    ))
+
+
+def _save(conversation_id, bursts, display, japanese, *, audio=None,
+          after_user_id=None, deadline=None):
+    spot = bursts[0].spot
+    detail = [{"spot": b.spot, "count": b.count, "hold_ms": b.hold_ms} for b in bursts]
     ids = store.append_touch_reaction(
-        conversation_id, spot, event, display, japanese, audio=audio,
+        conversation_id, spot, _compact_event(bursts), display, japanese, detail=detail, audio=audio,
         after_user_id=after_user_id, deadline=deadline,
     )
     if ids is None:
         raise Superseded()
     event_id, response_id = ids
-    if spot == "head" or head_pat:
+    if any(burst.spot == "head" for burst in bursts):
         try:
             stats.adjust_stat("trust", HEAD_TRUST_DELTA)
         except OSError:
@@ -198,18 +212,19 @@ def _save(conversation_id, spot, event, display, japanese, *, audio=None,
             # failure must not turn a saved reaction into an apparent failure.
             print("[Touch] Could not update head-pat trust.")
     return {"response": display, "japanese": japanese, "audio_url": audio,
-            "event_id": event_id, "response_id": response_id, "conversation_id": conversation_id}
+            "event_id": event_id, "response_id": response_id, "conversation_id": conversation_id,
+            "touch_detail": detail}
 
 
 def has_recording(spot):
     return spot in RECORDED_BY_SPOT
 
 
-def recorded_reaction(conversation_id, spot, *, after_user_id=None):
+def recorded_reaction(conversation_id, spot, *, after_user_id=None, burst=None):
     variant = random.choice(INTERACTION_RESPONSES[RECORDED_BY_SPOT[spot]])
     japanese = variant["japanese"]
-    event = f"[Interaction event: The user {_SPOT_ACTIONS[spot]}.]"
-    return _save(conversation_id, spot, event, display_lang.fixed(variant["text"], japanese),
+    accepted = (burst,) if burst is not None else (Burst(spot, 1, 0, None),)
+    return _save(conversation_id, accepted, display_lang.fixed(variant["text"], japanese),
                  japanese, audio=variant["audio_url"], after_user_id=after_user_id)
 
 
@@ -269,15 +284,14 @@ def natural_reaction(conversation_id, request):
         deadline = time.monotonic() + chat.reply_timeout()
         future = _generation.submit(_generate, conversation_id, pending, deadline)
         try:
-            pack, event = future.result(timeout=max(0, deadline - time.monotonic()))
+            pack, _ = future.result(timeout=max(0, deadline - time.monotonic()))
         except FutureTimeout:
             # Python 3.10: the futures timeout is not the builtin TimeoutError.
             raise TimeoutError("Touch reaction timed out") from None
         # Only this request thread may write. A worker that finishes after
         # the deadline cannot commit, even after a client disconnect.
-        reply = _save(conversation_id, pending.bursts[0].spot, event, pack.assistant_reply_ENG,
-                      pack.assistant_reply_JPS, after_user_id=pending.after_user_id, deadline=deadline,
-                      head_pat=any(burst.spot == "head" for burst in pending.bursts))
+        reply = _save(conversation_id, pending.bursts, pack.assistant_reply_ENG,
+                      pack.assistant_reply_JPS, after_user_id=pending.after_user_id, deadline=deadline)
         pending.result.set_result(reply)
         return reply, True
     except Exception as exc:

@@ -132,6 +132,12 @@ assert.deepEqual(herReplyIds(chatRows, 0), [2, 3, 4]);
 assert.deepEqual(herReplyIds(chatRows, 3), [6]);
 assert.deepEqual(herReplyIds([{ id: 1, role: "user" }, { id: 2, role: "assistant", is_greeting: true }], 0), []);
 assert.deepEqual(herReplyIds([{ id: 1, role: "user" }], 0), []);
+assert.deepEqual(herReplyIds([
+  { id: 1, role: "user" },
+  { id: 2, role: "user", is_touch: true },
+  { id: 3, role: "assistant", is_touch: true },
+  { id: 4, role: "assistant" },
+], 0), [4]);
 
 // --- documents (Phase 4): old Office files refused at once, long paste -> card,
 // the chip in your bubble, the tray warning when she reads only part.

@@ -6,7 +6,7 @@
 import { linkKey } from "./sources";
 import type { SourceEntry } from "./sources";
 
-export type TextPart = { text: string; href?: string };
+export type TextPart = { text: string; href?: string; italic?: boolean };
 
 // http(s):// or www. up to a space or a bracket / punctuation mark that cannot
 // be part of an address (the same rule as the backend's link finder).
@@ -75,6 +75,35 @@ export function splitLinks(text: string): TextPart[] {
   }
   if (at < text.length) parts.push(...bareParts(text.slice(at)));
   return parts.filter((p) => p.text !== "");
+}
+
+/** Single-star italics in the plain parts. Links and all other markup stay literal. */
+export function splitMessageText(text: string): TextPart[] {
+  return splitLinks(text).flatMap((part) => {
+    if (part.href || !part.text.includes("*")) return [part];
+    const value = part.text;
+    const parts: TextPart[] = [];
+    let at = 0;
+    let start: number | undefined;
+    for (const token of value.matchAll(/\\[^\r\n]|\*+|[\r\n]/g)) {
+      const pos = token.index;
+      if (token[0].startsWith("\\")) continue;
+      if (token[0] !== "*" || value[pos - 1] === "*") {
+        start = undefined;
+        continue;
+      }
+      if (start !== undefined && !/\s/.test(value[pos - 1])) {
+        if (at < start) parts.push({ text: value.slice(at, start) });
+        parts.push({ text: value.slice(start + 1, pos), italic: true });
+        start = undefined;
+        at = pos + 1;
+      } else {
+        start = pos + 1 < value.length && !/\s/.test(value[pos + 1]) ? pos : undefined;
+      }
+    }
+    if (at < value.length) parts.push({ text: value.slice(at) });
+    return parts;
+  });
 }
 
 /** Every address this reply's sources hold (search results, the pages she

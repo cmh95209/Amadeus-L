@@ -30,6 +30,7 @@ import weblinks
 import webreader
 import websearch
 import weather
+import action_lines
 import cm_bridge
 import cross_tab
 import attachments
@@ -132,7 +133,7 @@ class AmadeusPack(BaseModel):
         " Newlines are allowed. Do NOT include: parentheses/brackets/quotes/asterisks/emojis/markdown/ellipses (…)/colons/semicolons."
         " Avoid long dashes and repeated punctuation.")
     )
-    assistant_reply_ENG: str = Field(..., description="Translation of assistant_reply_JPS into the language the user reads (English unless the instructions name another), shown in the UI for the user to read. May include stage directions.")
+    assistant_reply_ENG: str = Field(..., description="Translation of assistant_reply_JPS into the language the user reads (English unless the instructions name another), shown in the UI for the user to read.")
 
 
 class AmadeusReply(BaseModel):
@@ -1999,6 +2000,7 @@ def _content_text(content) -> str:
                            if isinstance(p, dict) and p.get("type") == "text")
     elif not isinstance(content, str):
         return ""
+    content = action_lines.without_notes(content)
     if "[Picture" not in content and "[Document" not in content and "[Video" not in content:
         return content
     content = _DOCUMENT_BLOCK_RE.sub("", content)
@@ -4261,7 +4263,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         "",
     )
     # The reader calls answer THIS question (not just the search words).
-    _turn.question = last_user if isinstance(last_user, str) else ""
+    _turn.question = last_user
 
     # ---- Links the user sent: opened first ------------------------------
     # (the app opens them, never she; see _read_user_links). A message that
@@ -4824,7 +4826,7 @@ _PACK_RULES = {
         "answer in this reply, or say plainly what you do not know. Never "
         "state a specific time gap or date you were not given as measured - "
         "if no measured time covers the gap, say you are not sure instead "
-        "of guessing a number."
+        "of guessing a number. " + action_lines.CONTEXT_RULE
     ),
 }
 
@@ -4850,7 +4852,7 @@ _PACK_RULES_JA_ONLY = {
         "answer in this reply, or say plainly what you do not know. Never "
         "state a specific time gap or date you were not given as measured - "
         "if no measured time covers the gap, say you are not sure instead "
-        "of guessing a number."
+        "of guessing a number. " + action_lines.CONTEXT_RULE
     ),
 }
 
@@ -5668,6 +5670,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         (m.get("content", "") for m in reversed(message_context) if m.get("role") == "user"),
         "",
     )
+    last_user = _content_text(last_user)
     book_messages = store.load_character_book_messages(last_user)
     found = _reply_recall(message_context, last_user, picture_conv)
 
@@ -5879,6 +5882,7 @@ def _conversation_reply_prompt(rules, message_context, picture_conv, internal_co
         (m.get("content", "") for m in reversed(message_context) if m.get("role") == "user"),
         "",
     )
+    last_user = _content_text(last_user)
     book_messages = store.load_character_book_messages(last_user)
     found = _reply_recall(message_context, last_user, picture_conv)
     if memory_block is _UNFETCHED_REPLY_MEMORY:
@@ -6134,8 +6138,10 @@ def _after_picture_turn(conv, user_id, user_text, her_line, her_id=None) -> None
             attachments.title_from_picture(conv, user_id, user_text, rows)
         except Exception as exc:
             print("[Amadeus] Picture title skipped:", repr(exc))
-        cm_bridge.save_turn(conv, "user", attachments.labelled_line(user_text, rows))
-        if her_line and not gone(her_id):
+        spoken = attachments.labelled_line(action_lines.dialogue(user_text), rows)
+        if spoken.strip():
+            cm_bridge.save_turn(conv, "user", spoken)
+        if spoken.strip() and her_line and not gone(her_id):
             cm_bridge.save_turn(conv, "assistant", her_line)
     threading.Thread(target=work, daemon=True, name="picture-caption").start()
 
@@ -6150,6 +6156,7 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
     if user_id is None:
         user_id = store.append_message("user", user_message, conversation_id=conv_now,
                                       client=client, request_id=request_id)
+    spoken = action_lines.dialogue(user_message)
 
     def _drop_aside():
         aside_id = close_aside()
@@ -6189,8 +6196,8 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
     her_line = (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG
     if pictures:
         _after_picture_turn(conv_now, user_id, user_message, her_line, assistant_id)
-    else:
-        cm_bridge.save_turn(conv_now, "user", user_message)
+    elif spoken.strip():
+        cm_bridge.save_turn(conv_now, "user", spoken)
         cm_bridge.save_turn(conv_now, "assistant", her_line)
     _note_reply_feelings()
     maybe_schedule_trust_rescore()
@@ -6539,6 +6546,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
     if user_id is None:
         user_id = store.append_message("user", user_message, conversation_id=conv_now,
                                       client=client, request_id=request_id)
+    spoken = action_lines.dialogue(user_message)
     try:
         if existing_user_id is not None:
             pictures = store.attachments_where("message_id = ?", (user_id,))
@@ -6570,8 +6578,8 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
         # The caption call waits for the English line (2026-11-19).
         turn.after_english.append(lambda: _after_picture_turn(
             conv_now, user_id, user_message, her_line, assistant_id))
-    else:
-        cm_bridge.save_turn(conv_now, "user", user_message)
+    elif spoken.strip():
+        cm_bridge.save_turn(conv_now, "user", spoken)
         cm_bridge.save_turn(conv_now, "assistant", her_line)
     _note_reply_feelings()
     turn.after_english.append(maybe_schedule_trust_rescore)
@@ -6855,7 +6863,7 @@ def run_trust_rescore() -> None:
     # Voice on the processor: not while she is speaking (voice_gate).
     voice_gate.wait_quiet()
     try:
-        recent = [message for message in store.load_memory_raw() if not message.get("is_touch")][-16:]
+        recent = store.load_memory_raw(for_learning=True)[-16:]
         if len(recent) < 2:
             return
         old = int(stats.load_stat("trust"))
@@ -7154,7 +7162,7 @@ def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int) 
         "\n\nNEW EXCHANGE TO FOLD IN:\n" + new_exchange +
         "\n\nMerge the new exchange into the summary: keep durable facts, "
         "decisions, names, plans, and open questions; drop small talk and "
-        "anything already covered; write in the language the conversation "
+        "incidental gestures, touches, and anything already covered; write in the language the conversation "
         "uses; plain prose, no headers, no quotes. Output ONLY the updated "
         f"summary, aiming for at most {token_cap} tokens."
     )

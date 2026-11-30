@@ -65,7 +65,7 @@ def save_turn(chat_id, role: str, content: str) -> None:
     """Fire-and-forget mirror of one persisted turn (silent failure).
 
     chat_id is the app conversation id - the sidecar maps it 1:1. The user
-    row is mirrored as-is; the assistant row is the line she actually spoke
+    row's dialogue and attachment labels come from the caller; the assistant row is the line she actually spoke
     (the japanese column when present), matching the app's prompt-history
     rule. Greeting rows and synthetic interaction events are NOT mirrored
     (they would poison episode extraction).

@@ -177,7 +177,9 @@ def _day(stamp: str) -> str:
 def _her_line(row) -> str:
     # Her lines as the chat history shows them to her: the spoken (Japanese)
     # line when there is one.
-    return (row["japanese"] or row["content"] or "") if row["role"] == "assistant" else (row["content"] or "")
+    if row["role"] == "assistant":
+        return row["japanese"] or row["content"] or ""
+    return store._user_context(row["content"], row["id"], row.get("touch"), row.get("action_cutoff"))
 
 
 def _have_chats() -> bool:
@@ -201,6 +203,8 @@ def _other_tabs(current: int) -> List[Dict[str, object]]:
     conn = store._connect_db()
     try:
         c = conn.cursor()
+        store._ensure_messages_table(c)
+        cutoff = store.action_line_cutoff(c)
         tabs = _dicts(c,
             "SELECT c.id, c.title, COALESCE(c.rolling_summary, '') AS summary, "
             "       MAX(m.created_at) AS last_at, MAX(m.id) AS last_id "
@@ -211,14 +215,14 @@ def _other_tabs(current: int) -> List[Dict[str, object]]:
         tabs = tabs[:MAX_TABS]
         for tab in tabs:
             last = _dicts(c,
-                "SELECT role, content, japanese FROM messages "
+                "SELECT id, role, content, japanese, touch FROM messages "
                 "WHERE conversation_id = ? AND COALESCE(active, 1) = 1 "
                 "AND COALESCE(aside, 0) = 0 AND role IN ('user', 'assistant') "
                 "ORDER BY id DESC LIMIT 6", (tab["id"],))
             lines, seen_user = [], False
             for r in last:                      # newest first
                 if r["role"] == "user":
-                    lines.append(("User", r["content"] or ""))
+                    lines.append(("User", store._user_context(r["content"], r["id"], r["touch"], cutoff)))
                     seen_user = True
                     break
                 if not lines:
@@ -475,7 +479,7 @@ def _latest_users():
     conn = store._connect_db()
     try:
         return tuple(row[0] for row in conn.execute(
-            "SELECT id FROM messages WHERE role = 'user' ORDER BY id DESC LIMIT ?",
+            "SELECT id FROM messages WHERE role = 'user' AND touch IS NULL ORDER BY id DESC LIMIT ?",
             (moment.TURN_WINDOW,),
         ))
     finally:

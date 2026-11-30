@@ -323,13 +323,26 @@ class VoiceTextTests(_VoiceFile):
         with self.no_model():
             self.assertEqual(voice_lang.voice_text(JPS, ZH), (ZH, "zh"))
 
-    def test_display_line_is_cleaned_for_the_voice(self):
+    def test_ambiguous_display_prefers_dialogue_from_japanese(self):
         self.display("en")
         voice_lang.set("en")
-        line = "*smiles* Yeah, it's cold. See https://x.example/a (laughs)"
+        line = "*smiles* Yeah, it's cold."
+        llm = _FakeLLM("That is *really* odd.")
+        with patch.object(self.chat, "_translation_llm", return_value=llm):
+            text, lang = voice_lang.voice_text("*ため息*\n" + JPS, line)
+        self.assertEqual((text, lang), ("That is really odd.", "en"))
+        prompt = llm.seen[0][0]["content"]
+        self.assertIn(JPS, prompt)
+        self.assertNotIn("smiles", prompt)
+        self.assertNotIn("ため息", prompt)
+
+    def test_japanese_fallback_and_action_only_silence(self):
+        jps = "*ため息*\nそれは *本当に* 変ね。（苦笑）"
+        self.assertEqual(voice_lang.voice_text(jps, ""), ("それは 本当に 変ね。", "ja"))
+        voice_lang.set("en")
         with self.no_model():
-            text, lang = voice_lang.voice_text(JPS, line)
-        self.assertEqual((text, lang), ("Yeah, it's cold. See", "en"))
+            self.assertEqual(voice_lang.voice_text(jps, "（苦笑）"), ("それは 本当に 変ね。", "ja"))
+            self.assertEqual(voice_lang.voice_text("*ため息*\n（苦笑）。", EN), ("", "ja"))
 
     def test_voice_differs_from_display_translates_once(self):
         cases = [("en", "ja", EN, "English"),
@@ -483,7 +496,8 @@ class VoiceTextTests(_VoiceFile):
 # --- 4. clean() ----------------------------------------------------------------
 class CleanTests(unittest.TestCase):
     def test_stage_directions(self):
-        self.assertEqual(voice_lang.clean("*smiles* Hello there."), "Hello there.")
+        self.assertEqual(voice_lang.clean("*smiles*\nHello there."), "Hello there.")
+        self.assertEqual(voice_lang.clean("That is *really* odd."), "That is really odd.")
         self.assertEqual(voice_lang.clean("Hello (laughs) there."), "Hello there.")
         self.assertEqual(voice_lang.clean("你好（轻轻一笑）。"), "你好。")
         self.assertEqual(voice_lang.clean("Hello [sighs] there."), "Hello there.")
@@ -771,6 +785,39 @@ class RouteTests(_FreshAppTests):
         self.assertEqual(seen[0]["lang"], "zh")
 
     # --- replay ---
+    def test_live_and_replay_use_clean_japanese_and_ignore_the_old_clip(self):
+        japanese = "*ため息*\nそれは*本当に*変ね。（苦笑）"
+        mid = self.store_line(jps=japanese)
+        self.clips.mkdir(parents=True, exist_ok=True)
+        (self.clips / f"voice_{mid}.wav").write_bytes(b"RIFF")
+        replay = self.client.post(f"/memory/{mid}/speak")
+        self.assertIn("speech_id", replay.json)
+        seen = []
+        with patch.object(self.api, "streamVoiceChunks", self.chunks_fake(seen)):
+            result, _ = self.speak(replay.json["speech_id"])
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(seen[0]["text"], "それは本当に変ね。")
+        self.assertEqual(seen[0]["save_path"].name, f"voice_{mid}_speech.wav")
+        self.assertEqual(self.memory.get_message_japanese(mid), japanese)
+
+    def test_action_only_live_and_replay_are_silent_without_the_engine(self):
+        self.voice("en")
+        japanese = "*ため息*\n（苦笑）。"
+        mid = self.store_line(jps=japanese)
+        self.api._register_speech("action-only", japanese, mid)
+        with patch.object(self.api, "streamVoiceChunks") as stream, \
+                patch.object(self.api, "renderVoiceToPath") as render:
+            result, body = self.speak("action-only")
+            replay = self.client.post(f"/memory/{mid}/speak")
+            render_replay = self.client.post(f"/memory/{mid}/voice")
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(body.startswith(b"RIFF"))
+        self.assertEqual(set(body[44:]), {0})
+        self.assertTrue(replay.json["silent"])
+        self.assertTrue(render_replay.json["silent"])
+        stream.assert_not_called()
+        render.assert_not_called()
+
     def test_speak_never_replays_a_ja_clip_for_an_en_voice(self):
         self.display("en")
         self.voice("en")

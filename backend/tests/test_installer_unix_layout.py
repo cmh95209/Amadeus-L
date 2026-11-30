@@ -111,9 +111,9 @@ bash() { printf '%s\n' "$@"; }
         self.assert_update_arguments(STARTS[2], "release/test\t/local\0source", [])
         self.assert_update_arguments(STARTS[0], "-test\t/local source", [])
 
-    def run_layout(self, body):
+    def run_layout(self, body, installer=INSTALLERS[0]):
         with tempfile.TemporaryDirectory(prefix="amadeus_unix_layout_") as folder:
-            source = script_text(INSTALLERS[0])
+            source = script_text(installer)
             tunables = source.split("# TUNABLES  One-time installation space in GB (decimal).\n", 1)[1]
             tunables = tunables.split("\n\n", 1)[0] + "\n"
             script = r"""
@@ -124,12 +124,11 @@ CM_DIR="$PROJ/memory_sidecar"; CM_BACKUP="$CM_DIR/.amadeus-venv-backup"
 VOICE_ENV=GPTSoVITS; INSTALL_OS="$(uname -s)"
 EMBED_MODEL_DIR=hub/models--Qwen--Qwen3-Embedding-0.6B
 existing_install=1
-CONDA_CANDIDATES=("$HOME/no-conda")
 mkdir -p "$HOME" "$INSTALL_DIR"
 unset HF_HOME HF_HUB_CACHE HUGGINGFACE_HUB_CACHE XDG_CACHE_HOME AMADEUS_SHARED_TOOLS
 log() { printf '%s\n' "$1"; }
 die() { printf 'ERROR %s\n' "$1"; exit 1; }
-""" + tunables + layout(INSTALLERS[0]) + body
+""" + tunables + layout(installer) + body
             # Windows text-mode subprocess stdin turns LF back into CRLF.
             result = subprocess.run(
                 [_BASH, "-s", "--", _posix(folder), _posix(sys.executable)],
@@ -223,7 +222,6 @@ RUNTIME_ROOT="$INSTALL_DIR/runtime"
 EMBED_HOME="$RUNTIME_ROOT/cache/huggingface"
 CONDA_HOME="$HOME_ROOT/miniconda3"
 LEGACY_CONDA_ROOTS=("$CONDA_HOME")
-OLD_CONDA_HOME=""
 LEGACY_EMBED_REPO="$HOME_ROOT/.cache/huggingface/$EMBED_MODEL_DIR"
 hub="${LEGACY_EMBED_REPO%/*}"
 locks="$hub/.locks/${EMBED_MODEL_DIR##*/}"
@@ -293,7 +291,6 @@ die() {
 legacy="$HOME/.amadeus-tools/miniconda3"
 env="$legacy/envs/amadeus-test"
 CONDA_EXE="$legacy/bin/conda"
-CONDA_CANDIDATES=("$CONDA_EXE")
 mkdir -p "$PROJ/.runtime" "$legacy/bin" "$env/bin" "$env/conda-meta"
 printf '%s' '-test' >"$PROJ/.runtime/env_suffix.txt"
 printf '%s' "$env/bin/python" >"$PROJ/.runtime/app_python.txt"
@@ -309,17 +306,16 @@ chmod +x "$CONDA_EXE" "$env/bin/python"
 : >"$env/conda-meta/history"
 existing_install=0
 plan_install_layout
-[ -z "$OLD_APP_PREFIX$OLD_CM_PREFIX$OLD_VOICE_PREFIX$OLD_CONDA_HOME" ] || exit 2
+[ -z "$OLD_APP_PREFIX$OLD_CM_PREFIX$OLD_VOICE_PREFIX$CONDA" ] || exit 2
 [ ! -e "$HOME/queried-envs" ] && [ -x "$env/bin/python" ]
 """)
 
     def test_same_named_env_needs_a_record_or_an_owned_conda_root(self):
         self.run_layout(r"""
-base="$HOME/Anaconda"
+base="$HOME/miniforge3"
 own="$HOME/.amadeus-tools/miniforge3"
 other="$HOME/other/runtime"
 CONDA_EXE="$base/bin/conda"
-CONDA_CANDIDATES=("$CONDA_EXE")
 mkdir -p "$base/bin" "$PROJ/.runtime"
 cat >"$CONDA_EXE" <<'CONDA'
 #!/bin/bash
@@ -338,8 +334,12 @@ make_env() {
 legacy="$base/envs/amadeus"
 make_env "$legacy"
 plan_install_layout
-[ -z "$OLD_APP_PREFIX" ] || exit 2
-LEGACY_CONDA_LOG="  Miniforge installed at $base."
+[ -z "$OLD_APP_PREFIX$CONDA" ] || exit 2
+printf '%s' "$legacy/bin/python" >"$PROJ/.runtime/app_python.txt"
+plan_install_layout
+[ -z "$OLD_APP_PREFIX$CONDA" ] || exit 2
+rm "$PROJ/.runtime/app_python.txt"
+VERIFIED_LEGACY_CONDA_ROOTS="$base"
 plan_install_layout
 [ "$OLD_APP_PREFIX" = "$legacy" ] || exit 3
 mkdir "$base/envs/unrelated"
@@ -365,6 +365,78 @@ plan_install_layout
 [ "$OLD_APP_PREFIX" = "$base/envs/amadeus-test" ] && [ -x "$legacy/bin/python" ]
 """)
 
+    def test_private_conda_is_installed_in_batch_and_recorded_on_both_unix_paths(self):
+        for path in INSTALLERS:
+            with self.subTest(installer=path.name):
+                code = script_text(path)
+                start = code.index("\ninstall_managed_conda() {\n")
+                end = code.index("\n}\n", start) + len("\n}\n")
+                self.run_layout(code[start:end] + r"""
+mkdir -p "$HOME/miniforge3/bin" "$PROJ/.runtime" "$INSTALL_DIR/scratch"
+export REAL_HOME="$HOME"
+TMP="$INSTALL_DIR/scratch"
+IS_X64=1 IS_SILICON=1 MINIFORGE_URL_X64=fake MINIFORGE_URL_ARM=fake
+printf '#!/bin/sh\n: >"$REAL_HOME/ran-user-conda"\n' >"$HOME/miniforge3/bin/conda"
+chmod +x "$HOME/miniforge3/bin/conda"
+export CONDA_EXE="$HOME/miniforge3/bin/conda"
+printf '%s' "$CONDA_EXE" >"$PROJ/.runtime/conda_exe.txt"
+plan_install_layout
+[ -z "$CONDA" ] || exit 2
+fake_download() {
+    cat >"$TMP/miniforge-setup.sh" <<'MINIFORGE'
+#!/bin/bash
+[ "$1" = -b ] && [ "$2" = -p ] && [ "$HOME" != "$REAL_HOME" ] || exit 3
+mkdir -p "$HOME/.conda" "$3/bin"
+: >"$HOME/.conda/environments.txt"
+echo '#!/bin/sh' >"$3/bin/conda"
+chmod +x "$3/bin/conda"
+MINIFORGE
+}
+fetch() { fake_download; }
+curl() { fake_download; }
+install_managed_conda || exit 2
+[ "$CONDA" = "$OWN_CONDA_HOME/bin/conda" ] && [ -f "$OWN_CONDA_HOME/.amadeus-managed" ] || exit 2
+[ ! -e "$HOME/.conda" ] && [ ! -e "$HOME/.condarc" ] && [ ! -e "$HOME/ran-user-conda" ] || exit 2
+env_python() { printf '%s/bin/python' "$VOICE_PREFIX"; }
+app_py="$APP_PREFIX/bin/python" cm_py="$CM_PREFIX/bin/python" INSTALLER_VERSION=v3.3.1
+write_runtime || exit 2
+[ "$(cat "$PROJ/.runtime/conda_exe.txt")" = "$CONDA" ] || exit 2
+plan_install_layout
+[ "$CONDA" = "$OWN_CONDA_HOME/bin/conda" ]
+""", installer=path)
+
+    @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
+    def test_verified_source_envs_move_to_runtime_without_a_second_copy(self):
+        for path in INSTALLERS:
+            with self.subTest(installer=path.name):
+                self.run_layout(r"""
+base="$HOME/miniforge3"
+mkdir -p "$base/bin"
+printf '#!/bin/sh\nexit 0\n' >"$base/bin/conda"
+chmod +x "$base/bin/conda"
+for name in amadeus amadeus-cm GPTSoVITS; do
+    env="$base/envs/$name"
+    mkdir -p "$env/bin" "$env/conda-meta"
+    : >"$env/conda-meta/history"
+    cp "$base/bin/conda" "$env/bin/python"
+    printf '%s' "$name" >"$env/original"
+done
+VERIFIED_LEGACY_CONDA_ROOTS="$base"
+plan_install_layout
+[ -z "$CONDA" ] || exit 2
+[ "$OLD_APP_PREFIX" = "$base/envs/amadeus" ] && [ "$OLD_CM_PREFIX" = "$base/envs/amadeus-cm" ] &&
+    [ "$OLD_VOICE_PREFIX" = "$base/envs/GPTSoVITS" ] || exit 2
+validate_part() { [ -x "$2/bin/python" ]; }
+move_part app "$OLD_APP_PREFIX" "$APP_PREFIX" &&
+    move_part cm "$OLD_CM_PREFIX" "$CM_PREFIX" &&
+    move_part voice "$OLD_VOICE_PREFIX" "$VOICE_PREFIX" || exit 2
+for name in amadeus amadeus-cm GPTSoVITS; do
+    recorded_runtime_link "$base/envs/$name" "$RUNTIME_ROOT/envs/$name" &&
+        [ "$(cat "$RUNTIME_ROOT/envs/$name/original")" = "$name" ] || exit 2
+done
+[ ! -e "$MOVE_JOURNAL" ]
+""", installer=path)
+
     def test_voice_space_uses_bytes_before_sha256(self):
         output = self.run_layout(r"""
 LID_BYTES=25; LID_DEST_REL=lang; SPACE_VOICE_MODELS=1.3
@@ -382,14 +454,13 @@ voice_models_space
 INSTALL_DIR="$HOME/Amadeus"
 PROJ="$INSTALL_DIR/Amadeus-Project"
 CONDA_EXE="$HOME/miniconda3/bin/conda"
-CONDA_CANDIDATES=("$CONDA_EXE")
 mkdir -p "$PROJ/.runtime" "$(dirname "$CONDA_EXE")"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$CONDA_EXE"
 chmod +x "$CONDA_EXE"
 plan_install_layout
-[ -z "$OLD_CONDA_HOME" ] || exit 2
+[ -z "$CONDA" ] || exit 2
 printf 'fresh=%s|%s|%s\n' "$APP_PREFIX" "$TOOLS_DIR" "$EMBED_HOME"
-LEGACY_CONDA_LOG="  Miniconda installed at $HOME/miniconda3."
+VERIFIED_LEGACY_CONDA_ROOTS="$HOME/miniconda3"
 printf '%s' '-test' >"$PROJ/.runtime/env_suffix.txt"
 legacy="$HOME/miniconda3/envs/amadeus-test"
 mkdir -p "$legacy/bin" "$legacy/conda-meta" "$HOME/.amadeus-tools/node"
@@ -404,7 +475,7 @@ printf x >"$repo/snapshots/abc/config.json"
 printf x >"$repo/snapshots/abc/tokenizer.json"
 printf x >"$repo/snapshots/abc/modules.json"
 plan_install_layout
-[ "$OLD_CONDA_HOME" = "$HOME/miniconda3" ] || exit 2
+[ "${LEGACY_CONDA_ROOTS[0]}" = "$HOME/miniconda3" ] || exit 2
 printf 'sources=%s|%s|%s\n' "$OLD_APP_PREFIX" "$(tool_source node)" "$OLD_EMBED_REPO"
 mkdir -p "$APP_PREFIX/bin" "$TOOLS_DIR/node"
 cp "$legacy/bin/python" "$APP_PREFIX/bin/python"
@@ -430,9 +501,8 @@ chmod +x "$legacy_conda/bin/conda"
 if [ "$switch" = marker ]; then : >"$legacy_tools/.shared"; fi
 if [ "$switch" = env ]; then export AMADEUS_SHARED_TOOLS=1; fi
 CONDA_EXE="$legacy_conda/bin/conda"
-CONDA_CANDIDATES=("$CONDA_EXE")
 plan_install_layout
-printf 'planned=%s|%s\n' "$(tool_move_mode "$(tool_source node)")" "$OLD_CONDA_HOME"
+printf 'planned=%s|%s\n' "$(tool_move_mode "$(tool_source node)")" "$CONDA"
 move_tool_files || exit 2
 [ -x "$TOOLS_DIR/node/bin/node" ] || exit 2
 [ "$(cat "$TOOLS_DIR/speech/faster-whisper-small/.verified")" = speech ] || exit 2
@@ -451,7 +521,6 @@ else
     [ "$(cat "$legacy_tools/speech/faster-whisper-small/.verified")" = speech ] || exit 2
     [ ! -L "$legacy_tools/node" ] && [ ! -L "$legacy_tools/speech" ] &&
         [ ! -e "$RUNTIME_ROOT/env_links.txt" ] || exit 2
-    migrate_managed_conda || exit 2
     [ ! -e "$OWN_CONDA_HOME" ] || exit 2
 fi
 [ -x "$legacy_conda/bin/conda" ] && [ ! -e "$MOVE_JOURNAL" ] || exit 2
@@ -461,7 +530,7 @@ move_tool_files
         if shared:
             self.assertIn("planned=copy|", output.splitlines())
         else:
-            self.assertRegex(output.splitlines()[0], r"planned=move\|.*/home/\.amadeus-tools/miniconda3$")
+            self.assertIn("planned=move|", output.splitlines())
 
     def test_shared_marker_copies_legacy_tools_and_keeps_the_base(self):
         self.check_legacy_tools("marker", shared=True)
@@ -484,15 +553,14 @@ cp "$legacy_tools/node/bin/node" "$legacy_tools/node/bin/npm"
 cp "$legacy_tools/node/bin/node" "$legacy_tools/git-lfs"
 cp "$legacy_tools/node/bin/node" "$legacy_conda/bin/conda"
 chmod +x "$legacy_tools/node/bin/node" "$legacy_tools/node/bin/npm" "$legacy_tools/git-lfs" "$legacy_conda/bin/conda"
-CONDA_CANDIDATES=("$legacy_conda/bin/conda")
 plan_install_layout
-[ "$OLD_CONDA_HOME" = "$legacy_conda" ] || exit 2
+[ -z "$CONDA" ] || exit 2
 if move_part libs "$legacy_tools/libs" "$TOOLS_DIR/libs"; then exit 3; fi
 [ -d "$legacy_tools/libs" ] && [ ! -L "$legacy_tools/libs" ] && [ ! -e "$TOOLS_DIR/libs" ] || exit 3
 printf 'lib' >"$legacy_tools/libs/lib/libgomp.so.1.0.0"
 move_part node "$legacy_tools/node" "$TOOLS_DIR/node" transfer || exit 4
 move_tool_files || exit 4
-migrate_managed_conda || exit 4
+move_part conda "$legacy_conda" "$OWN_CONDA_HOME" || exit 4
 recorded_runtime_link "$legacy_conda" "$OWN_CONDA_HOME" || exit 5
 for part in node libs git-lfs; do
     recorded_runtime_link "$legacy_tools/$part" "$TOOLS_DIR/$part" || exit 5
@@ -503,7 +571,7 @@ first_tools="$TOOLS_DIR" first_conda="$OWN_CONDA_HOME"
 INSTALL_DIR="$INSTALL_DIR-second"; PROJ="$INSTALL_DIR/Amadeus-Project"
 mkdir -p "$INSTALL_DIR"
 plan_install_layout
-[ -z "$OLD_CONDA_HOME" ] && [ -z "$(tool_source node)" ] && [ -z "$(tool_source git-lfs)" ] || exit 6
+[ -z "$CONDA" ] && [ -z "$(tool_source node)" ] && [ -z "$(tool_source git-lfs)" ] || exit 6
 if owned_conda_for_envs "$legacy_conda"; then exit 6; fi
 rm "$legacy_tools/node" "$legacy_tools/git-lfs" "$legacy_tools/libs" "$legacy_conda" || exit 7
 [ -x "$first_tools/node/bin/npm" ] && [ -x "$first_tools/git-lfs" ] &&
@@ -526,16 +594,12 @@ chmod +x "$legacy/bin/conda" "$own_env/bin/python" "$foreign_env/bin/python"
 printf '%s' '-test' >"$PROJ/.runtime/env_suffix.txt"
 printf '%s' "$foreign_env/bin/python" >"$PROJ/.runtime/app_python.txt"
 CONDA_EXE="$legacy/bin/conda"
-CONDA_CANDIDATES=("$CONDA_EXE")
 plan_install_layout
-[ "$OLD_CONDA_HOME" = "$legacy" ] && [ "$OLD_APP_PREFIX" = "$own_env" ] || exit 2
+[ -z "$CONDA" ] && [ "$OLD_APP_PREFIX" = "$own_env" ] || exit 2
 app_smoke() { [ -x "$1/bin/python" ]; }
 move_part app "$OLD_APP_PREFIX" "$APP_PREFIX" || exit 2
 [ ! -e "$own_env" ] && [ -x "$APP_PREFIX/bin/python" ] || exit 2
-check_rebuild_space() { :; }
-install_managed_conda() { mkdir -p "$OWN_CONDA_HOME"; }
-migrate_managed_conda || exit 2
-[ -x "$foreign_env/bin/python" ] && [ -x "$legacy/bin/conda" ] && [ -d "$OWN_CONDA_HOME" ]
+[ -x "$foreign_env/bin/python" ] && [ -x "$legacy/bin/conda" ] && [ -x "$APP_PREFIX/bin/python" ]
 """)
 
     def test_app_memory_and_voice_smokes_gate_moves_and_restore_failed_parts(self):
@@ -720,7 +784,6 @@ case "$INSTALL_SCRATCH" in "$INSTALL_DIR/downloads/.amadeus-scratch."*) ;; *) ex
 [ "$UV_CACHE_DIR" = "$INSTALL_SCRATCH/cache/uv" ] || exit 2
 [ "$npm_config_cache" = "$INSTALL_SCRATCH/cache/npm" ] || exit 2
 [ "$CONDA_PKGS_DIRS" = "$INSTALL_SCRATCH/cache/conda" ] || exit 2
-CONDA_CANDIDATES=("$HOME/fake-conda")
 plan_install_layout
 CONDA="$HOME/fake-conda"
 env_python() { printf '%s/bin/python' "$VOICE_PREFIX"; }

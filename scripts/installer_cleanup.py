@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 import hashlib
 import io
@@ -160,6 +160,7 @@ class Event:
     unix_undated: bool = False
     shell_init: bool = False
     notify_setting: bool = False
+    install_finished: datetime | None = None
 
 
 def parse_date(text):
@@ -215,6 +216,8 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
     ffmpeg_ids = set()
     ffmpeg_versions = set()
     conda_install = None
+    events = []
+    install_finished = None
     embed_download = None
     completed_embed = None
     # Every released Windows installer (v2.1.1 / installer v4.x onward) runs `conda config --set
@@ -229,12 +232,15 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
             legacy_embed = bool(LEGACY_EMBED_VERSIONS.fullmatch(version_line[1]))
         date_line = re.fullmatch(r"Install started at (.+)", line)
         if windows_header or date_line:
+            yield from with_install_finish(events, install_finished)
+            events.clear()
             started = parse_date(windows_header[2] if windows_header else date_line[1])
             install_starts.clear()
             ffmpeg_scopes.clear()
             ffmpeg_ids.clear()
             ffmpeg_versions.clear()
             conda_install = embed_download = None
+            install_finished = None
             continue
         clock = re.match(clocks, raw)
         when = started
@@ -244,8 +250,10 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
                 when += timedelta(days=1)
         unix_conda = re.fullmatch(r"(Miniconda|Miniforge) installed at (/.+)\.", line)
         if unix_conda and (when or log_end):
-            yield Event("conda", Path(unix_conda[2]), when or log_end, product=unix_conda[1] + "3",
-                        unix_undated=not bool(when), shell_init=shell_init, notify_setting=shell_init)
+            events.append(Event("conda", Path(unix_conda[2]), when or log_end, product=unix_conda[1] + "3",
+                                unix_undated=not bool(when), shell_init=shell_init, notify_setting=shell_init))
+        if line.startswith("(Install log saved to: ") and line.endswith(")"):
+            install_finished = when if clock else log_end
         if not when:
             continue
         installing = re.fullmatch(r"Installing (FFmpeg|Miniconda)(?: for (this user|all users))? \.\.\."
@@ -268,10 +276,10 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
             ffmpeg_ids.add(found[1])
             ffmpeg_versions.add(found[2])
         if line == "Installed FFmpeg.":
-            yield Event("ffmpeg", None, when, install_starts.pop("FFmpeg", started),
-                        next(iter(ffmpeg_ids)) if len(ffmpeg_ids) == 1 else None,
-                        next(iter(ffmpeg_versions)) if len(ffmpeg_versions) == 1 else None,
-                        next(iter(ffmpeg_scopes)) if len(ffmpeg_scopes) == 1 else None)
+            events.append(Event("ffmpeg", None, when, install_starts.pop("FFmpeg", started),
+                                next(iter(ffmpeg_ids)) if len(ffmpeg_ids) == 1 else None,
+                                next(iter(ffmpeg_versions)) if len(ffmpeg_versions) == 1 else None,
+                                next(iter(ffmpeg_scopes)) if len(ffmpeg_scopes) == 1 else None))
             ffmpeg_scopes.clear()
             ffmpeg_ids.clear()
             ffmpeg_versions.clear()
@@ -284,7 +292,7 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
         if used and conda_install:
             root = Path(used[1])
             if conda_install[0] in (None, root):
-                yield Event("conda", root, when, conda_install[1], "Miniconda3", notify_setting=notify_setting)
+                events.append(Event("conda", root, when, conda_install[1], "Miniconda3", notify_setting=notify_setting))
             conda_install = None
         download = re.fullmatch(r"Downloading the memory model into (.+)\.\.\.", line)
         if download:
@@ -301,8 +309,16 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
         if "already cached" in line.lower() or "could not be downloaded" in line.lower():
             embed_download = None
             completed_embed = None
+    yield from with_install_finish(events, install_finished)
     if completed_embed:
         yield completed_embed
+
+
+def with_install_finish(events, finished):
+    for event in events:
+        if event.kind == "conda" and finished and finished > event.time:
+            event = replace(event, install_finished=finished)
+        yield event
 
 
 def installation_time(path):
@@ -418,6 +434,28 @@ def read_link_target(path):
                 break
             parent = parent.parent
     raise ValueError("a cache link has an ambiguous target")
+
+
+def confined_conda_link(path, root):
+    """Resolve package links component by component without visiting a path outside the package."""
+    target = read_link_target(path)
+    visited = {path}
+    while target.is_relative_to(root):
+        for entry in (*reversed(target.parents), target):
+            if entry == root or not entry.is_relative_to(root):
+                continue
+            info = metadata(entry)
+            if not info:
+                return target
+            if linked(info):
+                if entry in visited or not stat.S_ISLNK(info.st_mode):
+                    raise ValueError("the Conda tree contains an unverified link")
+                visited.add(entry)
+                target = read_link_target(entry) / target.relative_to(entry)
+                break
+        else:
+            return target
+    raise ValueError("a Conda link points outside its own tree")
 
 
 def shared_blob_name(hub, target):
@@ -552,9 +590,20 @@ def copy_embedder(source, destination):
             raise ValueError("the copied shared model blob has the wrong SHA-256")
 
 
+MINIFORGE_CHANNELS = """channels:
+  - conda-forge
+mirrored_channels:
+  conda-forge:
+    - https://conda.anaconda.org/conda-forge
+    - https://prefix.dev/conda-forge
+"""
+
+
 def stock_channels(text, product):
     channel = "conda-forge" if product == "Miniforge3" else "defaults"
-    return text.split() in ([], ["channels:", "-", channel])
+    if text.split() in ([], ["channels:", "-", channel]):
+        return True
+    return not WINDOWS and product == "Miniforge3" and text.split() == MINIFORGE_CHANNELS.split()
 
 
 def read_config(path):
@@ -593,6 +642,12 @@ def conda_home_config(root, home, product, event):
     setting = re.findall(r"(?m)^notify_outdated_conda: false(?:\r?\n|$)", text)
     if len(setting) > 1 or not stock_channels(text.replace(setting[0], "", 1) if setting else text, product):
         raise ValueError("Conda has user configuration")
+    # Setting the preference on a fresh Unix install materialized the stock channels in this file.
+    if not WINDOWS and setting and event and event.shell_init and event.notify_setting:
+        birth = installation_time(path)
+        lower = installation_time(root)
+        if birth and lower and lower - LOG_RESOLUTION <= birth <= event.time + LOG_RESOLUTION:
+            return {**edit_receipt(path, text, text), "remove_empty": True}
     if setting:
         if not event or not event.notify_setting:
             raise ValueError("the Conda notification setting could not be attributed")
@@ -638,12 +693,13 @@ def conda_tos_record(path, root, event):
 
 DEFAULT_CONDA_CHANNELS = {f"https://repo.anaconda.com/pkgs/{name}" for name in ("main", "r", "msys2")}
 CONDA_FORGE = "https://conda.anaconda.org/conda-forge"
+CONDA_FORGE_MIRROR = "https://prefix.dev/conda-forge"
 ANACONDA_CLOUD = "https://repo.anaconda.cloud/repo"
 CONDA_ENV_NAMES = ("amadeus", "amadeus-cm", "gptsovits")
 
 
 def conda_channel(url):
-    match = re.fullmatch(r"(https://(?:repo\.anaconda\.com/pkgs/(?:main|r|msys2)|conda\.anaconda\.org/conda-forge))"
+    match = re.fullmatch(r"(https://(?:repo\.anaconda\.com/pkgs/(?:main|r|msys2)|(?:conda\.anaconda\.org|prefix\.dev)/conda-forge))"
                          r"(?:/[a-z0-9_-]+)?(?:/(?:current_)?repodata\.json|/repodata_shards\.msgpack\.zst)?/?", url)
     if match:
         return match[1]
@@ -656,8 +712,8 @@ def stock_cache_index(cache, channels):
     groups = {}
     for file in cache.iterdir():
         ordinary(file)
-        match = re.fullmatch(r"([a-f0-9]{8}1?)\.(json|info\.json|q)", file.name)
-        if not file.is_file() or not match:
+        match = re.fullmatch(r"([a-f0-9]{8}1?)\.(json|info\.json|q|solv)", file.name)
+        if not file.is_file() or not match or (WINDOWS and match[2] == "solv"):
             raise ValueError("the Conda index cache contains unverified files")
         groups.setdefault(match[1], {})[match[2]] = file
 
@@ -687,6 +743,11 @@ def stock_cache_index(cache, channels):
             if not isinstance(packages, dict) or any(not name.endswith((".conda", ".tar.bz2")) or not isinstance(entry, dict)
                                                      for name, entry in packages.items()):
                 raise ValueError("the Conda index cache contains unverified package metadata")
+        if "solv" in files:
+            with files["solv"].open("rb") as source:
+                if ("json" not in files or "info.json" not in files or source.read(8) not in {
+                        b"SOLV\x00\x00\x00\x08", b"SOLV\x00\x00\x00\x09"} or len(source.read(28)) != 28):
+                    raise ValueError("the Conda solver index cache has an unverified format")
         if "q" in files:
             # Conda writes this companion with the highest binary pickle protocol.
             # Inspect its framing without deserializing anything from the cache.
@@ -699,18 +760,87 @@ def stock_cache_index(cache, channels):
                     raise ValueError("the Conda binary index cache is incomplete")
 
 
-def read_owned_env_records(root, runtime, links):
+def recorded_env_suffix(runtime):
+    suffix_file = runtime.parent / "Amadeus-Project" / ".runtime" / "env_suffix.txt"
+    ordinary(suffix_file)
+    suffix = suffix_file.read_text(encoding="utf-8-sig").strip() if suffix_file.is_file() else ""
+    if suffix and not re.fullmatch(r"-[A-Za-z0-9_-]+", suffix):
+        raise ValueError("the recorded Amadeus environment suffix is invalid")
+    return suffix
+
+
+def legacy_env_create(command, root, env):
+    executable, separator, arguments = command.partition(" create ")
+    base_commands = (root / "Scripts/conda.exe", root / "Scripts/conda-script.py") if WINDOWS else (root / "bin/conda",)
+    if not separator or Path(executable.strip('"')) not in base_commands:
+        return False
+    create = re.fullmatch(r"(-[np]) (.+) python=\d+\.\d+(?:\.\d+)? -y(?: -q(?: -c conda-forge --override-channels)?)?",
+                          arguments)
+    if not create:
+        return False
+    target = create[2].strip('"')
+    return target == env.name if create[1] == "-n" else Path(target) == env
+
+
+def owned_legacy_env(env, root, runtime, event):
+    if not runtime or not event:
+        return False
+    end = event.time if event.unix_undated else event.install_finished
+    if not end:
+        return False
+    start = installation_time(root) if event.unix_undated else event.time
+    if not start or start > end:
+        return False
+    suffix = recorded_env_suffix(runtime).lower()
+    roles = dict(zip((name + suffix for name in CONDA_ENV_NAMES), ("app", "cm", "voice")))
+    role = roles.get(env.name.lower())
+    if not role:
+        return False
+    filename = runtime.parent / "Amadeus-Project" / ".runtime" / f"{role}_python.txt"
+    ordinary(filename)
+    if not filename.is_file():
+        return False
+    encoding = "oem" if WINDOWS and os.name == "nt" and role == "app" else "utf-8-sig"
+    executable = Path(filename.read_text(encoding=encoding).lstrip("\ufeff").strip())
+    replacement = executable.parent if WINDOWS else executable.parent.parent
+    if (replacement.parent != runtime / "envs" or replacement.name.lower() != env.name.lower()
+            or executable != replacement / ("python.exe" if WINDOWS else "bin/python")):
+        return False
+    ordinary(executable)
+    if not executable.is_file():
+        return False
+    history = env / "conda-meta" / "history"
+    ordinary(history)
+    if not history.is_file():
+        return False
+    contents = history.read_text(encoding="utf-8")
+    entries = re.split(r"(?m)^==> (.*?) <==$", contents)
+    if len(entries) < 3 or entries[0].strip() or len(re.findall(r"(?m)^==>", contents)) != len(entries[1::2]):
+        return False
+    for timestamp in entries[1::2]:
+        when = parse_date(timestamp)
+        if not when or not start - LOG_RESOLUTION <= when <= end + LOG_RESOLUTION:
+            return False
+    commands = re.findall(r"(?m)^# cmd: (.+)$", entries[2])
+    if len(commands) != 1 or not legacy_env_create(commands[0], root, env):
+        return False
+    for file, info in tree_files(env, allow_links=not WINDOWS):
+        if file.name == "history" and file.parent.name == "conda-meta" and file != history:
+            raise ValueError("the old Amadeus environment contains a nested environment")
+        if linked(info):
+            confined_conda_link(file, root)
+    return True
+
+
+def read_owned_env_records(root, runtime, links, home=None, *, leftovers=()):
     if runtime is None:
         return []
     envs = runtime / "envs"
     ordinary(envs)
     project_runtime = runtime.parent / "Amadeus-Project" / ".runtime"
-    suffix_file = project_runtime / "env_suffix.txt"
-    ordinary(suffix_file)
-    suffix = suffix_file.read_text(encoding="utf-8-sig").strip() if suffix_file.is_file() else ""
-    if suffix and not re.fullmatch(r"-[A-Za-z0-9_-]+", suffix):
-        raise ValueError("the recorded Amadeus environment suffix is invalid")
+    suffix = recorded_env_suffix(runtime)
     trusted = {envs / f"{name}{suffix}" for name in (*CONDA_ENV_NAMES, "GPTSoVITS", "GPTSoVits")}
+    trusted.update(leftovers)
 
     def is_env_target(target):
         return (target.parent == envs and any(re.fullmatch(rf"{name}(?:-[a-z0-9_-]+)?", target.name.lower())
@@ -734,6 +864,12 @@ def read_owned_env_records(root, runtime, links):
         if (source.parent == root / "envs" and source.name.lower() == target.name.lower()
                 and is_env_target(target) and same_link(source, target)):
             trusted.add(target)
+
+    if not WINDOWS and home:
+        for part in ("basics", "ffmpeg", "libs"):
+            source, target = home / ".amadeus-tools" / part, runtime / "tools" / part
+            if links.get(source) == target and same_link(source, target):
+                trusted.add(target / "conda" if part == "ffmpeg" else target)
 
     journal = runtime / ".move-journal"
     ordinary(journal)
@@ -799,7 +935,27 @@ def cached_package_matches(data, records):
     return False
 
 
-def stock_conda_cache(cache, records, reference, owned_records, product, stock_auth=False):
+def conda_file_stamp(path, info, root):
+    if linked(info):
+        confined_conda_link(path, root)
+        return "link", os.readlink(path)
+    return "file", digest(path)
+
+
+def unpacked_conda_file(path, info, root, record):
+    expected = record.get("sha256")
+    if not linked(info):
+        return (WINDOWS or record.get("path_type") != "softlink") and expected and digest(path) == expected
+    if WINDOWS or record.get("path_type") != "softlink" or not stat.S_ISLNK(info.st_mode):
+        return False
+    target = confined_conda_link(path, root)
+    if target.is_file():
+        return expected and digest(target) == expected
+    # Conda uses an empty SHA-256 for the directory or unresolved links recorded in a package.
+    return record.get("size_in_bytes") == 0 and expected == hashlib.sha256(b"").hexdigest()
+
+
+def stock_conda_cache(cache, records, reference, owned_records, product, stock_auth=False, stock_mirror=False):
     ordinary(cache)
     if not metadata(cache):
         return
@@ -816,10 +972,12 @@ def stock_conda_cache(cache, records, reference, owned_records, product, stock_a
             if record.get("md5"):
                 urls.add(f"{url}#{record['md5']}")
             channel = conda_channel(url.rsplit("/", 1)[0])
-            if channel and channel != ANACONDA_CLOUD:
+            if channel and channel not in {ANACONDA_CLOUD, CONDA_FORGE_MIRROR}:
                 channels.add(channel)
     if stock_auth:
         channels.add(ANACONDA_CLOUD)
+    if stock_mirror:
+        channels.add(CONDA_FORGE_MIRROR)
     for item in cache.iterdir():
         ordinary(item)
         if item.name == "cache" and item.is_dir():
@@ -840,21 +998,27 @@ def stock_conda_cache(cache, records, reference, owned_records, product, stock_a
                     raise ValueError("the unpacked Conda package does not match the Amadeus package inventory")
             if other and other.is_dir() and (
                     not data or cached_package_matches(read_json(other / "info" / "repodata_record.json", {}), [data])):
-                expected = {file.relative_to(other): digest(file) for file, _ in tree_files(other)}
-                odd = next((file for file, _ in tree_files(item) if expected.get(file.relative_to(item)) != digest(file)), None)
+                expected = {file.relative_to(other): conda_file_stamp(file, info, other)
+                            for file, info in tree_files(other, allow_links=not WINDOWS)}
+                odd = next((file for file, info in tree_files(item, allow_links=not WINDOWS)
+                            if expected.get(file.relative_to(item)) != conda_file_stamp(file, info, item)), None)
                 if odd:
                     raise ValueError(f"the Conda cache contains unverified unpacked package files ({odd.relative_to(cache).as_posix()})")
             else:
-                paths = read_json(item / "info" / "paths.json", {}).get("paths", ())
-                inventory = {Path(entry["_path"]): entry.get("sha256") for entry in paths}
+                listing = read_json(item / "info" / "paths.json", {})
+                paths = listing.get("paths", ()) if isinstance(listing, dict) else ()
+                inventory = {Path(entry["_path"]): entry for entry in paths}
+                # A metapackage (e.g. python_abi) ships no files: its paths.json lists none.
+                empty_listing = isinstance(listing, dict) and listing.get("paths") == []
                 metadata_files = {Path("info") / name for name in ("index.json", "repodata_record.json", "paths.json", "files",
                                   "about.json", "link.json", "has_prefix", "no_link", "run_exports.json")}
                 # info\ holds the package's own build metadata (recipe, licenses, tests): never user data.
-                odd = None if inventory else item / "info" / "paths.json"
-                odd = odd or next((file for file, _ in tree_files(item) if file.relative_to(item) not in metadata_files
-                                   and file.relative_to(item).parts[0] != "info"
-                                   and (not inventory.get(file.relative_to(item))
-                                        or digest(file) != inventory[file.relative_to(item)])), None)
+                odd = None if inventory or empty_listing else item / "info" / "paths.json"
+                odd = odd or next((file for file, info in tree_files(item, allow_links=not WINDOWS)
+                                   if (linked(info) or (file.relative_to(item) not in metadata_files
+                                       and file.relative_to(item).parts[0] != "info"))
+                                   and not unpacked_conda_file(file, info, item,
+                                                              inventory.get(file.relative_to(item), {}))), None)
                 if odd:
                     raise ValueError(f"the Conda cache contains unverified unpacked package files ({odd.relative_to(cache).as_posix()})")
         elif item.is_file() and item.name in packages:
@@ -864,7 +1028,7 @@ def stock_conda_cache(cache, records, reference, owned_records, product, stock_a
             raise ValueError("the Conda package cache contains unverified files")
 
 
-def stock_conda(root, links, home, product, event=None, reference=None, *, check_cache=True, runtime=None):
+def stock_conda(root, links, home, product, event=None, reference=None, *, check_cache=True, runtime=None, leftovers=None):
     """Keep prefixes with unverified environments, package changes or config."""
     if any(mount.is_relative_to(root) for mount in linux_mounts()):
         raise ValueError("the Conda prefix contains a mount")
@@ -886,7 +1050,8 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
     stock_auth = stock_auth_config(root / "condarc.d", product)
     config = root / ".condarc"
     ordinary(config)
-    if metadata(config) and (not (contents := read_config(config)).strip() or not stock_channels(contents, product)):
+    prefix_config = read_config(config) if metadata(config) else ""
+    if metadata(config) and (not prefix_config.strip() or not stock_channels(prefix_config, product)):
         raise ValueError("the prefix has custom Conda configuration")
     if any(os.environ.get(name) for name in ("CONDA_ENVS_PATH", "CONDA_ENVS_DIRS", "CONDARC", "CONDA_PKGS_DIRS")):
         raise ValueError("Conda has custom locations")
@@ -908,13 +1073,7 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
                     edits.append(edit_receipt(profile, contents, block))
                     continue
             raise ValueError("a shell profile has an unverified reference to this Conda installation")
-    registered_envs = home / ".conda" / "environments.txt"
-    ordinary(registered_envs)
-    if registered_envs.is_file():
-        for entry in registered_envs.read_text(encoding="utf-8").splitlines():
-            prefix = Path(entry)
-            if prefix != root and prefix.is_relative_to(root) and prefix not in links and metadata(prefix):
-                raise ValueError("Conda registers another environment in this prefix")
+    proven = set()
     envs = root / "envs"
     ordinary(envs)
     if envs.exists():
@@ -922,8 +1081,23 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
             info = path.lstat()
             if path.name == ".conda_envs_dir_test" and stat.S_ISREG(info.st_mode) and not linked(info) and not info.st_size:
                 continue
-            if path not in links or not same_link(path, links[path]):
-                raise ValueError("the prefix still contains an environment or other files")
+            if path in links and same_link(path, links[path]):
+                continue
+            if stat.S_ISDIR(info.st_mode) and not linked(info) and owned_legacy_env(path, root, runtime, event):
+                proven.add(path)
+                continue
+            raise ValueError("the prefix still contains an unverified environment or other files")
+    registered_envs = home / ".conda" / "environments.txt"
+    ordinary(registered_envs)
+    if registered_envs.is_file():
+        for entry in registered_envs.read_text(encoding="utf-8-sig").splitlines():
+            prefix = Path(entry)
+            if prefix != root and prefix.is_relative_to(root) and prefix not in links and prefix not in proven:
+                ordinary(prefix, leaf_link=True)
+                if metadata(prefix):
+                    raise ValueError("Conda registers another environment in this prefix")
+    if leftovers is not None:
+        leftovers.update(proven)
     meta = root / "conda-meta"
     history = meta / "history"
     ordinary(history)
@@ -941,6 +1115,15 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
              "_conda", "_conda.exe", ".installer.info", "pre_uninstall.bat", "install.log", ".condarc",
              "Uninstall-Miniconda3.exe", "Uninstall-Miniforge3.exe", "uninstall.sh", "LICENSE.txt", "cwp.py",
              "condarc.d/anaconda-auth.yml"}
+    if not WINDOWS and product == "Miniforge3" and metadata(root / "micromamba") and reference:
+        bootstrap = root / "micromamba"
+        other = reference / bootstrap.name
+        ordinary(bootstrap)
+        ordinary(other)
+        identity = read_json(root / ".installer.info", {})
+        if (other.is_file() and identity and identity == read_json(reference / ".installer.info", {})
+                and digest(bootstrap) == digest(other)):
+            known.add(bootstrap.name)
     activation_hashes = {}
     records = {}
     for package in packages:
@@ -956,12 +1139,15 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
         cache = root / "pkgs"
         ordinary(cache)
         if metadata(cache):
-            owned_records = read_owned_env_records(root, runtime, links)
-            stock_conda_cache(cache, records, reference, owned_records, product, stock_auth)
+            owned_records = read_owned_env_records(root, runtime, links, home, leftovers=proven)
+            stock_mirror = not WINDOWS and product == "Miniforge3" and prefix_config.split() == MINIFORGE_CHANNELS.split()
+            stock_conda_cache(cache, records, reference, owned_records, product, stock_auth, stock_mirror)
     for path, info in tree_files(root, allow_links=True, skip=(("envs",),)):
         name = path.relative_to(root).as_posix()
-        if linked(info) and (WINDOWS or not path.is_symlink() or not path.resolve(strict=True).is_relative_to(root)):
-            raise ValueError("the prefix contains a link to an outside location")
+        if linked(info):
+            if WINDOWS or not stat.S_ISLNK(info.st_mode):
+                raise ValueError("the prefix contains an unverified link")
+            confined_conda_link(path, root)
         if name.startswith(("etc/conda/activate.d/", "etc/conda/deactivate.d/")):
             if linked(info) or not activation_hashes.get(name) or digest(path) != activation_hashes[name]:
                 raise ValueError("the prefix has custom activation scripts")
@@ -1041,6 +1227,27 @@ def candidates(home, user_packages, machine_packages):
 
 def size_of(path):
     return sum(info.st_size for _, info in tree_files(path, allow_links=True) if not linked(info)) / GIB
+
+
+def verified_legacy_conda_roots(install, home):
+    project = install / "Amadeus-Project"
+    allowed = {path for kind, path, _ in candidates(home, None, None) if kind == "conda"}
+    verified = set()
+    for event in archived_events(install, project, home):
+        root = event.path
+        if (event.kind != "conda" or root not in allowed or root in verified
+                or root.is_relative_to(install) or install.is_relative_to(root)):
+            continue
+        try:
+            conda = root / "bin" / "conda"
+            ordinary(conda)
+            info = read_json(root / ".installer.info", {})
+            if (conda.is_file() and isinstance(info, dict) and info.get("name") == event.product
+                    and info.get("type") == "sh" and info.get("version") and conda_event_matches(root, event)):
+                verified.add(root)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return sorted(verified)
 
 
 def matching_registration(records, kind, path, scope):
@@ -1342,10 +1549,14 @@ def proof(kind, path, events, registration, runtime_model, links, home, size, re
             raise ValueError("the installed Conda identity differs from the recorded installation")
         if registration and not registration.name.startswith(event.product + " ") and registration.name != event.product:
             raise ValueError("the registered Conda distribution differs from the log")
-        result["edits"] = stock_conda(path, links, home, event.product, event, reference, runtime=runtime)
+        leftovers = set()
+        result["edits"] = stock_conda(path, links, home, event.product, event, reference, runtime=runtime, leftovers=leftovers)
+        if leftovers:
+            result["conda_leftovers"] = sorted(str(env) for env in leftovers)
         result["conda_event"] = {"time": event.time.isoformat(), "started": event.started.isoformat() if event.started else None,
                                  "unix_undated": event.unix_undated, "shell_init": event.shell_init,
-                                 "notify_setting": event.notify_setting}
+                                 "notify_setting": event.notify_setting,
+                                 "install_finished": event.install_finished.isoformat() if event.install_finished else None}
         if WINDOWS:
             result.update(verified_nsis(path, registration, reference))
         executable = registered_uninstaller(path, registration) if WINDOWS else path / "uninstall.sh"
@@ -1366,7 +1577,8 @@ def proof(kind, path, events, registration, runtime_model, links, home, size, re
             result["files"] = {str(file): instance(file) for file in conda_files}
             result["file_mtimes"] = {str(file): file.stat().st_mtime_ns for file in conda_files}
         result["product"] = event.product
-        result["links"] = {str(old): str(new) for old, new in links.items() if old.parent == path / "envs"}
+        result["links"] = {str(old): str(new) for old, new in links.items()
+                           if old.parent == path / "envs" and old not in leftovers}
     else:
         result.update(embedder_proof(path, runtime_model, event))
     if registration:
@@ -1733,6 +1945,21 @@ def reconcile_vendor(kind, path, scope, record, links):
     limited_tree_removal(path, remnants)
 
 
+def replace_config(path, before, after):
+    fd, name = tempfile.mkstemp(dir=path.parent, prefix=".amadeus-conda-")
+    stage = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as output:
+            output.write(after)
+        ordinary(path)
+        stage.chmod(stat.S_IMODE(path.stat().st_mode))
+        if path.read_bytes() != before:
+            raise ValueError(f"the config file changed during cleanup: {path}")
+        stage.replace(path)
+    finally:
+        stage.unlink(missing_ok=True)
+
+
 def apply_config_edits(record, home):
     for edit in record.get("edits", ()):
         path = Path(edit["path"])
@@ -1751,17 +1978,29 @@ def apply_config_edits(record, home):
         after = before.replace(fragment, b"", 1)
         if fragment not in before or hashlib.sha256(after).hexdigest() != edit["after"]:
             raise ValueError(f"the verified Conda setting could not be located: {path}")
-        fd, name = tempfile.mkstemp(dir=path.parent, prefix=".amadeus-conda-")
-        stage = Path(name)
-        try:
-            with os.fdopen(fd, "wb") as output:
-                output.write(after)
-            stage.chmod(stat.S_IMODE(path.stat().st_mode))
-            if digest(path) != checksum:
-                raise ValueError(f"the config file changed during cleanup: {path}")
-            stage.replace(path)
-        finally:
-            stage.unlink(missing_ok=True)
+        if not after and edit.get("remove_empty") and path.name == ".condarc" and not WINDOWS:
+            path.unlink()
+            continue
+        replace_config(path, before, after)
+
+
+def prune_conda_env_registry(root, record, home):
+    removed = {Path(name) for name in record.get("conda_leftovers", ())}
+    if not removed:
+        return None
+    if any(env.parent != root / "envs" or ".." in env.parts for env in removed):
+        raise ValueError("the cleanup receipt names an unexpected Conda environment")
+    registry = home / ".conda" / "environments.txt"
+    ordinary(registry)
+    if not registry.is_file():
+        return None
+    before = registry.read_bytes()
+    bom = b"\xef\xbb\xbf" if before.startswith(b"\xef\xbb\xbf") else b""
+    lines = before[len(bom):].splitlines(keepends=True)
+    after = bom + b"".join(line for line in lines if Path(line.decode("utf-8").rstrip("\r\n")) not in removed)
+    if after != before:
+        replace_config(registry, before, after)
+    return str(registry)
 
 
 def manual(kind, registration):
@@ -1850,9 +2089,14 @@ def process_removal(kind, path, scope, record, links, home, reference, runtime, 
         saved = record.get("conda_event", {})
         event = Event("conda", path, parse_date(saved["time"]), parse_date(saved["started"]) if saved["started"] else None,
                       record["product"], unix_undated=saved["unix_undated"], shell_init=saved["shell_init"],
-                      notify_setting=saved["notify_setting"]) if saved else None
-        if stock_conda(path, links, home, record["product"], event, reference, check_cache=False) != record.get("edits", []):
+                      notify_setting=saved["notify_setting"],
+                      install_finished=parse_date(saved["install_finished"]) if saved.get("install_finished") else None) if saved else None
+        leftovers = set()
+        if stock_conda(path, links, home, record["product"], event, reference, check_cache=False,
+                       runtime=runtime, leftovers=leftovers) != record.get("edits", []):
             raise ValueError("the Conda configuration changed after it was checked")
+        if leftovers != {Path(env) for env in record.get("conda_leftovers", ())}:
+            raise ValueError("the old Amadeus environments changed after they were checked")
         remove_conda_links(path, record, links)
     if record["method"] == "tree":
         limited_tree_removal(path, record)
@@ -1894,6 +2138,28 @@ def discard_vendor_stage(runtime, record):
     stage.rmdir()
 
 
+def legacy_tool_wrappers(root, links):
+    folder = root / "bin"
+    ordinary(folder)
+    if not metadata(folder):
+        return None
+    part = root / "basics"
+    target = links.get(part)
+    files = {}
+    for wrapper, info in tree_files(folder, include_dirs=True):
+        if (not stat.S_ISREG(info.st_mode) or wrapper.parent != folder
+                or wrapper.name not in {"git", "curl", "git-lfs"} or target is None):
+            raise ValueError("the old tools bin folder contains an unverified file")
+        expected = f'#!/bin/sh\nexec "{part}/bin/{wrapper.name}" "$@"\n'.encode("utf-8")
+        replacement = target / "bin" / wrapper.name
+        ordinary(replacement)
+        if (info.st_size != len(expected) or wrapper.read_bytes() != expected
+                or not replacement.is_file() or not os.access(replacement, os.X_OK)):
+            raise ValueError("the old tools bin folder contains an unverified wrapper")
+        files[wrapper.name] = {"key": instance(wrapper), "bytes": len(expected)}
+    return {"key": instance(folder), "files": files}
+
+
 def retire_old_tool_links(args, install, links, journal, pending, receipt, changes):
     root = args.home / ".amadeus-tools"
     if root.is_relative_to(install) or install.is_relative_to(root) or args.active_conda.is_relative_to(root):
@@ -1910,11 +2176,21 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
                 return
         else:
             actual = set(root.iterdir())
+            bin_dir = root / "bin"
+            if not WINDOWS:
+                actual.discard(bin_dir)
             if not record:
                 if not actual or any(item not in links or not same_link(item, links[item]) for item in actual):
                     return
+                originals = {item: links[item] for item in actual}
+                wrappers = legacy_tool_wrappers(root, originals) if not WINDOWS else None
+                if wrappers is not None and not wrappers["files"]:
+                    return
                 record = {"method": "links-only", "key": instance(root), "size": 0.0,
-                          "links": {str(item): str(links[item]) for item in actual}}
+                          "links": {str(old): str(new) for old, new in originals.items()}}
+                if wrappers:
+                    record["bin"] = wrappers
+                    record["size"] = sum(entry["bytes"] for entry in wrappers["files"].values()) / GIB
                 pending[str(root)] = record
                 save_json(journal, pending)
             if record["method"] != "links-only" or instance(root) != record["key"]:
@@ -1923,6 +2199,15 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
             if any(item not in expected or links.get(item) != expected[item] or not same_link(item, expected[item])
                    for item in actual):
                 raise ValueError("the old tools folder has files or links of unknown ownership")
+            if not WINDOWS and metadata(bin_dir):
+                wrappers = legacy_tool_wrappers(root, expected)
+                planned = record.get("bin", {})
+                if (wrappers["key"] != planned.get("key")
+                        or any(planned["files"].get(name) != stamp for name, stamp in wrappers["files"].items())):
+                    raise ValueError("the old tools bin folder changed after verification")
+                for name in wrappers["files"]:
+                    (bin_dir / name).unlink()
+                bin_dir.rmdir()
             for item in actual:
                 unlink_link(item, expected[item])
             root.rmdir()
@@ -1931,7 +2216,7 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
         pending.pop(str(root), None)
         save_json(receipt, changes)
         save_json(journal, pending)
-        show_result("tools", root, 0.0, removed=True)
+        show_result("tools", root, record["size"], removed=True)
     except (OSError, ValueError) as exc:
         show_result("tools", root, 0.0, reason=str(exc), incomplete=bool(record), remaining=(str(root),))
 
@@ -1975,7 +2260,8 @@ def cleanup(args):
             if path in links and same_link(path, links[path]):
                 continue
             ordinary(path)
-            if (record and not is_vendor(record) and (args.apply or not record.get("edits"))
+            if (record and not is_vendor(record)
+                    and (args.apply or not (record.get("edits") or record.get("conda_leftovers")))
                     and removal_finished(kind, path, scope, record)):
                 eligible[kind, path, scope] = (record, registration)
                 continue
@@ -2071,12 +2357,16 @@ def cleanup(args):
             if not removal_finished(kind, path, scope, record):
                 raise ValueError("files or an uninstall registration remain")
             apply_config_edits(record, args.home)
+            registry = prune_conda_env_registry(path, record, args.home) if kind == "conda" else None
             discard_vendor_stage(runtime, record)
             pending.pop(str(path), None)
             changes.pop(str(path), None)
-            if record.get("expected_effects") or record.get("edits"):
+            if record.get("expected_effects") or record.get("edits") or registry:
+                config_files = [edit["path"] for edit in record.get("edits", [])]
+                if registry:
+                    config_files.append(registry)
                 changes[str(path)] = {"kind": "retired-conda", "vendor_effects": record.get("expected_effects", []),
-                                      "config_files_edited": [edit["path"] for edit in record.get("edits", [])]}
+                                      "config_files_edited": config_files}
             for old in record.get("links", {}):
                 changes.pop(old, None)
             save_json(receipt, changes)
@@ -2099,6 +2389,16 @@ def cleanup(args):
 
 
 def main():
+    if sys.argv[1:2] == ["--legacy-conda-roots"]:
+        parser = argparse.ArgumentParser(description="Identify legacy Unix Conda prefixes installed by Amadeus.")
+        parser.add_argument("--legacy-conda-roots", type=Path, nargs=2, required=True, metavar=("INSTALL", "HOME"))
+        try:
+            for root in verified_legacy_conda_roots(*parser.parse_args().legacy_conda_roots):
+                print(root)
+        except (OSError, ValueError) as exc:
+            print(f"  Could not verify old Conda installations: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if sys.argv[1:2] == ["--copy-embedder"]:
         parser = argparse.ArgumentParser(description="Copy a verified Hugging Face model into the runtime.")
         parser.add_argument("--copy-embedder", type=Path, nargs=2, required=True, metavar=("SOURCE", "DESTINATION"))

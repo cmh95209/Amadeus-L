@@ -276,6 +276,149 @@ def test_unix_conda_requires_current_install_evidence(pc, monkeypatch, evidence,
     assert prefix.exists() is not removed
 
 
+@pytest.mark.skipif(os.name == "nt", reason="uses native Unix legacy paths and links")
+@pytest.mark.parametrize("platform,shell", [("linux", "bash"), ("macos", "zsh")])
+@pytest.mark.parametrize("evidence", ["stock", "copied", "reinstalled", "user-config"])
+def test_bannerless_miniforge_archive_drives_planning_and_conda_cleanup(pc, monkeypatch, platform, shell, evidence):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    prefix = make_conda(pc, "miniforge3")
+    identity = {"name": "Miniforge3", "version": "26.9.4-1", "type": "sh", "platform": f"{platform}-64"}
+    (prefix / ".installer.info").write_text(json.dumps(identity), encoding="utf-8")
+    runtime = pc.install / "runtime"
+    active = pc.active_conda.parent.parent
+    (active / ".installer.info").write_text(json.dumps(identity), encoding="utf-8")
+    for root in (active, prefix):
+        (root / "micromamba").write_bytes(b"stock bootstrap")
+    (prefix / "_conda").symlink_to(prefix / "micromamba")
+    archived = pc.install / f"install_{platform}_legacy.mtime.123abc"
+    owner = pc.install if evidence != "copied" else pc.home / "other"
+    archived.write_text(f"  Miniforge installed at {prefix}.\n  {cleanup.LEGACY_SHELL_INIT}\n"
+                        f"(Install log saved to: {owner / f'install_{platform}.log'})\n"
+                        f"  Install log also copied to: {owner / 'Amadeus-Project/logs/install_log.txt'}\n",
+                        encoding="utf-8")
+    os.utime(archived, (pc.event_time.timestamp(), pc.event_time.timestamp()))
+    if evidence == "reinstalled":
+        monkeypatch.setattr(cleanup, "installation_time", lambda path: pc.event_time + timedelta(days=1))
+    assert cleanup.verified_legacy_conda_roots(pc.install, pc.home) == (
+        [prefix] if evidence in {"stock", "user-config"} else [])
+
+    channels = ("channels:\n  - conda-forge\nmirrored_channels:\n  conda-forge:\n"
+                "    - https://conda.anaconda.org/conda-forge\n    - https://prefix.dev/conda-forge\n")
+    (prefix / ".condarc").write_text(channels, encoding="utf-8")
+    config = pc.home / ".condarc"
+    preferences = channels + "\nnotify_outdated_conda: false\n"
+    if evidence == "user-config":
+        preferences += "envs_dirs:\n  - /user/work\n"
+    config.write_text(preferences, encoding="utf-8")
+    rc = pc.home / f".{shell}rc"
+    initial = f"# my configuration\n{cleanup.conda_init_block(prefix, shell)}alias ll='ls -l'\n"
+    rc.write_text(initial, encoding="utf-8")
+    env = runtime / "envs/amadeus"
+    env.mkdir(parents=True)
+    (env / "keep").touch()
+    old_env = prefix / "envs/amadeus"
+    old_env.parent.mkdir()
+    old_env.symlink_to(env, target_is_directory=True)
+    (runtime / "env_links.txt").write_text(f"{old_env}\n{env}\n", encoding="utf-8")
+
+    cleanup.cleanup(pc)
+    assert (env / "keep").is_file()
+    assert prefix.exists() == (evidence != "stock")
+    if evidence == "stock":
+        assert not config.exists()
+        assert rc.read_text() == "# my configuration\nalias ll='ls -l'\n"
+    else:
+        assert config.read_text() == preferences and rc.read_text() == initial and old_env.is_symlink()
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux", "macos"])
+@pytest.mark.parametrize("evidence", ["owned", "prefix-command", "changed-later", "created-later", "other-command",
+                                      "other-prefix", "wrong-suffix", "old-runtime-record", "startup-failed", "interrupted"])
+def test_failed_env_move_leftovers_require_install_history_and_a_smoked_replacement(pc, monkeypatch, platform, evidence):
+    windows = platform == "windows"
+    monkeypatch.setattr(cleanup, "WINDOWS", windows)
+    prefix = make_conda(pc, "miniconda3" if windows else "miniforge3")
+    event_time = pc.event_time
+    finished = event_time + timedelta(minutes=20)
+    registrations = []
+    if windows:
+        entry = make_nsis(pc, prefix)
+        registrations.append(entry)
+        old_log = pc.install / ("install_log_legacy_" + "a" * 32 + ".txt")
+        start = event_time - timedelta(minutes=1)
+        old_log.write_text(
+            f"Amadeus install (installer v4.12.1) started {start}\n"
+            f"{event_time:%H:%M:%S}  Installed Miniconda.\n"
+            f"{event_time:%H:%M:%S}  Using conda: {prefix}/Scripts/conda.exe\n"
+            f"{finished:%H:%M:%S}  (Install log saved to: {pc.install / 'install_log.txt'})\n",
+            encoding="utf-8")
+        assert list(cleanup.archived_events(pc.install, pc.install / "Amadeus-Project", pc.home))[-1].install_finished == finished
+    else:
+        (prefix / ".installer.info").write_text(json.dumps({"name": "Miniforge3", "version": "26.9.4-1", "type": "sh"}),
+                                                 encoding="utf-8")
+        event = cleanup.Event("conda", prefix, finished, product="Miniforge3", unix_undated=True)
+        monkeypatch.setattr(cleanup, "archived_events", lambda *args: [event])
+    monkeypatch.setattr(cleanup, "windows_registrations", lambda: registrations)
+
+    name = "amadeus-cm" if evidence == "wrong-suffix" else "amadeus-cm-project"
+    runtime = pc.install / "runtime"
+    config = pc.install / "Amadeus-Project" / ".runtime"
+    (config / "env_suffix.txt").write_text("-project", encoding="utf-8")
+    old_env = prefix / "envs" / name
+    history = old_env / "conda-meta/history"
+    history.parent.mkdir(parents=True)
+    conda = prefix / ("Scripts/conda-script.py" if windows else "bin/conda")
+    if evidence == "other-prefix":
+        conda = pc.home / "other" / conda.name
+    command = f'{conda} create -p "{old_env}"' if evidence == "prefix-command" else f"{conda} create -n {name}"
+    if evidence == "other-command":
+        command = command.replace(" create ", " install ")
+    command += " python=3.13 -y" + (" -q" if not windows else "")
+    created = finished + timedelta(minutes=1) if evidence == "created-later" else event_time + timedelta(minutes=2)
+    contents = f"==> {created} <==\n# cmd: {command}\n+python-3.13-0\n"
+    if evidence == "changed-later":
+        contents += f"\n==> {finished + timedelta(days=1)} <==\n# cmd: {conda} install scipy\n"
+    history.write_text(contents, encoding="utf-8")
+    python = "python.exe" if windows else "bin/python"
+    replacement = runtime / "envs" / name / python
+    replacement.parent.mkdir(parents=True)
+    replacement.touch()
+    (config / "cm_python.txt").write_text(str(old_env / python if evidence == "old-runtime-record" else replacement),
+                                         encoding="utf-8")
+    registry = pc.home / ".conda/environments.txt"
+    registry.parent.mkdir()
+    other = pc.home / "user conda" / "envs" / name
+    registry.write_bytes(b"\xef\xbb\xbf" + f"{other}\r\n{old_env}\r\n".encode("utf-8"))
+    pc.apply = evidence != "startup-failed"
+
+    def uninstall(staged, root, stage):
+        shutil.rmtree(root)
+        registrations.clear()
+        return 0
+
+    def interrupt(root, journal_record, home):
+        raise OSError("registry file is busy")
+
+    if evidence == "interrupted":
+        with patch.object(cleanup, "run_nsis", side_effect=uninstall), patch.object(cleanup, "prune_conda_env_registry",
+                                                                                side_effect=interrupt):
+            cleanup.cleanup(pc)
+        assert not prefix.exists()
+        assert str(old_env) in registry.read_text(encoding="utf-8-sig")
+        assert json.loads((runtime / "outside_cleanup.json").read_text())[str(prefix)]["conda_leftovers"] == [str(old_env)]
+        pc.apply = False
+        cleanup.cleanup(pc)
+        assert str(old_env) in registry.read_text(encoding="utf-8-sig")
+        pc.apply = True
+    with patch.object(cleanup, "run_nsis", side_effect=uninstall):
+        cleanup.cleanup(pc)
+    removed = evidence in {"owned", "prefix-command", "interrupted"}
+    assert prefix.exists() is not removed
+    entries = f"{other}\r\n" + ("" if removed else f"{old_env}\r\n")
+    assert registry.read_bytes() == b"\xef\xbb\xbf" + entries.encode("utf-8")
+    assert replacement.is_file()
+
+
 @pytest.mark.parametrize("addition", ["hidden-env", "package", "pip-package", "activation", "config"])
 def test_user_changes_keep_conda_prefix(pc, monkeypatch, addition, capsys):
     monkeypatch.setattr(cleanup, "WINDOWS", False)
@@ -342,7 +485,7 @@ def add_runtime_package(prefix, record):
     (meta / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
-@pytest.mark.parametrize("case", ["owned", "build-info", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
+@pytest.mark.parametrize("case", ["owned", "build-info", "metapackage", "metapackage-extra", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
                                   "wrong-package-url", "unknown-urls-line", "unused-channel", "unattributed-q", "unknown-channel",
                                   "unverified-q"])
 def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc, monkeypatch, case):
@@ -380,6 +523,12 @@ def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc
                                                         "sha256": hashlib.sha256(body).hexdigest()}]}), encoding="utf-8")
     if case == "unpacked-extra":
         (unpacked / "my-notes.txt").write_text("keep", encoding="utf-8")
+    if case.startswith("metapackage"):
+        # python_abi and similar ship no files at all.
+        (unpacked / "data.txt").unlink()
+        (unpacked / "info" / "paths.json").write_text(json.dumps({"paths": [], "paths_version": 1}), encoding="utf-8")
+        if case == "metapackage-extra":
+            (unpacked / "my-notes.txt").write_text("keep", encoding="utf-8")
     if case == "build-info":
         # Real packages carry their recipe, licenses and tests under info\, outside paths.json.
         (unpacked / "info" / "recipe").mkdir()
@@ -401,7 +550,7 @@ def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
 
     cleanup.cleanup(pc)
-    assert prefix.exists() == (case not in {"owned", "build-info", "suffixed", "md5-only"})
+    assert prefix.exists() == (case not in {"owned", "build-info", "metapackage", "suffixed", "md5-only"})
     assert (env / "conda-meta" / "owned-package-1-0.json").is_file()
 
 
@@ -445,6 +594,25 @@ def test_conda_empty_index_stub_has_no_repository_or_extra_data(pc, monkeypatch,
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
     cleanup.cleanup(pc)
     assert prefix.exists() is not removed
+
+
+@pytest.mark.parametrize("index, verified", [("stock", True), ("foreign-channel", False),
+                                             ("bad-solver-file", False), ("no-stock-mirror", False)])
+def test_unix_conda_solver_cache_requires_a_recognized_stock_repository(pc, monkeypatch, index, verified):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    cache = pc.home / "cache"
+    cache.mkdir()
+    url = "https://unknown.example/conda-forge/linux-64" if index == "foreign-channel" else (
+        "https://prefix.dev/conda-forge/osx-arm64")
+    (cache / "d05a3ee1.info.json").write_text(json.dumps({"url": url}), encoding="utf-8")
+    (cache / "d05a3ee1.json").write_bytes(b'{"packages":{}}')
+    (cache / "d05a3ee1.solv").write_bytes(b"SOLV\0\0\0\x08" + b"\0" * 28 if index != "bad-solver-file" else b"notes")
+    channels = {cleanup.CONDA_FORGE_MIRROR} if index != "no-stock-mirror" else {cleanup.CONDA_FORGE}
+    if verified:
+        cleanup.stock_cache_index(cache, channels)
+    else:
+        with pytest.raises(ValueError):
+            cleanup.stock_cache_index(cache, channels)
 
 
 @pytest.mark.parametrize("evidence", ["active-record", "recorded-link", "committed-journal", "committed-unix-journal",
@@ -581,6 +749,49 @@ def test_old_tools_folder_is_removed_only_when_every_child_is_an_owned_link(pc, 
     assert (runtime / "tools/git/keep.txt").is_file()
     assert (runtime / "tools/node/keep.txt").is_file()
     assert capsys.readouterr().out.count("Removed old Amadeus tool links") == int(removed)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="native Unix tool wrappers")
+@pytest.mark.parametrize("case", ["stock", "changed", "extra", "unrecorded", "interrupted"])
+def test_unix_legacy_bin_wrappers_retire_only_with_their_recorded_tools(pc, monkeypatch, case):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    tools = pc.home / ".amadeus-tools"
+    bin_dir = tools / "bin"
+    bin_dir.mkdir(parents=True)
+    runtime = pc.install / "runtime"
+    target = runtime / "tools/basics"
+    executable = target / "bin/git-lfs"
+    executable.parent.mkdir(parents=True)
+    executable.write_bytes(b"preserve this tool")
+    executable.chmod(0o755)
+    source = tools / "basics"
+    source.symlink_to(target, target_is_directory=True)
+    if case != "unrecorded":
+        (runtime / "env_links.txt").write_text(f"{source}\n{target}\n", encoding="utf-8")
+    wrapper = bin_dir / "git-lfs"
+    wrapper.write_text(f'#!/bin/sh\nexec "{source}/bin/git-lfs" "$@"\n', encoding="utf-8")
+    if case == "changed":
+        wrapper.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    if case == "extra":
+        (bin_dir / "notes.txt").write_text("preserve", encoding="utf-8")
+    if case == "interrupted":
+        unlink = Path.unlink
+
+        def interrupt(path, *args, **kwargs):
+            if path == wrapper:
+                raise OSError("wrapper is busy")
+            return unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as attempt:
+            attempt.setattr(Path, "unlink", interrupt)
+            cleanup.cleanup(pc)
+        journal = runtime / "outside_cleanup.json"
+        assert json.loads(journal.read_text())[str(tools)]["bin"]["files"][wrapper.name]
+        assert wrapper.is_file() and source.is_symlink()
+
+    cleanup.cleanup(pc)
+    assert executable.read_bytes() == b"preserve this tool"
+    assert tools.exists() == (case in {"changed", "extra", "unrecorded"})
 
 
 def test_conda_kept_for_user_environment_also_keeps_its_recorded_link(pc, monkeypatch):

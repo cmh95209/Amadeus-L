@@ -249,14 +249,21 @@ in `runtime/outside_cleanup.json`. A later successful startup check allows the
 installer to reconcile unfinished cleanup using the recorded files and vendor
 process status. WinGet uses the logged package, version and scope and checks
 the publisher's ZIP inventory before uninstalling. Windows Conda cleanup uses
-a verified per-user NSIS build and waits for its process tree to finish. Unix
-Conda cleanup matches preserved legacy logs to the prefix's dated metadata.
+a verified per-user NSIS build and waits for its process tree to finish. Linux
+and macOS install a private Miniforge in batch mode and use it for runtime
+environments. They match preserved logs with the legacy prefix's dated metadata
+before planning environment moves and verify the remaining prefix before cleanup.
+On all platforms, cleanup checks the creation command and transaction dates of
+any leftover environment against the old install log. A smoke-tested runtime
+replacement allows cleanup to remove the old entry from Conda's environment
+registry after the prefix is gone.
 The installers copy verified Hugging Face snapshots into the runtime as regular
 files. Cleanup retires verified shared payloads only after checking the whole
 hub for other links to them under the Hugging Face blob lock.
 The installers record scoped Conda configuration changes and can retire an old
-tools folder made up entirely of their links. The summary lists pip and other
-retained caches. Older Amadeus copies that used removed links need to update.
+tools folder containing only their recorded links and verified Unix launchers.
+The summary lists pip and other retained caches. Older Amadeus copies that used
+removed links need to update.
 
 Runtime readers look for environments, tools and the Hugging Face cache under
 `<install>/runtime/`, then use valid paths recorded in the project's

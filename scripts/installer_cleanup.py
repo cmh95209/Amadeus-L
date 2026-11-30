@@ -1175,8 +1175,10 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
             source = path.parent.parent / (path.name.split(".", 1)[0] + ".py")
             if source.relative_to(root).as_posix() in known:
                 continue
+        if name == "envs/.conda_envs_dir_test" and not linked(info) and info.st_size == 0:
+            continue  # Conda's own empty "can I write here" probe.
         if not name.startswith("pkgs/") and name not in known and not conda_tos_record(path, root, event):
-            raise ValueError("the prefix contains files outside the stock package inventory")
+            raise ValueError(f"the prefix contains files outside the stock package inventory ({name})")
     return edits
 
 

@@ -949,6 +949,15 @@ def use_own_node() -> None:
         os.environ["PATH"] = own + (os.pathsep + path if path else "")
 
 
+def use_own_npm_cache() -> None:
+    """Keep npm's download cache inside her install (runtime/cache/npm), not in the user's home: an update
+    clears the old home cache, and her start must not make a new one there."""
+    runtime = install_runtime(RUNTIME_DIR)
+    if os.environ.get("npm_config_cache") or not runtime.is_dir():
+        return
+    os.environ["npm_config_cache"] = str(runtime / "cache" / "npm")
+
+
 def node_version(npm: str) -> tuple[str, str] | None:
     """(node.exe path, version like "14.21.3") of the Node.js next to `npm`
     (or the first on PATH); None when it cannot be told."""
@@ -2315,6 +2324,7 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
         no_model: bool = False) -> bool | None:
     conda = find_conda() or ""
     use_own_node()
+    use_own_npm_cache()
     npm = find_npm()
     builtin = load_builtin_config()
     say(f"Amadeus is starting. (Details: {LAUNCHER_LOG})")

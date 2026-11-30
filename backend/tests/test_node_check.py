@@ -182,6 +182,24 @@ class LauncherNodeTests(unittest.TestCase):
         with mock.patch.object(self.launcher.subprocess, "run", return_value=done):
             self.assertIsNone(self.launcher.node_version(str(self.tmp / "npm.cmd")))
 
+    def test_npm_cache_stays_inside_the_install(self):
+        install = self.tmp / "Amadeus"
+        (install / "runtime").mkdir(parents=True)
+        runtime_dir = install / "Amadeus-Project" / ".runtime"
+        with mock.patch.object(self.launcher, "RUNTIME_DIR", runtime_dir), \
+                mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("npm_config_cache", None)
+            self.launcher.use_own_npm_cache()
+            self.assertEqual(os.environ["npm_config_cache"], str(install / "runtime" / "cache" / "npm"))
+            os.environ["npm_config_cache"] = "chosen-by-user"
+            self.launcher.use_own_npm_cache()
+            self.assertEqual(os.environ["npm_config_cache"], "chosen-by-user")
+        old = self.tmp / "old" / "Amadeus-Project" / ".runtime"   # an install without runtime/ is left alone
+        with mock.patch.object(self.launcher, "RUNTIME_DIR", old), mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("npm_config_cache", None)
+            self.launcher.use_own_npm_cache()
+            self.assertNotIn("npm_config_cache", os.environ)
+
     @unittest.skipUnless(os.name == "nt", "Windows only")
     def test_own_node_goes_first_on_path(self):
         own = self.tmp / "node"
@@ -204,7 +222,7 @@ class LauncherNodeTests(unittest.TestCase):
 
     def test_start_uses_own_node_before_looking_for_npm(self):
         text = _LAUNCHER.read_text(encoding="utf-8")
-        self.assertIn("    use_own_node()\n    npm = find_npm()", text)
+        self.assertIn("    use_own_node()\n    use_own_npm_cache()\n    npm = find_npm()", text)
         self.assertIn("problem = node_problem(found)", text)
 
 

@@ -15,7 +15,7 @@ time - a hand edit works after a page refresh, no restart. A missing /
 empty / unknown code means Japanese, so a typo can never change her voice.
 
 How a line is spoken (voice_text):
-  * ja -> her Japanese line, byte-for-byte the old path;
+  * ja -> the spoken parts of her Japanese line;
   * a fixed line (ceremony, greeting fallback, apology) -> its pre-written
     translation in frontend/src/lang/<code>.json "her" when there is one
     (English: the English key itself);
@@ -23,8 +23,8 @@ How a line is spoken (voice_text):
     (already written in that language), cleaned for the voice;
   * otherwise -> ONE translation call from her Japanese line
     (chat._translate_reply_en with the voice language named);
-  * ANY failure -> her Japanese line in Japanese. Her voice never goes
-    silent because of this setting.
+  * translation failure -> the spoken parts of her Japanese line;
+  * action-only Japanese -> silence.
 
 The Japanese-only guards (chat._clean_tts_text's English stripping,
 _speaks_japanese, _ensure_japanese_jps) are NOT applied to a non-ja voice
@@ -43,6 +43,7 @@ import re
 import threading
 from typing import Dict, List, Optional, Tuple
 
+import action_lines
 import display_lang
 import source_tags
 import speech_text
@@ -66,16 +67,11 @@ SCRIPT_AS: Dict[str, str] = {"yue": "zh"}
 # voice_text results kept per (assistant message id, voice code) so a replay
 # never re-translates. In memory only - a restart may translate again.
 CACHE_MAX = 200
-# A bracketed span up to this many characters with no digits, web address or
-# sentence punctuation is read as a stage direction ("(laughs)", "（笑）") and
-# left out of the voice; longer / informational ones ("(iPhone 18 Pro Max)")
-# stay. A heuristic by design - no per-language word lists.
-ACTION_MAX_CHARS = 24
 # ------------------------------------------------------------------------------
 
 _LOCK = threading.Lock()
 _path_override = None   # tests point this at a temp file
-_cache: Dict[tuple, tuple] = {}   # (message_id, code) -> (jps, text, engine)
+_cache: Dict[tuple, tuple] = {}   # (message_id, code, ambiguous display) -> (jps, text, engine)
 
 
 def _path() -> str:
@@ -199,42 +195,17 @@ _SOURCE_PREFIX = os.path.commonprefix([
     source_tags.REREAD])
 _SOURCE_TAG_RE = re.compile(re.escape(_SOURCE_PREFIX) + r"[^\]\n]*\]")
 _TURN_TAG_RE = re.compile(re.escape(source_tags.TURN_HEAD) + r"[^\]\n]*\]")
-_STAR_RE = re.compile(r"\*[^*\n]*\*")
-_BRACKET_RE = re.compile(r"\(([^()\n]*)\)|（([^（）\n]*)）|\[([^\[\]\n]*)\]")
-_EMPTY_BRACKET_RE = re.compile(r"[（(\[]\s*[）)\]]")
-
-
-def _is_action(content: str) -> bool:
-    """A bracketed span read as a stage direction, not words: short, no
-    digits, no web address, no sentence punctuation (see ACTION_MAX_CHARS)."""
-    c = content.strip()
-    if not c:
-        return True
-    if len(c) > ACTION_MAX_CHARS:
-        return False
-    if any(ch.isdigit() for ch in c):
-        return False
-    if speech_text.WEB_LINK_RE.search(c):
-        return False
-    return not any(ch in c for ch in ".!?。！？")
-
-
 def clean(text: str) -> str:
     """The text as her voice should say it, in ANY language: thinking tokens,
     source tags, web addresses (speech_text.drop_links - a [label](address)
-    keeps its label), stage directions in *...*, (...), （...）, [...] and
+    keeps its label), explicit stage directions, inline emphasis and
     single spaces. No per-language word lists; the Japanese-only guards in
     chat.py are deliberately NOT used here."""
     import chat
     t = chat._strip_thinking(text or "")
     t = _SOURCE_TAG_RE.sub(" ", t)
     t = _TURN_TAG_RE.sub(" ", t)
-    t = speech_text.drop_links(t)
-    t = _STAR_RE.sub(" ", t)
-    t = _BRACKET_RE.sub(
-        lambda m: " " if _is_action(next(g for g in m.groups() if g is not None))
-        else m.group(0), t)
-    t = _EMPTY_BRACKET_RE.sub("", t)
+    t = speech_text.drop_links(action_lines.speech_only(t))
     t = re.sub(r"\s+", " ", t).strip()
     # Glue leftover spaces back onto CJK punctuation (a removed （笑） must
     # not leave a pause before 。) - punctuation only, no word lists.
@@ -302,19 +273,21 @@ def voice_text(jps: str, display_line: str, context=None,
     written yet - the "start voice early" mode). `fixed_english` is the
     English key of one of her pre-written lines, when the caller knows it.
     Results are cached per (message_id, voice code) so replays do not
-    re-translate. ANY failure falls back to (jps, "ja") - never silence."""
+    re-translate. An unusable translation falls back to the cleaned Japanese."""
     code = get()
-    jps = jps or ""
-    if code == DEFAULT:
+    jps = clean(jps)
+    if code == DEFAULT or not jps:
         return jps, VOICES[DEFAULT]["engine"]
     engine = VOICES[code]["engine"]
-    key = (message_id, code) if message_id is not None else None
+    display_line = (display_line or "").strip()
+    ambiguous = action_lines.ambiguous_for_voice(display_line)
+    key = (message_id, code, ambiguous) if message_id is not None else None
     if key is not None:
         with _LOCK:
             hit = _cache.get(key)
         if hit is not None and hit[0] == jps:
             return hit[1], hit[2]
-    text = _spoken_line(jps, (display_line or "").strip(), context, code, fixed_english)
+    text = _spoken_line(jps, "" if ambiguous else display_line, context, code, fixed_english)
     if text is None:
         return jps, VOICES[DEFAULT]["engine"]
     if key is not None:
@@ -329,16 +302,26 @@ def voice_text(jps: str, display_line: str, context=None,
 _REACTION_AUDIO_REL = "assets/reaction_audio/"
 REACTION_AUDIO_DIR = Path(__file__).resolve().parent / _REACTION_AUDIO_REL
 _REACTION_CLIP_RE = re.compile(r"(kurisu_[a-z]+_\d+)(?:_(?P<code>[a-z]+))?\.wav")
-_GENERATED_CLIP_RE = re.compile(r"voice_\d+(?:_(?P<code>[a-z]+))?\.wav")
+_GENERATED_CODES = "|".join(VOICES)
+_GENERATED_CLIP_RE = re.compile(
+    rf"voice_(?P<id>\d+)(?:_(?P<code>{_GENERATED_CODES}))?(?:_speech(?:_[a-z_]+)?)?\.wav"
+)
 
 
-def clip_name(assistant_id, lang: str) -> str:
+def clip_name(assistant_id, lang: str, *, speech_only=False) -> str:
     """A saved voice clip's file name: Japanese keeps the old name exactly;
     another language adds its code so a ja clip is never replayed for an en
     request."""
-    if lang == DEFAULT:
-        return f"voice_{int(assistant_id)}.wav"
-    return f"voice_{int(assistant_id)}_{lang}.wav"
+    code = "" if lang == DEFAULT else f"_{lang}"
+    suffix = "_speech" if speech_only else ""
+    if suffix and action_lines.ACTION_RULE != "line":
+        suffix += f"_{action_lines.ACTION_RULE}"
+    return f"voice_{int(assistant_id)}{code}{suffix}.wav"
+
+
+def generated_clip_id(name: str):
+    match = _GENERATED_CLIP_RE.fullmatch(name)
+    return int(match["id"]) if match else None
 
 
 def clip_language(audio_path: str) -> str:

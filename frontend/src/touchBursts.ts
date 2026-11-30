@@ -36,6 +36,46 @@ const clock: Clock = {
   clear: (timer) => clearTimeout(timer),
 };
 
+/** A hold is committed by release or pointer leave. Cancellation discards it. */
+export class TouchHold {
+  private active?: { spot: InteractionName; start: number; timer: Timer };
+  private suppress?: InteractionName;
+
+  constructor(private readonly time: Clock = clock) {}
+
+  start(spot: InteractionName, motion: () => void) {
+    this.cancel();
+    this.active = {
+      spot, start: this.time.now(),
+      timer: this.time.set(motion, TOUCH_TUNABLES.holdMinMs),
+    };
+  }
+
+  cancel(spot?: InteractionName) {
+    if (this.active && (spot === undefined || this.active.spot === spot)) {
+      this.time.clear(this.active.timer);
+      this.active = undefined;
+    }
+    if (spot === undefined || this.suppress === spot) this.suppress = undefined;
+  }
+
+  release(spot: InteractionName): number | undefined {
+    const hold = this.active;
+    if (!hold || hold.spot !== spot) return;
+    const held = this.time.now() - hold.start;
+    this.cancel(spot);
+    if (held < TOUCH_TUNABLES.holdMinMs) return;
+    this.suppress = spot;
+    return Math.min(held, TOUCH_TUNABLES.holdCapMs);
+  }
+
+  consumeClick(spot: InteractionName): boolean {
+    if (this.suppress !== spot) return false;
+    this.suppress = undefined;
+    return true;
+  }
+}
+
 type Pending = {
   first: number;
   spots: Map<InteractionName, { first: number; burst: TouchBurst }>;

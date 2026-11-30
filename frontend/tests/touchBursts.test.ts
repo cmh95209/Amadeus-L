@@ -1,23 +1,28 @@
 import assert from "node:assert/strict";
-import { TOUCH_TUNABLES, TouchBursts } from "../src/touchBursts";
+import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "../src/touchBursts";
 import type { TouchBurst } from "../src/touchBursts";
+import { latestRealUserId, mergeTouchRows, touchLines } from "../src/touchMessages";
+import type { MemoryMessage } from "../src/api";
+import ja from "../src/lang/ja.json";
+import fr from "../src/lang/fr.json";
 
 function setup() {
   type Timer = ReturnType<typeof setTimeout>;
   let now = 0;
   let sequence = 0;
   const timers = new Map<Timer, { at: number; run: () => void }>();
-  const bursts = new TouchBursts({
+  const clock = {
     now: () => now,
-    set: (run, delay) => {
+    set: (run: () => void, delay: number) => {
       const timer = ++sequence as unknown as Timer;
       timers.set(timer, { at: now + delay, run });
       return timer;
     },
-    clear: (timer) => { timers.delete(timer); },
-  });
+    clear: (timer: Timer) => { timers.delete(timer); },
+  };
   return {
-    bursts,
+    bursts: new TouchBursts(clock),
+    hold: new TouchHold(clock),
     advance(ms: number, runTimers = true) {
       now += ms;
       if (runTimers) {
@@ -27,6 +32,58 @@ function setup() {
       }
     },
   };
+}
+
+{
+  const { hold, bursts, advance } = setup();
+  const got: TouchBurst[][] = [];
+  hold.start("left_hand", () => {});
+  advance(TOUCH_TUNABLES.holdCapMs + 1);
+  hold.cancel("left_hand");
+  assert.equal(hold.release("left_hand"), undefined);
+  assert.equal(hold.consumeClick("left_hand"), false);
+  bursts.tap("left_hand", (batch) => got.push(batch));
+  advance(TOUCH_TUNABLES.windowMs);
+  assert.equal(got[0][0].hold_ms, undefined);
+  assert.equal(got[0][0].count, 1);
+
+  hold.start("left_hand", () => {});
+  advance(TOUCH_TUNABLES.holdCapMs + 1);
+  assert.equal(hold.release("left_hand"), TOUCH_TUNABLES.holdCapMs);
+  assert.equal(hold.consumeClick("left_hand"), true);
+  assert.equal(hold.consumeClick("left_hand"), false);
+}
+
+{
+  const real = { role: "user", id: 4, content: "Hi." };
+  const pair = [
+    { role: "user", id: 5, content: "", is_touch: true },
+    { role: "assistant", id: 6, content: "Hey.", is_touch: true },
+  ];
+  const draft: MemoryMessage = { role: "user", content: "Next message" };
+  const shown = mergeTouchRows([real, draft], pair, new Set());
+  assert.deepEqual(shown, [real, ...pair, draft]);
+  assert.equal(mergeTouchRows(shown, pair, new Set()), shown);
+  assert.equal(latestRealUserId(shown), real.id);
+  assert.equal(latestRealUserId(pair), 0);
+  assert.deepEqual(mergeTouchRows([real], pair, new Set([5, 6])), [real]);
+}
+
+{
+  const original = [
+    { spot: "head", count: 3 },
+    { spot: "left_hand", count: 1, hold_ms: 2340 },
+  ] as const;
+  const reloaded = JSON.parse(JSON.stringify(original));
+  const localize = (page: Record<string, string>) => (key: string, vars?: Record<string, string>) =>
+    (page[key] ?? key).replace(/\{(\d+)\}/g, (match, slot) => vars?.[slot] ?? match);
+  assert.deepEqual(touchLines(reloaded, localize({}), "en"),
+    ["You patted her head (x3)", "You held her left hand for 2.3 s"]);
+  assert.deepEqual(touchLines(reloaded, localize(ja.page), "ja"),
+    ["頭をぽんぽんとたたいた（3回）", "左手を2.3秒間握った"]);
+  assert.deepEqual(touchLines(reloaded, localize(fr.page), "fr"),
+    ["Tu lui as tapoté la tête (×3)", "Tu lui as tenu la main gauche pendant 2,3 s"]);
+  assert.deepEqual(touchLines(undefined, localize(ja.page), "ja"), ["彼女に触れた"]);
 }
 
 {

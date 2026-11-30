@@ -4,6 +4,7 @@ import { normalizeSources } from "./sources";
 import type { SourceEntry } from "./sources";
 import type { PictureInfo } from "./attachments";
 import type { TouchBurst, TouchMode } from "./touchBursts";
+import type { TouchDetail } from "./touchMessages";
 
 export type Conversation = {
   id: number;
@@ -37,6 +38,7 @@ export type MemoryMessage = {
   /** Her "hold on, let me check" line before a web answer (own line, no Regenerate). */
   is_aside?: boolean;
   is_touch?: boolean;
+  touch_detail?: TouchDetail[];
   /** Your message's pictures (user rows). */
   attachments?: PictureInfo[];
   /** Screen-only: her voice started before the English line arrived. */
@@ -769,7 +771,8 @@ export async function sendTouchReaction(
   bursts: TouchBurst[],
   afterUserId: number,
   busyTaps: number,
-): Promise<{ reply: MessageReply & { assistantId: number; japanese: string } } |
+): Promise<{ reply: MessageReply & { assistantId: number; userId: number; japanese: string };
+             detail?: TouchDetail[] } |
            { superseded: true; mode?: TouchMode }> {
   const response = await fetch(`${API_BASE}/conversations/${conversationId}/touch`, {
     method: "POST",
@@ -789,7 +792,8 @@ export async function sendTouchReaction(
   }
   const data = await parseResponse(response);
   if (typeof data.response !== "string" || typeof data.response_id !== "number" ||
-      data.conversation_id !== conversationId || typeof data.japanese !== "string") {
+      typeof data.event_id !== "number" || data.conversation_id !== conversationId ||
+      typeof data.japanese !== "string") {
     throw new Error("Invalid touch reaction response");
   }
   const audioRelUrl = typeof data.audio_url === "string" && data.audio_url.startsWith("/reaction_audio/")
@@ -801,11 +805,11 @@ export async function sendTouchReaction(
     response: data.response,
     japanese: data.japanese,
     speechUrl,
-    userId: typeof data.event_id === "number" ? data.event_id : undefined,
+    userId: data.event_id,
     assistantId: data.response_id,
     conversationId,
     audioRelUrl,
-  } };
+  }, detail: Array.isArray(data.touch_detail) ? data.touch_detail : undefined };
 }
 
 /** Saves an edit. For one of HER replies the backend also rewrites her
@@ -819,8 +823,9 @@ export async function editMessage(id: number, content: string): Promise<string |
   return typeof data.japanese === "string" ? data.japanese : undefined;
 }
 
-export async function deleteMessage(id: number): Promise<void> {
-  await parseResponse(await fetch(`${API_BASE}/memory/${id}`, { method: "DELETE" }));
+export async function deleteMessage(id: number): Promise<number[]> {
+  const data = await parseResponse(await fetch(`${API_BASE}/memory/${id}`, { method: "DELETE" }));
+  return Array.isArray(data.deleted_ids) ? data.deleted_ids : [id];
 }
 
 export type UndoResult = {
@@ -888,6 +893,7 @@ export async function speakMessage(
   const data = await parseResponse(
     await fetch(`${API_BASE}/memory/${messageId}/speak`, { method: "POST" })
   );
+  if (data.silent === true) return {};
   if (typeof data.audio_url === "string") return { audioUrl: data.audio_url };
   if (typeof data.speech_id === "string") {
     return { speechUrl: `${API_BASE}/speech/${encodeURIComponent(data.speech_id)}` };

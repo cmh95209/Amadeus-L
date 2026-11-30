@@ -57,8 +57,11 @@ recording or treats the facts as a pending user turn in the normal chat prompt.
 Natural uses chat history planning, sidecar and cross-tab recall, reasoning,
 and provider limits. Additional bursts join until dispatch and queue behind
 the running call after dispatch. Each reaction saves the event and reply
-together. Touch events are hidden from the chat
-page. Neither row is exported to sidecar learning or transcript embeddings.
+together, and deleting either removes the pair. The event appears as an
+italic user bubble in the page language, using saved spots, counts and hold
+durations. The latest real user message anchors consecutive reactions.
+Neither touch row is exported to summaries, sidecar learning or transcript
+embeddings. Only the current reaction prompt receives the full touch timing.
 The legacy `/doSpecialInteraction` route always uses recordings.
 Pre-recorded taps and replay use the current voice language, falling back to
 the original Japanese WAV when a localized file is missing. Saved reaction
@@ -76,8 +79,13 @@ so providers can reuse (and discount) the start of the prompt:
    one): personality -> voice rules (`ja_voice.py`) -> reply-format rules -> web
    rules (on/off) -> other-tabs catch-up (`cross_tab.py`) -> this tab's running
    summary.
-2. **Chat history**: this tab's recent turns word for word
-   (`memory.build_prompt_messages`, inside the token budget).
+2. **Chat history**: this tab's recent turns inside the token budget
+   (`memory.build_prompt_messages`). A whole single-asterisk line in a new
+   user message becomes a neutral action note. Inline emphasis keeps its
+   words. A migration cutoff preserves the prior reading of old messages.
+   Touch history supplies compact facts. Italics in the page are display
+   formatting. Summaries and sidecar mirrors use the typed dialogue, with
+   attachment labels retained in sidecar mirrors.
 3. **Changing part**: closeness, feelings, concerns, character book (when asked),
    long-term memory (`cm_bridge.fetch_memory_block`), search results from old
    chats, lookup and picture index, time and situation.
@@ -116,6 +124,7 @@ memory data in an issue, log paste or test fixture.
 | `api.py` | every HTTP route the page calls (chat, settings, attachments, audio, system) |
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
 | `memory.py` | SQLite store (`memory.db`): messages, tabs, versions, presence, attachments index; most setting readers; `build_prompt_messages`; rolling summary |
+| `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out and consent |
@@ -164,7 +173,7 @@ memory data in an issue, log paste or test fixture.
 | `tts.py` | voice client for GPT-SoVITS: streaming to the page, saved files |
 | `speech_text.py` | rewriting text into speakable form (numbers, names, English words) |
 | `voice_gate.py` | lets background model work wait while her voice is made |
-| `voice_lang.py` | the "Voice language" setting and selection of saved touch clips |
+| `voice_lang.py` | the "Voice language" setting, dialogue cleanup for live voice and replay, and selection of saved clips |
 | `display_lang.py` | the "Your language" setting |
 | `start_gptsovits.py` | starts the voice engine with Windows audio fixes |
 | `restart_control.py` | restart from Settings and the parts' live status (via the launcher) |
@@ -186,7 +195,8 @@ memory data in an issue, log paste or test fixture.
 | `providers.ts`, `components/ModelPicker.tsx` | Settings: model provider and model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
-| `interactions.ts`, `touchBursts.ts` | Live2D hit areas, motion cooldown and Natural tap bursts |
+| `interactions.ts`, `touchBursts.ts`, `touchMessages.ts` | Live2D hit areas, motions, hold cancellation, Natural tap bursts and localized touch bubbles |
+| `linkText.ts`, `components/LinkedText.tsx` | clickable links and single-asterisk italics in chat bubbles |
 | `picker/` | resizable emoji, GIF and sticker picker below the composer, appearance preferences and inline chat media |
 | `../public/icons/amadeus-logo.png` | logo in the desktop header |
 | `scripts/build_emoji_data.mjs` (under `frontend/`) | builds the picker's Unicode emoji data and localized search names |

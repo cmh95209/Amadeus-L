@@ -22,6 +22,7 @@ from chat import (
     GreetingSuperseded,
 )
 
+import action_lines
 import attachments
 import gifs
 import picker
@@ -451,28 +452,51 @@ def _register_speech(speech_id, jps_text, assistant_id, fixed_english="") -> Non
     voice_gate.expect(speech_id)
 
 
+def _speech_display_line(assistant_id):
+    try:
+        return memory.get_message_content(assistant_id) or ""
+    except Exception:
+        return ""
+
+
 def _voice_for_speech(jps_text, assistant_id, fixed_english=""):
     """(the text her voice speaks, the engine language), decided AT REQUEST
     TIME through voice_lang: the voice language may have changed since the
-    speech id was minted. ja is today's path byte-for-byte; another language
+    speech id was minted. Another language
     uses the reply's saved display line when it exists yet, else translates
-    the Japanese line itself (the "start voice early" mode). Any failure
-    speaks her Japanese - her voice never goes silent because of this."""
-    if voice_lang.get() == "ja":
-        return jps_text, "ja"
-    display_line = ""
-    if assistant_id and not fixed_english:
-        try:
-            display_line = memory.get_message_content(assistant_id) or ""
-        except Exception:
-            display_line = ""
+    the Japanese line itself (the "start voice early" mode). A translation
+    failure falls back to the cleaned Japanese dialogue."""
+    display_line = (_speech_display_line(assistant_id)
+                    if assistant_id and not fixed_english and voice_lang.get() != "ja" else "")
     try:
         return voice_lang.voice_text(jps_text, display_line,
                                      message_id=assistant_id,
                                      fixed_english=fixed_english)
     except Exception as exc:
         print(f"[Flask] Voice language failed, speaking Japanese: {exc!r}")
-        return jps_text, "ja"
+        return voice_lang.clean(jps_text), "ja"
+
+
+def _speech_clip_name(assistant_id, lang, japanese):
+    marked = action_lines.ambiguous_for_voice(japanese)
+    if not marked and lang != "ja":
+        marked = action_lines.ambiguous_for_voice(_speech_display_line(assistant_id))
+    return voice_lang.clip_name(assistant_id, lang, speech_only=marked)
+
+
+_SILENT_SAMPLE_RATE = 24000
+_SILENT_DURATION_S = 0.1
+
+
+def _silent_speech():
+    from io import BytesIO
+    import wave
+
+    output = BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((1, 2, _SILENT_SAMPLE_RATE, 0, "NONE", ""))
+        wav.writeframes(bytes(int(_SILENT_SAMPLE_RATE * _SILENT_DURATION_S) * wav.getsampwidth()))
+    return Response(output.getvalue(), mimetype="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 # pre:
@@ -1146,12 +1170,15 @@ def speech(speech_id):
     # voice language may have changed since the id was minted, and the
     # display line may not be written yet ("start voice early").
     text, lang = _voice_for_speech(jps_text, assistant_id, fixed_english)
+    if not text:
+        voice_gate.finished(speech_id)
+        return _silent_speech()
     save_path = None
     rel = None
     if assistant_id:
         # A non-ja clip carries its language in the name, so a Japanese
         # clip is never replayed for an English request (voice_lang).
-        rel = "generated/" + voice_lang.clip_name(assistant_id, lang)
+        rel = "generated/" + _speech_clip_name(assistant_id, lang, jps_text)
         save_path = Path(__file__).resolve().parent / rel
     voice_gate.started(speech_id)
     watch = timing.VoiceWatch(assistant_id)
@@ -1352,6 +1379,7 @@ def doSpecialInteraction():
         reply = touch_reactions.recorded_reaction(memory.load_active_conversation(), spot)
     except touch_reactions.Superseded:
         return jsonify({"message": "Conversation not found"}), 404
+    reply.pop("touch_detail", None)
     return _recorded_touch_response(reply)
 
 
@@ -1383,6 +1411,7 @@ def touch_conversation(conversation_id):
                 return jsonify({"message": "No recorded line for this spot"}), 400
             return _recorded_touch_response(touch_reactions.recorded_reaction(
                 conversation_id, burst.bursts[0].spot, after_user_id=burst.after_user_id,
+                burst=burst.bursts[0],
             ))
         if memory.load_ceremony_state() != memory.CEREMONY_DONE or not has_api_key():
             return jsonify({"message": "Touch reaction failed"}), 503
@@ -1570,12 +1599,14 @@ def edit_message(message_id):
 @application.route("/memory/<int:message_id>", methods=["DELETE"])
 def delete_message(message_id):
     titled = attachments.picture_titled_chat(message_id)   # (before the row is gone)
-    if not memory.delete_message(message_id):
+    paired_ids = []
+    if not memory.delete_message(message_id, paired_ids=paired_ids):
         return jsonify({"message": "Message not found"}), 404
-    _unlink_voice(message_id)
+    for deleted_id in paired_ids or [message_id]:
+        _unlink_voice(deleted_id)
     if titled is not None:
         attachments.untitle_chat(titled)   # its title came from the deleted picture
-    return jsonify({"status": "ok"})
+    return jsonify({"status": "ok", **({"deleted_ids": paired_ids} if paired_ids else {})})
 
 
 # pre: at least one assistant reply exists in memory
@@ -1692,7 +1723,9 @@ def regenerate_voice(message_id):
         return jsonify({"message": "This reply has no saved voice line to re-speak."}), 400
     # The CURRENT voice language decides the text and the clip's name.
     text, lang = _voice_for_speech(japanese, message_id)
-    rel = "generated/" + voice_lang.clip_name(message_id, lang)
+    if not text:
+        return jsonify({"status": "ok", "silent": True})
+    rel = "generated/" + _speech_clip_name(message_id, lang, japanese)
     path = Path(__file__).resolve().parent / rel
     if not path.exists():
         ok = (renderVoiceToPath(text, path) if lang == "ja"
@@ -1722,7 +1755,9 @@ def speak_message(message_id):
         return jsonify({"message": "This reply has no saved voice line to re-speak."}), 400
     # Only the clip for the CURRENT voice language counts as saved: a
     # Japanese clip is never replayed for an English request (voice_lang).
-    name = voice_lang.clip_name(message_id, voice_lang.engine_lang())
+    if not voice_lang.clean(japanese):
+        return jsonify({"status": "ok", "silent": True})
+    name = _speech_clip_name(message_id, voice_lang.engine_lang(), japanese)
     rel = "generated/" + name
     if (_GENERATED_DIR / name).exists():
         memory.set_message_audio(message_id, rel)

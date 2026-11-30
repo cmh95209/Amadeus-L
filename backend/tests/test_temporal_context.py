@@ -7,6 +7,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import action_lines
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('temporal_memory', ROOT / 'memory.py')
@@ -107,7 +108,8 @@ class TemporalContextTests(unittest.TestCase):
                      'attachments': SimpleNamespace(claim=lambda *a: [], release=lambda *a: None,
                                                     take_turn_reads=lambda: ""),
                      '_after_picture_turn': lambda *a: None,
-                     'cm_bridge': SimpleNamespace(save_turn=lambda *a, **k: None)}
+                     'cm_bridge': SimpleNamespace(save_turn=lambda *a, **k: None),
+                     'action_lines': action_lines}
             exec(compile(ast.Module(body=functions, type_ignores=[]), 'chat.py', 'exec'), scope)
             with patch.object(store, 'load_internal_context', side_effect=lambda **k: original_context(now, **k)):
                 scope['getOutputPacked']('Hello again')

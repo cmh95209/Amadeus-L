@@ -315,7 +315,7 @@ class WebLoopFlowTests(unittest.TestCase):
         def handler(convo):
             return FakeReply(tool_calls=pack_call(eng="Here is what I found."))
 
-        llm = FakeLLM(handler, log)
+        llm = FakeLLM(handler, log, triage=[])  # triage gave no answer -> keyword fast path
         messages = [
             {"role": "system", "content": "persona"},
             {"role": "user",

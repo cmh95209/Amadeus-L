@@ -8,14 +8,19 @@ jobs:
   backend-tests:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
-          python-version: "3.11"
+          python-version: "3.10"  # same as the app's backend (backend/environment.yml)
+          cache: pip
+          cache-dependency-path: backend/requirements.in
       - name: Install test dependencies
+        # The app's own list (what the installers install), plus the test tools.
+        # pyyaml: one voice test reads the voice engine's settings file.
         run: |
           python -m pip install --upgrade pip
-          pip install pytest flask flask-cors requests pydantic langchain langchain-openai
+          pip install -r backend/requirements.in
+          pip install pytest pytest-xdist pyyaml
       - name: Run backend tests
         working-directory: backend
-        run: python -m pytest tests/ -q
+        run: python -m pytest tests -n auto --dist worksteal -q -p no:cacheprovider

@@ -125,7 +125,10 @@ class FastPathQueryTests(unittest.TestCase):
 
     def _run(self, messages):
         log = []
-        llm = FakeLLM(lambda convo: FakeReply(tool_calls=pack_call()), log)
+        # The keyword fast path runs only when the triage call gives no
+        # answer (a triage "no" is trusted since 2026-11-30): triage=[] = no
+        # tool call in its reply.
+        llm = FakeLLM(lambda convo: FakeReply(tool_calls=pack_call()), log, triage=[])
         with patch.object(chat.time, "sleep"), \
              patch.object(chat.store, "load_deep_thinking", return_value=False), \
              patch.object(chat, "_run_web_search",
@@ -137,8 +140,8 @@ class FastPathQueryTests(unittest.TestCase):
         messages = [
             {"role": "system", "content": "persona"},
             {"role": "user",
-             "content": "Good afternoon. Is your web access module working "
-                        "well? Try a search for the latest metro one-way "
+             "content": "Good afternoon. I just had breakfast and the "
+                        "coffee was great. Try a search for the latest metro one-way "
                         "ticket prices in Riverton please."},
         ]
         pack, log, ms = self._run(messages)

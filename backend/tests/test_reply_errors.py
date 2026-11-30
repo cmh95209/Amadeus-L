@@ -27,7 +27,10 @@ import reply_errors  # noqa: E402
 def _status_exc(status, message, cls=None, shape="google"):
     import openai
     cls = cls or openai.APIStatusError
-    fake = type("FakeResponse", (), {"status_code": status, "headers": {}, "request": object()})()
+    # A real response from the web library openai itself uses: newer openai
+    # versions read more of it (headers, history) than a hand-made fake has.
+    import httpx2
+    fake = httpx2.Response(status, request=httpx2.Request("POST", "https://example.invalid/v1"))
     if shape == "google":
         body = [{"error": {"code": status, "message": message, "status": "X"}}]
     elif shape == "openai":

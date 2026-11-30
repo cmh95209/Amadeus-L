@@ -8,6 +8,7 @@ saved as a lookup with its text. Web OFF: she says she can't open it. No
 network anywhere: downloads, FxTwitter, Keenable and the model are faked.
 """
 
+import io
 import sys
 import unittest
 import urllib.error
@@ -200,7 +201,8 @@ class KeenableBackupTests(unittest.TestCase):
 
     def test_pasted_link_does_not_retry_identity(self):
         url = "http://93.184.216.34/article"
-        denied = urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+        # A body like a real refusal has (some Python 3.10 builds can't close one without).
+        denied = urllib.error.HTTPError(url, 403, "Forbidden", {}, io.BytesIO(b""))
         with patch.object(webfetch._OPENER, "open", side_effect=denied) as open_page, \
              patch.object(weblinks, "_get_json", return_value={}) as keenable:
             page = weblinks.fetch_link(url)

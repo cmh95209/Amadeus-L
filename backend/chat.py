@@ -4362,15 +4362,18 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         except Exception:
             triaged = None
         triage_failed = triaged is None
-        # Triage wins only when it AFFIRMATIVELY routes (weather or search).
-        # A "no/no" answer or a failed call defers to the keyword safety net
-        # below - which no longer routes weather (see _deterministic_route).
+        # Triage wins when it AFFIRMATIVELY routes (weather or search). Its
+        # "no" is trusted too (2026-11-30): only a FAILED call falls back to the
+        # keyword safety net below. Before, a story that merely mentioned
+        # searching ("I asked you to search the weather...") was forced into
+        # a search on the leftover words of the sentence. She can still
+        # search on her own in the tool loop, with her own query.
         if triaged and (triaged.get("weather") or triaged.get("search")
                         or triaged.get("check")):
             route = triaged
     if route is None and links_read:
         route = {}
-    if route is None:
+    if route is None and triaged is None:
         route = _deterministic_route(last_user, messages, allow_check=triage_failed)
     if links_read and route:
         # "Can you check this link?" is about the link (already opened), not

@@ -65,8 +65,13 @@ class PortableNodeTests(unittest.TestCase):
             npm = Path(home) / ".amadeus-tools" / "node" / "npm.cmd"
             npm.parent.mkdir(parents=True)
             npm.write_text("@echo off", encoding="utf-8")
+            # Only the planted copy exists: a computer with its own Node.js
+            # (GitHub's test machines have one in /usr/local/bin) must not win.
+            real_exists = Path.exists
             with patch.object(l.shutil, "which", return_value=None), \
-                 patch.object(l.Path, "home", return_value=Path(home)):
+                 patch.object(l.Path, "home", return_value=Path(home)), \
+                 patch.object(l.Path, "exists",
+                              lambda p: str(p).startswith(home) and real_exists(p)):
                 self.assertEqual(l.find_npm(), str(npm))
 
 

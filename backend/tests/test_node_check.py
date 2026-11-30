@@ -132,7 +132,8 @@ class InstallerNodeWiringTests(unittest.TestCase):
         end = self.text.index("# FFmpeg (her voice engine", start)
         setup = self.text[start:end]
         self.assertIn("$sysNodeProblem = Get-NodeProblem $sysNode.Source", setup)
-        self.assertIn("if ($sysNode -and -not $sysNodeProblem -and -not $failedMoves.node)", setup)
+        # An old Amadeus-installed Node.js (v1.0-v2.1.1, removed by the cleanup) is not reused either.
+        self.assertIn("if ($sysNode -and -not $sysNodeProblem -and -not $failedMoves.node -and -not $preferOwnDevTools)", setup)
         self.assertIn("$script:NodeSwitched = $true", setup)
         self.assertIn('Get-NodeProblem (Join-Path $NodeDir "node.exe")', setup)
         self.assertIn("$nowProblem = Get-NodeProblem $nowNode.Source", setup)

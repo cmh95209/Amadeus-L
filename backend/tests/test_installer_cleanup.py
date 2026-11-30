@@ -762,6 +762,10 @@ def test_old_tools_folder_is_removed_only_when_every_child_is_an_owned_link(pc, 
         create_directory_link(old, target)
         links.extend((str(old), str(target)))
     (runtime / "env_links.txt").write_text("\n".join(links) + "\n", encoding="utf-8")
+    registry = pc.home / ".conda" / "environments.txt"
+    registry.parent.mkdir()
+    mine = pc.home / "research" / "envs" / "mine"
+    registry.write_text(f"{root / 'node'}\n{mine}\n", encoding="utf-8")
     if contents == "mixed":
         (root / "my-notes.txt").touch()
     if contents == "shared":
@@ -784,6 +788,7 @@ def test_old_tools_folder_is_removed_only_when_every_child_is_an_owned_link(pc, 
     assert (runtime / "tools/git/keep.txt").is_file()
     assert (runtime / "tools/node/keep.txt").is_file()
     assert capsys.readouterr().out.count("Removed old Amadeus tool links") == int(removed)
+    assert registry.read_text(encoding="utf-8") == (f"{mine}\n" if removed else f"{root / 'node'}\n{mine}\n")
 
 
 @pytest.mark.skipif(os.name == "nt", reason="native Unix tool wrappers")

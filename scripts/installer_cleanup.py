@@ -2250,6 +2250,8 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
             for item in actual:
                 unlink_link(item, expected[item])
             root.rmdir()
+        # Conda listed the old tool prefixes (basics, ffmpeg/conda, libs) as environments: drop those lines too.
+        prune_conda_env_registry(root, {}, args.home)
         for old in record["links"]:
             changes.pop(old, None)
         pending.pop(str(root), None)

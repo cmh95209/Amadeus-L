@@ -868,7 +868,10 @@ def read_owned_env_records(root, runtime, links, home=None, *, leftovers=()):
     if not WINDOWS and home:
         for part in ("basics", "ffmpeg", "libs"):
             source, target = home / ".amadeus-tools" / part, runtime / "tools" / part
-            if links.get(source) == target and same_link(source, target):
+            # runtime/tools sits inside Amadeus's own folder: its Conda prefixes are hers even after an earlier
+            # run retired the old ~/.amadeus-tools links that pointed here.
+            ordinary(target)
+            if (links.get(source) == target and same_link(source, target)) or (target.is_dir() and not target.is_symlink()):
                 trusted.add(target / "conda" if part == "ffmpeg" else target)
 
     journal = runtime / ".move-journal"

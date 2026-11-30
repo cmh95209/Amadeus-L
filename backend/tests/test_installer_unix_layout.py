@@ -48,6 +48,13 @@ class LayoutStructureTests(unittest.TestCase):
                 head_check = code.index('head_revision="$(git -C')
                 self.assertLess(code.index("\ncheck_install_space\n"), head_check)
                 self.assertLess(head_check, code.index("\nmove_tool_files ||"))
+                legacy_plan = code.index("\nstage_conda_evidence_helper\n")
+                checkout_tools = code.index("\nprepare_checkout_tools\nsetup_git_tools checkout\n")
+                clone = code.index('clone_or_update "${SOURCE_DIR:-$REPO_URL}" "$PROJ" "$BRANCH"', checkout_tools)
+                self.assertLess(legacy_plan, preflight)
+                self.assertLess(preflight, checkout_tools)
+                self.assertLess(checkout_tools, clone)
+                self.assertLess(clone, code.index('\nexport PATH="$CHECKOUT_BASE_PATH"\nmove_tool_files ||'))
 
     def test_start_scripts_prefer_runtime_paths_and_keep_legacy_fallback(self):
         for path in (STARTS[0], STARTS[2]):
@@ -131,7 +138,7 @@ die() { printf 'ERROR %s\n' "$1"; exit 1; }
 """ + tunables + layout(installer) + body
             # Windows text-mode subprocess stdin turns LF back into CRLF.
             result = subprocess.run(
-                [_BASH, "-s", "--", _posix(folder), _posix(sys.executable)],
+                [_BASH, "-s", "--", _posix(folder), _posix(sys.executable), _posix(str(ROOT))],
                 input=script.encode("utf-8"), capture_output=True, timeout=120,  # 15 s alone; slower under the 4-core full suite
             )
         output = result.stdout.decode("utf-8", errors="replace")
@@ -309,6 +316,68 @@ plan_install_layout
 [ -z "$OLD_APP_PREFIX$OLD_CM_PREFIX$OLD_VOICE_PREFIX$CONDA" ] || exit 2
 [ ! -e "$HOME/queried-envs" ] && [ -x "$env/bin/python" ]
 """)
+
+    @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
+    def test_half_finished_install_plans_legacy_tools_envs_and_model_without_a_checkout(self):
+        for path in INSTALLERS:
+            with self.subTest(installer=path.name):
+                platform = "macos" if "macos" in path.name else "linux"
+                output = self.run_layout(f"platform={platform}\n" + r"""
+existing_install=0
+legacy="$HOME/.amadeus-tools"
+base="$legacy/miniconda3"
+env="$base/envs/amadeus"
+archive="$INSTALL_DIR/install_${platform}_legacy.mtime.abc123"
+TMP="$INSTALL_DIR/scratch"
+SOURCE_DIR="$3"; BRANCH=main
+mkdir -p "$legacy/git/bin" "$legacy/node/bin" "$legacy/git-lfs" "$env/bin" "$env/conda-meta" "$base/bin" "$TMP"
+case "$platform" in linux) label='Linux version';; macos) label='macOS version';; esac
+printf '%s\n' 'STEP 0: How should Amadeus think?' "$label : Fixture" 'STEP 2: Making sure the basic tools are present' >"$archive"
+printf '#!/bin/sh\nif [ "$1" = lfs ]; then command -v git-lfs >/dev/null; else echo fixture-git; fi\n' >"$legacy/git/bin/git"
+printf '#!/bin/sh\necho fixture-node\n' >"$legacy/node/bin/node"
+cp "$legacy/node/bin/node" "$legacy/node/bin/npm"
+cp "$legacy/node/bin/node" "$base/bin/conda"
+cp "$legacy/node/bin/node" "$env/bin/python"
+chmod +x "$legacy/git/bin/git" "$legacy/node/bin/node" "$legacy/node/bin/npm" "$base/bin/conda" "$env/bin/python"
+: >"$env/conda-meta/history"
+repo="$HOME/.cache/huggingface/$EMBED_MODEL_DIR"
+mkdir -p "$repo/refs" "$repo/snapshots/abc"
+printf abc >"$repo/refs/main"
+for file in model.safetensors config.json tokenizer.json modules.json; do printf x >"$repo/snapshots/abc/$file"; done
+
+# Read the real evidence parser as though it came from the chosen source ref.
+git() { [ "$*" = "-C $SOURCE_DIR show refs/heads/main:scripts/installer_cleanup.py" ] && cat "$SOURCE_DIR/scripts/installer_cleanup.py"; }
+stage_conda_evidence_helper
+unset -f git
+[ "$resume_legacy_install" = 1 ] && [ ! -e "$PROJ" ] || exit 2
+plan_install_layout
+[ "$OLD_APP_PREFIX" = "$env" ] && [ "$(tool_source git)" = "$legacy/git" ] &&
+    [ "$(tool_source node)" = "$legacy/node" ] && [ "$OLD_EMBED_REPO" = "$repo" ] || exit 3
+
+export PATH="$legacy/node/bin:$PATH"
+prepare_checkout_tools
+[ "$(type -P git)" = "$legacy/git/bin/git" ] && [ -z "$CHECKOUT_GIT_LFS" ] || exit 4
+[ "$(type -P node)" != "$legacy/node/bin/node" ] || exit 4
+mkdir -p "$TOOLS_DIR/git-lfs/bin"
+cp "$legacy/node/bin/node" "$TOOLS_DIR/git-lfs/bin/git-lfs"
+use_runtime_tools
+git lfs version || exit 5
+# The source is untouched while Git LFS and checkout are using it.
+[ ! -L "$legacy/git" ] && [ ! -e "$TOOLS_DIR/git" ] || exit 5
+mkdir -p "$PROJ/.git"
+export PATH="$CHECKOUT_BASE_PATH"
+move_tool_files
+recorded_runtime_link "$legacy/git" "$TOOLS_DIR/git" && recorded_runtime_link "$legacy/node" "$TOOLS_DIR/node" || exit 6
+[ "$(type -P git)" = "$TOOLS_DIR/git/bin/git" ] && [ "$(type -P node)" = "$TOOLS_DIR/node/bin/node" ] || exit 6
+git lfs version && [ -d "$legacy/git-lfs" ] && [ ! -L "$legacy/git-lfs" ] || exit 7
+
+# Copied logs don't give a different install permission to adopt legacy tools.
+printf '\nInstall folder: %s\n' "$HOME/another copy" >>"$archive"
+git() { cat "$SOURCE_DIR/scripts/installer_cleanup.py"; }
+stage_conda_evidence_helper
+[ "$resume_legacy_install" = 0 ] || exit 8
+""", installer=path)
+                self.assertIn("Left an incomplete legacy tool", output)
 
     def test_same_named_env_needs_a_record_or_an_owned_conda_root(self):
         self.run_layout(r"""

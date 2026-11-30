@@ -619,7 +619,7 @@ function Copy-InstallLogToProject($proj){
         Log ("  Install log also copied to: " + (Join-Path $logsDir "install_log.txt"))
     } catch { }
 }
-function Refresh-Path($legacyTools = @()){
+function Refresh-Path($legacyTools = @(), $checkoutPaths = @()){
     $m = [Environment]::GetEnvironmentVariable("Path","Machine")
     $u = [Environment]::GetEnvironmentVariable("Path","User")
     $env:Path = "$m;$u;$InitialPath"
@@ -631,8 +631,13 @@ function Refresh-Path($legacyTools = @()){
             if (Test-Path -LiteralPath $dir) { $toolPaths += $dir }
         }
     }
-    $systemPath = $env:Path -split ';' | Where-Object { $_ -and $_ -notin $ExcludedToolPaths }
-    $env:Path = ($toolPaths + @($systemPath)) -join ";"
+    $systemPath = $env:Path -split ';' | Where-Object {
+        $entry = $_.Trim().Trim('"')
+        $entry -and -not ($ExcludedToolRoots | Where-Object {
+            try { (Test-SamePath $entry $_) -or (Test-PathUnder $entry $_) } catch { $false }
+        } | Select-Object -First 1)
+    }
+    $env:Path = ($toolPaths + @($checkoutPaths) + @($systemPath)) -join ";"
 }
 
 function Start-InstallScratch($layout){
@@ -3132,8 +3137,60 @@ function Get-ToolMoves($recordedTools){
                 New-RuntimeMove $part $source (Join-Path $ToolsDir $part) $mode
                 break
             }
+            if ((Test-SamePath $base $Layout.LegacyTools) -and (Test-Path -LiteralPath $source)) {
+                Log "  Left an incomplete legacy tool at $source." "Yellow"
+            }
         }
     }
+}
+
+function Get-CheckoutToolPaths($moves){
+    foreach ($move in $moves) {
+        $marker = switch ($move.Part) {
+            'git' { 'cmd\git.exe' }
+            'git-lfs' { 'git-lfs.exe' }
+        }
+        if (-not $marker) { continue }
+        $exe = Join-Path $move.From $marker
+        $argument = if ($move.Part -eq 'git') { '--version' } else { 'version' }
+        try {
+            Assert-OrdinaryPath $exe
+            if (Test-VersionCommand $exe $argument) { Split-Path $exe -Parent }
+        } catch { Write-LogOnly "  Could not use $exe for checkout." }
+    }
+}
+
+function Initialize-ProjectGit($checkoutPaths = @()){
+    Refresh-Path @() $checkoutPaths
+    $git = Get-Command git -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $checkoutGit = $git -and (Split-Path $git.Source -Parent) -in $checkoutPaths
+    if ($checkoutGit) {
+        Log "  Using the legacy Git for the project checkout." "Green"
+    } elseif ($git -and -not $preferOwnDevTools) {
+        Log "  Git already present." "Green"
+    } else {
+        if (-not (Test-Path (Join-Path $GitDir "cmd\git.exe"))) {
+            Install-PortableZip "Git 2.56.0.2 (MinGit)" "https://github.com/git-for-windows/git/releases/download/v2.56.0.2.windows.2/MinGit-2.56.0.2-64-bit.zip" 39806486 "da35e72aa21c005a5a0d298cfbae110bc1609a815730ea0dde84b01a1b3cd3be" "" $GitDir
+        }
+        Refresh-Path @() $checkoutPaths
+        if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {
+            Die "Could not set up Git. Look at this window and the log."
+        }
+        Log ("  Git ready: " + $GitDir) "Green"
+    }
+
+    # MinGit does not include LFS. Keep the checkout Git on PATH through both probes.
+    & (Resolve-Exe "git") lfs version 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0 -or ($preferOwnDevTools -and -not $checkoutPaths)) {
+        if (-not (Test-Path (Join-Path $LfsDir "git-lfs.exe"))) {
+            Install-PortableZip "Git LFS 3.8.0" "https://github.com/git-lfs/git-lfs/releases/download/v3.8.0/git-lfs-windows-amd64-v3.8.0.zip" 5862396 "b62e7b8ceddee635f691233d77de8eaa4b213e9209e0173811d8cfa77f7882c1" "git-lfs-3.8.0" $LfsDir
+        }
+        Refresh-Path @() $checkoutPaths
+        & (Resolve-Exe "git") lfs version 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { Die "Could not set up Git LFS. Look at this window and the log." }
+    }
+    Invoke-Tool "Setting up Git LFS" (Resolve-Exe "git") @("lfs", "install")
+    Log "  Git + LFS ready." "Green"
 }
 
 function Get-CondaMove {
@@ -3264,7 +3321,7 @@ function Get-InstallSpace($proj, $choice, $hw, $build, $moves){
     if (-not $planned.embed -and -not (Test-EmbedModelCached)) { Get-SpaceItem (Get-HfHome) $InstallGb.Embedder }
     $baseSpace = 0
     if (-not $conda) { $baseSpace = $InstallGb.Miniconda }
-    if ($existingInstall -and (Test-OwnedLegacyCondaForEnvs $LegacyCondaDir) -and
+    if ($migratePreviousInstall -and (Test-OwnedLegacyCondaForEnvs $LegacyCondaDir) -and
         (Get-InstallDrive $LegacyCondaDir) -ne (Get-InstallDrive $Layout.Conda) -and
         (Test-Path -LiteralPath (Join-Path $LegacyCondaDir "Scripts\\conda.exe") -PathType Leaf)) {
         $baseSpace = [math]::Max($baseSpace, (Measure-TreeGb $LegacyCondaDir @("envs")))
@@ -3320,7 +3377,8 @@ function Get-LegacyInstallEvidence($proj){
                     -not (Test-SamePath ($line.Substring($_.Length)) $logOwners[$_]) } | Select-Object -First 1
             } | Select-Object -First 1
             if ($otherOwner) { continue }
-            $header = $lines | Where-Object { $_ -match '^Amadeus install \(installer v[0-9]+(\.[0-9]+){0,2}(-pinned)?\) started ' } |
+            $headerPattern = '^Amadeus install \(installer v[0-9]+(\.[0-9]+){0,2}(-pinned)?\) started (?<date>.+)$'
+            $header = $lines | Where-Object { $_ -match $headerPattern } |
                 Select-Object -First 1
             $oldDirect = $header -match '\(installer (v4\.11|v4\.12(\.1)?|v4\.13)(-pinned)?\)' -and
                 ($lines -contains 'Downloading Miniconda from Anaconda (about 125 MB, can take a few minutes)...') -and
@@ -3336,7 +3394,18 @@ function Get-LegacyInstallEvidence($proj){
             $cleanupLead = $lines | Where-Object {
                 $_ -match '^Installed (FFmpeg|Miniconda)\.$|^Installing Miniconda into |^Download(ing|ed) the memory model into |^Her memory''s search model .* starts downloading in the background now\.$'
             } | Select-Object -First 1
-            if ($header -or $cleanupLead) { $evidence.PreviousRun = $true }
+            $startDate = [datetime]::MinValue
+            $boundHeader = $lines.Count -and $lines[0] -match $headerPattern -and
+                ([datetime]::TryParse($Matches.date, [Globalization.CultureInfo]::InvariantCulture,
+                    [Globalization.DateTimeStyles]::None, [ref]$startDate) -or
+                    [datetime]::TryParse($Matches.date, [ref]$startDate))
+            $boundOwner = $lines | Where-Object {
+                $line = $_
+                $logOwners.Keys | Where-Object { $line.StartsWith($_) } | Select-Object -First 1
+            } | Select-Object -First 1
+            if (($boundHeader -or $boundOwner) -and $file.Name -match '^install_log(?:_legacy_[0-9a-f]{32})?\.txt$') {
+                $evidence.PreviousRun = $true
+            }
             if ($header -match '\(installer (v2|v4\.11|v4\.12(\.1)?)\)' -and
                 ($lines | Where-Object { $_ -match '^Installed (Git|Node\.js)\.$|^Git \+ LFS ready\.$' } | Select-Object -First 1)) {
                 $evidence.DevTools = $true
@@ -3629,6 +3698,7 @@ try {
     }
     $hasCheckout = Test-Path -LiteralPath (Join-Path $proj '.git')
     $existingInstall = $hasCheckout -or (Test-Complete $proj @("backend\main.py", "start_windows.bat"))
+    $migratePreviousInstall = $existingInstall -or $legacyEvidence.PreviousRun
     $recordedTools = Read-RuntimePath $proj "tools_dir.txt"
     if (-not (Test-SamePath $recordedTools $Layout.LegacyTools) -and $recordedTools -notmatch '\\runtime\\tools$') {
         $recordedTools = $null
@@ -3690,10 +3760,7 @@ try {
         Restore-MemoryVenv @($runtimeMemoryVenv) (Test-MemorySmoke $runtimeMemoryVenv)
     }
     $SpeechDir = Join-Path $ToolsDir $SpeechSubdir
-    $ExcludedToolPaths = @()
-    foreach ($base in (@($recordedTools, $Layout.LegacyTools) | Where-Object { $_ -and -not (Test-SamePath $_ $ToolsDir) })) {
-        $ExcludedToolPaths += @("node", "git\cmd", "git-lfs", "ffmpeg\bin" | ForEach-Object { Join-Path $base $_ })
-    }
+    $ExcludedToolRoots = @($recordedTools, $Layout.LegacyTools) | Where-Object { $_ -and -not (Test-SamePath $_ $ToolsDir) }
     Refresh-Path
 
     $hasGpu = $false
@@ -3707,11 +3774,11 @@ try {
     $legacyEmbed = $null
     $legacyFfmpeg = @()
     $legacyCondaRoots = @()
-    if ($existingInstall) { $moves += @(Get-EnvMoves $candidates) }
-    if ($existingInstall -or (Test-SharedAmadeusTools)) {
+    if ($migratePreviousInstall) { $moves += @(Get-EnvMoves $candidates) }
+    if ($migratePreviousInstall -or (Test-SharedAmadeusTools)) {
         $moves += @(Get-ToolMoves $recordedTools)
     }
-    if ($existingInstall) {
+    if ($migratePreviousInstall) {
         $recordedHf = Read-RuntimePath $proj "hf_home.txt"
         $legacyEmbed = Find-CachedEmbedFolder $recordedHf -External
         $legacyFfmpeg = @(Get-LegacyWingetFfmpeg)
@@ -3727,13 +3794,11 @@ try {
 
     Log ""
     if (-not $FromLauncher) { Read-Host "Press Enter to begin" | Out-Null }
-    $preferOwnConda = ($existingInstall -or $legacyEvidence.PreviousRun) -and
-        (Test-Path -LiteralPath $DefaultCondaDir -PathType Container)
-    if ($legacyEvidence.PreviousRun -and -not $existingInstall) { $legacyFfmpeg = @(Get-LegacyWingetFfmpeg) }
+    $preferOwnConda = $migratePreviousInstall -and
+        ($legacyEvidence.CondaRoots.Count -or (Test-Path -LiteralPath $DefaultCondaDir -PathType Container))
     $preferOwnFfmpeg = $legacyFfmpeg.Count -gt 0
     $preferOwnDevTools = [bool]$legacyEvidence.DevTools
     $conda = Find-UsableConda @(Get-InstallCondaCandidates)
-    Refresh-Path @($recordedTools, $Layout.LegacyTools)
     $sysNode = Get-Command node -ErrorAction SilentlyContinue
     $NodeNeedsSetup = -not $sysNode -or [bool](Get-NodeProblem $sysNode.Source) -or
         ($preferOwnDevTools -and -not (Test-ToolPart $ToolsDir 'node'))
@@ -3773,32 +3838,8 @@ try {
     $LfsDir    = Join-Path $ToolsDir "git-lfs"
     $FfmpegDir = Join-Path $ToolsDir "ffmpeg"
 
-    # Git (downloads the project): MinGit, Git for Windows' own portable
-    # build for programs like this one. It has no Git LFS (some project
-    # files need it) - that comes next, the same way.
-    if (-not $preferOwnDevTools -and (Get-Command git -ErrorAction SilentlyContinue)) { Log "  Git already present." "Green" }
-    else {
-        if (-not (Test-Path (Join-Path $GitDir "cmd\git.exe"))) {
-            Install-PortableZip "Git 2.56.0.2 (MinGit)" "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.2/MinGit-2.56.0.2-64-bit.zip" 39806486 "da35e72aa21c005a5a0d298cfbae110bc1609a815730ea0dde84b01a1b3cd3be" "" $GitDir
-        } else { Log "  Git already present (Amadeus' own copy)." "Green" }
-        Refresh-Path
-        if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Die "Could not set up Git. Look at this window and the log." }
-        Log ("  Git ready: " + $GitDir) "Green"
-    }
-
-    # Git LFS: Git for Windows already includes it; MinGit does not - then
-    # its official portable git-lfs.exe goes next to the other tools.
-    & (Resolve-Exe "git") lfs version 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0 -or $preferOwnDevTools) {
-        if (-not (Test-Path (Join-Path $LfsDir "git-lfs.exe"))) {
-            Install-PortableZip "Git LFS 3.8.0" "https://github.com/git-lfs/git-lfs/releases/download/v3.8.0/git-lfs-windows-amd64-v3.8.0.zip" 5862396 "b62e7b8ceddee635f691233d77de8eaa4b213e9209e0173811d8cfa77f7882c1" "git-lfs-3.8.0" $LfsDir
-        }
-        Refresh-Path
-        & (Resolve-Exe "git") lfs version 2>$null | Out-Null
-        if ($LASTEXITCODE -ne 0) { Die "Could not set up Git LFS. Look at this window and the log." }
-    }
-    Invoke-Tool "Setting up Git LFS" (Resolve-Exe "git") @("lfs", "install")
-    Log "  Git + LFS ready." "Green"
+    $checkoutPaths = @(Get-CheckoutToolPaths $moves)
+    Initialize-ProjectGit $checkoutPaths
 
     # ---------- STEP 3: Amadeus project ----------
     Step 3 "Downloading the Amadeus project"
@@ -3865,11 +3906,14 @@ try {
         } else { $failedMoves[$move.Part] = $move }
     }
     if ($copiedSharedTools) { Log "Shared Amadeus tools found - copied, the originals stay." }
-    if ($existingInstall) {
+    if ($migratePreviousInstall) {
         $condaMove = Get-CondaMove
         if ($condaMove -and -not (Invoke-RuntimeMove $condaMove)) { $failedMoves.conda = $condaMove }
     }
-    Refresh-Path @($recordedTools, $Layout.LegacyTools)
+    Refresh-Path
+    if ($failedMoves.git -or $failedMoves.'git-lfs' -or ($preferOwnDevTools -and $checkoutPaths)) {
+        Initialize-ProjectGit
+    }
     $conda = Find-UsableConda @(Get-InstallCondaCandidates | Where-Object {
         -not $failedMoves.conda -or -not (Test-PathUnder $_ $failedMoves.conda.To)
     })
@@ -4302,7 +4346,7 @@ try {
     }
     Stop-InstallRun
     Invoke-OutsideCleanup
-    Show-InstallSummary $proj $amPy $voicePy $cmPy $existingInstall $legacyCondaRoots $legacyFfmpeg $legacyEmbed
+    Show-InstallSummary $proj $amPy $voicePy $cmPy $migratePreviousInstall $legacyCondaRoots $legacyFfmpeg $legacyEmbed
     foreach ($link in (Get-RuntimeLinkRecords)) {
         if ([IO.Directory]::Exists($link.To) -and (Test-RecordedRuntimeLink $link.From $link.To)) {
             Log "  Left a link at $($link.From) so other Amadeus copies and programs can still find these files."

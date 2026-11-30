@@ -1839,7 +1839,7 @@ existing_env() {
         printf '%s' "$RUNTIME_ROOT/envs/$alternate"
         return
     fi
-    [ "${existing_install:-0}" = 1 ] || return 0
+    migrate_previous_install || return 0
     python="$(runtime_value "${role}_python")"
     case "$python" in
         /*/bin/python)
@@ -1927,7 +1927,7 @@ plan_install_layout() {
     CONDA="$(find_conda_for_install)"
     CONDA_HOME="${CONDA%/bin/conda}"
     CONDA_HOME="${CONDA_HOME:-$OWN_CONDA_HOME}"
-    if [ "${existing_install:-0}" = 1 ] && [ -n "${CONDA_EVIDENCE_HELPER:-}" ]; then
+    if migrate_previous_install && [ -n "${CONDA_EVIDENCE_HELPER:-}" ]; then
         VERIFIED_LEGACY_CONDA_ROOTS="$(move_python legacy-conda-roots "$install_root" "$HOME_ROOT" 2>>"$INSTALL_LOG")" ||
             VERIFIED_LEGACY_CONDA_ROOTS=""
     fi
@@ -1981,16 +1981,50 @@ legacy_conda_from_log() {
     grep -Fqx -- "$1" <<< "${VERIFIED_LEGACY_CONDA_ROOTS:-}"
 }
 
+migrate_previous_install() {
+    [ "${existing_install:-0}" = 1 ] || [ "${resume_legacy_install:-0}" = 1 ]
+}
+
 stage_conda_evidence_helper() {
     CONDA_EVIDENCE_HELPER=""
     VERIFIED_LEGACY_CONDA_ROOTS=""
-    [ "${existing_install:-0}" = 1 ] && [ -n "${update_revision:-}" ] || return 0
+    resume_legacy_install=0
     local legacy="$HOME/.amadeus-tools" own="$INSTALL_DIR/runtime/tools"
-    local PATH="$own/git/bin:$own/bin:$legacy/git/bin:$legacy/bin:$PATH"
+    local PATH="$own/git/bin:$own/bin:$legacy/git/bin:$legacy/basics/bin:$PATH"
     local helper="$TMP/conda-evidence.py"
-    # The old checkout may predate the verifier. Use the already checked update target for planning.
-    if git -C "$PROJ" show "$update_revision:scripts/installer_cleanup.py" >"$helper" 2>>"$INSTALL_LOG"; then
-        CONDA_EVIDENCE_HELPER="$helper"
+    if [ "${existing_install:-0}" = 1 ]; then
+        # The old checkout may predate the verifier. Use the checked update target for planning.
+        if [ -n "${update_revision:-}" ] &&
+            git -C "$PROJ" show "$update_revision:scripts/installer_cleanup.py" >"$helper" 2>>"$INSTALL_LOG"; then
+            CONDA_EVIDENCE_HELPER="$helper"
+        fi
+        return 0
+    fi
+    local archive url
+    for archive in "$INSTALL_DIR"/install_*_legacy.mtime.*; do
+        [ -f "$archive" ] && [ ! -L "$archive" ] && break
+    done
+    [ -f "$archive" ] && [ ! -L "$archive" ] || return 0
+
+    # A run stopped before cloning has no checkout to read. Ask the same
+    # helper used for cleanup, from the source of the project being installed.
+    if [ -n "${SOURCE_DIR:-}" ]; then
+        git -C "$SOURCE_DIR" show "refs/heads/$BRANCH:scripts/installer_cleanup.py" >"$helper" 2>>"$INSTALL_LOG" || return 0
+    else
+        url="https://raw.githubusercontent.com/cmh95209/Amadeus-L/$BRANCH/scripts/installer_cleanup.py"
+        if command -v curl >/dev/null 2>&1; then
+            curl -fsSL --max-time 30 -o "$helper" "$url" 2>>"$INSTALL_LOG" || return 0
+        elif command -v wget >/dev/null 2>&1; then
+            wget -q -T 30 -O "$helper" "$url" 2>>"$INSTALL_LOG" || return 0
+        else
+            return 0
+        fi
+    fi
+    CONDA_EVIDENCE_HELPER="$helper"
+    if move_python has-legacy-log "$INSTALL_DIR" 2>>"$INSTALL_LOG"; then
+        resume_legacy_install=1
+    else
+        CONDA_EVIDENCE_HELPER=""
     fi
 }
 
@@ -2315,19 +2349,22 @@ tools_on_path() (
 
 # Isolate the helper from .pth files while repairing their paths.
 move_python() {
-    local py candidate helper
+    local py candidate helper profile="${HOME_ROOT:-$HOME}"
     for candidate in "$(type -P python3)" "$(type -P python)" "${APP_PREFIX:-}/bin/python" \
             "${OLD_APP_PREFIX:-}/bin/python" "${CONDA_HOME:-}/bin/python" \
-            "$OWN_CONDA_HOME/bin/python" "${MOVE_FROM:-}/bin/python" "${MOVE_TO:-}/bin/python"; do
+            "${OWN_CONDA_HOME:-}/bin/python" "${MOVE_FROM:-}/bin/python" "${MOVE_TO:-}/bin/python" \
+            "$profile/miniforge3/bin/python" "$profile/miniconda3/bin/python"; do
         [ -n "$candidate" ] && [ -x "$candidate" ] && "$candidate" -IS -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null || continue
         py="$candidate"
         break
     done
     [ -n "${py:-}" ] || return 1
-    if [ "$1" = legacy-conda-roots ]; then
-        "$py" -I -S -B "$CONDA_EVIDENCE_HELPER" --legacy-conda-roots "$2" "$3"
-        return
-    fi
+    case "$1" in
+        legacy-conda-roots|has-legacy-log)
+            local action="$1"; shift
+            "$py" -I -S -B "$CONDA_EVIDENCE_HELPER" "--$action" "$@"
+            return ;;
+    esac
     if [ "$1" = copy-embedder ]; then
         helper="$PROJ/scripts/installer_cleanup.py"
         [ -f "$helper" ] && [ ! -L "$helper" ] && [ ! -L "$PROJ/scripts" ] && [ ! -L "$PROJ" ] || return 1
@@ -2711,7 +2748,7 @@ check_rebuild_space() {
 tool_source() {
     local folder="$1" directory
     if path_exists "$TOOLS_DIR/$folder"; then printf '%s/%s' "$TOOLS_DIR" "$folder"; return; fi
-    [ "${existing_install:-0}" = 1 ] || shared_amadeus_tools || return 0
+    migrate_previous_install || shared_amadeus_tools || return 0
     for directory in "$OLD_TOOLS_DIR" "$HOME_ROOT/.amadeus-tools"; do
         # Legacy links remain useful for startup, but are not migration sources.
         [ -d "$directory" ] && [ "$(cd "$directory" && pwd -P)" = "$directory" ] &&
@@ -2807,6 +2844,7 @@ validate_part() {
         git)
             if [ -d "$prefix" ]; then "$prefix/bin/git" --version; else "$prefix" --version; fi ;;
         basics)
+            [ -x "$prefix/bin/git" ] || [ -x "$prefix/bin/curl" ] || [ -x "$prefix/bin/git-lfs" ] || return 1
             for tool in git curl; do
                 [ ! -x "$prefix/bin/$tool" ] || "$prefix/bin/$tool" --version || return 1
             done
@@ -2829,7 +2867,48 @@ remove_legacy_tools_from_path() {
             *) kept+=("$entry") ;;
         esac
     done
-    if [ "${#kept[@]}" -gt 1 ]; then export PATH="${kept[*]:1}"; fi
+    export PATH="${kept[*]:1}"
+}
+
+use_runtime_tools() {
+    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR/git-lfs:$TOOLS_DIR:$PATH"
+    hash -r
+}
+
+prepare_checkout_tools() {
+    local part source bin
+    CHECKOUT_BASICS=""
+    CHECKOUT_GIT=""
+    CHECKOUT_GIT_LFS=""
+    remove_legacy_tools_from_path
+    CHECKOUT_BASE_PATH="$PATH"
+    for part in basics git git-lfs; do
+        source="$(tool_source "$part")"
+        [ -n "$source" ] && [ "$source" != "$TOOLS_DIR/$part" ] || continue
+        if ! validate_part "$part" "$source" >>"$INSTALL_LOG" 2>&1; then
+            log "  Left an incomplete legacy tool at $source."
+            continue
+        fi
+        if [ -d "$source" ]; then
+            bin="$source/bin"
+            if [ "$part" = git-lfs ] && [ ! -x "$bin/git-lfs" ]; then bin="$source"; fi
+        else
+            bin="${source%/*}"
+        fi
+        export PATH="$bin:$PATH"
+        case "$part" in
+            basics) CHECKOUT_BASICS="$source" ;;
+            git) CHECKOUT_GIT="$bin/git" ;;
+            git-lfs) CHECKOUT_GIT_LFS="$bin/git-lfs" ;;
+        esac
+    done
+    if [ -z "$CHECKOUT_GIT" ] && [ -n "$CHECKOUT_BASICS" ] && [ -x "$CHECKOUT_BASICS/bin/git" ]; then
+        CHECKOUT_GIT="$CHECKOUT_BASICS/bin/git"
+    fi
+    if [ -z "$CHECKOUT_GIT_LFS" ] && [ -n "$CHECKOUT_BASICS" ] && [ -x "$CHECKOUT_BASICS/bin/git-lfs" ]; then
+        CHECKOUT_GIT_LFS="$CHECKOUT_BASICS/bin/git-lfs"
+    fi
+    use_runtime_tools
 }
 
 move_tool_files() {
@@ -2848,11 +2927,7 @@ move_tool_files() {
     for folder in git curl git-lfs; do
         [ ! -x "$TOOLS_DIR/basics/bin/$folder" ] || write_tool_wrapper "$TOOLS_DIR/basics" "$TOOLS_DIR/bin" "$folder"
     done
-    local legacy=""
-    if [ "${existing_install:-0}" = 1 ]; then
-        legacy="$OLD_TOOLS_DIR/git/bin:$OLD_TOOLS_DIR/git-lfs/bin:$OLD_TOOLS_DIR/bin:$OLD_TOOLS_DIR:"
-    fi
-    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR:$legacy$PATH"
+    use_runtime_tools
 }
 
 write_tool_wrapper() {
@@ -3278,59 +3353,63 @@ if [ -z "$CONDA" ]; then
 else
     log "  Conda: using Amadeus's private installation at $CONDA_HOME."
 fi
-if [ "$existing_install" = 1 ]; then
-    export PATH="$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR:$OLD_TOOLS_DIR/git/bin:$OLD_TOOLS_DIR/git-lfs/bin:$OLD_TOOLS_DIR/bin:$OLD_TOOLS_DIR:$PATH"
-fi
-
-
-# --- 2b. git, curl and Git-LFS (the voice models are stored with Git-LFS).
-#         Whatever this PC lacks comes from conda-forge into its own small
-#         toolbox in ~/.amadeus-tools/basics - no sudo. Small launchers in
-#         ~/.amadeus-tools/bin hand over to it (start_linux.sh puts that
-#         folder on the path too).
-BASICS_ENV="$TOOLS_DIR/basics"
-ensure_tools_dir
-case ":$PATH:" in *":$TOOLS_DIR/bin:"*) ;; *) export PATH="$TOOLS_DIR/bin:$PATH" ;; esac
-hash -r
-missing=()
-for tool in git curl git-lfs; do
-    command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
-done
-if [ ${#missing[@]} -eq 0 ]; then
-    log "  git, curl, Git-LFS: present."
-else
-    log "  Setting up what this PC lacks (${missing[*]}) from conda-forge - a minute or two..."
-    if "$CONDA" install -y -q -p "$BASICS_ENV" -c conda-forge --override-channels "${missing[@]}" >>"$INSTALL_LOG" 2>&1 \
-            || "$CONDA" create -y -q -p "$BASICS_ENV" -c conda-forge --override-channels "${missing[@]}" >>"$INSTALL_LOG" 2>&1; then
-        for tool in "${missing[@]}"; do
-            if [ -x "$BASICS_ENV/bin/$tool" ]; then
-                write_tool_wrapper "$BASICS_ENV" "$TOOLS_DIR/bin" "$tool"
-            fi
-        done
-        hash -r
+setup_git_tools() {
+    local tools="$TOOLS_DIR" basic_env tool lfs_probe missing=()
+    if [ "${1:-}" = checkout ] && [ -n "$CHECKOUT_BASICS" ]; then
+        # Adding LFS to a temporary toolbox lets the old basics folder move after checkout.
+        tools="$TMP/tools"
     fi
-    for tool in "${missing[@]}"; do
-        command -v "$tool" >/dev/null 2>&1 || die "Could not set up '$tool'." \
-            "Re-run the installer - it retries just this step. (Or install it yourself: on Ubuntu/Debian, sudo apt install $tool.)"
+    basic_env="$tools/basics"
+    mkdir -p "$tools/bin" || die "Could not prepare the Git tools folder."
+    case ":$PATH:" in *":$tools/bin:"*) ;; *) export PATH="$tools/bin:$PATH" ;; esac
+    hash -r
+    for tool in git curl git-lfs; do
+        command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
     done
-    log "  Ready: ${missing[*]} (in $TOOLS_DIR)."
-fi
-log "  git: $(git --version 2>/dev/null | head -1)"
-lfs_probe="$(git lfs version 2>&1 | tail -1)"
-if printf '%s' "$lfs_probe" | grep -q "git-lfs/"; then
-    # From the home folder (see the "cd" at the top), then proven: the
-    # setting must really be in the user's git settings.
-    ( cd "$HOME" && git lfs install --skip-repo ) >>"$INSTALL_LOG" 2>&1 || true
-    if [ -z "$(cd "$HOME" && git config --global --get filter.lfs.process 2>/dev/null)" ]; then
-        die "Git-LFS is installed but could not be switched on (git lfs install)." \
-            "Re-run the installer; if it fails again, send the install log."
+    if [ ${#missing[@]} -eq 0 ]; then
+        if [ "${1:-}" = checkout ] && [ -n "$CHECKOUT_GIT$CHECKOUT_GIT_LFS$CHECKOUT_BASICS" ]; then
+            log "  Using verified legacy tools for the project checkout."
+        else
+            log "  git, curl, Git-LFS: present."
+        fi
+    else
+        log "  Setting up what this PC lacks (${missing[*]}) from conda-forge - a minute or two..."
+        if "$CONDA" install -y -q -p "$basic_env" -c conda-forge --override-channels "${missing[@]}" >>"$INSTALL_LOG" 2>&1 \
+                || "$CONDA" create -y -q -p "$basic_env" -c conda-forge --override-channels "${missing[@]}" >>"$INSTALL_LOG" 2>&1; then
+            for tool in "${missing[@]}"; do
+                if [ -x "$basic_env/bin/$tool" ]; then
+                    write_tool_wrapper "$basic_env" "$tools/bin" "$tool"
+                fi
+            done
+            hash -r
+        fi
+        for tool in "${missing[@]}"; do
+            command -v "$tool" >/dev/null 2>&1 || die "Could not set up '$tool'." \
+                "Re-run the installer - it retries just this step. (Or install it yourself: on Ubuntu/Debian, sudo apt install $tool.)"
+        done
+        log "  Ready: ${missing[*]} (in $tools)."
     fi
-    log "  Git-LFS ready."
-else
-    log "  (asking Git-LFS to identify itself said: $lfs_probe)"
-    die "Could not set up Git-LFS (the line above explains why)." \
-        "Re-run the installer - it retries just this step. If it fails again, send the install log."
-fi
+    log "  git: $(git --version 2>/dev/null | head -1)"
+    lfs_probe="$(git lfs version 2>&1 | tail -1)"
+    if printf '%s' "$lfs_probe" | grep -q "git-lfs/"; then
+        # From the home folder (see the "cd" at the top), then proven: the
+        # setting must really be in the user's git settings.
+        ( cd "$HOME" && git lfs install --skip-repo ) >>"$INSTALL_LOG" 2>&1 || true
+        if [ -z "$(cd "$HOME" && git config --global --get filter.lfs.process 2>/dev/null)" ]; then
+            die "Git-LFS is installed but could not be switched on (git lfs install)." \
+                "Re-run the installer; if it fails again, send the install log."
+        fi
+        log "  Git-LFS ready."
+    else
+        log "  (asking Git-LFS to identify itself said: $lfs_probe)"
+        die "Could not set up Git-LFS (the line above explains why)." \
+            "Re-run the installer - it retries just this step. If it fails again, send the install log."
+    fi
+}
+
+prepare_checkout_tools
+setup_git_tools checkout
+
 # The model files the background download could not start without curl.
 [ "${BG_TRIED:-0}" = 1 ] || start_background_downloads
 
@@ -3426,12 +3505,22 @@ if [ -f "$REF_WAV" ] && head -c 100 "$REF_WAV" | grep -q "git-lfs"; then
 fi
 
 # Keep old tools available until the fetched project has been checked out.
+if [ "$resume_legacy_install" = 1 ]; then
+    CONDA_EVIDENCE_HELPER="$PROJ/scripts/installer_cleanup.py"
+    [ -f "$CONDA_EVIDENCE_HELPER" ] && [ ! -L "$CONDA_EVIDENCE_HELPER" ] &&
+        move_python has-legacy-log "$INSTALL_DIR" 2>>"$INSTALL_LOG" ||
+        die "The old install log could not be verified after checkout."
+fi
 if [ -n "$VERIFIED_LEGACY_CONDA_ROOTS" ]; then
     verified_now="$(move_python legacy-conda-roots "${RUNTIME_ROOT%/runtime}" "$HOME_ROOT" 2>>"$INSTALL_LOG")" &&
         [ "$verified_now" = "$VERIFIED_LEGACY_CONDA_ROOTS" ] || die "The old Conda installation changed while updating."
 fi
+export PATH="$CHECKOUT_BASE_PATH"
 move_tool_files || die "Could not finish setting up the Amadeus tools."
-hash -r
+# A failed tool move leaves its source intact. Fill any gap inside the runtime.
+if ! command -v git >/dev/null || ! command -v curl >/dev/null || ! command -v git-lfs >/dev/null; then
+    setup_git_tools
+fi
 
 # --- 2c. Node.js (runs the web page). Prefers what you already have.
 node_ok() {

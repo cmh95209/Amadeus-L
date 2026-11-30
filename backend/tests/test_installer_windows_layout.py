@@ -14,7 +14,8 @@ param($Installer, $Fixture)
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
 $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPath', 'Get-EnvSelector',
-    'Resolve-Exe', 'Env-Python', 'Ensure-Env', 'Invoke-CondaCreate', 'Invoke-PipInEnv', 'Get-ToolTail',
+    'Resolve-Exe', 'Refresh-Path', 'Get-CheckoutToolPaths', 'Initialize-ProjectGit',
+    'Env-Python', 'Ensure-Env', 'Invoke-CondaCreate', 'Invoke-PipInEnv', 'Get-ToolTail',
     'Get-EnvMoves', 'Read-RuntimePath', 'Find-LegacyEnvPath', 'Find-EnvPathIn', 'Get-SpaceItem',
     'Get-InstallDrive', 'Measure-InstallSpace', 'Get-VoiceSpace', 'Assert-InstallSpace',
     'Save-RuntimePaths', 'Start-InstallScratch', 'Stop-InstallRun', 'Clear-InstallScratchDirectory', 'Find-CorruptPackageDirs',
@@ -214,6 +215,89 @@ $otherPrefix = Get-LegacyInstallEvidence $proj
         self.assertEqual(found["Own"], [str(self.tmp / "miniconda3")])
         self.assertEqual(found["Copied"], [])
         self.assertEqual(found["OtherPrefix"], [])
+
+    def test_half_finished_v30_keeps_checkout_git_across_the_lfs_refresh_then_moves_it(self):
+        source = _INSTALLER.read_text(encoding="utf-8-sig")
+        run = source.split("$hasCheckout = Test-Path", 1)[1]
+        self.assertIn("$migratePreviousInstall = $existingInstall -or $legacyEvidence.PreviousRun", run)
+        self.assertIn("if ($migratePreviousInstall) { $moves += @(Get-EnvMoves $candidates) }", run)
+        self.assertIn("if ($migratePreviousInstall -or (Test-SharedAmadeusTools))", run)
+        self.assertLess(run.index("Assert-InstallSpace @($InstallDir)"), run.index("Initialize-ProjectGit $checkoutPaths"))
+        self.assertLess(run.index("Initialize-ProjectGit $checkoutPaths"), run.index("Ensure-Clone $ForkUrl $proj"))
+        self.assertLess(run.index("Ensure-Clone $ForkUrl $proj"), run.index("if (Invoke-RuntimeMove $move)"))
+        found = self.run_helpers(r"""
+$proj = Join-Path $InstallDir 'Amadeus-Project'
+$env:AMADEUS_SHARED_TOOLS = ''
+$preferOwnDevTools = $false
+$ExcludedToolRoots = @($Layout.LegacyTools)
+$legacyGit = Join-Path $Layout.LegacyTools 'git\cmd\git.exe'
+$legacyNode = Join-Path $Layout.LegacyTools 'node\node.exe'
+$GitDir = Join-Path $ToolsDir 'git'; $LfsDir = Join-Path $ToolsDir 'git-lfs'
+$newGit = Join-Path $GitDir 'cmd\git.exe'
+$newLfs = Join-Path $LfsDir 'git-lfs.exe'
+$incomplete = Join-Path $Layout.LegacyTools 'ffmpeg'
+$trace = New-Object 'System.Collections.Generic.List[string]'
+$InitialPath = "$(Split-Path $legacyGit -Parent)\;$(Split-Path $legacyNode -Parent)"
+New-Item -ItemType Directory -Force -Path $InstallDir, (Split-Path $legacyGit), (Split-Path $legacyNode), $incomplete | Out-Null
+[IO.File]::WriteAllText($legacyGit, 'old Git')
+[IO.File]::WriteAllText($legacyNode, 'old Node')
+[IO.File]::WriteAllLines((Join-Path $InstallDir 'install_log.txt'), @(
+    'Amadeus install (installer v4.13) started 11/29/2026 07:55:00',
+    "07:56:00  Git ready: $(Split-Path (Split-Path $legacyGit))",
+    '07:56:10  Installing Miniconda for this user ... (can take a few minutes)',
+    '07:57:00  Installed Miniconda.', "07:57:01  Using conda: $DefaultCondaDir\Scripts\conda.exe",
+    "07:57:30  Node.js ready: $(Split-Path $legacyNode)"))
+$legacyEvidence = Get-LegacyInstallEvidence $proj
+$ToolMarkers = [ordered]@{ git = 'git\cmd\git.exe'; node = 'node\node.exe'; ffmpeg = 'ffmpeg\bin\ffmpeg.exe' }
+function Test-ToolPart($base, $part) { Test-Path (Join-Path $base $ToolMarkers[$part]) -PathType Leaf }
+function Test-VersionCommand($exe, $argument) { Test-Path $exe -PathType Leaf }
+function Test-MovedPart($move, $repairMemory) { Test-ToolPart $ToolsDir $move.Part }
+function Get-Command($Name, $CommandType, $ErrorAction) {
+    foreach ($dir in ($env:Path -split ';')) {
+        if (-not $dir) { continue }
+        $candidate = Join-Path $dir ($Name + '.exe')
+        if ($candidate -in @($legacyGit, $newGit, $legacyNode, (Join-Path $ToolsDir 'node\node.exe')) -and
+            (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+            return [pscustomobject]@{ Source = $candidate }
+        }
+    }
+}
+function Resolve-Exe($name) { if (Get-Command $name) { return 'Invoke-FixtureGit' }; return $name }
+function Invoke-FixtureGit {
+    $here = if ((Get-Command git).Source -eq $legacyGit) { 'legacy' } else { 'runtime' }
+    $lfsReady = (Test-Path -LiteralPath $newLfs) -and ($env:Path -split ';' -contains $LfsDir)
+    $trace.Add("$here/$($args -join ' ')/$lfsReady")
+    $global:LASTEXITCODE = if ($lfsReady) { 0 } else { 1 }
+}
+function Install-PortableZip($label, $url, $bytes, $sha, $inner, $destination) {
+    if ($destination -ne $LfsDir) { throw "Unexpected download: $label" }
+    $trace.Add('unpack LFS')
+    New-Item -ItemType Directory -Force -Path $destination | Out-Null
+    [IO.File]::WriteAllText($newLfs, 'LFS')
+}
+function Invoke-Tool($label, $exe, $arguments) { & $exe @arguments }
+function Die($reason) { throw $reason }
+Refresh-Path
+$isolated = -not (Get-Command git) -and -not (Get-Command node)
+if (-not $legacyEvidence.PreviousRun -or (Test-Path $proj)) { throw 'Expected a pre-clone install' }
+$moves = @(Get-ToolMoves $null)
+Initialize-ProjectGit @(Get-CheckoutToolPaths $moves)
+$trace.Add('checkout complete')
+foreach ($move in $moves) { if (-not (Invoke-RuntimeMove $move)) { throw "Move failed: $($move.Part)" } }
+Refresh-Path
+& (Resolve-Exe 'git') lfs version
+$links = @(Get-RuntimeLinkRecords)
+$node = (Get-Command node).Source
+foreach ($link in $links) { [IO.Directory]::Delete($link.From, $false) }
+@{ Trace = @($trace.ToArray()); Isolated = $isolated; Node = $node; Parts = @($moves.Part); Links = $links.Count;
+   IncompleteKept = (Test-Path $incomplete) } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(found["Trace"], ["legacy/lfs version/False", "unpack LFS", "legacy/lfs version/True",
+                                          "legacy/lfs install/True", "checkout complete", "runtime/lfs version/True"])
+        self.assertTrue(found["Isolated"] and found["IncompleteKept"])
+        self.assertCountEqual(found["Parts"], ["git", "node"])
+        self.assertEqual(found["Links"], 2)
+        self.assertEqual(Path(found["Node"]), self.tmp / "Chosen folder/runtime/tools/node/node.exe")
 
     def test_same_named_envs_require_ownership_or_a_unique_saved_suffix(self):
         found = self.run_helpers(r"""

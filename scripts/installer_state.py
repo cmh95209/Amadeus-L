@@ -1,0 +1,505 @@
+"""Durable recovery for an installer updating an existing checkout."""
+from __future__ import annotations
+
+import argparse
+from contextlib import contextmanager
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+
+
+JOURNAL = Path("runtime/.update-transaction")
+RECOVERY_SCRIPT = Path("runtime/.update-recovery.py")
+RECOVERY_PYTHON = Path("runtime/.update-python")
+SNAPSHOTS = tuple(map(Path, (
+    "runtime/env_links.txt", "runtime/.move-journal", "runtime/.move-backups",
+    "runtime/.miniforge-installing", "Amadeus-Project/.runtime",
+    "Amadeus-Project/memory_sidecar/.venv_installed",
+)))
+PART_ROOTS = (Path("runtime/envs"), Path("runtime/tools"))
+PARTS = tuple(map(Path, (
+    "runtime/miniconda3", "runtime/miniforge3",
+    "runtime/cache/huggingface/hub/models--Qwen--Qwen3-Embedding-0.6B",
+    "Amadeus-Project/frontend/node_modules", "Amadeus-Project/memory_sidecar/venv",
+    "Amadeus-Project/GPT-SoVITS",
+)))
+PROJECTS = (Path("Amadeus-Project"), Path("Amadeus-Project/GPT-SoVITS"))
+GIT_TIMEOUT_SECONDS = 120
+RECOVERY_PYTHON_LIMIT_BYTES = 100_000_000
+REBUILD_SUFFIX = ".amadeus-update-new"
+REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+def info(path):
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+
+
+def link(meta):
+    return stat.S_ISLNK(meta.st_mode) or bool(getattr(meta, "st_file_attributes", 0) & REPARSE)
+
+
+def ordinary(path, *, leaf=False):
+    if not path.is_absolute() or ".." in path.parts:
+        raise ValueError("the update path is invalid")
+    for part in (*reversed(path.parents), path):
+        if (meta := info(part)) and link(meta) and (part != path or not leaf):
+            raise ValueError(f"the update path points elsewhere: {part}")
+
+
+def copy_snapshot(source, target):
+    meta = source.lstat()
+    if stat.S_ISLNK(meta.st_mode):
+        target.symlink_to(os.readlink(source), target_is_directory=source.is_dir())
+    elif link(meta) or (stat.S_ISDIR(meta.st_mode) and os.path.ismount(source)):
+        raise ValueError(f"the update cannot snapshot a linked or mounted directory: {source}")
+    elif stat.S_ISDIR(meta.st_mode):
+        target.mkdir()
+        for child in source.iterdir():
+            copy_snapshot(child, target / child.name)
+        shutil.copystat(source, target)
+    elif stat.S_ISREG(meta.st_mode):
+        shutil.copy2(source, target)
+    else:
+        raise ValueError(f"the update cannot snapshot a special file: {source}")
+
+
+def identity(path):
+    meta = info(path)
+    return [meta.st_dev, meta.st_ino] if meta else None
+
+
+def save(folder, state):
+    file = folder / "state.json"
+    ordinary(file)
+    fd, name = tempfile.mkstemp(dir=folder, prefix="state-")
+    pending = Path(name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(state, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
+        pending.replace(file)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def read(folder):
+    file = folder / "state.json"
+    ordinary(file)
+    return json.loads(file.read_text(encoding="utf-8")) if file.is_file() else None
+
+
+@contextmanager
+def recovery_lock(install):
+    path = install / "runtime/.update-recovery.lock"
+    ordinary(path)
+    with path.open("a+b") as handle:
+        if handle.tell() == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as exc:
+            raise ValueError("another process is using the update recovery checkpoint") from exc
+        yield
+
+
+def git(executable, project, *options, optional=False):
+    environment = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1", GIT_TERMINAL_PROMPT="0")
+    run = subprocess.run([executable, "-C", str(project), *options], env=environment,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS)
+    if run.returncode and not optional:
+        raise ValueError(f"Git could not {options[0]} in {project}")
+    return run.stdout.decode("utf-8", errors="replace").strip() if run.returncode == 0 else ""
+
+
+def checkout_state(executable, project):
+    ordinary(project / ".git")
+    if not (project / ".git").is_dir():
+        return None
+    commit = git(executable, project, "rev-parse", "--verify", "HEAD^{commit}")
+    branch = git(executable, project, "symbolic-ref", "-q", "HEAD", optional=True)
+    worktree = git(executable, project, "stash", "create", "Amadeus before installer update")
+    return {"commit": commit, "branch": branch, "worktree": worktree}
+
+
+def prepare_recovery_python(install):
+    """Keep the recovery interpreter outside any directory it may need to restore."""
+    if os.name != "nt":
+        return
+    folder = install / RECOVERY_PYTHON
+    ordinary(folder)
+    interpreter = folder / "python.exe"
+    if interpreter.is_file():
+        ordinary(interpreter)
+        probe = subprocess.run([str(interpreter), "-I", "-S", "-B", "-c", "import argparse, ctypes, shutil, subprocess"],
+                               capture_output=True, timeout=GIT_TIMEOUT_SECONDS)
+        if probe.returncode == 0:
+            return
+    stage = folder.with_name(folder.name + ".new")
+    ordinary(stage)
+    if stage.is_dir():
+        shutil.rmtree(stage)
+    stage.mkdir()
+    prefix = Path(sys.base_prefix)
+    dependencies = ("vcruntime*.dll", "msvcp*.dll", "ffi*.dll", "libffi*.dll", "zlib*.dll",
+                    "libcrypto*.dll", "libssl*.dll", "libbz2*.dll", "liblzma*.dll", "sqlite3.dll")
+    libraries = [source for directory in (prefix, prefix / "Library/bin")
+                 for pattern in dependencies for source in directory.glob(pattern)]
+    for source in (prefix / "python.exe", *prefix.glob("python*.dll"), prefix / "DLLs", *libraries):
+        if source.exists():
+            ordinary(source)
+            destination = stage / source.name
+            if not destination.exists():
+                copy_snapshot(source, destination)
+    lib = stage / "Lib"
+    lib.mkdir()
+    for source in (prefix / "Lib").iterdir():
+        if source.name not in {"site-packages", "__pycache__", "test", "idlelib", "tkinter", "ensurepip", "turtledemo"}:
+            copy_snapshot(source, lib / source.name)
+    if sum(path.stat().st_size for path in stage.rglob("*") if path.is_file()) >= RECOVERY_PYTHON_LIMIT_BYTES:
+        shutil.rmtree(stage)
+        raise ValueError("the independent recovery interpreter exceeds its size limit")
+    if folder.is_dir():
+        shutil.rmtree(folder)
+    stage.rename(folder)
+
+
+def begin(install, owner, executable):
+    folder = install / JOURNAL
+    ordinary(folder)
+    folder.mkdir(parents=True)
+    state = {"install": str(install), "owner": owner, "phase": "preparing",
+             "git": executable, "checkouts": [], "snapshots": [], "moves": []}
+    save(folder, state)
+    for rel in PROJECTS:
+        saved = checkout_state(executable, install / rel)
+        state["checkouts"].append(saved)
+        save(folder, state)
+        if saved and saved["worktree"]:
+            git(executable, install / rel, "update-ref", "refs/amadeus/installer-rollback", saved["worktree"])
+    if state["checkouts"][0] is None:
+        raise ValueError("the original Amadeus checkout could not be recorded")
+    targets = list(SNAPSHOTS)
+    for rel, saved in zip(PROJECTS, state["checkouts"]):
+        if saved:
+            targets.extend(rel / ".git" / name for name in ("config", "index"))
+    library = folder / "original"
+    library.mkdir()
+    for rel in targets:
+        source = install / rel
+        backup = library / rel
+        ordinary(source)
+        if source.exists():
+            backup.parent.mkdir(parents=True, exist_ok=True)
+            copy_snapshot(source, backup)
+        state["snapshots"].append({"path": rel.as_posix(), "backup": identity(backup)})
+    state["phase"] = "active"
+    save(folder, state)
+
+
+def record_move(install, role, source, target, mode):
+    folder = install / JOURNAL
+    state = read(folder)
+    if not state or state["phase"] != "active":
+        raise ValueError("the update journal is not active")
+    ordinary(target)
+    if mode not in {"copy", "shared", "swap"} or not managed_move_target(install, target):
+        raise ValueError("the update move must preserve its source and use a managed destination")
+    index = len(state["moves"])
+    stage = target.with_name(target.name + (REBUILD_SUFFIX if mode == "swap" else ".amadeus-moving"))
+    previous = (folder / "moves" / f"{index}-previous" if mode == "swap"
+                else target.with_name(target.name + ".amadeus-previous"))
+    for path in (stage, previous):
+        ordinary(path)
+        if info(path):
+            raise ValueError(f"a staging path already exists: {path}")
+    state["moves"].append({"part": role, "source": str(source), "target": str(target), "mode": mode,
+                           "original": identity(target)})
+    save(folder, state)
+
+
+def swap_part(install, target):
+    folder = install / JOURNAL
+    state = read(folder)
+    if not state or state["phase"] != "active" or not managed_move_target(install, target):
+        raise ValueError("the update has no active replacement for this path")
+    for index, move in reversed(list(enumerate(state["moves"]))):
+        if move["mode"] == "swap" and Path(move["target"]) == target:
+            break
+    else:
+        raise ValueError("the replacement was not journaled")
+    stage = target.with_name(target.name + REBUILD_SUFFIX)
+    previous = folder / "moves" / f"{index}-previous"
+    for path in (target, stage, previous):
+        ordinary(path)
+    if not stage.is_dir() or identity(target) != move["original"] or info(previous):
+        raise ValueError(f"the original or replacement changed before the swap: {target}")
+    previous.parent.mkdir(exist_ok=True)
+    if move["original"]:
+        target.rename(previous)
+    try:
+        stage.rename(target)
+    except OSError:
+        if move["original"] and not info(target):
+            previous.rename(target)
+        raise
+
+
+def alive(pid):
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        open_process = kernel.OpenProcess
+        open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+        open_process.restype = wintypes.HANDLE
+        handle = open_process(0x00100000, False, pid)  # SYNCHRONIZE
+        if not handle:
+            return ctypes.get_last_error() == 5       # access denied, assume active
+        try:
+            return kernel.WaitForSingleObject(wintypes.HANDLE(handle), 0) != 0
+        finally:
+            kernel.CloseHandle(wintypes.HANDLE(handle))
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+def managed_move_target(install, path):
+    relative = path.relative_to(install) if path.is_relative_to(install) else None
+    if relative in PARTS:
+        return True
+    return (relative is not None and ".." not in relative.parts
+            and any(relative != root and relative.is_relative_to(root) for root in PART_ROOTS))
+
+
+def undo_moves(install, folder, state):
+    discarded = folder / "moves"
+    ordinary(discarded)
+    discarded.mkdir(exist_ok=True)
+    for i, move in reversed(list(enumerate(state["moves"]))):
+        if move.get("restored"):
+            continue
+        target = Path(move["target"])
+        if not managed_move_target(install, target):
+            raise ValueError("the update journal contains an unexpected move destination")
+        swap = move["mode"] == "swap"
+        stage = target.with_name(target.name + (REBUILD_SUFFIX if swap else ".amadeus-moving"))
+        previous = (discarded / f"{i}-previous" if swap else target.with_name(target.name + ".amadeus-previous"))
+        ordinary(previous)
+        original = move["original"]
+        if original and identity(target) != original and identity(previous) != original:
+            raise ValueError(f"the original update part is missing: {target}")
+        for kind, source in (("target", target), ("stage", stage)):
+            displaced = discarded / f"{i}-{kind}"
+            ordinary(source)
+            ordinary(displaced)
+            if info(source) and (source != target or identity(target) != original):
+                if info(displaced):
+                    raise ValueError(f"a move destination changed during recovery: {source}")
+                source.rename(displaced)
+        if original and identity(target) != original:
+            previous.rename(target)
+        move["restored"] = True
+        save(folder, state)
+
+
+def restore_snapshots(install, folder, state, *, git_files=False):
+    allowed = set(SNAPSHOTS)
+    allowed.update(rel / ".git" / name for rel in PROJECTS for name in ("config", "index"))
+    discarded = folder / "discard"
+    ordinary(discarded)
+    discarded.mkdir(exist_ok=True)
+    for i, entry in reversed(list(enumerate(state["snapshots"]))):
+        rel = Path(entry["path"])
+        if rel not in allowed:
+            raise ValueError("the update journal contains an unexpected snapshot path")
+        if git_files != (".git" in rel.parts) or entry.get("restored"):
+            continue
+        destination = install / rel
+        source = folder / "original" / rel
+        previous = discarded / str(i)
+        for path in (destination, source, previous):
+            ordinary(path)
+        expected = entry["backup"]
+        if expected and not source.exists():
+            if identity(destination) != expected:
+                raise ValueError(f"the original snapshot is missing: {destination}")
+        else:
+            if info(destination):
+                if info(previous):
+                    raise ValueError(f"the update path changed during recovery: {destination}")
+                destination.rename(previous)
+            if expected:
+                if identity(source) != expected:
+                    raise ValueError(f"the update snapshot changed: {destination}")
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                source.rename(destination)
+        entry["restored"] = True
+        save(folder, state)
+
+
+def restore_checkout(executable, project, saved):
+    if not saved:
+        return
+    ordinary(project / ".git")
+    commit, branch, worktree = (saved[key] for key in ("commit", "branch", "worktree"))
+    if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", commit):
+        raise ValueError("the original checkout commit is invalid")
+    git(executable, project, "checkout", "--detach", "--force", commit)
+    if branch:
+        if not branch.startswith("refs/heads/"):
+            raise ValueError("the original checkout branch is invalid")
+        git(executable, project, "update-ref", branch, commit)
+        git(executable, project, "symbolic-ref", "HEAD", branch)
+    git(executable, project, "lfs", "checkout", optional=True)
+    if worktree:
+        if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", worktree):
+            raise ValueError("the original worktree receipt is invalid")
+        git(executable, project, "stash", "apply", "--index", worktree)
+
+
+def discard_journal(folder):
+    finished = folder.with_name(f"{folder.name}.finished")
+    ordinary(finished)
+    if info(finished):
+        shutil.rmtree(finished)
+    folder.rename(finished)
+    try:
+        shutil.rmtree(finished)
+    except OSError as exc:
+        print(f"Could not clear the completed update backup: {exc}", file=sys.stderr)
+
+
+def drop_rollback_refs(install, state):
+    for rel, saved in zip(PROJECTS, state["checkouts"]):
+        if saved and saved["worktree"]:
+            try:
+                git(state["git"], install / rel, "update-ref", "-d", "refs/amadeus/installer-rollback",
+                    saved["worktree"], optional=True)
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"Could not clear the temporary checkout reference: {exc}", file=sys.stderr)
+
+
+def finish_commit(install, folder, state):
+    discarded = folder / "moves"
+    ordinary(discarded)
+    discarded.mkdir(exist_ok=True)
+    for index, move in enumerate(state["moves"]):
+        target = Path(move["target"])
+        if not managed_move_target(install, target):
+            raise ValueError("the update journal contains an unexpected move destination")
+        if move["mode"] == "swap":
+            stage = target.with_name(target.name + REBUILD_SUFFIX)
+            ordinary(stage)
+            if info(stage):
+                stage.rename(discarded / f"{index}-unused-stage")
+            continue
+        if not move["original"]:
+            continue
+        previous = target.with_name(target.name + ".amadeus-previous")
+        ordinary(previous)
+        if info(previous):
+            if identity(previous) != move["original"]:
+                raise ValueError(f"the previous update part changed: {previous}")
+            previous.rename(discarded / f"{index}-retired")
+
+
+def recover(install, owner=None):
+    folder = install / JOURNAL
+    ordinary(folder)
+    if not folder.is_dir():
+        return False
+    state = read(folder)
+    if state and state["install"] != str(install):
+        raise ValueError("this unfinished update belongs to a different folder")
+    if state and state["owner"] != owner and alive(state["owner"]):
+        raise ValueError("an installer is still updating this folder")
+    if state and state["phase"] == "active":
+        undo_moves(install, folder, state)
+        restore_snapshots(install, folder, state)
+        for rel, saved in reversed(list(zip(PROJECTS, state["checkouts"]))):
+            if saved and not saved.get("restored"):
+                restore_checkout(state["git"], install / rel, saved)
+                saved["restored"] = True
+                save(folder, state)
+        restore_snapshots(install, folder, state, git_files=True)
+        print("The update did not finish. Restored Amadeus's previous checkout, records, and moved parts.")
+    if state and state["phase"] == "committed":
+        finish_commit(install, folder, state)
+    if state:
+        drop_rollback_refs(install, state)
+    discard_journal(folder)
+    return bool(state and state["phase"] == "active")
+
+
+def commit(install):
+    folder = install / JOURNAL
+    state = read(folder)
+    if not state or state["phase"] != "active":
+        raise ValueError("the update has no active recovery journal")
+    state["phase"] = "committed"
+    save(folder, state)
+    finish_commit(install, folder, state)
+    drop_rollback_refs(install, state)
+    discard_journal(folder)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("prepare-python", "begin", "move", "stage", "swap", "commit", "recover"))
+    parser.add_argument("install", type=Path)
+    parser.add_argument("values", nargs="*")
+    args = parser.parse_args()
+    try:
+        ordinary(args.install)
+        with recovery_lock(args.install):
+            if args.action == "prepare-python":
+                prepare_recovery_python(args.install)
+            elif args.action == "begin":
+                begin(args.install, int(args.values[0]), args.values[1])
+            elif args.action == "move":
+                part, source, target, mode = args.values
+                record_move(args.install, part, Path(source), Path(target), mode)
+            elif args.action == "stage":
+                target = Path(args.values[0])
+                record_move(args.install, target.name, target.with_name(target.name + REBUILD_SUFFIX), target, "swap")
+            elif args.action == "swap":
+                swap_part(args.install, Path(args.values[0]))
+            elif args.action == "commit":
+                commit(args.install)
+            else:
+                recover(args.install, int(args.values[0]) if args.values else None)
+    except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
+        print(f"Amadeus update recovery could not finish: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

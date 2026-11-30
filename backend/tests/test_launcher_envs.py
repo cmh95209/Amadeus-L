@@ -52,6 +52,87 @@ class EnvSuffixTests(unittest.TestCase):
         self.assertEqual(self.launcher.env_name("amadeus-cm"), "amadeus-cm")
         self.assertEqual(self.launcher.env_name("GPTSoVITS"), "GPTSoVITS")
 
+    def test_startup_repairs_a_copied_install_and_leaves_the_original_untouched(self):
+        original = self.tmp / "Original install"
+        copied = self.tmp / "Original install - Copy"
+        project = copied / "Amadeus-Project"
+        app = Path("runtime/envs/amadeus/bin/python")
+        records = Path("Amadeus-Project/.runtime")
+        pth = Path("runtime/envs/amadeus/lib/copy-test.pth")
+        files = {
+            app: "disposable interpreter fixture",
+            records / "install_root.txt": str(original),
+            records / "app_python.txt": str(original / app),
+            records / "tools_dir.txt": str(original / "runtime/tools"),
+            pth: str(original / "runtime/envs/amadeus/workspace") + "\n",
+            Path("runtime/envs/amadeus/conda-meta/package.json"):
+                '{"prefix": "%s"}' % (original / "runtime/envs/amadeus").as_posix(),
+            Path("runtime/miniconda3/condabin/wrapper.bat"): f'"{original / "runtime/miniconda3/python.exe"}" %*\n',
+            Path("runtime/tools/bin/program.sh"): f'echo "{original / "runtime/tools"}"\n',
+            Path("Amadeus-Project/memory_sidecar/venv/pyvenv.cfg"):
+                f"home = {original / 'runtime/envs/amadeus/bin'}\n",
+            Path("runtime/env_links.txt"): f"some original alias\t{original / app}\n",
+        }
+        for rel, contents in files.items():
+            path = original / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(contents, encoding="utf-8")
+        if os.name != "nt":
+            (original / "runtime/tools/bin/python").symlink_to(original / app)
+        shutil.copytree(original, copied, symlinks=True)
+        (copied / pth).unlink()
+        os.link(original / pth, copied / pth)
+
+        for has_root_record in (False, True):
+            with self.subTest(has_root_record=has_root_record):
+                if has_root_record:
+                    shutil.rmtree(copied)
+                    shutil.copytree(original, copied, symlinks=True)
+                else:
+                    (copied / records / "install_root.txt").unlink()
+
+                def inspect_runtime(**_):
+                    for rel, prior in files.items():
+                        repaired = (copied / rel).read_text(encoding="utf-8").strip()
+                        remaining = repaired.replace(str(copied), "").replace(copied.as_posix(), "")
+                        self.assertNotIn(str(original), remaining)
+                        self.assertNotIn(original.as_posix(), remaining)
+                        self.assertNotIn("- Copy - Copy", repaired)
+                        self.assertEqual((original / rel).read_text(encoding="utf-8"), prior)
+                    self.assertEqual((project / ".runtime/app_python.txt").read_text().strip(), str(copied / app))
+                    self.assertEqual((project / ".runtime/install_root.txt").read_text().strip(), str(copied))
+                    self.assertEqual((copied / "runtime/env_links.txt").read_text(), "")
+                    if os.name != "nt":
+                        self.assertEqual((copied / "runtime/tools/bin/python").resolve(), copied / app)
+                        self.assertEqual((original / "runtime/tools/bin/python").resolve(), original / app)
+
+                launcher = self.launcher
+                with patch.object(launcher, "PROJECT_ROOT", project), \
+                     patch.object(launcher, "RUNTIME_DIR", project / ".runtime"), \
+                     patch.object(launcher.sys, "argv", ["launcher.py"]), \
+                     patch.multiple(launcher, open_launcher_log=mock.DEFAULT, install_close_handler=mock.DEFAULT,
+                                    fix_certificates=mock.DEFAULT, cleanup=mock.DEFAULT, note=mock.DEFAULT), \
+                     patch.object(launcher.launcher_update, "check_at_start", return_value=None), \
+                     patch.object(launcher, "run", side_effect=inspect_runtime) as run:
+                    self.assertEqual(launcher.main(), 0)
+                    run.assert_called_once()
+                    # A hard kill before the new root marker was written may leave some paths rebased.
+                    (copied / records / "install_root.txt").write_text(str(original), encoding="utf-8")
+                    self.assertEqual(launcher.main(), 0)
+                    self.assertEqual(run.call_count, 2)
+
+    def test_startup_waits_for_platform_recovery_without_starting_services(self):
+        launcher = self.launcher
+        project = self.tmp / "Amadeus-Project"
+        (self.tmp / launcher.UPDATE_JOURNAL).mkdir(parents=True)
+        with patch.object(launcher, "PROJECT_ROOT", project), \
+             patch.object(launcher.sys, "argv", ["launcher.py"]), \
+             patch.multiple(launcher, open_launcher_log=mock.DEFAULT, cleanup=mock.DEFAULT), \
+             patch.object(launcher, "run") as run, patch.object(launcher, "say") as say:
+            self.assertEqual(launcher.main(), 1)
+            run.assert_not_called()
+            self.assertIn("platform start script", say.call_args.args[0])
+
     def test_recorded_suffix_is_appended(self):
         self._write("-test")
         self.assertEqual(self.launcher.env_name("amadeus-cm"), "amadeus-cm-test")

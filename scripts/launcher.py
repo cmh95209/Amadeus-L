@@ -21,9 +21,11 @@ BACKEND_DIR = PROJECT_ROOT / "backend"
 sys.path[:0] = [str(BACKEND_DIR), str(PROJECT_ROOT / "scripts")]
 
 import launcher_update
+from installer_state import JOURNAL as UPDATE_JOURNAL
 from runtime_paths import (env_suffix as read_env_suffix, fix_certificates, install_runtime,
                            installed_voice_python, memory_venv, recorded_tool,
                            resolve_bundled_model_paths, runtime_path)
+from runtime_repair import repair_install
 from update_check import (REQUEST_NAME as UPDATE_REQUEST_NAME, UPDATE_DOWNLOAD_FAILED_NAME,
                           UPDATE_RESUME_NAME, UpdateCheck)
 
@@ -2717,13 +2719,20 @@ def main() -> int:
         open_launcher_log()
         return setup_memory(args.cm_python, args.cm_venv)
 
-    open_launcher_log()
-    install_close_handler()
-    # Before the update check: every service started below inherits it.
-    certificates = fix_certificates()
-    if certificates:
-        note(f"Certificates: using {certificates} (this Python's own path is missing)")
     try:
+        if PROJECT_ROOT.name.casefold() == "amadeus-project":
+            journal = PROJECT_ROOT.parent / UPDATE_JOURNAL
+            if journal.exists() or journal.is_symlink():
+                raise RuntimeError("An installer update needs recovery. Start Amadeus with the platform start script.")
+        repaired = repair_install(PROJECT_ROOT)
+        open_launcher_log()
+        if repaired:
+            note("Repaired runtime paths for this folder.")
+        install_close_handler()
+        # Before the update check: every service started below inherits it.
+        certificates = fix_certificates()
+        if certificates:
+            note(f"Certificates: using {certificates} (this Python's own path is missing)")
         if not (RUNTIME_DIR / UPDATE_RESUME_NAME).is_file():
             tag = launcher_update.check_at_start(RUNTIME_DIR, say)
             if tag and launcher_update.stage_update(RUNTIME_DIR, tag, from_settings=False, say=say):

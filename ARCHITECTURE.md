@@ -201,7 +201,9 @@ ChatGPT bridge when the user has signed in and enabled background use.
 | `scripts/launcher.py` | starts, watches and stops every part; builds the page; sidecar venv |
 | `scripts/launcher_update.py` | startup prompt, installer download and handoff markers |
 | `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers, checkout verification, journaled runtime migration and final startup checks |
-| `scripts/installer_cleanup.py` | verified copying of the memory model, outside-install receipts and journaled removal of verified legacy components |
+| `scripts/installer_cleanup.py` | verified copying of the memory model, legacy component dating, and journaled cleanup outside the install |
+| `scripts/installer_state.py` | durable update checkpoints, move journal, and restoration of runtime folders and checkouts |
+| `scripts/runtime_repair.py` | shared prefix rebasing for installer moves and launcher startup after an install folder is moved or copied |
 | `backend/runtime_paths.py` | shared runtime and memory-venv lookup, and rebasing bundled model paths after a move |
 | `scripts/make_pinned_installers.py` | each release's pinned installers |
 | `scripts/llm_tiers.py` | built-in model tiers by graphics memory (`local_llm_tiers.json`) |
@@ -229,46 +231,41 @@ keeps the current page open and waits for the relaunched app. The launcher
 uses `.runtime/update_resume.txt` to skip its startup update prompt and reuse
 the open page after a Settings-initiated update.
 
-The installers check space and verify the checkout against the fetched commit
-before moving runtime components. Each move is journaled and committed only
-after the relocated component passes its startup check. A failed check restores
-the source in place. If an update stops later, the start script tries the
-checkout that is on disk.
+The installers checkpoint the checkout and small runtime records before an
+update. They verify the fetched commit and journal each migration before
+copying its source. A complete rebuild uses a sibling staging folder and swaps
+it into place by rename. The old directory remains available until startup
+checks pass. An ordinary update reuses its existing package directories, and
+in-place package changes survive rollback. A failed update reverses migrations
+and swaps, restores runtime records and returns the checkout to its original
+commit. The next installer or start script can resume from the journal. The
+launcher records its install root and rebases private prefixes and runtime
+records before starting services when it finds the folder at a new path.
+`runtime/env_links.txt` records legacy compatibility links for later cleanup.
+Windows caches a standalone recovery interpreter so rollback can rename the
+application's Python directories. The installer reuses a healthy cache.
 
-After committing a move from outside the install folder, the installer leaves a
-junction on Windows or a symlink on Linux and macOS. Other copies can keep using
-the old paths for environments, tools and managed Conda. `runtime/env_links.txt`
-records the old and new paths for recovery and the install summary.
+Each installer maintains `install_log.txt` and saves the newest ten dated
+copies under the project's `logs/install-history/`. The history index has one
+entry per run. An interrupted log is archived before the next run rotates it.
 
-After writing the committed runtime paths, the installers check startup with
-the legacy locations excluded. `scripts/installer_cleanup.py` then matches the
-current external FFmpeg, Conda or memory model to a dated install event and
-independent local evidence. It records verified outside items in
-`Amadeus-Project/.runtime/outside_installs.json` and tracks unfinished removals
-in `runtime/outside_cleanup.json`. A later successful startup check allows the
-installer to reconcile unfinished cleanup using the recorded files and vendor
-process status. WinGet uses the logged package, version and scope and checks
-the publisher's ZIP inventory before uninstalling. Windows Conda cleanup uses
-a verified per-user NSIS build and waits for its process tree to finish. Linux
-and macOS install a private Miniforge in batch mode and use it for runtime
-environments. They match preserved logs with the legacy prefix's dated metadata
-before planning environment moves and verify the remaining prefix before cleanup.
-On all platforms, cleanup checks the creation command and transaction dates of
-any leftover environment against the old install log. A smoke-tested runtime
-replacement allows cleanup to remove the old entry from Conda's environment
-registry after the prefix is gone.
+After writing the runtime paths, the installers check startup with the legacy
+locations excluded. `scripts/installer_cleanup.py` dates legacy candidates
+against the earliest known Amadeus installation, with a six-hour allowance for
+tools installed before the clone. It keeps copies with evidence that they
+predate that cutoff and keeps Conda bases that contain the user's own
+environments. The dated condition also protects individual environments and
+tool folders during moves. Cleanup tracks unfinished removals in
+`runtime/outside_cleanup.json`, uses vendor uninstallers where available and
+prunes Conda registry entries after their environments are removed. Windows
+groups machine-wide removals into a single elevated step.
 The installers copy verified Hugging Face snapshots into the runtime as regular
 files. Cleanup retires verified shared payloads only after checking the whole
 hub for other links to them under the Hugging Face blob lock.
-The installers record scoped Conda configuration changes and can retire an old
-tools folder containing only their recorded links and verified Unix launchers.
-The summary lists pip and other retained caches. Older Amadeus copies that used
+The cleanup retires old compatibility links, scoped Git LFS and Conda settings,
+and legacy pip, npm and Conda package caches. The summary lists removals, kept
+components and commands for deferred removals. Older Amadeus copies that used
 removed links need to update.
-Archived installer logs also enable cleanup after an interrupted install
-that stopped before creating the project checkout. With private Git, Git LFS
-and Node.js working, the cleanup can retire matching legacy WinGet packages,
-Homebrew formulae without installed dependents, and Apple Command Line Tools
-the user confirms they want removed.
 
 Runtime readers look for environments, tools and the Hugging Face cache under
 `<install>/runtime/`, then use valid paths recorded in the project's

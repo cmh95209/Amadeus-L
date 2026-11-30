@@ -173,8 +173,7 @@ class ScriptTextTests(unittest.TestCase):
         self.assertEqual((size, label), ("155315150", "voice file s1bert25hz-5kh-longer-epoch=12-step=369668.ckpt"))
         self.assertEqual(len(sha), 64)
         self.assertIn("DONE", out)
-        # The old ~13 GB full download in the temp folder is cleaned up.
-        self.assertFalse((tmp / "old" / "GPT-SoVITS-hf").exists())
+        self.assertTrue((tmp / "old" / "GPT-SoVITS-hf").exists())  # deferred to the gated cleanup pass
 
         out = run("pytorch_model.bin")
         self.assertIn("DIE Could not download her voice models. | no network", out)
@@ -201,15 +200,13 @@ class ScriptTextTests(unittest.TestCase):
         self.assertEqual(_code_only(_block("NEW DEFAULTS FUNCTIONS")),
                          _code_only(_block("NEW DEFAULTS FUNCTIONS", _MAC)))
 
-    def test_git_lfs_is_switched_on_from_the_home_folder(self):
-        # 2026-11-08 WSL test: started inside another git folder, "git lfs
-        # install" failed silently and the voice models came as placeholders.
-        text = _text()
-        self.assertIn('( cd "$HOME" && git lfs install --skip-repo )', text)
-        self.assertIn('cd "$HOME" && git config --global --get filter.lfs.process', text)
-        # ... and the whole installer works from the home folder.
-        top = text[:text.index("# >>> BUILT-IN MODEL FUNCTIONS")]
-        self.assertIn('cd "$HOME" 2>/dev/null || cd /', top)
+    def test_git_lfs_is_configured_only_in_the_checkout(self):
+        for path in (_LINUX, _MAC):
+            with self.subTest(installer=path.name):
+                text = _code_only(_text(path))
+                self.assertIn('git -C "$PROJ" lfs install --local', text)
+                self.assertNotIn("lfs install --skip-repo", text)
+                self.assertNotIn("git config --global", text)
 
     def test_relative_install_folder_is_made_absolute(self):
         if not _BASH:
@@ -236,9 +233,11 @@ class ScriptTextTests(unittest.TestCase):
     def test_ffmpeg_lands_where_the_app_looks(self):
         text = _text()
         block = text[text.index("# --- 2d. FFmpeg"):text.index("# --- 2e.")]
+        rebuild = text.split("rebuild_ffmpeg_env() {\n", 1)[1].split("\n}", 1)[0]
         self.assertIn('FFMPEG_BIN="$TOOLS_DIR/ffmpeg/bin"', block)
-        self.assertIn("-c conda-forge --override-channels", block)
-        self.assertNotIn("die ", block)
+        self.assertIn('rebuild_ffmpeg_env "$FFMPEG_ENV" "$ff_err" || true', block)
+        self.assertEqual(rebuild.count("-c conda-forge --override-channels"), 2)
+        self.assertIn("WARNING: FFmpeg could not be set up now", block)
 
     def test_start_scripts(self):
         for name in ("start_linux.sh", "start_linux_no_model.sh"):
@@ -339,7 +338,7 @@ class ScreenTests(_Base):
         self.assertFalse(s["server_ok"])
         self.assertTrue(s["simulated"])
         self.assertRegex(s["installer"], r"^linux-v3\.\d+\.\d+$")
-        self.assertIn("(answer: Y)", (self.inst / "install_linux.log").read_text(encoding="utf-8"))
+        self.assertIn("(answer: Y)", (self.inst / "install_log.txt").read_text(encoding="utf-8"))
 
     def test_older_nvidia_driver_gets_the_older_cuda_build(self):
         self.screens(["A", "Y"], vram=12, driver="575.64")

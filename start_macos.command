@@ -14,7 +14,8 @@ RUNTIME_ROOT="$INSTALL_DIR/runtime"
 UPDATER="$INSTALL_DIR/downloads/updater/install_macos.sh"
 PENDING="$PROJECT_ROOT/.runtime/pending_update.txt"
 PENDING_ARGS="$PROJECT_ROOT/.runtime/pending_update_args.txt"
-INSTALL_LOG="$INSTALL_DIR/install_macos.log"
+INSTALL_LOG="$INSTALL_DIR/install_log.txt"
+[ -f "$INSTALL_LOG" ] || INSTALL_LOG="$INSTALL_DIR/install_macos.log"
 START_PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 export PATH="$START_PATH"
 
@@ -63,42 +64,19 @@ add_tools_path() {
     export PATH="$tools/node/bin:$tools/bin:$tools/git/bin:$tools/git-lfs/bin:$tools/ffmpeg/bin:$tools:$PATH"
 }
 
-repair_memory_paths() {
-    local cm_prefix="$RUNTIME_ROOT/envs/amadeus-cm$(env_suffix)"
-    [ -x "$cm_prefix/bin/python" ] || return 0
-    repair_memory_config "$1" "$cm_prefix-venv/pyvenv.cfg" "$cm_prefix/bin" || return
-    repair_memory_config "$1" "$PROJECT_ROOT/memory_sidecar/venv/pyvenv.cfg" "$cm_prefix/bin"
-}
-
-repair_memory_config() {
-    [ -f "$2" ] || return 0
-    "$1" -IS - "$2" "$3" <<'PY_MEMORY_PATHS'
-import os
-from pathlib import Path
-import re
-import sys
-
-config, base = map(Path, sys.argv[1:])
-if config.is_symlink():
-    sys.exit(0)
-raw = config.read_bytes()
-match = re.search(rb"(?m)^(home[ \t]*=[ \t]*)([^\r\n]+)", raw)
-if match and match[2] != os.fsencode(base):
-    updated = raw.replace(match[2] + b"/", os.fsencode(base) + b"/")
-    updated = re.sub(rb"(?m)^(home[ \t]*=[ \t]*)[^\r\n]+", lambda m: m[1] + os.fsencode(base), updated)
-    temp = config.with_name(config.name + ".amadeus-start")
-    temp.write_bytes(updated)
-    temp.chmod(config.stat().st_mode)
-    os.replace(temp, config)
-for link in (config.parent / "bin").glob("python*"):
-    if link.is_symlink() and os.path.isabs(os.readlink(link)):
-        interpreter = base / Path(os.readlink(link)).name
-        if interpreter.is_file():
-            temp = link.with_name(link.name + ".amadeus-start")
-            temp.unlink(missing_ok=True)
-            temp.symlink_to(os.path.relpath(interpreter, link.parent))
-            os.replace(temp, link)
-PY_MEMORY_PATHS
+recover_update() {
+    local journal="$RUNTIME_ROOT/.update-transaction" helper="$RUNTIME_ROOT/.update-recovery.py"
+    local python
+    [ -e "$journal" ] || [ -L "$journal" ] || return 0
+    [ ! -L "$journal" ] && [ -f "$helper" ] && [ ! -L "$helper" ] || return 1
+    for python in "$(type -P python3)" "$RUNTIME_ROOT/miniconda3/bin/python" \
+            "$journal"/moves/*-previous/bin/python; do
+        [ -x "$python" ] && "$python" -I -S -B -c 'import sys; sys.exit(sys.version_info < (3, 9))' || continue
+        "$python" -I -S -B "$helper" recover "$INSTALL_DIR"
+        return $?
+    done
+    python="$(find_app_python)" || return 1
+    "$python" -I -S -B "$helper" recover "$INSTALL_DIR"
 }
 
 run_launcher() (
@@ -112,7 +90,6 @@ run_launcher() (
     if [ -d "$hf_home" ]; then
         export HF_HOME="$hf_home" HF_HUB_CACHE="$hf_home/hub"
     fi
-    repair_memory_paths "$python" || printf '%s\n' "Could not refresh the memory toolbox paths."
     exec "$python" "$PROJECT_ROOT/scripts/launcher.py" "$@"
 )
 
@@ -132,10 +109,20 @@ run_updater() {
 }
 
 while :; do
+    if ! recover_update; then
+        echo "Could not finish update recovery. See $INSTALL_LOG."
+        exit 1
+    fi
     APP_PYTHON="$(find_app_python)" || {
         echo "Amadeus's app Python could not be found. See $INSTALL_LOG."
         exit 1
     }
+    if [ -f "$PROJECT_ROOT/scripts/runtime_repair.py" ]; then
+        if ! "$APP_PYTHON" -I -S -B "$PROJECT_ROOT/scripts/runtime_repair.py" launch "$PROJECT_ROOT"; then
+            echo "Could not repair Amadeus's runtime paths. See $INSTALL_LOG."
+            exit 1
+        fi
+    fi
     run_launcher "$APP_PYTHON" "$@"
     EXIT_CODE=$?
     if [ "$EXIT_CODE" -ne "$UPDATE_EXIT" ] || [ ! -f "$UPDATER" ]; then break; fi
@@ -149,10 +136,6 @@ while :; do
     if [ "$UPDATE_RESULT" = 0 ]; then
         echo "Update finished. Starting Amadeus..."
     else
-        if ! find_app_python >/dev/null; then
-            echo "The update did not finish. See $INSTALL_LOG."
-            exit "$UPDATE_RESULT"
-        fi
         echo "The update did not finish. Trying to start Amadeus from this folder."
     fi
 done

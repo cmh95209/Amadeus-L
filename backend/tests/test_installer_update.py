@@ -279,7 +279,9 @@ class WindowsNewDefaultsTests(_FakeRelease):
             "$LegacyBranch = 'feature/character-memory-spike'\n"
             f"git -C '{self.fork}' branch -q -f main '{fork_main}'\n"
             "$ReplaceDefaults = Confirm-NewDefaults $proj\n"
-            f"try {{\n{_win_update_block()}    'RESULT=OK'\n}} catch {{ 'RESULT=ERR ' + $_.Exception.Message }}\n",
+            # The installer puts the new defaults in place only after the whole update passed.
+            f"try {{\n{_win_update_block()}    if ($applyUpdatedDefaults) {{ Apply-NewDefaults $proj }}\n"
+            "    'RESULT=OK'\n} catch { 'RESULT=ERR ' + $_.Exception.Message }\n",
             encoding="utf-8-sig")
         env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
         out = subprocess.run([_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(run)],
@@ -518,7 +520,10 @@ class MacNewDefaultsTests(_FakeRelease):
         _git("branch", "-q", "-f", "main", self.new if publish_new else self.old, cwd=self.fork)
         body = ("confirm_new_defaults < '" + (self.tmp / "answer.txt").as_posix() + "'\n"
                 "if [ -n \"$DEFAULTS_OFFER\" ]; then echo ASKED=True; else echo ASKED=False; fi\n"
-                + _mac_update_block() + "echo RESULT=OK\n")
+                + _mac_update_block()
+                # The installer puts the new defaults in place only after the whole update passed.
+                + "if [ \"${APPLY_UPDATED_DEFAULTS:-0}\" = 1 ]; then apply_new_defaults; fi\n"
+                + "echo RESULT=OK\n")
         (self.tmp / "answer.txt").write_bytes((answer + "\n").encode("utf-8"))
         return self.script(dest, body)
 

@@ -176,8 +176,10 @@ class CondaWiringTests(unittest.TestCase):
             setup,
             r'(?s)\$conda = Find-UsableConda @\(Get-InstallCondaCandidates\b.*?'
             r'if \(-not \$conda\) \{\n'
-            r'(?: +if \(\$failedMoves\.conda[^\n]+\n +Remove-MoveDirectory \$Layout\.Conda\n +\}\n)?'
-            r' +if \(-not \(Install-MinicondaDirect \$Layout\.Conda\)\) \{ Die [^\n]+\n'
+            # During an update the new Miniconda is built beside the old folder and swapped in by rename.
+            r' +\$condaInstall = \$Layout\.Conda\n'
+            r'.*?if \(-not \(Install-MinicondaDirect \$condaInstall\)\) \{ Die [^\n]+\n'
+            r'.*?Complete-PartReplacement \$Layout\.Conda\n +\}\n'
             r' +\$conda = Join-Path \$Layout\.Conda "Scripts\\conda\.exe"',
         )
 

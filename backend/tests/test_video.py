@@ -571,9 +571,19 @@ class SpeechTests(unittest.TestCase):
                      "2322438ed2f6319a691291b247d09c69dcaa3a982460d1f269a7e1af335cfdfd"):
             self.assertIn(line, block)
         self.assertIn('shasum -a 256 "$ff_zip"', block)
-        self.assertIn("-c conda-forge --override-channels", block)
+        # The conda-forge fallback is built (staged, swapped in by rename) by its helper.
+        rebuild = text.split("rebuild_ffmpeg_env() {\n", 1)[1].split("\n}", 1)[0]
+        self.assertIn("-c conda-forge --override-channels", rebuild)
+        self.assertIn('rebuild_ffmpeg_env "$FFMPEG_ENV" "$ff_err" || true', block)
         self.assertIn('ffmpeg_works "$FFMPEG_BIN"', block)
-        self.assertNotIn("die ", block)
+        # A failed download never stops the install. Only a broken update journal/folder does (the update then
+        # rolls back as a whole).
+        allowed = ('die "Could not journal the FFmpeg replacement."', 'die "Could not prepare the FFmpeg folder."',
+                   'die "Could not switch to the new FFmpeg tools."')
+        rest = block
+        for line in allowed:
+            rest = rest.replace(line, "")
+        self.assertNotIn("die ", rest)
 
     def test_routes(self):
         client = api.application.test_client()

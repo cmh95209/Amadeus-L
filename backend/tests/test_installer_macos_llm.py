@@ -145,7 +145,7 @@ class ScreenTests(_Base):
         self.assertTrue(s["simulated"])
         self.assertRegex(s["installer"], r"^mac-v3\.\d+\.\d+$")
         # The log holds the whole conversation.
-        self.assertIn("(answer: Y)", (self.inst / "install_macos.log").read_text(encoding="utf-8"))
+        self.assertIn("(answer: Y)", (self.inst / "install_log.txt").read_text(encoding="utf-8"))
 
     def test_bigger_mac_gets_the_qat_model(self):
         self.screens(["A", "Y"], ram=36)

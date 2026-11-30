@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +12,7 @@ from pathlib import Path
 _INSTALLER = Path(__file__).resolve().parents[2] / "scripts" / "install_windows.ps1"
 _POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
 _LOAD_HELPERS = r"""
-param($Installer, $Fixture)
+param($Installer, $Fixture, $FixturePython)
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
 $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPath', 'Get-EnvSelector',
@@ -25,9 +26,10 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Get-RuntimeLinkRecords', 'Test-RuntimeLinkRecord', 'Test-RecordedRuntimeLink', 'Test-RuntimeLinkMove', 'Set-RuntimeLink',
     'Complete-RuntimeMove', 'Repair-MoveJournal', 'Invoke-RuntimeMove', 'Restore-MoveFiles',
     'Get-MemoryVenvPaths', 'Get-ActiveMemoryVenvPaths', 'Get-MemoryVenvHome',
-    'Update-PrefixFile', 'Quote-PythonShebang', 'Update-PythonPrefix',
+    'Update-PrefixFile', 'Invoke-RuntimeRepair', 'Update-PythonPrefix',
+    'Get-InstallHistoryDirectory', 'Start-InstallHistory', 'Complete-InstallHistory', 'Mark-RepairHistory',
     'Test-MovedPart', 'Test-AppSmoke', 'Test-MemorySmoke', 'Test-VoiceSmoke',
-    'Test-OwnedLegacyCondaForEnvs', 'Test-UnsharedLegacyEnv', 'Get-InstallCondaCandidates',
+    'Test-UnsharedLegacyEnv', 'Get-InstallCondaCandidates',
     'Test-SharedAmadeusTools', 'Get-ToolMoves', 'Get-CondaMove', 'Show-InstallSummary', 'Measure-TreeGb',
     'Test-ExternalCleanupPath', 'Get-LegacyInstallEvidence', 'Get-LegacyCondaRoots', 'Get-LegacyWingetFfmpeg',
     'Show-SavedCache', 'Test-EmbedModelFolder', 'Test-CondaEnvsEmpty', 'Get-ProjectRevision',
@@ -37,6 +39,7 @@ $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.F
     $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw 'Installer helpers missing' }
 $variables = @('$InstallGb', '$DiskDisplayScale', '$TempCleanupAttempts', '$TempCleanupRetrySeconds',
+    '$InstallHistoryLimit', '$InstallHistoryItems', '$InstallHistoryPattern',
     '$VoiceModules', '$GpuProbe', '$PythonPrefixProbe', '$AppSmokeProbe', '$MemorySmokeProbe')
 $setup = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
     $variables -contains $n.Left.Extent.Text }, $true)
@@ -45,6 +48,8 @@ $helpers = @($setup | ForEach-Object { $_.Extent.Text }) + @($defs | ForEach-Obj
 . ([scriptblock]::Create($helpers -join "`n"))
 function Log($message, $color) { }
 function Write-LogOnly($message) { }
+function Get-InstallerPython { $FixturePython }
+$RuntimeRepairHelper = Join-Path (Split-Path -Parent $Installer) 'runtime_repair.py'
 $script:Layout = Get-InstallLayout (Join-Path $Fixture 'Chosen folder') $Fixture
 $env:USERPROFILE = $Fixture
 $Utf8NoBom = New-Object Text.UTF8Encoding $false
@@ -54,6 +59,8 @@ $EnvNames = @{ app = $EnvApp; cm = $EnvCm; voice = $EnvVoice }
 $memoryPaths = @(Get-MemoryVenvPaths $proj)
 $runtimeMemoryVenv = Join-Path $Layout.Envs "$EnvCm-venv"
 $legacyEvidence = @{ CondaRoots = @() }
+$legacyEnvPaths = @()
+$legacyProtectedTools = @()
 $savedSuffix = ""
 $voiceBuild = 'cpu'
 $MoveJournal = Join-Path $Layout.Runtime '.move-journal'
@@ -78,13 +85,57 @@ class WindowsInstallLayoutTests(unittest.TestCase):
         env = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
         result = subprocess.run(
             [_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(runner),
-             str(_INSTALLER), str(self.tmp)],
+             str(_INSTALLER), str(self.tmp), sys.executable],
             stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
             timeout=60, env=env,
         )
         self.assertEqual(result.returncode, expected_code, result.stderr + result.stdout)
         self.assertTrue(result.stdout.strip(), result.stderr or "PowerShell fixture emitted no JSON")
         return json.loads(result.stdout)
+
+    def test_dated_install_history_records_interrupted_run_and_keeps_ten_copies(self):
+        found = self.run_helpers(r"""
+$proj = Join-Path $InstallDir 'Amadeus-Project'
+$LogPath = Join-Path $InstallDir 'install_log.txt'
+$InstallerVersion = 'v3.3.1'
+function Get-Date { [datetime]'2026-11-30T09:03:12' }
+New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
+[IO.File]::WriteAllText($LogPath, "Amadeus install (installer v3.3.0) started 11/30/2026 09:03:12`n")
+Get-LegacyInstallEvidence $proj | Out-Null
+Start-InstallHistory
+[IO.File]::AppendAllText($LogPath, "pre-checkout failure`n")
+Complete-InstallHistory 'failed'
+New-Item -ItemType Directory -Force -Path (Join-Path $proj '.git') | Out-Null
+Start-InstallHistory
+[IO.File]::AppendAllText($LogPath, "interrupted log`n")
+foreach ($run in 1..11) {
+    Start-InstallHistory
+    if ($run -eq 1) { Mark-RepairHistory }
+    [IO.File]::AppendAllText($LogPath, "Amadeus install (installer v3.3.1) started 11/30/2026 09:03:12`n")
+    [IO.File]::AppendAllText($LogPath, "Removed: pip cache (1 MB, path)`nLeft to remove: Git (needs approval)`nrun $run`n")
+    Complete-InstallHistory 'success'
+}
+Get-LegacyInstallEvidence $proj | Out-Null
+$folder = Get-InstallHistoryDirectory
+@{ Entries = [string[]]@(Get-Content -LiteralPath (Join-Path $folder 'install-history.txt'));
+   Copies = @(Get-ChildItem -LiteralPath $folder -Filter 'install_log_*.txt' | ForEach-Object Name);
+   LegacyCopies = @(Get-ChildItem -LiteralPath $InstallDir -Filter 'install_log_legacy_*.txt').Count;
+   Latest = [IO.File]::ReadAllText((Join-Path $proj 'logs\install_log.txt'));
+   Canonical = [IO.File]::ReadAllText($LogPath);
+   Staged = (Test-Path -LiteralPath (Join-Path $InstallDir 'downloads\.install-history')) } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(len(found["Entries"]), 13)
+        self.assertEqual(len({line.split(" | ", 1)[0] for line in found["Entries"]}), 13)
+        for line, status in zip(found["Entries"], ("fresh | failed", "update | interrupted", "repair | success")):
+            self.assertIn(f"v3.3.1 | {status} |", line)
+        self.assertIn("Removed: pip cache, Left to remove: Git", found["Entries"][-1])
+        self.assertEqual(len(found["Copies"]), 10)
+        self.assertEqual(found["LegacyCopies"], 1)
+        for name in found["Copies"]:
+            self.assertRegex(name, r"^install_log_\d{4}-\d{2}-\d{2}_\d{6}\.txt$")
+        self.assertEqual(found["Latest"], found["Canonical"])
+        self.assertTrue(found["Latest"].endswith("run 11\n"))
+        self.assertFalse(found["Staged"])
 
     def test_layout_uses_the_resolved_default_and_places_scratch_in_both_layouts(self):
         found = self.run_helpers(r"""
@@ -143,7 +194,6 @@ $pip = Join-Path $Fixture 'pip cache'
 $embed = Join-Path $Fixture 'HF\hub\model'
 $locks = Join-Path $Fixture 'HF\hub\.locks\model'
 $pkgs = Join-Path $DefaultCondaDir 'pkgs'
-$OriginalPipCache = $pip
 foreach ($folder in @($pip, $embed, $locks, $pkgs)) {
     New-Item -ItemType Directory -Force -Path $folder | Out-Null
     [IO.File]::WriteAllText((Join-Path $folder 'keep'), 'keep')
@@ -161,21 +211,18 @@ $cachesKept = @(@($pip, $embed, $locks, $pkgs) | Where-Object { Test-Path (Join-
         self.assertNotIn("Legacy cleanup freed", default)
         for case in ("Active", "Updated"):
             with self.subTest(case=case):
-                output = "\n".join(found[case])
                 outside = next(line for line in found[case] if "GB is outside it" in line)
                 self.assertRegex(outside, r"About 3[.,]0 GB is outside it: ")
                 self.assertRegex(outside, r"miniconda3 \(1[.,]0 GB\)")
                 self.assertEqual(outside.count("miniconda3"), 1)
                 self.assertRegex(outside, r"\.amadeus-tools \(2[.,]0 GB\)")
-                self.assertEqual("Windows Settings > Apps" in output, case == "Updated")
         retained = "\n".join(found["Retained"])
         self.assertRegex(retained, r"Gyan\.FFmpeg_Test \(0[.,]7 GB\)")
-        self.assertIn("winget uninstall --id Gyan.FFmpeg", retained)
-        self.assertIn("Amadeus uses her own Miniconda", retained)
-        for label in ("Python's download cache (pip)", "Older copy of her memory model", "Conda's download cache"):
-            lines = [line for line in found["Retained"] if label in line]
-            self.assertEqual(len(lines), 1)
-            self.assertIn(" GB at ", lines[0])
+        self.assertNotIn("winget uninstall --id Gyan.FFmpeg", retained)
+        self.assertNotIn("Windows Settings > Apps", retained)
+        self.assertNotIn("download cache", retained)
+        model = next(line for line in found["Retained"] if "Older copy of her memory model" in line)
+        self.assertIn(" GB at ", model)
         self.assertEqual(found["CachesKept"], 4)
         self.assertTrue(found["Preserved"])
         self.assertTrue(found["FfmpegKept"])
@@ -221,7 +268,8 @@ $otherPrefix = Get-LegacyInstallEvidence $proj
         source = _INSTALLER.read_text(encoding="utf-8-sig")
         run = source.split("$hasCheckout = Test-Path", 1)[1]
         self.assertIn("$migratePreviousInstall = $existingInstall -or $legacyEvidence.PreviousRun", run)
-        self.assertIn("if ($migratePreviousInstall) { $moves += @(Get-EnvMoves $candidates) }", run)
+        self.assertIn("$moves += @(Get-EnvMoves $candidates)", run)
+        self.assertIn("--legacy-conda-roots $InstallDir $env:USERPROFILE", run)
         self.assertIn("if ($migratePreviousInstall -or (Test-SharedAmadeusTools))", run)
         self.assertLess(run.index("Assert-InstallSpace @($InstallDir)"), run.index("Initialize-ProjectGit $checkoutPaths"))
         self.assertLess(run.index("Initialize-ProjectGit $checkoutPaths"), run.index("Ensure-Clone $ForkUrl $proj"))
@@ -294,49 +342,37 @@ foreach ($link in $links) { [IO.Directory]::Delete($link.From, $false) }
    IncompleteKept = (Test-Path $incomplete) } | ConvertTo-Json -Compress
 """)
         self.assertEqual(found["Trace"], ["legacy/lfs version/False", "unpack LFS", "legacy/lfs version/True",
-                                          "legacy/lfs install/True", "checkout complete", "runtime/lfs version/True"])
+                                          "checkout complete", "runtime/lfs version/True"])
         self.assertTrue(found["Isolated"] and found["IncompleteKept"])
         self.assertCountEqual(found["Parts"], ["git", "node"])
         self.assertEqual(found["Links"], 2)
         self.assertEqual(Path(found["Node"]), self.tmp / "Chosen folder/runtime/tools/node/node.exe")
 
-    def test_same_named_envs_require_ownership_or_a_unique_saved_suffix(self):
+    def test_same_named_envs_follow_the_date_plan_even_without_a_runtime_record(self):
         found = self.run_helpers(r"""
-$unownedRoot = Join-Path $Fixture 'Anaconda'
-$otherRuntime = Join-Path $Fixture 'Another install\runtime'
-$legacyRoot = $LegacyCondaDir
-$unowned = Join-Path $unownedRoot "envs\$EnvApp"
-$legacy = Join-Path $legacyRoot "envs\$EnvApp"
-$externalRuntimeEnv = Join-Path $otherRuntime "envs\$EnvApp"
-foreach ($path in @($unowned, $legacy, $externalRuntimeEnv)) {
+$userConda = Join-Path $Fixture 'Anaconda'
+$recent = Join-Path $userConda "envs\$EnvApp"
+$predating = Join-Path (Join-Path $Fixture 'User Conda') "envs\$EnvApp"
+$otherCopy = Join-Path $Fixture "Another install\runtime\envs\$EnvApp"
+$secondRecent = Join-Path $LegacyCondaDir "envs\$EnvApp"
+foreach ($path in @($recent, $predating, $otherCopy, $secondRecent)) {
     New-Item -ItemType Directory -Force -Path (Join-Path $path 'conda-meta') | Out-Null
-    [IO.File]::WriteAllText((Join-Path $path 'python.exe'), 'env')
-    [IO.File]::WriteAllText((Join-Path $path 'conda-meta\history'), '')
+    [IO.File]::WriteAllText((Join-Path $path 'python.exe'), 'python')
 }
-$lists = @(@{ Lines = @("$EnvApp    $unowned") })
-$nameOnly = Find-LegacyEnvPath $EnvApp $null $lists @($unownedRoot)
-$recorded = Find-LegacyEnvPath $EnvApp $unowned $lists @($unownedRoot)
-$otherCopy = Find-LegacyEnvPath $EnvApp $externalRuntimeEnv @() @()
-$legacyOwn = Find-LegacyEnvPath $EnvApp $null @() @($legacyRoot)
-$env:AMADEUS_SHARED_TOOLS = '1'
-$shared = Find-LegacyEnvPath $EnvApp $legacy @() @($legacyRoot)
-$legacyEvidence.CondaRoots = @($unownedRoot)
-$logOwned = Find-LegacyEnvPath $EnvApp $null $lists @($unownedRoot)
-New-Item -ItemType Directory -Path (Join-Path $unownedRoot 'envs\unrelated') | Out-Null
-$logWithForeign = Find-LegacyEnvPath $EnvApp $null $lists @($unownedRoot)
-$savedSuffix = '-test'
-$suffixOwned = Find-LegacyEnvPath $EnvApp $null $lists @($unownedRoot)
-$ambiguous = Find-LegacyEnvPath $EnvApp $null @(@{ Lines = @("$EnvApp    $externalRuntimeEnv") }) @($unownedRoot)
-@{ NameOnly = $nameOnly; Recorded = $recorded; OtherCopy = $otherCopy; Own = $legacyOwn; Shared = $shared;
-   LogOwned = $logOwned; LogWithForeign = $logWithForeign; Suffix = $suffixOwned; Ambiguous = $ambiguous } |
-    ConvertTo-Json -Compress
+$legacyEnvPaths = @($recent, $otherCopy)
+$unrecorded = Find-LegacyEnvPath $EnvApp $null
+$oldRecord = Find-LegacyEnvPath $EnvApp $predating
+$otherRecord = Find-LegacyEnvPath $EnvApp $otherCopy
+$legacyEnvPaths += $secondRecent
+$ambiguous = Find-LegacyEnvPath $EnvApp $predating
+$recorded = Find-LegacyEnvPath $EnvApp $secondRecent
+@{ Unrecorded = $unrecorded; OldRecord = $oldRecord; OtherRecord = $otherRecord;
+   Ambiguous = $ambiguous; Recorded = $recorded } | ConvertTo-Json -Compress
 """)
-        unowned = str(self.tmp / "Anaconda" / "envs" / "amadeus-test")
+        recent = str(self.tmp / "Anaconda" / "envs" / "amadeus-test")
         self.assertEqual(found, {
-            "NameOnly": None, "Recorded": unowned, "OtherCopy": None,
-            "Own": str(self.tmp / ".amadeus-tools" / "miniconda3" / "envs" / "amadeus-test"),
-            "Shared": None, "LogOwned": unowned, "LogWithForeign": None,
-            "Suffix": unowned, "Ambiguous": None,
+            "Unrecorded": recent, "OldRecord": recent, "OtherRecord": recent, "Ambiguous": None,
+            "Recorded": str(self.tmp / ".amadeus-tools" / "miniconda3" / "envs" / "amadeus-test"),
         })
 
     def test_memory_venv_uses_the_launcher_record_with_legacy_fallback(self):
@@ -374,6 +410,7 @@ Save-RuntimePaths $proj $null $null (Join-Path $old 'python.exe') $null $null $n
 function Test-EnvWorks($path) { return (Test-Path -LiteralPath (Join-Path $path 'python.exe')) }
 function Test-MovedPart($move, $repairMemory) { return $true }
 $before = @(Get-EnvSelector $EnvVoice)
+$legacyEnvPaths = @($old)
 $moves = @(Get-EnvMoves @())
 New-Item -ItemType Directory -Force -Path $Layout.Runtime | Out-Null
 $ok = Invoke-RuntimeMove $moves[0]
@@ -381,7 +418,7 @@ $again = @(Get-EnvMoves @())
 $new = $moves[0].To
 $recordedJunction = Test-RecordedRuntimeLink $old $new
 $savedSuffix = '-test'
-$discovered = Find-LegacyEnvPath $EnvVoice $old @(@{ Lines = @("$EnvVoice    $old") }) @($DefaultCondaDir)
+$discovered = Find-LegacyEnvPath $EnvVoice $old
 $oldPythonWorks = Test-Path -LiteralPath (Join-Path $old 'python.exe')
 $linkType = (Get-Item -LiteralPath $old -Force).LinkType
 $recursiveRefused = $false
@@ -415,6 +452,10 @@ try { Remove-MoveDirectory $old } catch { $recursiveRefused = $true }
         self.assertLess(gate, source.index("\n    Repair-MoveJournal"))
         self.assertLess(gate, source.index("\n    $moves = @()"))
         self.assertLess(gate, source.index("\n    Save-RuntimePaths $proj $amPy"))
+        committed = source.index("Invoke-InstallState @('commit', $InstallDir)")
+        self.assertLess(source.index("if (-not (Test-CleanupStartup))"), committed)
+        self.assertLess(committed, source.index("\n    Invoke-OutsideCleanup\n"))
+        self.assertLess(committed, source.index("\n    $llmReady = Install-LocalLlm"))
         checkout = source.index('Step 3 "Downloading the Amadeus project"')
         self.assertLess(source.index("Get-InstallSpace $proj"), checkout)
         self.assertLess(source.index("Assert-InstallSpace @($InstallDir) $space"), checkout)
@@ -541,6 +582,10 @@ function Get-ProjectUpdateDecision { @{ Action = 'fast-forward' } }
 function Move-ToRewrittenHistory { return $false }
 function git {
     $global:LASTEXITCODE = 0
+    if ($args[0] -eq 'lfs') {
+        if (($args -join ' ') -ne 'lfs install --local') { throw 'Unexpected Git LFS command.' }
+        return
+    }
     if ($args[0] -eq 'merge') {
         $script:mergeTarget = $args[2]
         if ($scenario -eq 'checkout-failed') { $global:LASTEXITCODE = 1 }
@@ -582,6 +627,7 @@ if ($scenario -eq 'env') { $env:AMADEUS_SHARED_TOOLS = '1' }
 $move = Get-ToolMoves $null
 $space = Get-MoveSpace $move
 $ok = Invoke-RuntimeMove $move
+$legacyEvidence.CondaRoots = @($LegacyCondaDir)
 $condaMove = Get-CondaMove
 if ($scenario -eq 'marker') {
     [IO.Directory]::Move($source, ($source + '.amadeus-moved'))
@@ -620,6 +666,17 @@ if ($scenario -eq 'marker') {
     def test_without_shared_switch_legacy_tools_are_moved(self):
         self.check_legacy_tools("none", shared=False)
 
+    def test_dated_legacy_tool_is_not_a_move_source(self):
+        found = self.run_helpers(r"""
+$source = Join-Path $Layout.LegacyTools 'node'
+New-Item -ItemType Directory -Force -Path $source | Out-Null
+function Test-ToolPart($root, $part) { return $root -eq $Layout.LegacyTools -and $part -eq 'node' }
+$ToolMarkers = [ordered]@{ node = 'node.exe' }
+$legacyProtectedTools = @($source)
+@{ Moves = @(Get-ToolMoves $null).Count; Exists = [IO.Directory]::Exists($source) } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(found, {"Moves": 0, "Exists": True})
+
     def test_legacy_tool_and_conda_junctions_keep_old_paths_and_are_skipped_by_another_install(self):
         found = self.run_helpers(r"""
 $env:AMADEUS_SHARED_TOOLS = ''
@@ -647,13 +704,14 @@ foreach ($move in $moves) {
     if ($move.Part -eq 'node') { $move.Mode = 'copy' }
     if (-not (Invoke-RuntimeMove $move)) { throw "Could not move $($move.Part)" }
 }
+$legacyEvidence.CondaRoots = @($LegacyCondaDir)
 $condaMove = Get-CondaMove
 if (-not $condaMove -or -not (Invoke-RuntimeMove $condaMove)) { throw 'Could not move legacy Conda' }
 $links = @(Get-RuntimeLinkRecords)
 $verified = @($links | Where-Object { Test-RecordedRuntimeLink $_.From $_.To }).Count
 $oldNpm = [IO.File]::ReadAllText($npmPath)
 $oldConda = [IO.File]::ReadAllText((Join-Path $condaScripts 'conda.exe'))
-$owned = Test-OwnedLegacyCondaForEnvs $LegacyCondaDir
+$owned = Test-UnsharedLegacyEnv $LegacyCondaDir
 $secondDir = Join-Path $Fixture 'Second install'
 $InstallDir = $secondDir
 $Layout = Get-InstallLayout $secondDir $Fixture
@@ -679,13 +737,16 @@ $condaScripts = Join-Path $LegacyCondaDir 'Scripts'
 $foreignEnv = Join-Path $LegacyCondaDir 'envs\GPTSoVits-other'
 New-Item -ItemType Directory -Force -Path $condaScripts | Out-Null
 [IO.File]::WriteAllText((Join-Path $condaScripts 'conda.exe'), '')
+$predating = [bool](Get-CondaMove)
+$legacyEvidence.CondaRoots = @($LegacyCondaDir)
 $empty = Get-CondaMove
 New-Item -ItemType Directory -Force -Path $foreignEnv | Out-Null
 $foreign = Get-CondaMove
-@{ Empty = $empty.From; Foreign = [bool]$foreign;
+@{ Empty = $empty.From; Predating = $predating; Foreign = [bool]$foreign;
    EnvExists = (Test-Path -LiteralPath $foreignEnv) } | ConvertTo-Json -Compress
 """)
         self.assertEqual(Path(found["Empty"]), self.tmp / ".amadeus-tools" / "miniconda3")
+        self.assertFalse(found["Predating"])
         self.assertFalse(found["Foreign"])
         self.assertTrue(found["EnvExists"])
 

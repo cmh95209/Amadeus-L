@@ -13,6 +13,8 @@ set "UPDATE_INSTALLER=%INSTALL_DIR%\downloads\updater\install_windows.ps1"
 set "PENDING_UPDATE=%CD%\.runtime\pending_update.txt"
 set "PENDING_UPDATE_ARGS=%CD%\.runtime\pending_update_args.txt"
 
+call :recover_update
+if errorlevel 1 goto :recovery_failed
 call :find_python
 if not defined AMADEUS_PY goto :missing_python
 
@@ -25,6 +27,10 @@ set "npm_config_script_shell=cmd.exe"
 powershell -NoProfile -Command "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned" >nul 2>&1
 
 :launch
+if exist "%CD%\scripts\runtime_repair.py" (
+    "%AMADEUS_PY%" -I -S -B "%CD%\scripts\runtime_repair.py" launch "%CD%"
+    if errorlevel 1 goto :runtime_repair_failed
+)
 "%AMADEUS_PY%" "%CD%\scripts\launcher.py" %*
 set "EXIT_CODE=%errorlevel%"
 if "%EXIT_CODE%"=="75" if exist "%UPDATE_INSTALLER%" goto :update
@@ -67,6 +73,8 @@ set "UPDATE_FAILED="
 )
 
 :resume_after_update
+call :recover_update
+if errorlevel 1 goto :recovery_failed
 call :find_python
 if not defined UPDATE_FAILED (
     echo Update finished. Starting Amadeus...
@@ -80,6 +88,21 @@ if defined AMADEUS_PY (
 echo The update did not finish. See "%INSTALL_DIR%\install_log.txt".
 pause
 exit /b 1
+
+:recovery_failed
+echo Could not recover the interrupted Amadeus update. See "%INSTALL_DIR%\install_log.txt".
+exit /b 1
+
+:runtime_repair_failed
+echo Could not repair Amadeus's runtime paths. See "%INSTALL_DIR%\install_log.txt".
+exit /b 1
+
+:recover_update
+if not exist "%INSTALL_DIR%\runtime\.update-transaction\" exit /b 0
+set "RECOVERY_PYTHON=%INSTALL_DIR%\runtime\.update-python\python.exe"
+if not exist "%RECOVERY_PYTHON%" exit /b 1
+"%RECOVERY_PYTHON%" -I -S -B "%INSTALL_DIR%\runtime\.update-recovery.py" recover "%INSTALL_DIR%"
+exit /b %errorlevel%
 
 :missing_python
 echo ERROR: Amadeus's Python (conda env "%AMADEUS_ENV%") could not be found.

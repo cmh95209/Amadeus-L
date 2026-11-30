@@ -1,30 +1,26 @@
-"""Reconcile outside-install receipts and retire verified legacy components."""
+"""Retire outside legacy components after the private runtime passes startup checks."""
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
+import base64
+from contextlib import contextmanager, redirect_stdout
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 import hashlib
-import io
 import json
 import os
-from pathlib import Path, PurePosixPath
-import platform
+from pathlib import Path
 import plistlib
 import re
 import shutil
+import shlex
 import sqlite3
 import stat
 import subprocess
 import sys
 import tempfile
 import time
-from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
 import uuid
-import zipfile
-import zlib
 
 
 FFMPEG_ID = "Gyan.FFmpeg"
@@ -32,13 +28,14 @@ MODEL = "models--Qwen--Qwen3-Embedding-0.6B"
 MODEL_FILES = frozenset(map(Path, (".gitattributes", "README.md", "config.json", "config_sentence_transformers.json",
                                   "generation_config.json", "merges.txt", "model.safetensors", "modules.json",
                                   "tokenizer.json", "tokenizer_config.json", "vocab.json", "1_Pooling/config.json")))
-INSTALL_WINDOW = timedelta(minutes=15)
-LOG_RESOLUTION = timedelta(seconds=1)
+# TUNABLES
+AMADEUS_ARRIVAL_WINDOW_HOURS = 6
 UNINSTALL_TIMEOUT = 180
 VENDOR_SETTLE_SECONDS = 180  # time a vendor uninstaller may keep deleting after it returns
-ARCHIVE_TAIL = 1024 * 1024
-ARCHIVE_TIMEOUT = 12
+VENDOR_POLL_SECONDS = 2
 UNIX_INSTALL_WINDOW = timedelta(hours=8)
+SUDO_PROMPT_TIMEOUT = 60
+
 GIB = 1024**3
 WINDOWS = os.name == "nt"
 MACOS = sys.platform == "darwin"
@@ -47,24 +44,33 @@ DIRECTORY_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 LABELS = {"ffmpeg": "FFmpeg", "conda": "Conda", "embedder": "older copy of her memory model",
           "tools": "old Amadeus tool links", "win-git": "Git", "win-lfs": "Git LFS", "win-node": "Node.js",
-          "brew-node": "Homebrew Node.js", "brew-git-lfs": "Homebrew Git LFS", "clt": "Apple Command Line Tools"}
+          "brew-node": "Homebrew Node.js", "brew-git-lfs": "Homebrew Git LFS", "clt": "Apple Command Line Tools",
+          "conda-env": "Amadeus Conda environment", "pip-cache": "pip cache", "npm-cache": "npm cache",
+          "conda-cache": "Conda package cache", "voice-temp": "old GPT-SoVITS voice-model clone",
+          "temp": "old installer temporary files", "tool-part": "legacy Amadeus tool", "settings": "legacy installer settings"}
 WINDOWS_LOG_HEADER = re.compile(r"Amadeus install \(installer (v\d+(?:\.\d+){0,2}(?:-pinned)?)\) started (.+)")
+DATED_INSTALL_LOG = re.compile(r"install_log_\d{4}-\d{2}-\d{2}_\d{6}\.txt")
 LEGACY_WINDOWS_TOOLS = {"v2", "v4.11", "v4.12", "v4.12.1"}
 WINDOWS_TOOL_IDS = {"win-lfs": "Git.LFS", "win-git": "Git.Git", "win-node": "OpenJS.NodeJS.LTS"}
+WINDOWS_CONDA_IDS = {"ContinuumAnalytics.Miniconda3", "Anaconda.Miniconda3", "CondaForge.Miniforge3"}
+LEGACY_TOOL_NAMES = {"git", "git-lfs", "node", "ffmpeg", "speech", "basics", "libs", "bin", "curl", "wget"}
+LEGACY_TOOL_DOWNLOAD = re.compile(
+    r"(?:amadeus-.+\.zip(?:\.(?:verified|part|tmp))?|"
+    r"(?:amadeus-|git(?:-lfs)?|node|ffmpeg|speech|basics|libs|curl|wget)[\w.-]*-unpack|"
+    r"(?:git(?:-lfs)?|node|ffmpeg|speech|basics|libs|curl|wget)"
+    r"(?:-[\w.]+)?\.(?:zip|tar(?:\.gz|\.xz)|tgz)(?:\.(?:verified|part|tmp))?)", re.I)
+LEGACY_CONDA_DOWNLOAD = re.compile(
+    r"(?:miniforge(?:-setup)?\.sh|(?:miniconda3|miniforge3)-(?:[\w.-]+-)?"
+    r"(?:windows|linux|macosx)-(?:x86_64|aarch64|arm64)\.(?:exe|sh))(?:\.(?:part|tmp))?", re.I)
+LEGACY_DEFAULTS_SCRATCH = re.compile(r"amadeus_defaults_\d+\.[ab]")
+LEGACY_VOICE_TEMP = "GPT-SoVITS-hf"
 WINDOWS_TOOL_FOLDERS = {"win-lfs": "Git LFS", "win-git": "Git", "win-node": "nodejs"}
-WINDOWS_TOOL_FILES = {"win-lfs": ("git-lfs.exe",), "win-git": ("cmd/git.exe",), "win-node": ("node.exe", "npm.cmd")}
 MAC_BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"))
 MAC_CLT = Path("/Library/Developer/CommandLineTools")
 MAC_CLT_PKG = "com.apple.pkg.CLTools_Executables"
 MAC_BREW_FORMULAE = {"brew-node": "node", "brew-git-lfs": "git-lfs"}
 MAC_LFS_VERSION = "3.8.0"
 MAC_LFS_FOLDER = f"git-lfs-{MAC_LFS_VERSION}"
-MAC_LFS_ARCHIVE_LIMIT = 8 * 1024 * 1024
-# Published checksums for the two ZIPs used by the v2.0–v3.3.0 Mac installers.
-MAC_LFS_ARCHIVE_SHA256 = {
-    "arm64": "caff76a7d070d8160c89bc39b6e85d98f24135b6fed038a3b4de2590d25102d8",
-    "amd64": "f1c17aeca0b4eaab9ea606226477dbed3b84b56fe0811a9f967d2ea2b2393c53",
-}
 UNIX_LOG_BANNER = re.compile(r"AMADEUS INSTALLER for (?:LINUX|MAC OS)\s+(v\d+(?:\.\d+){1,2}(?:-pinned)?)")
 LEGACY_EMBED_VERSIONS = re.compile(r"v3\.(?:2\.\d+|3\.0)(?:-pinned)?")
 # Windows used different installer versions from the app tags through v3.1.0.
@@ -73,8 +79,6 @@ WINDOWS_CONDA_DOWNLOAD_VERSIONS = {"v4.11", "v4.12", "v4.12.1", "v4.13"}
 WINDOWS_CONDA_DOWNLOAD = "Downloading Miniconda from Anaconda (about 125 MB, can take a few minutes)..."
 LEGACY_EMBED_START = "Her memory's search model (about 1.2 GB) starts downloading in the background now."
 LEGACY_SHELL_INIT = "(Conda was also added to your terminal's startup file - undo with 'conda init --reverse'.)"
-# The NSIS build observed in the v3.3.0 Windows Sandbox migration.
-KNOWN_NSIS_BUILDS = {"py314_26.9.4-1"}
 
 
 def metadata(path: Path):
@@ -225,8 +229,11 @@ def log_is_bound(lines, install, log_path):
     if has_owner:
         return True
     header = WINDOWS_LOG_HEADER.fullmatch(next((line for line in lines if line), ""))
-    if header and parse_date(header[2]) and log_path.parent in (install, project / "logs"):
-        return log_path.name == "install_log.txt" or bool(re.fullmatch(r"install_log_legacy_[0-9a-f]{32}\.txt", log_path.name))
+    if header and parse_date(header[2]):
+        if log_path.parent in (install, project / "logs"):
+            return log_path.name == "install_log.txt" or bool(re.fullmatch(r"install_log_legacy_[0-9a-f]{32}\.txt", log_path.name))
+        if log_path.parent in install_history_dirs(install, project):
+            return bool(DATED_INSTALL_LOG.fullmatch(log_path.name))
     # The older Unix scripts could truncate their banner and stop before writing an owner footer.
     archive = re.fullmatch(r"install_(linux|macos)_legacy\.mtime\.[A-Za-z0-9]{6}", log_path.name)
     if archive and log_path.parent == install:
@@ -257,7 +264,6 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
     windows_version = ""
     old_windows_tools = False
     prior_clock = None
-    already_present = set()
     events = []
     install_finished = None
     embed_download = None
@@ -277,9 +283,8 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
             legacy_embed = bool(LEGACY_EMBED_VERSIONS.fullmatch(unix_banner[1]))
         date_line = re.fullmatch(r"Install started at (.+)", line)
         if windows_header or date_line:
-            yield from with_install_finish(events, install_finished, already_present)
+            yield from with_install_finish(events, install_finished)
             events.clear()
-            already_present.clear()
             old_windows_tools = bool(windows_header and windows_version in LEGACY_WINDOWS_TOOLS)
             started = parse_date(windows_header[2] if windows_header else date_line[1])
             install_starts.clear()
@@ -308,9 +313,7 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
             continue
         if old_windows_tools and clock:
             for name, kind in (("Git", "win-git"), ("Node.js", "win-node")):
-                if line == f"{name} already present.":
-                    already_present.add(kind)
-                elif line == f"Installing {name} ... (can take a few minutes)":
+                if line == f"Installing {name} ... (can take a few minutes)":
                     install_starts[kind] = when
                 elif line == f"Installed {name}." and kind in install_starts:
                     events.append(Event(kind, None, when, install_starts.pop(kind)))
@@ -379,15 +382,13 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
         if "already cached" in line.lower() or "could not be downloaded" in line.lower():
             embed_download = None
             completed_embed = None
-    yield from with_install_finish(events, install_finished, already_present)
+    yield from with_install_finish(events, install_finished)
     if completed_embed:
         yield completed_embed
 
 
-def with_install_finish(events, finished, already_present=()):
+def with_install_finish(events, finished):
     for event in events:
-        if event.kind in already_present:
-            continue
         if event.kind == "conda" and finished and finished > event.time:
             event = replace(event, install_finished=finished)
         yield event
@@ -430,39 +431,12 @@ def installation_time(path):
         stat_tool = next((tool for tool in ("/usr/bin/stat", "/bin/stat") if Path(tool).is_file()), None)
         if stat_tool is None:
             return None
-        result = subprocess.run([stat_tool, "-c", "%W", str(path)], capture_output=True, text=True, check=True)
-        birth = int(result.stdout.strip())
-    return datetime.fromtimestamp(birth) if birth else None
-
-
-def near_event(path, event):
-    birth = installation_time(path)
-    modified = datetime.fromtimestamp(path.stat().st_mtime)
-    earliest = (event.started - LOG_RESOLUTION) if event.started else event.time - INSTALL_WINDOW
-    latest = event.time + LOG_RESOLUTION
-    return birth is not None and earliest <= birth <= latest and (path.is_dir() or modified <= latest)
-
-
-def conda_event_matches(path, event):
-    if not event.unix_undated:
-        return near_event(path, event)
-    history = path / "conda-meta" / "history"
-    ordinary(history)
-    installer = read_json(path / ".installer.info", {})
-    if installer.get("name") != event.product or not installer.get("version"):
-        return False
-    first = re.match(r"==> (.+) <==", history.read_text(encoding="utf-8"))
-    built = parse_date(first[1]) if first else None
-    birth = installation_time(path)
-    info_birth = installation_time(path / ".installer.info")
-    return bool(built and birth and info_birth and built <= birth + LOG_RESOLUTION
-                and abs(info_birth - birth) <= INSTALL_WINDOW
-                and event.time - UNIX_INSTALL_WINDOW <= birth <= event.time + LOG_RESOLUTION)
-
-
-def original_file(path, event):
-    ordinary(path)
-    return path.is_file() and near_event(path, event)
+        try:
+            result = subprocess.run([stat_tool, "-c", "%W", str(path)], capture_output=True, text=True, check=True)
+            birth = int(result.stdout.strip())
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+    return timestamp_date(birth)
 
 
 @dataclass(frozen=True)
@@ -702,21 +676,13 @@ mirrored_channels:
 """
 
 
-def stock_channels(text, product):
-    channel = "conda-forge" if product == "Miniforge3" else "defaults"
-    if text.split() in ([], ["channels:", "-", channel]):
-        return True
-    return not WINDOWS and product == "Miniforge3" and text.split() == MINIFORGE_CHANNELS.split()
-
-
-def read_config(path):
-    ordinary(path)
-    return path.read_bytes().decode("utf-8-sig")
-
-
-def edit_receipt(path, before, fragment):
-    return {"path": str(path), "before": digest(path), "fragment": fragment,
-            "after": hashlib.sha256(before.replace(fragment, "", 1).encode("utf-8")).hexdigest()}
+def edit_receipt(path, before, fragment, *, after=None, remove_empty=False):
+    updated = before.replace(fragment, "", 1) if after is None else after
+    result = {"path": str(path), "before": digest(path), "fragment": fragment,
+              "after": hashlib.sha256(updated.encode("utf-8")).hexdigest(), "remove_empty": remove_empty}
+    if after is not None:
+        result["replacement"] = after
+    return result
 
 
 def conda_init_block(root, shell):
@@ -736,142 +702,26 @@ def conda_init_block(root, shell):
             '# <<< conda initialize <<<\n')
 
 
-def conda_home_config(root, home, product, event):
-    path = home / ".condarc"
-    if not metadata(path):
-        return None
-    ordinary(path)
-    text = path.read_bytes().decode("utf-8")
-    setting = re.findall(r"(?m)^notify_outdated_conda: false(?:\r?\n|$)", text)
-    if len(setting) > 1 or not stock_channels(text.replace(setting[0], "", 1) if setting else text, product):
-        raise ValueError("Conda has user configuration")
-    # Setting the preference on a fresh Unix install materialized the stock channels in this file.
-    if not WINDOWS and setting and event and event.shell_init and event.notify_setting:
-        birth = installation_time(path)
-        lower = installation_time(root)
-        if birth and lower and lower - LOG_RESOLUTION <= birth <= event.time + LOG_RESOLUTION:
-            return {**edit_receipt(path, text, text), "remove_empty": True}
-    if setting:
-        if not event or not event.notify_setting:
-            raise ValueError("the Conda notification setting could not be attributed")
-        birth = installation_time(path)
-        lower = installation_time(root) if event.unix_undated else event.started or event.time - INSTALL_WINDOW
-        if birth and lower and lower - LOG_RESOLUTION <= birth <= event.time + INSTALL_WINDOW:
-            return edit_receipt(path, text, setting[0])
-        raise ValueError("the Conda notification setting predates Amadeus's install or could not be dated")
-    return None
-
-
-def stock_auth_config(folder, product):
-    if not metadata(folder):
-        return False
-    ordinary(folder)
-    expected = folder / "anaconda-auth.yml"
-    entries = set(folder.iterdir())
-    if not entries:
-        return False
-    if product == "Miniconda3" and entries == {expected} and read_config(expected).split() == (
-        '# DO NOT EDIT THIS FILE. # This file was generated automatically for anaconda-auth. '
-        'channel_settings: - channel: "https://repo.anaconda.cloud/*" auth: "anaconda-auth"').split():
-        return True
-    raise ValueError("the prefix has custom Conda channel settings")
-
-
-def conda_tos_record(path, root, event):
-    relative = path.relative_to(root)
-    if (not event or not event.notify_setting or len(relative.parts) != 4
-            or relative.parts[:2] != ("conda-meta", "tos") or not re.fullmatch(r"[a-f0-9]{64}", path.parent.name)
+def conda_tos_record(path, tos, arrived):
+    relative = path.relative_to(tos)
+    if (not arrived or len(relative.parts) != 2
+            or not re.fullmatch(r"[a-f0-9]{64}", path.parent.name)
             or not re.fullmatch(r"\d+(?:\.\d+)?\.json", path.name)):
         return False
     data = read_json(path, {})
+    if not isinstance(data, dict):
+        return False
     channel = data.get("base_url", "")
-    accepted = parse_date(data.get("acceptance_timestamp", ""))
+    timestamp = data.get("acceptance_timestamp")
+    accepted = parse_date(timestamp) if isinstance(timestamp, str) else None
     return bool(channel in {"https://repo.anaconda.com/pkgs/main", "https://repo.anaconda.com/pkgs/r", "https://repo.anaconda.com/pkgs/msys2"}
                 and hashlib.sha256(channel.removeprefix("https://").encode()).hexdigest() == path.parent.name
                 and data.get("tos_accepted") is True and accepted
                 and set(data) == {"version", "text", "support", "base_url", "tos_accepted", "acceptance_timestamp"}
-                and (event.time - UNIX_INSTALL_WINDOW if event.unix_undated else event.started or event.time - INSTALL_WINDOW)
-                <= accepted <= event.time + INSTALL_WINDOW)
+                and not owned_before_arrival(accepted, arrived))
 
 
-DEFAULT_CONDA_CHANNELS = {f"https://repo.anaconda.com/pkgs/{name}" for name in ("main", "r", "msys2")}
-CONDA_FORGE = "https://conda.anaconda.org/conda-forge"
-CONDA_FORGE_MIRROR = "https://prefix.dev/conda-forge"
-ANACONDA_CLOUD = "https://repo.anaconda.cloud/repo"
-CONDA_ENV_NAMES = ("amadeus", "amadeus-cm", "gptsovits")
-
-
-def conda_channel(url):
-    match = re.fullmatch(r"(https://(?:repo\.anaconda\.com/pkgs/(?:main|r|msys2)|(?:conda\.anaconda\.org|prefix\.dev)/conda-forge))"
-                         r"(?:/[a-z0-9_-]+)?(?:/(?:current_)?repodata\.json|/repodata_shards\.msgpack\.zst)?/?", url)
-    if match:
-        return match[1]
-    cloud = re.fullmatch(r"https://repo\.anaconda\.cloud/repo/[a-z0-9_-]+"
-                         r"(?:/[a-z0-9_-]+)?(?:/(?:current_)?repodata\.json|/repodata_shards\.msgpack\.zst)?/?", url)
-    return ANACONDA_CLOUD if cloud else None
-
-
-def stock_cache_index(cache, channels):
-    groups = {}
-    shard_db = []
-    for file in cache.iterdir():
-        ordinary(file)
-        if file.name in ("repodata_shards.db", "repodata_shards.db-wal", "repodata_shards.db-shm") and file.is_file():
-            # Conda's sharded-index cache (SQLite); accepted only next to a verified sharded channel index below.
-            shard_db.append(file)
-            continue
-        match = re.fullmatch(r"([a-f0-9]{8}1?)\.(json|info\.json|q|solv|msgpack\.zst)", file.name)
-        if not file.is_file() or not match or (WINDOWS and match[2] == "solv"):
-            raise ValueError(f"the Conda index cache contains unverified files ({file.name})")
-        groups.setdefault(match[1], {})[match[2]] = file
-    if shard_db:
-        sharded = [read_json(files["info.json"], {}).get("url", "") for files in groups.values() if "info.json" in files]
-        main = next((file for file in shard_db if file.name == "repodata_shards.db"), None)
-        if (not main or not any(isinstance(url, str) and url.endswith("/repodata_shards.msgpack.zst") for url in sharded)
-                or main.open("rb").read(16) != b"SQLite format 3\x00"):
-            raise ValueError("the Conda index cache contains an unverified shard database")
-
-    for files in groups.values():
-        state = read_json(files["info.json"], {}) if "info.json" in files else {}
-        repodata = read_json(files["json"], {}) if "json" in files else {}
-        if not isinstance(state, dict) or not isinstance(repodata, dict):
-            raise ValueError("the Conda index cache is not in a recognized format")
-        if set(state) - {"url", "_url", "etag", "_etag", "mod", "_mod", "cache_control", "_cache_control", "mtime_ns",
-                         "size", "refresh_ns", "has_zst", "has_shards", "has_repodata_shards", "has_jlap", "jlap",
-                         "blake2_256_nominal", "blake2_256", "_blake2_256_actual"}:
-            raise ValueError("the Conda index cache has unknown metadata")
-        if ("url" not in state and "_url" not in state and set(files) == {"json", "info.json"}
-                and files["json"].stat().st_size == 2 and files["json"].read_bytes() == b"{}"):
-            continue
-        urls = [url for url in (state.get("url"), state.get("_url"), repodata.get("_url")) if url]
-        repositories = {conda_channel(url) for url in urls if isinstance(url, str)}
-        if not urls or any(not isinstance(url, str) for url in urls) or len(repositories) != 1 or not repositories <= channels:
-            raise ValueError("the Conda index cache contains an unverified repository")
-        if set(repodata) - {"_url", "_etag", "_mod", "_cache_control", "info", "packages", "packages.conda", "removed",
-                            "repodata_version", "signatures"}:
-            raise ValueError("the Conda index cache contains unknown metadata")
-        if not isinstance(repodata.get("signatures", {}), dict):
-            raise ValueError("the Conda index cache has unverified signature metadata")
-        for field in ("packages", "packages.conda"):
-            packages = repodata.get(field, {})
-            if not isinstance(packages, dict) or any(not name.endswith((".conda", ".tar.bz2")) or not isinstance(entry, dict)
-                                                     for name, entry in packages.items()):
-                raise ValueError("the Conda index cache contains unverified package metadata")
-        if "solv" in files:
-            with files["solv"].open("rb") as source:
-                if ("json" not in files or "info.json" not in files or source.read(8) not in {
-                        b"SOLV\x00\x00\x00\x08", b"SOLV\x00\x00\x00\x09"} or len(source.read(28)) != 28):
-                    raise ValueError("the Conda solver index cache has an unverified format")
-        if "q" in files:
-            # Conda writes this companion with the highest binary pickle protocol.
-            # Inspect its framing without deserializing anything from the cache.
-            with files["q"].open("rb") as source:
-                header = source.read(2)
-                if header not in {b"\x80\x02", b"\x80\x03", b"\x80\x04", b"\x80\x05"}:
-                    raise ValueError("the Conda binary index cache has an unverified format")
-                source.seek(-1, os.SEEK_END)
-                if source.read(1) != b".":
-                    raise ValueError("the Conda binary index cache is incomplete")
+CONDA_ENV_NAMES = ('amadeus-cm', 'amadeus', 'gptsovits')
 
 
 def recorded_env_suffix(runtime):
@@ -881,411 +731,6 @@ def recorded_env_suffix(runtime):
     if suffix and not re.fullmatch(r"-[A-Za-z0-9_-]+", suffix):
         raise ValueError("the recorded Amadeus environment suffix is invalid")
     return suffix
-
-
-def legacy_env_create(command, root, env):
-    executable, separator, arguments = command.partition(" create ")
-    base_commands = (root / "Scripts/conda.exe", root / "Scripts/conda-script.py") if WINDOWS else (root / "bin/conda",)
-    if not separator or Path(executable.strip('"')) not in base_commands:
-        return False
-    create = re.fullmatch(r"(-[np]) (.+) python=\d+\.\d+(?:\.\d+)? -y(?: -q(?: -c conda-forge --override-channels)?)?",
-                          arguments)
-    if not create:
-        return False
-    target = create[2].strip('"')
-    return target == env.name if create[1] == "-n" else Path(target) == env
-
-
-def owned_legacy_env(env, root, runtime, event):
-    if not runtime or not event:
-        return False
-    end = event.time if event.unix_undated else event.install_finished
-    if not end:
-        return False
-    start = installation_time(root) if event.unix_undated else event.time
-    if not start or start > end:
-        return False
-    suffix = recorded_env_suffix(runtime).lower()
-    roles = dict(zip((name + suffix for name in CONDA_ENV_NAMES), ("app", "cm", "voice")))
-    role = roles.get(env.name.lower())
-    if not role:
-        return False
-    filename = runtime.parent / "Amadeus-Project" / ".runtime" / f"{role}_python.txt"
-    ordinary(filename)
-    if not filename.is_file():
-        return False
-    encoding = "oem" if WINDOWS and os.name == "nt" and role == "app" else "utf-8-sig"
-    executable = Path(filename.read_text(encoding=encoding).lstrip("\ufeff").strip())
-    replacement = executable.parent if WINDOWS else executable.parent.parent
-    if (replacement.parent != runtime / "envs" or replacement.name.lower() != env.name.lower()
-            or executable != replacement / ("python.exe" if WINDOWS else "bin/python")):
-        return False
-    ordinary(executable)
-    if not executable.is_file():
-        return False
-    history = env / "conda-meta" / "history"
-    ordinary(history)
-    if not history.is_file():
-        return False
-    contents = history.read_text(encoding="utf-8")
-    entries = re.split(r"(?m)^==> (.*?) <==$", contents)
-    if len(entries) < 3 or entries[0].strip() or len(re.findall(r"(?m)^==>", contents)) != len(entries[1::2]):
-        return False
-    for timestamp in entries[1::2]:
-        when = parse_date(timestamp)
-        if not when or not start - LOG_RESOLUTION <= when <= end + LOG_RESOLUTION:
-            return False
-    commands = re.findall(r"(?m)^# cmd: (.+)$", entries[2])
-    if len(commands) != 1 or not legacy_env_create(commands[0], root, env):
-        return False
-    for file, info in tree_files(env, allow_links=not WINDOWS):
-        if file.name == "history" and file.parent.name == "conda-meta" and file != history:
-            raise ValueError("the old Amadeus environment contains a nested environment")
-        if linked(info):
-            confined_conda_link(file, root)
-    return True
-
-
-def read_owned_env_records(root, runtime, links, home=None, *, leftovers=()):
-    if runtime is None:
-        return []
-    envs = runtime / "envs"
-    ordinary(envs)
-    project_runtime = runtime.parent / "Amadeus-Project" / ".runtime"
-    suffix = recorded_env_suffix(runtime)
-    trusted = {envs / f"{name}{suffix}" for name in (*CONDA_ENV_NAMES, "GPTSoVITS", "GPTSoVits")}
-    trusted.update(leftovers)
-
-    def is_env_target(target):
-        return (target.parent == envs and any(re.fullmatch(rf"{name}(?:-[a-z0-9_-]+)?", target.name.lower())
-                                              for name in CONDA_ENV_NAMES))
-
-    for name in ("app_python", "cm_python", "voice_python"):
-        record = project_runtime / f"{name}.txt"
-        ordinary(record)
-        if record.is_file():
-            try:
-                encoding = "oem" if os.name == "nt" and name == "app_python" else "utf-8-sig"
-                executable = Path(record.read_text(encoding=encoding).lstrip("\ufeff").strip())
-            except UnicodeError:
-                continue
-            if executable.name.lower() == "python.exe" and is_env_target(executable.parent):
-                trusted.add(executable.parent)
-            elif executable.name == "python" and executable.parent.name == "bin" and is_env_target(executable.parent.parent):
-                trusted.add(executable.parent.parent)
-
-    for source, target in links.items():
-        if (source.parent == root / "envs" and source.name.lower() == target.name.lower()
-                and is_env_target(target) and same_link(source, target)):
-            trusted.add(target)
-
-    if not WINDOWS and home:
-        for part in ("basics", "ffmpeg", "libs"):
-            source, target = home / ".amadeus-tools" / part, runtime / "tools" / part
-            # runtime/tools sits inside Amadeus's own folder: its Conda prefixes are hers even after an earlier
-            # run retired the old ~/.amadeus-tools links that pointed here.
-            ordinary(target)
-            if (links.get(source) == target and same_link(source, target)) or (target.is_dir() and not target.is_symlink()):
-                trusted.add(target / "conda" if part == "ffmpeg" else target)
-
-    journal = runtime / ".move-journal"
-    ordinary(journal)
-    move = None
-    if journal.is_file():
-        plan = read_json(journal, {})
-        if (plan.get("Phase") == "committed" and plan.get("Validated") is True
-                and plan.get("Part") in {"app", "cm", "voice"} and plan.get("Mode") in {"rename", "copy"}):
-            move = (Path(plan["From"]), Path(plan["To"]))
-    elif journal.is_dir():
-        names = [journal / name for name in ("plan", "validated", "committed")]
-        for name in names:
-            ordinary(name)
-        if all(name.is_file() for name in names):
-            plan = names[0].read_text(encoding="utf-8").splitlines()
-            if len(plan) == 3 and plan[0] in {"rename", "transfer"}:
-                move = (Path(plan[1]), Path(plan[2]))
-    if move:
-        source, target = move
-        if source.parent == root / "envs" and source.name.lower() == target.name.lower() and is_env_target(target):
-            ordinary(source, leaf_link=True)
-            if not metadata(source) or (links.get(source) == target and same_link(source, target)):
-                trusted.add(target)
-
-    records = []
-    mounts = linux_mounts()
-    for prefix in trusted:
-        meta = prefix / "conda-meta"
-        ordinary(meta)
-        if any(mount.is_relative_to(prefix) for mount in mounts):
-            raise ValueError("an Amadeus environment contains a mount")
-        for file in meta.glob("*.json"):
-            record = read_json(file, {})
-            if not isinstance(record, dict):
-                continue
-            archive = record.get("fn", "")
-            url = record.get("url")
-            if (isinstance(archive, str) and archive in {f"{file.stem}.conda", f"{file.stem}.tar.bz2"}
-                    and isinstance(url, str) and url.rsplit("/", 1)[-1] == archive):
-                records.append((file.stem, record))
-    return records
-
-
-def archive_hashes(records):
-    hashes = {}
-    for record in records:
-        algorithm = "sha256" if record.get("sha256") else "md5"
-        if checksum := record.get(algorithm):
-            hashes.setdefault(algorithm, set()).add(checksum)
-    return hashes
-
-
-def cached_package_matches(data, records):
-    if not isinstance(data, dict):
-        return False
-    for record in records:
-        if not record.get("fn") or not record.get("url") or any(data.get(key) != record[key] for key in ("fn", "url")):
-            continue
-        # Conda's installed record can carry stronger hashes than its cached metadata.
-        hashes = [key for key in ("sha256", "md5") if record.get(key) and data.get(key)]
-        if hashes and all(data[key] == record[key] for key in hashes):
-            return True
-    return False
-
-
-def conda_file_stamp(path, info, root):
-    if linked(info):
-        confined_conda_link(path, root)
-        return "link", os.readlink(path)
-    return "file", digest(path)
-
-
-def unpacked_conda_file(path, info, root, record):
-    expected = record.get("sha256")
-    if not linked(info):
-        return (WINDOWS or record.get("path_type") != "softlink") and expected and digest(path) == expected
-    if WINDOWS or record.get("path_type") != "softlink" or not stat.S_ISLNK(info.st_mode):
-        return False
-    target = confined_conda_link(path, root)
-    if not metadata(target):
-        # A dangling link the package lists (its target was not unpacked here) holds no data.
-        return True
-    if target.is_file():
-        return expected and digest(target) == expected
-    # Conda uses an empty SHA-256 for directory or unresolved links; their size is 0 or the link text's length.
-    return (record.get("size_in_bytes") in (0, len(os.fsencode(os.readlink(path))))
-            and expected == hashlib.sha256(b"").hexdigest())
-
-
-def stock_conda_cache(cache, records, reference, owned_records, product, stock_auth=False, stock_mirror=False):
-    ordinary(cache)
-    if not metadata(cache):
-        return
-    packages, distributions = {}, {}
-    channels = {CONDA_FORGE} if product == "Miniforge3" else set(DEFAULT_CONDA_CHANNELS)
-    urls = set()
-    for name, record in (*records.items(), *owned_records):
-        distributions.setdefault(name, []).append(record)
-        if archive := record.get("fn"):
-            packages.setdefault(archive, []).append(record)
-        url = record.get("url")
-        if isinstance(url, str) and url:
-            urls.add(url)
-            if record.get("md5"):
-                urls.add(f"{url}#{record['md5']}")
-            channel = conda_channel(url.rsplit("/", 1)[0])
-            if channel and channel not in {ANACONDA_CLOUD, CONDA_FORGE_MIRROR}:
-                channels.add(channel)
-    if stock_auth:
-        channels.add(ANACONDA_CLOUD)
-    if stock_mirror:
-        channels.add(CONDA_FORGE_MIRROR)
-    for item in cache.iterdir():
-        ordinary(item)
-        if item.name == "cache" and item.is_dir():
-            stock_cache_index(item, channels)
-        elif item.name in {"urls", "urls.txt"} and item.is_file():
-            for line in read_config(item).splitlines():
-                if line and line not in urls:
-                    raise ValueError("the Conda cache lists downloads outside the Amadeus package inventory")
-        elif item.name in {".constructor-build.info", "post_install.bat", "pre_install.bat", ".conda_envs_dir_test"} and item.is_file():
-            if item.name == ".constructor-build.info" and not read_json(item, {}).get("constructor"):
-                raise ValueError("the Conda cache has unverified installer metadata")
-        elif item.is_dir() and item.name in distributions:
-            data = read_json(item / "info" / "repodata_record.json", {})
-            other = reference / "pkgs" / item.name if reference else None
-            if not cached_package_matches(data, distributions[item.name]):
-                # Only the base inventory can use the existing stock-runtime comparison as a fallback.
-                if item.name not in records or not other or not other.is_dir() or data:
-                    raise ValueError("the unpacked Conda package does not match the Amadeus package inventory")
-            if other and other.is_dir() and (
-                    not data or cached_package_matches(read_json(other / "info" / "repodata_record.json", {}), [data])):
-                expected = {file.relative_to(other): conda_file_stamp(file, info, other)
-                            for file, info in tree_files(other, allow_links=not WINDOWS)}
-                odd = next((file for file, info in tree_files(item, allow_links=not WINDOWS)
-                            if expected.get(file.relative_to(item)) != conda_file_stamp(file, info, item)), None)
-                if odd:
-                    raise ValueError(f"the Conda cache contains unverified unpacked package files ({odd.relative_to(cache).as_posix()})")
-            else:
-                listing = read_json(item / "info" / "paths.json", {})
-                paths = listing.get("paths", ()) if isinstance(listing, dict) else ()
-                inventory = {Path(entry["_path"]): entry for entry in paths}
-                # A metapackage (e.g. python_abi) ships no files: its paths.json lists none.
-                empty_listing = isinstance(listing, dict) and listing.get("paths") == []
-                metadata_files = {Path("info") / name for name in ("index.json", "repodata_record.json", "paths.json", "files",
-                                  "about.json", "link.json", "has_prefix", "no_link", "run_exports.json")}
-                # info\ holds the package's own build metadata (recipe, licenses, tests): never user data.
-                odd = None if inventory or empty_listing else item / "info" / "paths.json"
-                odd = odd or next((file for file, info in tree_files(item, allow_links=not WINDOWS)
-                                   if (linked(info) or (file.relative_to(item) not in metadata_files
-                                       and file.relative_to(item).parts[0] != "info"))
-                                   and not unpacked_conda_file(file, info, item,
-                                                              inventory.get(file.relative_to(item), {}))), None)
-                if odd:
-                    raise ValueError(f"the Conda cache contains unverified unpacked package files ({odd.relative_to(cache).as_posix()})")
-        elif item.is_file() and item.name in packages:
-            if not any(digest(item, algorithm) in hashes for algorithm, hashes in archive_hashes(packages[item.name]).items()):
-                raise ValueError("a cached Conda archive does not match the Amadeus package inventory")
-        else:
-            raise ValueError("the Conda package cache contains unverified files")
-
-
-def stock_conda(root, links, home, product, event=None, reference=None, *, check_cache=True, runtime=None, leftovers=None):
-    """Keep prefixes with unverified environments, package changes or config."""
-    if any(mount.is_relative_to(root) for mount in linux_mounts()):
-        raise ValueError("the Conda prefix contains a mount")
-    if not WINDOWS and os.environ.get("ZDOTDIR") and Path(os.environ["ZDOTDIR"]) != home:
-        raise ValueError("zsh has startup files outside the usual home location")
-    config_root = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-    config_paths = [directory / name for directory in (home / ".conda", config_root / "conda")
-                    for name in (".condarc", "condarc", "condarc.d", "environments.d")]
-    if any(metadata(path) for path in config_paths):
-        raise ValueError("Conda has user configuration")
-    system = Path(os.environ["ProgramData"]) / "conda" if WINDOWS and os.environ.get("ProgramData") else Path("/etc/conda")
-    if system.is_absolute() and any(metadata(system / name) for name in (".condarc", "condarc", "condarc.d")):
-        raise ValueError("Conda has system configuration")
-    edits = []
-    if config_edit := conda_home_config(root, home, product, event):
-        edits.append(config_edit)
-    if metadata(root / "condarc"):
-        raise ValueError("the prefix has custom Conda configuration")
-    stock_auth = stock_auth_config(root / "condarc.d", product)
-    config = root / ".condarc"
-    ordinary(config)
-    prefix_config = read_config(config) if metadata(config) else ""
-    if metadata(config) and (not prefix_config.strip() or not stock_channels(prefix_config, product)):
-        raise ValueError("the prefix has custom Conda configuration")
-    if any(os.environ.get(name) for name in ("CONDA_ENVS_PATH", "CONDA_ENVS_DIRS", "CONDARC", "CONDA_PKGS_DIRS")):
-        raise ValueError("Conda has custom locations")
-    if any(Path(os.environ.get(name, ".")).is_relative_to(root) for name in ("CONDA_PREFIX", "CONDA_EXE")):
-        raise ValueError("the Conda base is active in this shell")
-    known_shells = (home / ".bashrc", home / ".bash_profile", home / ".profile", home / ".zshrc",
-                    config_root / "fish" / "config.fish", home / "Documents" / "PowerShell" / "profile.ps1",
-                    home / "Documents" / "WindowsPowerShell" / "profile.ps1")
-    for profile in known_shells:
-        ordinary(profile)
-        if profile.is_file():
-            data = profile.read_bytes()
-            if str(root).lower().encode("utf-8") not in data.lower():
-                continue
-            if not WINDOWS and event and event.shell_init and profile.name in (".bashrc", ".zshrc"):
-                contents = data.decode("utf-8")
-                block = conda_init_block(root, profile.name[1:-2])
-                if contents.count(block) == 1 and str(root) not in contents.replace(block, "", 1):
-                    edits.append(edit_receipt(profile, contents, block))
-                    continue
-            raise ValueError("a shell profile has an unverified reference to this Conda installation")
-    proven = set()
-    envs = root / "envs"
-    ordinary(envs)
-    if envs.exists():
-        for path in envs.iterdir():
-            info = path.lstat()
-            if path.name == ".conda_envs_dir_test" and stat.S_ISREG(info.st_mode) and not linked(info) and not info.st_size:
-                continue
-            if path in links and same_link(path, links[path]):
-                continue
-            if stat.S_ISDIR(info.st_mode) and not linked(info) and owned_legacy_env(path, root, runtime, event):
-                proven.add(path)
-                continue
-            raise ValueError("the prefix still contains an unverified environment or other files")
-    registered_envs = home / ".conda" / "environments.txt"
-    ordinary(registered_envs)
-    if registered_envs.is_file():
-        for entry in registered_envs.read_text(encoding="utf-8-sig").splitlines():
-            prefix = Path(entry)
-            if prefix != root and prefix.is_relative_to(root) and prefix not in links and prefix not in proven:
-                ordinary(prefix, leaf_link=True)
-                if metadata(prefix):
-                    raise ValueError("Conda registers another environment in this prefix")
-    if leftovers is not None:
-        leftovers.update(proven)
-    meta = root / "conda-meta"
-    history = meta / "history"
-    ordinary(history)
-    contents = history.read_text(encoding="utf-8")
-    installed = {line[1:].rsplit("::", 1)[-1] for line in contents.splitlines() if line.startswith("+")}
-    packages = list(meta.glob("*.json"))
-    if (len(re.findall(r"(?m)^==> .* <==$", contents)) != 1 or not installed
-            or installed != {path.stem for path in packages}
-            or re.search(r"(?m)^-\S", contents)):
-        raise ValueError("the base package history differs from the first install")
-    bootstrap = re.search(r"(?m)^# cmd: .*\bconstructor\b", contents)
-    if not bootstrap:
-        raise ValueError("the stock installer transaction could not be identified")
-    known = {"conda-meta/history", "conda-meta/initial-state.explicit.txt", ".amadeus-managed", ".nonadmin",
-             "_conda", "_conda.exe", ".installer.info", "pre_uninstall.bat", "install.log", ".condarc",
-             "Uninstall-Miniconda3.exe", "Uninstall-Miniforge3.exe", "uninstall.sh", "LICENSE.txt", "EULA.txt", "cwp.py", "Menu/menuinst.toml",
-             "condarc.d/anaconda-auth.yml"}
-    if not WINDOWS and product == "Miniforge3" and metadata(root / "micromamba") and reference:
-        bootstrap = root / "micromamba"
-        other = reference / bootstrap.name
-        ordinary(bootstrap)
-        ordinary(other)
-        identity = read_json(root / ".installer.info", {})
-        if (other.is_file() and identity and identity == read_json(reference / ".installer.info", {})
-                and digest(bootstrap) == digest(other)):
-            known.add(bootstrap.name)
-    activation_hashes = {}
-    records = {}
-    for package in packages:
-        record = read_json(package, {})
-        records[package.stem] = record
-        known.add(package.relative_to(root).as_posix())
-        known.update(record.get("files", ()))
-        for file in record.get("paths_data", {}).get("paths", ()):
-            name = file["_path"]
-            if name.startswith(("etc/conda/activate.d/", "etc/conda/deactivate.d/")):
-                activation_hashes[name] = file.get("sha256_in_prefix") or file.get("sha256")
-    if check_cache:
-        cache = root / "pkgs"
-        ordinary(cache)
-        if metadata(cache):
-            owned_records = read_owned_env_records(root, runtime, links, home, leftovers=proven)
-            stock_mirror = not WINDOWS and product == "Miniforge3" and prefix_config.split() == MINIFORGE_CHANNELS.split()
-            stock_conda_cache(cache, records, reference, owned_records, product, stock_auth, stock_mirror)
-    for path, info in tree_files(root, allow_links=True, skip=(("envs",),)):
-        name = path.relative_to(root).as_posix()
-        if linked(info):
-            if WINDOWS or not stat.S_ISLNK(info.st_mode):
-                raise ValueError("the prefix contains an unverified link")
-            confined_conda_link(path, root)
-        if name.startswith(("etc/conda/activate.d/", "etc/conda/deactivate.d/")):
-            if linked(info) or not activation_hashes.get(name) or digest(path) != activation_hashes[name]:
-                raise ValueError("the prefix has custom activation scripts")
-        if name.startswith("pkgs/") and name.endswith("/conda-meta/history"):
-            raise ValueError("the package cache contains a nested environment")
-        if path.suffix == ".pyc" and path.parent.name == "__pycache__":
-            source = path.parent.parent / (path.name.split(".", 1)[0] + ".py")
-            if source.relative_to(root).as_posix() in known:
-                continue
-        if name == "envs/.conda_envs_dir_test" and not linked(info) and info.st_size == 0:
-            continue  # Conda's own empty "can I write here" probe.
-        if (name == "etc/aau_token" and not linked(info) and info.st_size <= 64
-                and re.fullmatch(rb"[A-Za-z0-9_-]{8,64}\s*", path.read_bytes())):
-            continue  # The random install id Anaconda's anonymous-usage plugin writes on conda's first run.
-        if not name.startswith("pkgs/") and name not in known and not conda_tos_record(path, root, event):
-            raise ValueError(f"the prefix contains files outside the stock package inventory ({name})")
-    return edits
 
 
 def same_link(path, target, *, allow_file=False):
@@ -1316,6 +761,10 @@ def read_links(runtime, install):
             and Path(target).is_relative_to(runtime) and ".." not in (*Path(source).parts, *Path(target).parts)}
 
 
+def install_history_dirs(install, project):
+    return (project / "logs/install-history", install / "downloads/.install-history")
+
+
 def install_logs(install, project, *, archived_only=False):
     for directory, pattern in ((install, "install_log*.txt"), (project / "logs", "install_log*.txt"),
                                (install, "install_*legacy.*")):
@@ -1325,6 +774,14 @@ def install_logs(install, project, *, archived_only=False):
             if log.is_file():
                 if not archived_only or "legacy" in log.name:
                     yield log
+    if not archived_only:
+        for directory in install_history_dirs(install, project):
+            ordinary(directory)
+            for log in directory.glob("install_log_*.txt"):
+                if DATED_INSTALL_LOG.fullmatch(log.name):
+                    ordinary(log)
+                    if log.is_file():
+                        yield log
 
 
 def read_install_log(log):
@@ -1348,11 +805,249 @@ def has_legacy_install_log(install):
 
 
 def archived_events(install, project, home):
-    for log in install_logs(install, project):
-        # These archives preserve the old Unix log's modification time.
-        preserved = re.fullmatch(r"install_(linux|macos)_legacy\.mtime\.[A-Za-z0-9]{6}", log.name)
-        log_end = datetime.fromtimestamp(log.stat().st_mtime) if preserved else None
-        yield from legacy_events(read_install_log(log), install, log, home, log_end=log_end)
+    try:
+        for log in install_logs(install, project):
+            try:
+                # These archives preserve the old Unix log's modification time.
+                preserved = re.fullmatch(r"install_(linux|macos)_legacy\.mtime\.[A-Za-z0-9]{6}", log.name)
+                log_end = timestamp_date(log.stat().st_mtime) if preserved else None
+                yield from legacy_events(read_install_log(log), install, log, home, log_end=log_end)
+            except (OSError, ValueError):
+                continue
+    except (OSError, ValueError):
+        return
+
+
+RUNTIME_PATH_RECORDS = ("app_python.txt", "cm_python.txt", "voice_python.txt", "conda_exe.txt",
+                        "tools_dir.txt", "hf_home.txt", "cm_venv.txt")
+
+
+def known_checkout(path):
+    for ancestor in (path, *path.parents):
+        if ancestor.name == "Amadeus-Project":
+            project = ancestor
+        elif ancestor.name in {"runtime", "GPT-SoVITS"}:
+            project = ancestor.parent / "Amadeus-Project"
+        else:
+            continue
+        ordinary(project / ".git")
+        ordinary(project / "backend" / "main.py")
+        if (project / ".git").is_dir() and (project / "backend" / "main.py").is_file():
+            return project.parent
+    return None
+
+
+def environment_registry(home):
+    registry = home / ".conda" / "environments.txt"
+    ordinary(registry)
+    if registry.is_file():
+        return [Path(line.strip()) for line in registry.read_text(encoding="utf-8-sig").splitlines()
+                if line.strip()]
+    return []
+
+
+def arrival_paths(install, home, conda_roots):
+    runtime = install / "Amadeus-Project" / ".runtime"
+    for name in RUNTIME_PATH_RECORDS:
+        record = runtime / name
+        try:
+            ordinary(record)
+            if record.is_file():
+                yield Path(record.read_text(encoding="utf-8-sig").strip())
+        except (OSError, ValueError):
+            continue
+    try:
+        yield from environment_registry(home)
+    except (OSError, ValueError):
+        pass
+    if not WINDOWS and not MACOS:
+        menu = Path(os.environ.get("XDG_DATA_HOME") or home / ".local/share") / "applications"
+        try:
+            ordinary(menu)
+            for entry in menu.glob("amadeus*.desktop"):
+                ordinary(entry)
+                if entry.is_file():
+                    yield from (Path(line[5:]) for line in entry.read_text(encoding="utf-8-sig").splitlines()
+                                if line.startswith("Path="))
+        except (OSError, ValueError):
+            pass
+    try:
+        yield from read_links(install / "runtime", install)
+    except (OSError, ValueError):
+        pass
+    for folder in (home / ".amadeus-tools", home / ".conda/envs", *(root / "envs" for root in conda_roots)):
+        try:
+            ordinary(folder)
+            if folder.is_dir():
+                yield from (entry for entry in folder.iterdir() if linked(entry.lstat()))
+        except (OSError, ValueError):
+            continue
+
+
+def amadeus_installs(install, home, conda_roots):
+    installs = {install}
+    for path in arrival_paths(install, home, conda_roots):
+        if not path.is_absolute() or ".." in path.parts:
+            continue
+        try:
+            # A registered env can live below a junction rather than be a link itself.
+            for candidate in (path, path.resolve(strict=True)) if path.exists() else (path,):
+                if root := known_checkout(candidate):
+                    installs.add(root)
+        except (OSError, RuntimeError, ValueError):
+            continue
+    return installs
+
+
+def clone_time(git_dir):
+    log = git_dir / "logs" / "HEAD"
+    ordinary(log)
+    if log.is_file():
+        with log.open(encoding="utf-8", errors="replace") as handle:
+            first_line = handle.readline()
+        match = re.search(r" (\d+) [+-]\d{4}\tclone:", first_line)
+        if match:
+            return timestamp_date(int(match[1]))
+    return None
+
+
+def timestamp_date(value):
+    if type(value) in (int, float) and value > 0:
+        try:
+            return datetime.fromtimestamp(value)
+        except (OSError, OverflowError, ValueError):
+            pass
+    return None
+
+
+def oldest_date(*dates):
+    return min((date for date in dates if date is not None), default=None)
+
+
+def first_arrival(install, home, *, installs=None):
+    """Find the oldest known Amadeus installation across this user's PC."""
+    if installs is None:
+        roots = [path for kind, path, _ in candidates(home, None, None) if kind == "conda"]
+        installs = amadeus_installs(install, home, roots)
+    arrived = None
+    for root in installs:
+        project = root / "Amadeus-Project"
+        git_dir = project / ".git"
+        try:
+            remembered = read_json(project / ".runtime" / "first_arrival.json", None)
+            if isinstance(remembered, str):
+                arrived = oldest_date(arrived, parse_date(remembered))
+        except (OSError, ValueError):
+            pass
+        try:
+            ordinary(root)
+            arrived = oldest_date(arrived, clone_time(git_dir))
+        except (OSError, ValueError):
+            pass
+        try:
+            ordinary(root)
+            birth = installation_time(root) if root.is_dir() else None
+            if birth is None:
+                for path in (git_dir / "description", git_dir / "config"):
+                    ordinary(path)
+                    if path.is_file():
+                        birth = oldest_date(birth, timestamp_date(path.stat().st_mtime))
+            arrived = oldest_date(arrived, birth)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+    return arrived
+
+
+def remember_first_arrival(install, home):
+    arrived = first_arrival(install, home)
+    if arrived:
+        save_json(install / "Amadeus-Project" / ".runtime" / "first_arrival.json", arrived.isoformat())
+
+
+def folder_install_date(path):
+    if not path.is_dir():
+        return None
+    birth = installation_time(path)
+    if birth is not None or WINDOWS:
+        return birth
+    return oldest_date(timestamp_date(path.stat().st_mtime), *(
+        timestamp_date(info.st_mtime) for _, info in tree_files(path, allow_links=True, include_dirs=True)
+        if not linked(info)))
+
+
+def windows_install_date(registration):
+    if registration and re.fullmatch(r"\d{8}", registration.date):
+        try:
+            # A day-only record proves precedence only after the whole day has passed.
+            return datetime.strptime(registration.date, "%Y%m%d").replace(hour=23, minute=59, second=59,
+                                                                          microsecond=999999)
+        except ValueError:
+            pass
+    return None
+
+
+def conda_install_date(path):
+    history = path / "conda-meta" / "history"
+    ordinary(history)
+    if history.is_file():
+        with history.open(encoding="utf-8", errors="replace") as handle:
+            for line in handle:
+                match = re.fullmatch(r"==> (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) <==\s*", line)
+                if match:
+                    return parse_date(match[1])
+    return None
+
+
+def brew_install_date(path):
+    dates = []
+    for keg in path.iterdir():
+        try:
+            ordinary(keg)
+            if keg.is_dir():
+                receipt = read_json(keg / "INSTALL_RECEIPT.json", {})
+                if isinstance(receipt, dict):
+                    dates.append(timestamp_date(receipt.get("time")))
+        except (OSError, ValueError):
+            continue
+    return oldest_date(*dates)
+
+
+def clt_install_date():
+    try:
+        receipt = plistlib.loads(mac_tool_output("/usr/sbin/pkgutil", "--pkg-info-plist", MAC_CLT_PKG))
+        if isinstance(receipt, dict):
+            return timestamp_date(receipt.get("install-time"))
+    except (OSError, ValueError, plistlib.InvalidFileException, subprocess.SubprocessError):
+        pass
+    return None
+
+
+def item_install_date(kind, path, registration):
+    registered = windows_install_date(registration)
+    if not path.is_dir():
+        return registered
+    dated = None
+    try:
+        if kind == "conda":
+            dated = conda_install_date(path)
+        elif kind in MAC_BREW_FORMULAE:
+            dated = brew_install_date(path)
+        elif kind == "clt":
+            dated = clt_install_date()
+    except (OSError, ValueError):
+        pass
+    try:
+        birth = installation_time(path)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        birth = None
+    known = oldest_date(registered, dated, birth)
+    if known is not None or kind in {"conda", "clt", *MAC_BREW_FORMULAE}:
+        return known
+    return folder_install_date(path)
+
+
+def owned_before_arrival(installed, arrived):
+    return bool(installed and arrived and installed < arrived - timedelta(hours=AMADEUS_ARRIVAL_WINDOW_HOURS))
 
 
 def windows_tool_locations():
@@ -1360,7 +1055,7 @@ def windows_tool_locations():
         for name in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
             if parent := os.environ.get(name):
                 yield kind, Path(parent) / folder, "machine"
-        if kind == "win-lfs" and (local := os.environ.get("LOCALAPPDATA")):
+        if (local := os.environ.get("LOCALAPPDATA")):
             yield kind, Path(local) / "Programs" / folder, "user"
 
 
@@ -1369,7 +1064,10 @@ def candidates(home, user_packages, machine_packages):
     if WINDOWS and os.environ.get("ProgramData"):
         conda.append((Path(os.environ["ProgramData"]) / "miniconda3", "machine"))
     if WINDOWS and os.environ.get("LOCALAPPDATA"):
-        conda.append((Path(os.environ["LOCALAPPDATA"]) / "Continuum" / "miniconda3", "user"))
+        local = Path(os.environ["LOCALAPPDATA"])
+        conda.extend(((local / "Continuum/miniconda3", "user"), (local / "miniconda3", "user")))
+    if WINDOWS:
+        conda.append((home / "miniforge3", "user"))
     if not WINDOWS:
         conda.extend((path / "miniforge3", "user") for path in (home, home / ".amadeus-tools"))
     for path, scope in conda:
@@ -1396,25 +1094,139 @@ def size_of(path):
     return sum(info.st_size for _, info in tree_files(path, allow_links=True) if not linked(info)) / GIB
 
 
-def verified_legacy_conda_roots(install, home):
-    project = install / "Amadeus-Project"
-    allowed = {path for kind, path, _ in candidates(home, None, None) if kind == "conda"}
-    verified = set()
-    for event in archived_events(install, project, home):
-        root = event.path
-        if (event.kind != "conda" or root not in allowed or root in verified
-                or root.is_relative_to(install) or install.is_relative_to(root)):
+def legacy_conda_roots(install, home):
+    allowed = [(path, scope) for kind, path, scope in candidates(home, None, None) if kind == "conda"]
+    arrived = first_arrival(install, home)
+    registrations = windows_registrations()
+    for root, scope in sorted(allowed):
+        if root.is_relative_to(install) or install.is_relative_to(root):
             continue
         try:
-            conda = root / "bin" / "conda"
+            conda = root / ("Scripts/conda.exe" if WINDOWS else "bin/conda")
             ordinary(conda)
-            info = read_json(root / ".installer.info", {})
-            if (conda.is_file() and isinstance(info, dict) and info.get("name") == event.product
-                    and info.get("type") == "sh" and info.get("version") and conda_event_matches(root, event)):
-                verified.add(root)
+            registration = matching_registration(registrations, "conda", root, scope)
+            if conda.is_file() and not owned_before_arrival(item_install_date("conda", root, registration), arrived):
+                yield root
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
-    return sorted(verified)
+
+
+def conda_cache_roots(home, known, extra=()):
+    roots = dict(known)
+    try:
+        registered = environment_registry(home)
+    except (OSError, ValueError):
+        registered = []
+    bases = {path.parent.parent if path.parent.name == "envs" else path for path in registered}
+    bases.update((home / "anaconda3", *extra))
+    system = [Path(os.environ[name]) for name in ("ProgramData", "ProgramFiles", "ProgramW6432", "ProgramFiles(x86)")
+              if WINDOWS and os.environ.get(name)]
+    for path in bases - roots.keys():
+        try:
+            conda = path / ("Scripts/conda.exe" if WINDOWS else "bin/conda")
+            ordinary(conda)
+            if conda.is_file():
+                roots[path] = "machine" if any(path.is_relative_to(parent) for parent in system) else "user"
+        except (OSError, ValueError):
+            continue
+    return roots.items()
+
+
+def legacy_conda_locations(install, home, extra=()):
+    known = [(path, scope) for kind, path, scope in candidates(home, None, None) if kind == "conda"]
+    record = install / "Amadeus-Project/.runtime/conda_exe.txt"
+    try:
+        ordinary(record)
+        if record.is_file():
+            extra = (*extra, Path(record.read_text(encoding="utf-8-sig").strip()).parent.parent)
+    except (OSError, ValueError):
+        pass
+    return {path: scope for path, scope in (*conda_cache_roots(home, known, extra), (home / ".conda", "user"))
+            if not path.is_relative_to(install) and not install.is_relative_to(path)
+            and path.parent.name.lower() != "runtime"}
+
+
+def legacy_named_envs(install, home, roots, names):
+    paths = set()
+    for root in roots:
+        folder = root / "envs"
+        try:
+            ordinary(folder)
+            if folder.is_dir():
+                paths.update(path for path in folder.iterdir() if path.name.lower() in names)
+        except (OSError, ValueError):
+            continue
+    try:
+        paths.update(path for path in environment_registry(home) if path.name.lower() in names)
+    except (OSError, ValueError):
+        pass
+    records = install / "Amadeus-Project/.runtime"
+    for file in ("app_python.txt", "cm_python.txt", "voice_python.txt"):
+        try:
+            record = records / file
+            ordinary(record)
+            if record.is_file():
+                exe = Path(record.read_text(encoding="utf-8-sig").strip())
+                path = exe.parent if WINDOWS else exe.parent.parent
+                if path.name.lower() in names:
+                    paths.add(path)
+        except (OSError, ValueError):
+            continue
+    for path in sorted(paths):
+        try:
+            if (path.is_relative_to(install) or install.is_relative_to(path)
+                    or path.parent.name.lower() == "envs" and path.parent.parent.name.lower() == "runtime"):
+                continue
+            ordinary(path, leaf_link=True)
+            if (info := metadata(path)) and (linked(info) or stat.S_ISDIR(info.st_mode)):
+                yield path
+        except (OSError, ValueError):
+            continue
+
+
+def legacy_tool_name(name):
+    return (name.lower() in LEGACY_TOOL_NAMES or LEGACY_TOOL_DOWNLOAD.fullmatch(name)
+            or name.lower().endswith("-unpack") or LEGACY_CONDA_DOWNLOAD.fullmatch(name)
+            or re.fullmatch(r"git-lfs-\d+(?:\.\d+)+", name, re.I))
+
+
+def migration_paths(install, home, extra=()):
+    roots = legacy_conda_locations(install, home, extra)
+    installs = amadeus_installs(install, home, roots)
+    arrived = first_arrival(install, home, installs=installs)
+    for env in legacy_named_envs(install, home, roots, conda_env_names(installs)):
+        try:
+            ordinary(env)
+            if not owned_before_arrival(conda_install_date(env), arrived):
+                yield "env", env
+        except (OSError, ValueError):
+            continue
+    tools = home / ".amadeus-tools"
+    record = install / "Amadeus-Project/.runtime/tools_dir.txt"
+    dirs = {tools}
+    try:
+        ordinary(record)
+        if record.is_file():
+            previous = Path(record.read_text(encoding="utf-8-sig").strip())
+            if previous.name == "tools" and previous.parent.name == "runtime" and not previous.is_relative_to(install):
+                dirs.add(previous)
+    except (OSError, ValueError):
+        pass
+    for root in sorted(dirs):
+        try:
+            ordinary(root)
+            if not root.is_dir():
+                continue
+            for part in root.iterdir():
+                if legacy_tool_name(part.name):
+                    ordinary(part, leaf_link=True)
+                    info = metadata(part)
+                    if info and not linked(info):
+                        date = folder_install_date(part) if part.is_dir() else installation_time(part)
+                        if owned_before_arrival(date, arrived):
+                            yield "keep-tool", part
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
 
 
 def matching_registration(records, kind, path, scope):
@@ -1422,8 +1234,6 @@ def matching_registration(records, kind, path, scope):
     if len(by_path) != 1:
         return None
     entry = by_path[0]
-    if not entry.version:
-        return None
     if kind == "ffmpeg" and entry.package == FFMPEG_ID:
         return entry
     if kind == "conda":
@@ -1471,26 +1281,32 @@ def registration_prefix(entry, kind):
         if kind != "win-node":
             executable = inno_tool_uninstaller(entry)
             return executable.parent if executable else None
+        if entry.scope == "user" and (local := os.environ.get("LOCALAPPDATA")):
+            return Path(local) / "Programs" / WINDOWS_TOOL_FOLDERS[kind]
         system_programs = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles")
         return Path(system_programs) / "nodejs" if system_programs and entry.scope == "machine" else None
     location = Path(entry.path) if entry.path else None
     if kind != "conda":
         return location
+    if not entry.name or entry.name.split(maxsplit=1)[0] not in {"Miniconda3", "Miniforge3"}:
+        return None
     # Constructor's NSIS uninstall entry can omit InstallLocation.
     executable = conda_uninstaller_path(entry)
-    if executable and (location is None or executable.parent == location):
-        return executable.parent
-    return None
+    if executable:
+        return executable.parent if location is None or executable.parent == location else None
+    return location
 
 
 def registered_uninstaller(path, entry):
-    executable = conda_uninstaller_path(entry)
-    if not executable or executable.parent != path:
-        raise ValueError("the original Conda uninstaller could not be verified")
-    ordinary(executable)
-    if not executable.is_file():
-        raise ValueError("the original Conda uninstaller is missing")
-    return executable
+    executable = conda_uninstaller_path(entry) if entry else None
+    if executable and executable.parent != path:
+        raise ValueError("the registered Conda uninstaller is outside its prefix")
+    candidates = [executable] if executable else [path / f"Uninstall-{name}.exe" for name in ("Miniconda3", "Miniforge3")]
+    for candidate in candidates:
+        ordinary(candidate)
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def windows_nsis_effects(path, registration):
@@ -1504,15 +1320,11 @@ def windows_nsis_effects(path, registration):
             return ""
 
     command_processor = r"Software\Microsoft\Command Processor"
-    for hive, environment in ((winreg.HKEY_CURRENT_USER, "Environment"),
-                              (winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")):
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
         if "conda" in read(hive, command_processor, "AutoRun").lower():
             raise ValueError("a cmd.exe AutoRun entry could be changed by this Conda uninstaller")
-        if any(Path(os.path.expandvars(entry.strip(' "'))).is_relative_to(path)
-               for entry in read(hive, environment, "Path").split(";") if entry.strip()):
-            raise ValueError("the Conda prefix has a saved PATH entry of unknown ownership")
-
-    effects = [f"HKCU\\{UNINSTALL_KEY}\\{registration.key}"]
+    scope_key = "HKLM" if registration and registration.scope == "machine" else "HKCU"
+    effects = [f"{scope_key}\\{UNINSTALL_KEY}\\{registration.key}"] if registration else []
     python_core = r"Software\Python\PythonCore"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, python_core) as key:
@@ -1528,47 +1340,30 @@ def windows_nsis_effects(path, registration):
     return effects
 
 
-def verified_nsis(path, registration, reference):
-    if registration.scope != "user" or registration.version not in KNOWN_NSIS_BUILDS or not reference:
-        raise ValueError("this Conda uninstaller build or scope has not been verified")
-    marker = path / ".nonadmin"
-    ordinary(marker)
-    if not marker.is_file() or marker.stat().st_size:
-        raise ValueError("the Conda uninstaller's per-user scope could not be verified")
-    current = read_json(reference / ".installer.info", {})
-    original = read_json(path / ".installer.info", {})
-    if (not current or original != current or original.get("name") != "Miniconda3"
-            or original.get("version") != registration.version or original.get("type") != "exe"):
-        raise ValueError("there is no matching trusted Miniconda build in Amadeus's runtime")
-    hook = path / "pre_uninstall.bat"
-    trusted_hook = reference / "pre_uninstall.bat"
-    ordinary(trusted_hook)
-    # The same Miniconda build in Amadeus's runtime carries the stock script: an identical copy is stock too.
-    if metadata(hook) and read_config(hook).strip() != ":: this is an empty pre uninstall .bat script" and not (
-            trusted_hook.is_file() and not trusted_hook.is_symlink() and hook.read_bytes() == trusted_hook.read_bytes()):
-        raise ValueError("the Conda uninstaller has an unverified pre-uninstall script")
-    files = [registered_uninstaller(path, registration), path / "_conda.exe", path / "condabin" / "conda.bat"]
-    if metadata(hook):
-        files.append(hook)
-    hashes = {}
-    for file in files:
-        copy = reference / file.relative_to(path)
-        ordinary(file)
-        ordinary(copy)
-        if not file.is_file() or not copy.is_file() or (checksum := digest(file)) != digest(copy):
-            raise ValueError("the Conda uninstaller files differ from the matching trusted build")
-        hashes[str(file)] = checksum
-    return {"hashes": hashes, "expected_effects": windows_nsis_effects(path, registration)}
+def conda_vendor_record(path, registration):
+    executable = registered_uninstaller(path, registration) if WINDOWS else path / "uninstall.sh"
+    if executable is not None:
+        ordinary(executable)
+    if executable is None or not executable.is_file():
+        if WINDOWS and registration and registration.package in WINDOWS_CONDA_IDS:
+            return {"method": "winget"}
+        return {}
+    result = {"method": "conda-uninstaller", "files": {str(executable): instance(executable)},
+              "executable": str(executable)}
+    if WINDOWS:
+        result["hashes"] = {str(executable): digest(executable)}
+        result["expected_effects"] = windows_nsis_effects(path, registration)
+    return result
 
 
-def embedder_proof(path, runtime_model, event):
+def embedder_proof(path, runtime_model):
     locks = path.parent / ".locks" / MODEL
     ordinary(locks)
     shared = {}
     source = resolved_model_files(path, shared=shared)
     target = resolved_model_files(runtime_model, copied_blobs=True)
-    if source.keys() != target.keys() or not original_file(path / "refs" / "main", event):
-        raise ValueError("its current revision does not match the recorded download and runtime copy")
+    if source.keys() != target.keys():
+        raise ValueError("its current revision does not match the runtime copy")
     hashes = {file: data["sha256"] for file, data in shared.items()}
     verified = {}
     for name, file in source.items():
@@ -1614,39 +1409,6 @@ def model_locks(folder, allowed):
     return {"key": instance(folder), "files": files}
 
 
-def ffmpeg_archive_inventory(version):
-    """Read the publisher's ZIP directory without downloading the binaries."""
-    if not re.fullmatch(r"\d+(?:\.\d+){1,3}", version):
-        raise ValueError("the logged FFmpeg archive version is unsupported")
-    url = f"https://github.com/GyanD/codexffmpeg/releases/download/{version}/ffmpeg-{version}-full_build.zip"
-
-    def read_range(start, end, total=None):
-        request = Request(url, headers={"Range": f"bytes={start}-{end}", "Accept-Encoding": "identity"})
-        with urlopen(request, timeout=ARCHIVE_TIMEOUT) as response:
-            origin = urlsplit(response.geturl())
-            bounds = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
-            if (origin.scheme != "https" or origin.hostname not in ("github.com", "release-assets.githubusercontent.com",
-                                                                    "objects.githubusercontent.com")
-                    or response.status != 206 or not bounds):
-                raise ValueError("the publisher's FFmpeg archive directory was unavailable")
-            first, last, archive_size = map(int, bounds.groups())
-            if (first, last) != (start, end) or last >= archive_size or (total is not None and archive_size != total):
-                raise ValueError("the publisher returned a different FFmpeg archive range")
-            length = end - start + 1
-            body = response.read(length + 1)
-            if len(body) != length:
-                raise ValueError("the publisher returned an incomplete or oversized FFmpeg archive range")
-            return archive_size, body
-
-    try:
-        total, _ = read_range(0, 0)
-        _, tail = read_range(max(0, total - ARCHIVE_TAIL), total - 1, total)
-        with zipfile.ZipFile(io.BytesIO(tail)) as archive:
-            return {Path(file.filename): None if file.is_dir() else (file.file_size, file.CRC) for file in archive.infolist()}
-    except (OSError, zipfile.BadZipFile):
-        raise ValueError("the publisher's FFmpeg archive inventory could not be read") from None
-
-
 def verify_winget_index(index, path, inventory):
     ordinary(index)
     try:
@@ -1657,7 +1419,7 @@ def verify_winget_index(index, path, inventory):
     aliases = path.parent.parent / "Links"
     for entry, target in rows:
         item = Path(entry)
-        if item.is_relative_to(path) and item.relative_to(path) in inventory:
+        if item.is_relative_to(path) and ".." not in item.parts:
             ordinary(item)
             continue
         destination = Path(target or "")
@@ -1670,65 +1432,23 @@ def verify_winget_index(index, path, inventory):
             raise ValueError("a WinGet command alias has changed")
 
 
-def stock_ffmpeg(path, registration):
-    inventory = ffmpeg_archive_inventory(registration.version)
-    for relative in tuple(inventory):
-        for parent in relative.parents:
-            inventory.setdefault(parent, None)
-    index = path / f"{registration.key}.db"
-    if index.parent != path:
-        raise ValueError("the WinGet registration has an invalid inventory name")
-    if metadata(index):
-        verify_winget_index(index, path, inventory)
-    seen = set()
-    executables = []
-    for file, info in tree_files(path, include_dirs=True):
-        if file == index:
-            continue
-        relative = file.relative_to(path)
-        if relative not in inventory or (inventory[relative] is None) != stat.S_ISDIR(info.st_mode):
-            raise ValueError("the WinGet package contains unverified files or folders")
-        if inventory[relative] is None:
-            continue
-        size, checksum = inventory[relative]
-        if info.st_size != size:
-            raise ValueError("a WinGet package file differs from the publisher's archive")
-        crc = 0
-        with file.open("rb") as source:
-            for chunk in iter(lambda: source.read(1024 * 1024), b""):
-                crc = zlib.crc32(chunk, crc)
-        if crc != checksum:
-            raise ValueError("a WinGet package file differs from the publisher's archive")
-        seen.add(relative)
-        if file.name.lower() in ("ffmpeg.exe", "ffprobe.exe"):
-            executables.append(file)
-    if seen != {relative for relative, entry in inventory.items() if entry is not None}:
-        raise ValueError("the WinGet package is missing files from the publisher's archive")
-    if sorted(file.name.lower() for file in executables) != ["ffmpeg.exe", "ffprobe.exe"]:
-        raise ValueError("the WinGet folder lacks a unique ffmpeg.exe and ffprobe.exe")
-    return executables
-
-
-def windows_tool_proof(kind, path, events, registration, size):
-    if not registration:
-        raise ValueError("there is no matching uninstall registration")
-    if not any(event.started.strftime("%Y%m%d") <= registration.date <= event.time.strftime("%Y%m%d")
-               and near_event(path, event) for event in events):
-        raise ValueError("the registered installation does not match the legacy install window")
-    markers = [path / relative for relative in WINDOWS_TOOL_FILES[kind]]
-    if kind == "win-node":
-        markers.append(path / "node_modules/npm/bin/npm-cli.js")
-    else:
-        uninstaller = inno_tool_uninstaller(registration)
-        if not uninstaller or uninstaller.parent != path:
-            raise ValueError("the registered Inno uninstaller is outside the program folder")
-        markers += [uninstaller, uninstaller.with_suffix(".dat")]
-    for item in markers:
-        ordinary(item)
-        if not item.is_file() or not item.stat().st_size:
-            raise ValueError("the legacy program is missing files from a complete installation")
-    return {"method": "winget", "key": instance(path), "size": size, "registration": asdict(registration),
-            "tree": tree_inventory(path)}
+def windows_tool_proof(kind, path, registration, size):
+    method = "winget" if registration else "tree"
+    result = {"method": method, "key": instance(path) if metadata(path) else None,
+              "size": size, "tree": tree_inventory(path) if metadata(path) else {}}
+    if registration:
+        if kind in {"win-git", "win-lfs"}:
+            uninstaller = inno_tool_uninstaller(registration)
+            if not uninstaller or uninstaller.parent != path:
+                raise ValueError("the registered Inno uninstaller is outside the program folder")
+        result["registration"] = asdict(registration)
+    elif kind in {"win-git", "win-lfs"} and metadata(path):
+        uninstallers = [file for file in path.glob("unins*.exe") if re.fullmatch(r"unins\d{3}\.exe", file.name, re.I)]
+        if len(uninstallers) == 1:
+            executable = uninstallers[0]
+            ordinary(executable)
+            result.update(method="inno", executable=str(executable), files={str(executable): instance(executable)})
+    return result
 
 
 def mac_tool_output(*command):
@@ -1736,35 +1456,6 @@ def mac_tool_output(*command):
     return subprocess.run(command, capture_output=True, check=True, timeout=UNINSTALL_TIMEOUT, env=environment).stdout
 
 
-def mac_clt_inventory(path):
-    prefix_info = plistlib.loads(mac_tool_output("/usr/sbin/pkgutil", "--pkg-info-plist", MAC_CLT_PKG))
-    if not isinstance(prefix_info, dict) or not isinstance(prefix_info.get("install-time"), (int, float)):
-        raise ValueError("the Apple package receipt has no installation date")
-    installed = datetime.fromtimestamp(prefix_info["install-time"])
-    known = set()
-    packages = mac_tool_output("/usr/sbin/pkgutil", "--pkgs=com.apple.pkg.CLTools_.*").decode().splitlines()
-    if MAC_CLT_PKG not in packages:
-        raise ValueError("the Apple Command Line Tools package receipt is missing")
-    for package in packages:
-        if not re.fullmatch(r"com\.apple\.pkg\.CLTools_[A-Za-z0-9_.-]+", package):
-            continue
-        receipt = plistlib.loads(mac_tool_output("/usr/sbin/pkgutil", "--pkg-info-plist", package))
-        if not isinstance(receipt, dict) or not isinstance(receipt.get("install-location"), str):
-            raise ValueError("an Apple package receipt has no installation location")
-        location = Path("/") / receipt["install-location"]
-        if ".." in location.parts or receipt.get("volume", "/") != "/":
-            raise ValueError("an Apple package receipt names an unexpected location")
-        for entry in mac_tool_output("/usr/sbin/pkgutil", "--files", package).decode().splitlines():
-            file = location / entry
-            if ".." not in file.parts and file.is_relative_to(path):
-                known.add(file)
-    for marker in (path / "usr/bin/git", path / "usr/bin/clang"):
-        ordinary(marker)
-        if marker not in known or not marker.is_file():
-            raise ValueError("the Apple tools installation is incomplete")
-    if any(file not in known for file, _ in tree_files(path, allow_links=True)):
-        raise ValueError("the Apple tools folder contains files outside Apple's package receipts")
-    return installed
 
 
 def brew_executable(path):
@@ -1778,130 +1469,133 @@ def brew_executable(path):
     raise ValueError("the associated Homebrew executable is unavailable")
 
 
-def mac_tool_proof(kind, path, events, size, install):
-    if not events:
-        raise ValueError("there is no matching legacy install log")
-    if kind == "clt":
-        installed = mac_clt_inventory(path)
-        version = None
-        method = "clt"
-    else:
-        formula = MAC_BREW_FORMULAE[kind]
-        kegs = list(path.iterdir())
-        if len(kegs) != 1:
-            raise ValueError("the formula does not have one verifiable installed version")
-        keg = kegs[0]
-        receipt = read_json(keg / "INSTALL_RECEIPT.json", {})
-        marker = keg / "bin" / formula
-        ordinary(marker)
-        source = receipt.get("source") if isinstance(receipt, dict) else None
-        if (not marker.is_file() or not isinstance(source, dict) or source.get("tap") != "homebrew/core"
-                or not receipt.get("installed_on_request") or not isinstance(receipt.get("time"), (int, float))):
-            raise ValueError("the Homebrew keg is missing its executable or a stock install receipt")
-        installed = datetime.fromtimestamp(receipt["time"])
-        version = keg.name
-        method = "brew"
-        if formula == "git-lfs":
-            # "Git-LFS ready" also followed the ZIP fallback. The separate
-            # Brew transcript must actually name the installed Cellar keg.
-            log = install / "git-lfs-err.log"
-            if not metadata(log) or not any(
-                    line.lstrip("🍺 ").startswith(str(keg) + ":") for line in read_config(log).splitlines()):
-                raise ValueError("the Git LFS log does not confirm Homebrew installed this keg")
-    if not any(event.started <= installed <= event.time + LOG_RESOLUTION
-               and (not event.version or event.version == version) for event in events):
-        raise ValueError("the package receipt does not match the legacy install window and version")
-    return {"method": method, "key": instance(path), "size": size, "tree": tree_inventory(path)}
+def mac_tool_proof(kind, path, size):
+    return {"method": "clt" if kind == "clt" else "brew", "key": instance(path),
+            "size": size, "tree": tree_inventory(path)}
 
 
-def proof(kind, path, events, registration, runtime_model, links, home, size, reference=None, *, runtime=None):
-    ordinary(path)
-    applicable = [event for event in reversed(events) if event.kind == kind and event.path in (None, path)]
-    if kind in WINDOWS_TOOL_IDS:
-        return windows_tool_proof(kind, path, applicable, registration, size)
-    if kind in MAC_BREW_FORMULAE or kind == "clt":
-        return mac_tool_proof(kind, path, applicable, size, runtime.parent)
-    if kind == "ffmpeg" and registration:
-        installed = [entry for entry in windows_registrations() if entry.package == FFMPEG_ID]
+def conda_env_names(installs):
+    suffixes = {""}
+    for install in installs:
+        try:
+            suffixes.add(recorded_env_suffix(install / "runtime"))
+        except (OSError, ValueError):
+            continue
+    return {name + suffix.lower() for name in CONDA_ENV_NAMES for suffix in suffixes}
 
-        def logged(event):
-            if (event.product, event.version, event.scope) == (None, None, None) and len(installed) == 1:
-                # Older installers (v2.1.1 onward) ran `winget install -e --id Gyan.FFmpeg` with its output hidden:
-                # winget's default scope for this portable package is the current user; the version was not logged.
-                return FFMPEG_ID, registration.version, "user"
-            return event.product, event.version, event.scope
-        applicable = [event for event in applicable if logged(event) ==
-                      (registration.package, registration.version, registration.scope)]
-        if not applicable:
-            raise ValueError("the logged FFmpeg package, version and scope do not match the WinGet registration")
-    event = next((event for event in applicable if (conda_event_matches(path, event) if kind == "conda"
-                                                   else near_event(path, event))), None)
-    if event is None:
-        raise ValueError("the current installation could not be matched to an Amadeus install event")
-    if registration and (registration.date or kind == "ffmpeg") and registration.date != event.time.strftime("%Y%m%d"):
-        raise ValueError("the registered install date differs from the Amadeus log")
-    result = {"key": instance(path), "method": "tree", "size": size}
-    if kind == "ffmpeg":
-        if registration is None:
-            raise ValueError("there is no matching WinGet installation record")
-        # WinGet can preserve the zip's timestamps. Only the package directory dates this install.
-        inventory = tree_inventory(path)
-        executables = stock_ffmpeg(path, registration)
-        if tree_inventory(path) != inventory:
-            raise ValueError("the WinGet folder changed while checking the archive")
-        result.update(method="winget", files={str(file): instance(file) for file in executables}, tree=inventory)
-    elif kind == "conda":
-        if WINDOWS and registration is None:
-            raise ValueError("there is no matching Conda uninstall registration")
-        installer = read_json(path / ".installer.info", {})
-        if installer and (installer.get("name") != event.product or
-                          (registration and registration.version != installer.get("version"))):
-            raise ValueError("the installed Conda identity differs from the recorded installation")
-        if registration and not registration.name.startswith(event.product + " ") and registration.name != event.product:
-            raise ValueError("the registered Conda distribution differs from the log")
-        leftovers = set()
-        result["edits"] = stock_conda(path, links, home, event.product, event, reference, runtime=runtime, leftovers=leftovers)
-        if leftovers:
-            result["conda_leftovers"] = sorted(str(env) for env in leftovers)
-        result["conda_event"] = {"time": event.time.isoformat(), "started": event.started.isoformat() if event.started else None,
-                                 "unix_undated": event.unix_undated, "shell_init": event.shell_init,
-                                 "notify_setting": event.notify_setting,
-                                 "install_finished": event.install_finished.isoformat() if event.install_finished else None}
-        if WINDOWS:
-            result.update(verified_nsis(path, registration, reference))
-        executable = registered_uninstaller(path, registration) if WINDOWS else path / "uninstall.sh"
-        ordinary(executable)
-        # The vendor can ship history and its uninstaller support files with build-time timestamps.
-        conda_files = [path / "conda-meta" / "history"]
-        if executable.is_file():
-            conda_files.append(executable)
+
+def conda_contents(root, home, links, names, arrived=None):
+    """Return the user's work and the Amadeus environments within this prefix."""
+    envs = root / "envs"
+    ordinary(envs)
+    user, amadeus = set(), set()
+    if envs.is_dir():
+        for path in envs.iterdir():
+            info = path.lstat()
+            if path.name == ".conda_envs_dir_test" and stat.S_ISREG(info.st_mode) and not info.st_size:
+                continue
+            if path in links and same_link(path, links[path]):
+                amadeus.add(path)
+            elif (not linked(info) and stat.S_ISDIR(info.st_mode) and path.name.lower() in names
+                  and not owned_before_arrival(conda_install_date(path), arrived)):
+                amadeus.add(path)
+            else:
+                user.add(path)
+    for file, info in tree_files(root, allow_links=True, skip=(("envs",),)):
+        if not linked(info) and file.name == "history" and file.parent.name == "conda-meta" and file.parent.parent != root:
+            user.add(file.parent.parent)
+    for path in root.iterdir():
+        info = path.lstat()
+        if stat.S_ISDIR(info.st_mode) and not linked(info) and any(metadata(path / marker) for marker in (".git", "pyproject.toml")):
+            user.add(path)
+    for path in environment_registry(home):
+        if path != root and path.is_relative_to(root) and path not in amadeus and ".." not in path.parts:
+            ordinary(path, leaf_link=True)
+            if metadata(path):
+                user.add(path)
+    return user, amadeus
+
+
+def cleanup_conda_edits(root, home, arrived, *, removing):
+    edits = []
+    settings = home / ".condarc"
+    ordinary(settings)
+    if settings.is_file():
+        data = settings.read_bytes().decode("utf-8")
+        info = settings.stat()
+        birth = installation_time(settings)
+        edited = timestamp_date(info.st_mtime)
+        dates = [date for date in (birth, edited) if date is not None]
+        if not owned_before_arrival(max(dates, default=None), arrived):
+            matches = re.findall(r"(?m)^notify_outdated_conda: false(?:\r?\n|$)", data)
+            newline = "\r\n" if "\r\n" in data else "\n"
+            stock = MINIFORGE_CHANNELS.replace("\n", newline)
+            channel = "channels:" + newline + "  - conda-forge" + newline
+            fragment = matches[0] if len(matches) == 1 else ""
+            after = data.replace(fragment, "", 1) if fragment else data
+            if (not WINDOWS and root.name.lower() == "miniforge3"
+                    and not owned_before_arrival(birth, arrived)):
+                for generated in (stock, channel):
+                    if (after.startswith(generated) or newline + generated in after) and after.count(generated) == 1:
+                        tail = after.split(generated, 1)[1]
+                        if not tail.startswith((" ", "\t", "-")):
+                            after = after.replace(generated, "", 1)
+                            break
+            if data != after:
+                edits.append(edit_receipt(settings, data, data, after=after, remove_empty=removing and not WINDOWS))
+    if removing and not WINDOWS:
+        for shell in ("bash", "zsh"):
+            profile = home / f".{shell}rc"
+            ordinary(profile)
+            if profile.is_file():
+                contents = profile.read_bytes().decode("utf-8")
+                block = conda_init_block(root, shell)
+                matches = [fragment for fragment in (block, block.replace("\n", "\r\n"))
+                           if contents.count(fragment) == 1]
+                if len(matches) == 1:
+                    edits.append(edit_receipt(profile, contents, matches[0]))
+    return edits
+
+
+def assert_vendor_tree(path):
+    # Vendor commands can run their own recursive cleanup. Do not pass them any
+    # junctions or external symlinks.
+    for file, info in tree_files(path, allow_links=True):
+        if linked(info):
             if WINDOWS:
-                names = ("pre_uninstall.bat", "_conda.exe", "condabin/conda.bat")
-                conda_files.extend(path / name for name in names if metadata(path / name))
-            result["method"] = "conda-uninstaller"
-        for file in conda_files:
-            ordinary(file)
-            if not file.is_file() or datetime.fromtimestamp(file.stat().st_mtime) > event.time + LOG_RESOLUTION:
-                raise ValueError("Conda's history or uninstaller files changed after installation")
-        if result["method"] == "conda-uninstaller":
-            result["files"] = {str(file): instance(file) for file in conda_files}
-            result["file_mtimes"] = {str(file): file.stat().st_mtime_ns for file in conda_files}
-        result["product"] = event.product
-        result["links"] = {str(old): str(new) for old, new in links.items()
-                           if old.parent == path / "envs" and old not in leftovers}
-    else:
-        result.update(embedder_proof(path, runtime_model, event))
+                raise ValueError("the vendor folder contains an unexpected link")
+            confined_conda_link(file, path)
+
+
+def proof(kind, path, registration, runtime_model, links, size, *, conda_envs=(), edits=()):
+    ordinary(path)
+    if kind in WINDOWS_TOOL_IDS:
+        return windows_tool_proof(kind, path, registration, size)
+    if kind in MAC_BREW_FORMULAE or kind == "clt":
+        return mac_tool_proof(kind, path, size)
+    exists = bool(metadata(path))
+    result = {"key": instance(path) if exists else None, "method": "tree", "size": size,
+              "tree": tree_inventory(path) if exists else {}}
+    if kind == "ffmpeg" and registration:
+        result["method"] = "winget"
+        if exists:
+            verify_portable_targets(path, registration, result["tree"])
+    elif kind == "conda":
+        result["edits"] = edits
+        result["conda_leftovers"] = sorted(str(env) for env in conda_envs - links.keys())
+        result["links"] = {str(old): str(links[old]) for old in conda_envs & links.keys()}
+        result.update(conda_vendor_record(path, registration))
+        for old in result["links"]:
+            result["tree"].pop(Path(old).relative_to(path).as_posix(), None)
+    elif kind == "embedder":
+        result.update(embedder_proof(path, runtime_model))
     if registration:
         result["registration"] = asdict(registration)
-    if result["method"] == "tree" or kind == "conda":
-        result["tree"] = tree_inventory(path)
-        for old in result.get("links", {}):
-            result["tree"].pop(Path(old).relative_to(path).as_posix(), None)
     return result
 
 
 def verify_payload(path, record):
-    if instance(path) != record["key"]:
+    if (instance(path) if metadata(path) else None) != record["key"]:
         raise ValueError("the installation at this location changed")
     for file, key in record.get("files", {}).items():
         mtime = record.get("file_mtimes", {}).get(file)
@@ -1913,21 +1607,12 @@ def verify_payload(path, record):
             raise ValueError("the installed files changed")
 
 
-def portable_receipt(proof):
-    return {"kind": "legacy-ffmpeg", "key": proof["key"], "scope": proof["registration"]["scope"],
-            "version": proof["registration"]["version"], "files": proof["files"],
-            "hashes": {name: digest(Path(name)) for name in proof["files"]}, "tree": proof["tree"]}
-
-
-def orphan_proof(path, scope, size, receipt, registrations):
-    if (not receipt or receipt.get("kind") != "legacy-ffmpeg" or receipt.get("scope") != scope
-            or any(entry.scope == scope and (entry.package == FFMPEG_ID or (entry.path and Path(entry.path) == path))
-                   for entry in registrations)):
-        raise ValueError("there is no independently verified WinGet receipt for this folder")
-    verify_payload(path, receipt)
-    if tree_inventory(path) != receipt["tree"]:
-        raise ValueError("the orphaned WinGet files no longer match the receipt")
-    return {"key": receipt["key"], "method": "tree", "tree": receipt["tree"], "size": size}
+def verify_portable_targets(path, registration, tree):
+    index = path / f"{registration.key}.db"
+    if index.parent != path or ".." in index.parts:
+        raise ValueError("the WinGet registration has an invalid inventory name")
+    if metadata(index):
+        verify_winget_index(index, path, {Path(relative) for relative in tree})
 
 
 def quarantine(path):
@@ -2135,10 +1820,12 @@ def remove_apple_tools(path, record, checkpoint):
     except OSError as exc:
         raise ValueError("sudo needs an attached terminal to remove Apple Command Line Tools") from exc
     with tty:
+        subprocess.run(["/usr/bin/sudo", "-v"], stdin=tty, stdout=tty, stderr=tty,
+                       timeout=SUDO_PROMPT_TIMEOUT, check=True)
         if path != MAC_CLT or tree_inventory(path) != record["tree"]:
             raise ValueError("the Apple tools folder changed before removal")
         checkpoint("removal-in-progress")
-        result = subprocess.run(["/usr/bin/sudo", "/bin/rm", "-rf", "--", str(path)],
+        result = subprocess.run(["/usr/bin/sudo", "-n", "/bin/rm", "-rf", "--", str(path)],
                                 stdin=tty, stdout=tty, stderr=tty, timeout=UNINSTALL_TIMEOUT)
     record["vendor_status"] = result.returncode
     checkpoint("vendor-exited")
@@ -2151,18 +1838,30 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
         raise ValueError("the uninstall registration changed")
     verify_payload(path, record)
     if record["method"] == "winget":
-        if tree_inventory(path) != record["tree"]:
+        if metadata(path) and tree_inventory(path) != record["tree"]:
             raise ValueError("the WinGet folder changed before uninstall")
+        if kind == "ffmpeg" and metadata(path):
+            verify_portable_targets(path, saved, record["tree"])
         winget = winget_command()
-        if not winget:
+        if winget:
+            command = [winget, *winget_uninstall_args(kind, scope, saved)]
+        elif kind in {"win-git", "win-lfs"}:
+            executable = inno_tool_uninstaller(saved)
+            ordinary(executable)
+            command = [str(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+        elif kind == "win-node":
+            command = [str(Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"),
+                       "/x", saved.key, "/qn", "/norestart"]
+        else:
             raise ValueError("WinGet is unavailable")
-        package = WINDOWS_TOOL_IDS.get(kind, FFMPEG_ID)
-        command = [winget, "uninstall", "--id", package, "--exact", "--scope", scope]
-        if kind == "ffmpeg":
-            command += ["--version", saved.version]
-        command += ["--source", "winget", "--silent", "--disable-interactivity"]
-        if kind == "ffmpeg":
-            command.append("--preserve")
+        if metadata(path):
+            assert_vendor_tree(path)
+    elif record["method"] == "inno":
+        executable = Path(record["executable"])
+        if executable.parent != path or tree_inventory(path) != record["tree"]:
+            raise ValueError("the Inno uninstaller or its folder changed")
+        assert_vendor_tree(path)
+        command = [str(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
     elif record["method"] == "brew":
         brew = str(brew_executable(path))
         formula = MAC_BREW_FORMULAE[kind]
@@ -2170,7 +1869,7 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
             raise ValueError("other installed Homebrew formulae depend on this formula")
         if tree_inventory(path) != record["tree"]:
             raise ValueError("the Homebrew formula changed before uninstall")
-        command = [brew, "uninstall", formula]
+        command = [brew, "uninstall", "--force", formula]
     elif record["method"] == "clt":
         remove_apple_tools(path, record, checkpoint)
         return
@@ -2179,6 +1878,9 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
             if windows_nsis_effects(path, saved) != record.get("expected_effects"):
                 raise ValueError("the Conda uninstaller's registry or shell scope changed")
             executable = registered_uninstaller(path, saved)
+            if executable is None or str(executable) != record.get("executable", str(executable)):
+                raise ValueError("the Conda uninstaller changed")
+            assert_vendor_tree(path)
             stage = vendor_stage(runtime, record)
             stage.mkdir()
             staged = stage / executable.name
@@ -2194,6 +1896,7 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
             return
         if tree_inventory(path) != record["tree"]:
             raise ValueError("the Conda folder changed before uninstall")
+        assert_vendor_tree(path)
         command = ["/bin/bash", str(path / "uninstall.sh")]
     environment = dict(os.environ)
     if not WINDOWS:
@@ -2238,6 +1941,10 @@ def removal_finished(kind, path, scope, record):
     ordinary(stage)
     if metadata(stage):
         return False
+    if "registration" in record:
+        saved = Registration(**record["registration"])
+        if remaining_registrations(kind, path, scope, saved):
+            return False
     if record["method"] == "tree":
         if record.get("locks"):
             lock = path.parent / ".locks" / MODEL
@@ -2246,9 +1953,6 @@ def removal_finished(kind, path, scope, record):
                 return False
         return all(blob["phase"] in {"retained", "removed", "absent"}
                    for blob in record.get("shared_blobs", {}).values())
-    if "registration" in record:
-        saved = Registration(**record["registration"])
-        return not remaining_registrations(kind, path, scope, saved)
     return True
 
 
@@ -2270,7 +1974,7 @@ def vendor_remainders(kind, path, scope, record):
     return locations
 
 
-def stock_tree_without_links(path, record):
+def tree_without_recorded_links(path, record):
     actual = tree_inventory(path)
     for old, target in record.get("links", {}).items():
         source = Path(old)
@@ -2292,21 +1996,21 @@ def reconcile_vendor(kind, path, scope, record, links):
             if metadata(path) and not any(path.iterdir()) and not (
                     "registration" in record and remaining_registrations(kind, path, scope, Registration(**record["registration"]))):
                 break
-            time.sleep(2)
+            time.sleep(VENDOR_POLL_SECONDS)
     if removal_finished(kind, path, scope, record):
         return
     if "registration" in record and remaining_registrations(kind, path, scope, Registration(**record["registration"])):
         raise ValueError("the vendor uninstaller left a Windows uninstall entry")
-    if kind in WINDOWS_TOOL_IDS or kind in MAC_BREW_FORMULAE or kind == "clt":
+    if kind in WINDOWS_TOOL_IDS:
         if metadata(path) and instance(path) == record["key"] and not any(path.iterdir()):
             path.rmdir()
             return
-        raise ValueError("the vendor removal left files at the original location")
+        raise ValueError("the vendor uninstaller left files at the original location")
     actual = record.get("tree", {})
     if metadata(path):
         if instance(path) != record["key"]:
             raise ValueError("the vendor folder was replaced")
-        actual = stock_tree_without_links(path, record)
+        actual = tree_without_recorded_links(path, record)
         if any(record.get("tree", {}).get(name) != stamp for name, stamp in actual.items()):
             raise ValueError("the vendor folder has changed or unverified remaining files")
         remove_conda_links(path, record, links)
@@ -2344,7 +2048,7 @@ def apply_config_edits(record, home):
         if checksum != edit["before"]:
             raise ValueError(f"the config file changed during cleanup: {path}")
         fragment = edit["fragment"].encode("utf-8")
-        after = before.replace(fragment, b"", 1)
+        after = before.replace(fragment, edit.get("replacement", "").encode("utf-8"), 1)
         if fragment not in before or hashlib.sha256(after).hexdigest() != edit["after"]:
             raise ValueError(f"the verified Conda setting could not be located: {path}")
         if not after and edit.get("remove_empty") and path.name == ".condarc" and not WINDOWS:
@@ -2353,14 +2057,14 @@ def apply_config_edits(record, home):
         replace_config(path, before, after)
 
 
-def prune_conda_env_registry(root, record, home):
+def prune_conda_env_registry(root, record, home, *, keep_base=False):
     """Drop Conda's registry lines for environments that went away with the removed prefix."""
     removed = {Path(name) for name in record.get("conda_leftovers", ())}
     if any(env.parent != root / "envs" or ".." in env.parts for env in removed):
         raise ValueError("the cleanup receipt names an unexpected Conda environment")
     registry = home / ".conda" / "environments.txt"
     ordinary(registry)
-    if not registry.is_file() or metadata(root):
+    if not registry.is_file() or (not keep_base and metadata(root)):
         return None
     old_tools = home / ".amadeus-tools"
 
@@ -2369,7 +2073,9 @@ def prune_conda_env_registry(root, record, home):
         # ~/.amadeus-tools): a line for any other environment, existing or not, is the user's.
         if not entry.is_absolute() or ".." in entry.parts or metadata(entry):
             return False
-        return entry in removed or entry == root or entry.is_relative_to(root) or (
+        if keep_base:
+            return entry in removed
+        return entry == root or entry.is_relative_to(root) or (
             entry.is_relative_to(old_tools) and not metadata(old_tools))
 
     before = registry.read_bytes()
@@ -2391,42 +2097,85 @@ def prune_conda_env_registry(root, record, home):
     return str(registry)
 
 
-def manual(kind, registration):
-    if kind in WINDOWS_TOOL_IDS:
-        scope = registration.scope if registration else "machine"
-        return f"If you no longer need it, run winget uninstall --id {WINDOWS_TOOL_IDS[kind]} --exact --scope {scope}."
+def winget_uninstall_args(kind, scope, registration):
+    package = registration.package if kind == "conda" else WINDOWS_TOOL_IDS.get(kind, FFMPEG_ID)
+    command = ["uninstall", "--id", package, "--exact", "--scope", scope]
+    if kind == "ffmpeg" and registration.version:
+        command += ["--version", registration.version]
+    command += ["--source", "winget", "--silent", "--disable-interactivity"]
+    if kind == "ffmpeg":
+        command.append("--preserve")
+    return command
+
+
+def manual(kind, path, registration, scope, record):
+    if kind in WINDOWS_TOOL_IDS or (kind == "ffmpeg" and registration):
+        if registration:
+            return " ".join(["winget", *winget_uninstall_args(kind, scope, registration)])
+        if record and record.get("method") == "inno":
+            return f'"{record["executable"]}" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
     if kind in MAC_BREW_FORMULAE:
-        return f"If you no longer need it, run brew uninstall {MAC_BREW_FORMULAE[kind]}."
+        return f"brew uninstall --force {MAC_BREW_FORMULAE[kind]}"
     if kind == "clt":
-        return f"If you no longer need it, run sudo /bin/rm -rf -- {MAC_CLT}."
-    if kind == "ffmpeg" and registration:
-        return f"If you no longer need it, run winget uninstall --id {FFMPEG_ID} --exact --scope {registration.scope} --preserve."
-    if kind == "conda":
-        if WINDOWS and registration:
-            return "If you no longer need it, remove it in Windows Settings > Apps."
-        return "If you no longer need it, follow Conda's manual uninstall instructions for this folder."
-    return "If you no longer need it, you can remove this folder yourself."
+        return f"sudo /bin/rm -rf -- {shlex.quote(str(path))}"
+    if kind == "conda-cache":
+        command = "conda clean --packages --tarballs --index-cache"
+        if WINDOWS:
+            escaped = str(path).replace("'", "''")
+            return f"$env:CONDA_PKGS_DIRS = '{escaped}'; {command}"
+        return f"CONDA_PKGS_DIRS={shlex.quote(str(path))} {command}"
+    if kind == "conda" and record and record.get("executable"):
+        executable = record["executable"]
+        if WINDOWS:
+            return f'"{executable}" /S /RemoveCaches=0 /RemoveUserData=0 /RemoveConfigFiles=none'
+        return f"/bin/bash {shlex.quote(executable)}"
+    if kind == "conda" and registration and registration.package in WINDOWS_CONDA_IDS:
+        return " ".join(["winget", *winget_uninstall_args(kind, scope, registration)])
+    if WINDOWS:
+        escaped = str(path).replace("'", "''")
+        if kind == "conda-env" and record and record.get("is_link"):
+            return f"[IO.Directory]::Delete('{escaped}')"
+        return f"Remove-Item -LiteralPath '{escaped}' -Recurse -Force"
+    return f"rm -rf -- {shlex.quote(str(path))}"
 
 
-def show_result(kind, path, size, *, removed=False, reason="", registration=None, incomplete=False, remaining=(), waiting=False):
+def reinstall(kind):
+    if kind in WINDOWS_TOOL_IDS or kind == "ffmpeg" and WINDOWS:
+        return f"winget install --id {WINDOWS_TOOL_IDS.get(kind, FFMPEG_ID)} --exact"
+    if kind in MAC_BREW_FORMULAE:
+        return f"brew install {MAC_BREW_FORMULAE[kind]}"
+    return {
+        "clt": "xcode-select --install",
+        "conda": "download the Miniconda or Miniforge installer",
+        "conda-env": "recreate the environment with Conda",
+        "embedder": "download Qwen/Qwen3-Embedding-0.6B from Hugging Face",
+        "tools": "update any other Amadeus copy that used these links",
+        "pip-cache": "pip rebuilds this cache when downloading packages",
+        "npm-cache": "npm rebuilds this cache when downloading packages",
+        "conda-cache": "Conda rebuilds this cache when downloading packages",
+        "voice-temp": "download lj1995/GPT-SoVITS from Hugging Face",
+        "temp": "rerun the original installer",
+        "tool-part": "update Amadeus or reinstall the tool from its publisher",
+        "settings": "restore the setting in Git LFS or Conda",
+    }.get(kind, "reinstall it from its publisher")
+
+
+def show_result(kind, path, size, *, removed=False, reason="", registration=None, scope="user",
+                incomplete=False, remaining=(), waiting=False, record=None):
     amount = f"{size:.2f} GB" if size is not None else "size unavailable"
-    location = f"{LABELS[kind]} ({amount}, {path})"
     if removed:
-        if kind == "tools":
-            print(f"  Removed {location}. Other Amadeus copies that used these links need to update.")
-        else:
-            warning = " Update any other Amadeus copy that used this Conda." if kind == "conda" else ""
-            print(f"  Removed {location}. Amadeus installed it in an earlier version and now uses its own copy.{warning}")
-    else:
-        print(f"  Cleanup detail for {LABELS[kind]} at {path}: {reason}", file=sys.stderr)
-        explanation = ("cleanup is incomplete" if incomplete else
-                       "Amadeus could not verify this copy is safe to remove")
-        warning = " Other Amadeus copies that used this Conda may need to update." if kind == "conda" and incomplete else ""
-        detail = f" Still present: {', '.join(remaining)}." if remaining else ""
+        print(f"  Removed: {LABELS[kind]} ({amount}, {path}) - to get it back: {reinstall(kind)}")
+    elif incomplete:
+        print(f"  Left to remove: {LABELS[kind]} ({amount}, {path}) - {reason}")
+        if remaining:
+            print(f"    Still present: {', '.join(remaining)}")
         if waiting:
-            detail += " Amadeus is waiting for confirmation that the uninstaller has stopped."
-        next_steps = "" if waiting else " " + manual(kind, registration)
-        print(f"  Kept {location} because {explanation}.{detail}{next_steps}{warning}")
+            print("    Amadeus is waiting for the uninstaller to stop.")
+        else:
+            prompt = "Run as administrator" if WINDOWS and scope == "machine" else "Run"
+            print(f"    {prompt}: {manual(kind, path, registration, scope, record)}")
+    else:
+        print(f"  Kept: {LABELS[kind]} ({path}) - {reason}")
 
 
 def record_outside_changes(receipt, changes, links, install, menu):
@@ -2479,19 +2228,10 @@ def remove_conda_links(path, record, links):
             unlink_link(old, new)
 
 
-def process_removal(kind, path, scope, record, links, home, reference, runtime, checkpoint):
-    if kind == "conda" and not (record["method"] == "tree" and metadata(quarantine(path))):
-        saved = record.get("conda_event", {})
-        event = Event("conda", path, parse_date(saved["time"]), parse_date(saved["started"]) if saved["started"] else None,
-                      record["product"], unix_undated=saved["unix_undated"], shell_init=saved["shell_init"],
-                      notify_setting=saved["notify_setting"],
-                      install_finished=parse_date(saved["install_finished"]) if saved.get("install_finished") else None) if saved else None
-        leftovers = set()
-        if stock_conda(path, links, home, record["product"], event, reference, check_cache=False,
-                       runtime=runtime, leftovers=leftovers) != record.get("edits", []):
-            raise ValueError("the Conda configuration changed after it was checked")
-        if leftovers != {Path(env) for env in record.get("conda_leftovers", ())}:
-            raise ValueError("the old Amadeus environments changed after they were checked")
+def process_removal(kind, path, scope, record, links, runtime, checkpoint):
+    if kind == "conda" and metadata(path) and not metadata(quarantine(path)):
+        if tree_without_recorded_links(path, record) != record["tree"]:
+            raise ValueError("the Conda contents changed before removal")
         remove_conda_links(path, record, links)
     if record["method"] == "tree":
         limited_tree_removal(path, record)
@@ -2502,15 +2242,15 @@ def process_removal(kind, path, scope, record, links, home, reference, runtime, 
 
 
 def is_vendor(record):
-    return record["method"] in ("winget", "conda-uninstaller", "brew", "clt")
+    return record["method"] in ("winget", "inno", "conda-uninstaller", "brew", "clt")
 
 
 def vendor_retry_is_intact(kind, path, scope, record):
-    if not record.get("vendor_status") or record.get("attempts", 1) >= 2 or not metadata(path):
+    if not record.get("vendor_status") or not metadata(path):
         return False
     try:
         verify_payload(path, record)
-        if stock_tree_without_links(path, record) != record.get("tree"):
+        if tree_without_recorded_links(path, record) != record.get("tree"):
             return False
         if "registration" in record:
             saved = Registration(**record["registration"])
@@ -2528,7 +2268,7 @@ def discard_vendor_stage(runtime, record):
         return
     for path in stage.iterdir():
         ordinary(path)
-        if path.is_file() and path.name in {"Uninstall-Miniconda3.exe", "complete.txt", "complete.txt.new"}:
+        if path.is_file() and path.name in {"Uninstall-Miniconda3.exe", "Uninstall-Miniforge3.exe", "complete.txt", "complete.txt.new"}:
             path.unlink()
     stage.rmdir()
 
@@ -2560,38 +2300,6 @@ def legacy_flat_lfs(source, target, install):
             and target == install / "runtime/tools/git-lfs")
 
 
-def mac_lfs_archive_inventory(arch):
-    tag = f"v{MAC_LFS_VERSION}"
-    url = f"https://github.com/git-lfs/git-lfs/releases/download/{tag}/git-lfs-darwin-{arch}-{tag}.zip"
-    with urlopen(url, timeout=ARCHIVE_TIMEOUT) as response:
-        origin = urlsplit(response.geturl())
-        if (response.status != 200 or origin.scheme != "https"
-                or origin.hostname not in {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}):
-            raise ValueError("the Git LFS archive did not come from the publisher")
-        data = response.read(MAC_LFS_ARCHIVE_LIMIT + 1)
-    if len(data) > MAC_LFS_ARCHIVE_LIMIT or hashlib.sha256(data).hexdigest() != MAC_LFS_ARCHIVE_SHA256[arch]:
-        raise ValueError("the Git LFS archive does not match the published checksum")
-    inventory = {}
-    try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            for entry in archive.infolist():
-                path = PurePosixPath(entry.filename)
-                mode = stat.S_IFMT(entry.external_attr >> 16)
-                if (not path.parts or path.parts[0] != MAC_LFS_FOLDER or ".." in path.parts
-                        or mode not in {0, stat.S_IFDIR if entry.is_dir() else stat.S_IFREG}):
-                    raise ValueError("the published Git LFS archive has an unexpected layout")
-                if len(path.parts) == 1 and entry.is_dir():
-                    continue
-                name = path.relative_to(MAC_LFS_FOLDER).as_posix()
-                inventory[name] = None if entry.is_dir() else hashlib.sha256(archive.read(entry)).hexdigest()
-                for parent in PurePosixPath(name).parents:
-                    if parent.parts:
-                        inventory.setdefault(parent.as_posix(), None)
-    except zipfile.BadZipFile as exc:
-        raise ValueError("the published Git LFS inventory could not be read") from exc
-    return inventory
-
-
 def mac_lfs_extraction_inventory(path):
     files, size = {}, 0
     for child, info in tree_files(path, include_dirs=True):
@@ -2600,26 +2308,6 @@ def mac_lfs_extraction_inventory(path):
         if not folder:
             size += info.st_size
     return files, size
-
-
-def prove_mac_lfs_extraction(path, links, install):
-    source = path.with_name("git-lfs")
-    moved = links.get(source)
-    if moved is None or not legacy_flat_lfs(source, moved, install) or not same_link(source, moved, allow_file=True):
-        raise ValueError("the Git LFS extraction has no recorded move for its executable")
-    actual, size = mac_lfs_extraction_inventory(path)
-    checksum = actual.get("git-lfs")
-    if not checksum or checksum != digest(moved):
-        raise ValueError("the Git LFS extraction does not match the moved executable")
-    native = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "amd64"
-    alternate = "amd64" if native == "arm64" else "arm64"
-    for arch in (native, alternate):
-        stock = mac_lfs_archive_inventory(arch)
-        if stock.get("git-lfs") == checksum:
-            if all(name in stock and stock[name] == value for name, value in actual.items()):
-                return {"key": instance(path), "contents": actual, "bytes": size}
-            raise ValueError("the Git LFS extraction contains files that differ from the published archive")
-    raise ValueError("the Git LFS executable does not match either published Mac build")
 
 
 def retire_mac_lfs_extraction(path, planned):
@@ -2643,17 +2331,12 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
     root = args.home / ".amadeus-tools"
     if root.is_relative_to(install) or install.is_relative_to(root) or args.active_conda.is_relative_to(root):
         return
-    record = pending.get(str(root))
+    record = pending[str(root)]
     try:
         ordinary(root)
         if root in linux_mounts() or (os.name != "nt" and root.is_mount()):
             raise ValueError("the old tools folder is a mount")
-        if not args.apply or os.environ.get("AMADEUS_SHARED_TOOLS") == "1" or metadata(root / ".shared"):
-            return
-        if not metadata(root):
-            if not record:
-                return
-        else:
+        if metadata(root):
             actual = set(root.iterdir())
             bin_dir = root / "bin"
             lfs_extraction = root / MAC_LFS_FOLDER
@@ -2662,28 +2345,6 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
                 actual.remove(lfs_extraction)
             if not WINDOWS:
                 actual.discard(bin_dir)
-            if not record:
-                if not actual or any(item not in links or not same_link(
-                        item, links[item], allow_file=legacy_flat_lfs(item, links[item], install)) for item in actual):
-                    if has_lfs_extraction:
-                        raise ValueError("the old tools folder contains files or links of unknown ownership")
-                    return
-                originals = {item: links[item] for item in actual}
-                wrappers = legacy_tool_wrappers(root, originals) if not WINDOWS else None
-                if (wrappers is not None and not wrappers["files"] and
-                        not any(legacy_flat_lfs(old, new, install) and new.is_file() for old, new in originals.items())):
-                    return
-                extraction = prove_mac_lfs_extraction(lfs_extraction, links, install) if has_lfs_extraction else None
-                record = {"method": "links-only", "key": instance(root), "size": 0.0,
-                          "links": {str(old): str(new) for old, new in originals.items()}}
-                if wrappers:
-                    record["bin"] = wrappers
-                    record["size"] = sum(entry["bytes"] for entry in wrappers["files"].values()) / GIB
-                if extraction:
-                    record["mac_lfs"] = extraction
-                    record["size"] += extraction["bytes"] / GIB
-                pending[str(root)] = record
-                save_json(journal, pending)
             if record["method"] != "links-only" or instance(root) != record["key"]:
                 raise ValueError("the old tools folder changed")
             expected = {Path(old): Path(new) for old, new in record["links"].items()}
@@ -2722,75 +2383,530 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
         show_result("tools", root, 0.0, reason=str(exc), incomplete=bool(record), remaining=(str(root),))
 
 
+def check_conda_replacements(envs, links, runtime):
+    suffix = recorded_env_suffix(runtime)
+    executable = "python.exe" if WINDOWS else "bin/python"
+    for env in envs:
+        if env in links and same_link(env, links[env]):
+            continue
+        name = next((name for name in CONDA_ENV_NAMES if env.name.lower() == name or
+                     env.name.lower().startswith(name + "-")), None)
+        folder = runtime / "envs"
+        ordinary(folder)
+        candidates = [candidate / executable for candidate in folder.iterdir()
+                      if name and candidate.name.lower() == name + suffix.lower()]
+        for candidate in candidates:
+            ordinary(candidate, leaf_link=not WINDOWS)
+            if candidate.is_symlink():
+                confined_conda_link(candidate, candidate.parent.parent)
+            if candidate.is_file():
+                break
+        else:
+            raise ValueError(f"the checked runtime replacement for {env.name} is missing")
+
+
+def remove_tree_item(path, journal, pending):
+    record = pending.get(str(path))
+    if record is None:
+        record = {"method": "tree", "key": instance(path), "tree": tree_inventory(path), "size": size_of(path)}
+        pending[str(path)] = record
+        save_json(journal, pending)
+    limited_tree_removal(path, record)
+    pending.pop(str(path))
+    save_json(journal, pending)
+    return record["size"]
+
+
+def retire_conda_parts(root, home, envs, links, names, journal, pending, receipt, changes):
+    removed = {str(path) for path in environment_registry(home)
+               if path.parent == root / "envs" and path.name.lower() in names and not metadata(path)}
+    for path in sorted(envs):
+        if path in links and metadata(path):
+            unlink_link(path, links[path])
+            changes.pop(str(path), None)
+            size = 0.0
+        else:
+            size = remove_tree_item(path, journal, pending)
+        removed.add(str(path))
+        show_result("conda-env", path, size, removed=True)
+    prune_conda_env_registry(root, {"conda_leftovers": removed}, home, keep_base=True)
+    save_json(receipt, changes)
+
+
+def conda_linked_packages(prefixes, cache):
+    linked_packages = set()
+    for prefix in prefixes:
+        if not prefix.is_dir():
+            continue
+        ordinary(prefix)
+        for file, info in tree_files(prefix, allow_links=True, skip=(("pkgs",),)):
+            if linked(info):
+                target = file.resolve()
+                if target != cache and target.is_relative_to(cache):
+                    linked_packages.add(target.relative_to(cache).parts[0])
+    return linked_packages
+
+
+def clear_conda_cache(path, prefixes, journal, pending):
+    ordinary(path)
+    if not path.is_dir():
+        return None
+    entries = list(path.iterdir())
+    # Check for package links only when there are extracted packages to retire.
+    packages = []
+    for entry in entries:
+        ordinary(entry, leaf_link=True)
+        if linked(entry.lstat()) or not entry.is_dir() or entry.name == "cache" or entry.name.startswith(".amadeus-retiring-"):
+            continue
+        index = entry / "info/index.json"
+        ordinary(index)
+        if index.is_file() and str(entry) not in pending:
+            packages.append(entry)
+    in_use = conda_linked_packages(prefixes, path) if packages else set()
+    size = None
+    for name in tuple(pending):
+        entry = Path(name)
+        if entry.parent == path:
+            size = (size or 0.0) + remove_tree_item(entry, journal, pending)
+    for entry in packages:
+        if entry.name not in in_use and not any(info.st_nlink > 1 for _, info in
+                                               tree_files(entry, allow_links=True) if not linked(info)):
+            size = (size or 0.0) + remove_tree_item(entry, journal, pending)
+    for entry in entries:
+        info = metadata(entry)
+        if info and not linked(info):
+            if stat.S_ISREG(info.st_mode) and entry.name.endswith((".conda", ".tar.bz2")):
+                if instance(entry) == [info.st_dev, info.st_ino]:
+                    entry.unlink()
+                    size = (size or 0.0) + info.st_size / GIB
+            elif entry.name == "cache" and stat.S_ISDIR(info.st_mode):
+                size = (size or 0.0) + remove_tree_item(entry, journal, pending)
+    return size
+
+
+def clear_caches(args, conda_roots, journal, pending):
+    home, install = args.home, args.install
+    local = Path(os.environ["LOCALAPPDATA"]) if WINDOWS and os.environ.get("LOCALAPPDATA") else None
+    if WINDOWS:
+        directories = [("pip-cache", local / "pip/Cache"), ("npm-cache", local / "npm-cache")] if local else []
+    else:
+        cache_home = home / "Library/Caches" if MACOS else Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache")
+        directories = [("pip-cache", cache_home / "pip"), ("npm-cache", home / ".npm")]
+    directories.append(("conda-cache", home / ".conda/pkgs"))
+    machine_only = getattr(args, "machine_cleanup", False)
+    if machine_only:
+        directories.clear()
+    kept = {root for root, _ in conda_roots
+            if (info := metadata(root)) and not linked(info) and stat.S_ISDIR(info.st_mode)}
+    prefixes = kept | {args.active_conda.parent.parent, install / "runtime/envs"}
+    try:
+        prefixes.update(path for path in environment_registry(home) if path.is_absolute() and ".." not in path.parts
+                        and metadata(path) and not linked(path.lstat()))
+    except (OSError, ValueError):
+        pass
+    for root, scope in conda_roots:
+        if root in kept and (scope == "machine") == machine_only:
+            directories.append(("conda-cache", root / "pkgs"))
+    for kind, path in dict.fromkeys(directories):
+        if path.is_relative_to(install) or install.is_relative_to(path):
+            continue
+        try:
+            ordinary(path)
+            if kind == "conda-cache":
+                size = clear_conda_cache(path, prefixes, journal, pending)
+                if size is not None:
+                    show_result(kind, path, size, removed=True)
+            elif path.is_dir() or str(path) in pending:
+                show_result(kind, path, remove_tree_item(path, journal, pending), removed=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            show_result(kind, path, None, reason=str(exc), incomplete=True)
+
+
+def powershell_executable():
+    return Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+
+
+def run_elevated_cleanup(args, runtime):
+    """Start one elevated worker. It owns the journal until it exits."""
+    output = runtime / f".outside-cleanup-{uuid.uuid4().hex}.txt"
+    ordinary(output)
+    command = ["-I", "-B", str(Path(__file__).resolve()), "--apply", "--machine-cleanup",
+               "--install", str(args.install), "--home", str(args.home), "--hf-home", str(args.hf_home),
+               "--active-conda", str(args.active_conda), "--elevated-report", str(output)]
+    if args.machine_packages:
+        command += ["--machine-packages", str(args.machine_packages)]
+    for path in getattr(args, "legacy_conda_root", ()):
+        command += ["--legacy-conda-root", str(path)]
+    if args.own_ffmpeg_ready:
+        command.append("--own-ffmpeg-ready")
+    if getattr(args, "own_dev_tools_ready", False):
+        command.append("--own-dev-tools-ready")
+    executable = str(Path(sys.executable)).replace("'", "''")
+    arguments = subprocess.list2cmdline(command).replace("'", "''")
+    program = (
+        "$ErrorActionPreference = 'Stop'\n"
+        f"$process = Start-Process -FilePath '{executable}' -ArgumentList '{arguments}' "
+        "-Verb RunAs -Wait -PassThru -WindowStyle Hidden\n"
+        "exit $process.ExitCode"
+    )
+    encoded = base64.b64encode(program.encode("utf-16-le")).decode("ascii")
+    result = subprocess.run([str(powershell_executable()), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    ordinary(output)
+    if output.is_file():
+        print(output.read_text(encoding="utf-8"), end="")
+        output.unlink()
+    return result.returncode == 0
+
+
+def queue_elevated_conda_parts(queue, envs, links, pending):
+    for env in sorted(envs):
+        is_link = env in links and same_link(env, links[env])
+        amount = 0.0 if is_link else pending.get(str(env), {}).get("size")
+        if amount is None and env.is_dir():
+            amount = size_of(env)
+        queue["conda-env", env, "machine"] = ({"size": amount, "is_link": is_link}, None)
+
+
+def predating_reason(installed, arrived):
+    return (f"you had it since {installed:%Y-%m-%d %H:%M:%S}, "
+            f"before Amadeus first arrived ({arrived:%Y-%m-%d %H:%M:%S})")
+
+
+def remove_legacy_item(kind, path, journal, pending):
+    ordinary(path)
+    info = metadata(path)
+    if str(path) in pending or (info and stat.S_ISDIR(info.st_mode)):
+        size = remove_tree_item(path, journal, pending)
+    else:
+        if not info or not stat.S_ISREG(info.st_mode) or metadata(path) != info:
+            raise ValueError("the legacy file changed or is not a regular file")
+        path.unlink()
+        size = info.st_size / GIB
+    show_result(kind, path, size, removed=True)
+
+
+def voice_temp_clone(path):
+    config = path / ".git/config"
+    ordinary(config)
+    if not config.is_file():
+        return False
+    text = config.read_text(encoding="utf-8-sig", errors="replace")
+    remotes = re.findall(r'(?mi)^\s*\[remote "[^"\r\n]+"\][^\r\n]*\r?\n([^\[]*)', text)
+    return any(re.search(r"(?mi)^\s*url\s*=\s*https://huggingface\.co/lj1995/GPT-SoVITS(?:\.git)?/?[ \t]*\r?$",
+                         remote) for remote in remotes)
+
+
+def retire_legacy_temp(args, arrived, journal, pending):
+    for root in dict.fromkeys(getattr(args, "legacy_temp", ())):
+        if root.is_relative_to(args.install):
+            continue
+        try:
+            ordinary(root)
+            if not root.is_dir():
+                continue
+            entries = set(root.iterdir()) | {Path(name) for name in pending if Path(name).parent == root}
+        except (OSError, ValueError) as exc:
+            show_result("temp", root, None, reason=str(exc), incomplete=True)
+            continue
+        for path in sorted(entries):
+            if path.is_relative_to(args.install) or args.install.is_relative_to(path):
+                continue
+            clone = path.name == LEGACY_VOICE_TEMP
+            if not (clone or LEGACY_TOOL_DOWNLOAD.fullmatch(path.name) or LEGACY_CONDA_DOWNLOAD.fullmatch(path.name)
+                    or LEGACY_DEFAULTS_SCRATCH.fullmatch(path.name)):
+                continue
+            kind = "voice-temp" if clone else "temp"
+            try:
+                ordinary(path)
+                if str(path) not in pending:
+                    if clone and not voice_temp_clone(path):
+                        show_result(kind, path, None, reason="no matching Hugging Face clone remote")
+                        continue
+                    date = folder_install_date(path) if path.is_dir() else installation_time(path)
+                    if clone:
+                        date = oldest_date(date, clone_time(path / ".git"))
+                    if owned_before_arrival(date, arrived):
+                        show_result(kind, path, None, reason=predating_reason(date, arrived))
+                        continue
+                remove_legacy_item(kind, path, journal, pending)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                show_result(kind, path, None, reason=str(exc), incomplete=True)
+
+
+def retire_legacy_tool_parts(args, arrived, links, journal, pending, receipt, changes):
+    root = args.home / ".amadeus-tools"
+    if root.is_relative_to(args.install) or args.install.is_relative_to(root) or args.active_conda.is_relative_to(root):
+        return
+    if pending.get(str(root), {}).get("method") == "links-only":
+        retire_old_tool_links(args, args.install, links, journal, pending, receipt, changes)
+        if str(root) in pending:
+            return
+    try:
+        ordinary(root)
+        if root in linux_mounts() or (os.name != "nt" and root.is_mount()):
+            raise ValueError("the old tools folder is a mount")
+        if not root.is_dir():
+            return
+        entries = set(root.iterdir()) | {Path(name) for name in pending if Path(name).parent == root}
+        staging = {quarantine(Path(name)) for name in pending if Path(name).parent == root}
+        for path in sorted(entries - staging):
+            # Conda bases are handled by the vendor/extra-environment pass.
+            if path.name.lower() in {"miniconda3", "miniforge3"} and path not in links:
+                continue
+            try:
+                if path in links and same_link(path, links[path], allow_file=legacy_flat_lfs(path, links[path], args.install)):
+                    unlink_link(path, links[path], allow_file=legacy_flat_lfs(path, links[path], args.install))
+                    changes.pop(str(path), None)
+                    save_json(receipt, changes)
+                    prune_conda_env_registry(path, {}, args.home)
+                    show_result("tool-part", path, 0.0, removed=True)
+                    continue
+                if not legacy_tool_name(path.name):
+                    show_result("tool-part", path, None, reason="its name does not match an old installer file")
+                    continue
+                ordinary(path)
+                if str(path) not in pending:
+                    date = folder_install_date(path) if path.is_dir() else installation_time(path)
+                    if owned_before_arrival(date, arrived):
+                        show_result("tool-part", path, None, reason=predating_reason(date, arrived))
+                        continue
+                remove_legacy_item("tool-part", path, journal, pending)
+                prune_conda_env_registry(path, {}, args.home)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                show_result("tool-part", path, None, reason=str(exc), incomplete=True)
+        if not any(root.iterdir()):
+            root.rmdir()
+            prune_conda_env_registry(root, {}, args.home)
+            show_result("tools", root, 0.0, removed=True)
+    except (OSError, ValueError) as exc:
+        show_result("tools", root, None, reason=str(exc), incomplete=True)
+
+
+def user_has_git_lfs(install, home, arrived, registrations):
+    if not arrived:
+        return False
+    paths = []
+    legacy = home / ".amadeus-tools/git-lfs"
+    if legacy.is_file() or (legacy / ("git-lfs.exe" if WINDOWS else "bin/git-lfs")).is_file():
+        paths.append(("tool-part", legacy, None))
+    if WINDOWS:
+        for kind, path, scope in windows_tool_locations():
+            bundled = kind == "win-git" and any((path / marker).is_file() for marker in ("mingw64/bin/git-lfs.exe", "bin/git-lfs.exe"))
+            if kind == "win-lfs" or bundled:
+                paths.append((kind, path, matching_registration(registrations, kind, path, scope)))
+    elif MACOS:
+        paths.extend(("brew-git-lfs", root / "Cellar/git-lfs", None) for root in MAC_BREW_ROOTS)
+    binary = "git-lfs.exe" if WINDOWS else "git-lfs"
+    binary_dirs = [home / ".local/bin", home / "bin"]
+    binary_dirs.extend(Path(part) for part in os.environ.get("PATH", "").split(os.pathsep) if Path(part).is_absolute())
+    if not WINDOWS:
+        binary_dirs.extend((Path("/usr/bin"), Path("/usr/local/bin"), Path("/opt/homebrew/bin")))
+    paths.extend(("tool-part", directory / binary, None) for directory in dict.fromkeys(binary_dirs))
+    for kind, path, registration in paths:
+        try:
+            if path.exists():
+                path = path.resolve(strict=True)
+            if not path.is_absolute() or path.is_relative_to(install):
+                continue
+            ordinary(path)
+            date = item_install_date(kind, path, registration)
+            if path.is_file():
+                date = installation_time(path) or (timestamp_date(path.stat().st_mtime) if not WINDOWS else None)
+            if owned_before_arrival(date, arrived):
+                return True
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
+            continue
+    return False
+
+
+LFS_SETTINGS = {"clean": "git-lfs clean -- %f", "smudge": "git-lfs smudge -- %f",
+                "process": "git-lfs filter-process", "required": "true"}
+
+
+def retire_git_lfs_settings(home, keep):
+    path = home / ".gitconfig"
+    try:
+        ordinary(path)
+        if not path.is_file():
+            return
+        before = path.read_bytes()
+        text = before.decode("utf-8")
+        body = text.removeprefix("\ufeff")
+        matches = list(re.finditer(r'(?mi)^[ \t]*\[filter "lfs"\][ \t]*\r?\n([^\[]*)', body))
+        if len(matches) != 1:
+            return
+        block = matches[0]
+        settings = {}
+        retained = []
+        for raw in block[1].splitlines(keepends=True):
+            line = raw.rstrip("\r\n")
+            if not line.strip() or line.lstrip().startswith(("#", ";")):
+                retained.append(raw)
+                continue
+            match = re.fullmatch(r"[ \t]*(clean|smudge|process|required)[ \t]*=[ \t]*(.*?)[ \t]*", line)
+            if not match or match[1] in settings or LFS_SETTINGS[match[1]] != match[2]:
+                return
+            settings[match[1]] = match[2]
+        if not {"clean", "smudge", "required"} <= settings.keys():
+            return
+        if keep:
+            show_result("settings", path, None, reason="your Git LFS predates Amadeus")
+            return
+        cleaned = body[:block.start()] + "".join(retained) + body[block.end():]
+        after = (("\ufeff" if text.startswith("\ufeff") else "") + cleaned).encode("utf-8")
+        replace_config(path, before, after)
+        show_result("settings", path, (len(before) - len(after)) / GIB, removed=True)
+    except (OSError, ValueError) as exc:
+        show_result("settings", path, None, reason=str(exc), incomplete=True)
+
+
+def retire_conda_settings(home, roots, arrived):
+    config_home = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    candidates = [home / ".conda" / "tos", config_home / "conda" / "tos"]
+    for root in roots:
+        if root.name != ".conda" and root.is_dir() and not linked(root.lstat()):
+            candidates.append(root / "conda-meta" / "tos")
+    for tos in candidates:
+        try:
+            ordinary(tos)
+            if not tos.is_dir():
+                continue
+            for path in tos.glob("*/*.json"):
+                ordinary(path)
+                if path.is_file() and conda_tos_record(path, tos, arrived):
+                    size = path.stat().st_size / GIB
+                    path.unlink()
+                    show_result("settings", path, size, removed=True)
+        except (OSError, ValueError) as exc:
+            show_result("settings", tos, None, reason=str(exc), incomplete=True)
+    root = next((path for path in roots if path.name.lower() == "miniforge3" and path.is_dir()), home / "miniconda3")
+    try:
+        edits = cleanup_conda_edits(root, home, arrived, removing=False)
+        if edits:
+            apply_config_edits({"edits": edits}, home)
+            show_result("settings", home / ".condarc", 0.0, removed=True)
+    except (OSError, ValueError) as exc:
+        show_result("settings", home / ".condarc", None, reason=str(exc), incomplete=True)
+
+
+def retire_extra_conda_envs(args, roots, handled, names, links, arrived, runtime, journal, pending, receipt, changes, elevate):
+    if not args.active_conda.is_relative_to(runtime) or not args.active_conda.is_file():
+        return
+    machine_only = getattr(args, "machine_cleanup", False)
+    paths = set(legacy_named_envs(args.install, args.home, roots, names))
+    paths.update(Path(name) for name in pending if Path(name).name.lower() in names
+                 and Path(name).parent.parent in roots)
+    for env in sorted(paths):
+        root = env.parent.parent
+        if root in handled or (machine_only and roots.get(root) != "machine"):
+            continue
+        try:
+            ordinary(env, leaf_link=True)
+            moved = env in links and same_link(env, links[env])
+            if not moved:
+                ordinary(env)
+                installed = conda_install_date(env)
+                if owned_before_arrival(installed, arrived):
+                    if not machine_only:
+                        show_result("conda-env", env, None, reason=predating_reason(installed, arrived))
+                    continue
+            if WINDOWS and roots.get(root) == "machine" and not machine_only:
+                queue_elevated_conda_parts(elevate, {env}, links, pending)
+                continue
+            if metadata(env):
+                check_conda_replacements({env}, links, runtime)
+            if env.parent.name == "envs":
+                retire_conda_parts(root, args.home, {env}, links, names, journal, pending, receipt, changes)
+            else:
+                # Registered custom-prefix environments need the same path-scoped pruning.
+                if moved:
+                    unlink_link(env, links[env])
+                    changes.pop(str(env), None)
+                    save_json(receipt, changes)
+                    show_result("conda-env", env, 0.0, removed=True)
+                else:
+                    remove_legacy_item("conda-env", env, journal, pending)
+                prune_conda_env_registry(env, {}, args.home)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            show_result("conda-env", env, None, reason=str(exc), incomplete=True)
+
+
 def cleanup(args):
     install, project, runtime = args.install, args.install / "Amadeus-Project", args.install / "runtime"
-    for path in (install, project, runtime, project / ".runtime", args.home):
+    home = args.home
+    for path in (install, project, runtime, project / ".runtime", home):
         ordinary(path)
     receipt = project / ".runtime" / "outside_installs.json"
     journal = runtime / "outside_cleanup.json"
     changes = read_json(receipt, {})
     pending = read_json(journal, {})
     links = read_links(runtime, install)
-    record_outside_changes(receipt, changes, links, install, args.menu)
+    machine_only = getattr(args, "machine_cleanup", False)
+    if not machine_only:
+        record_outside_changes(receipt, changes, links, install, args.menu)
     if args.receipts_only:
         return
-    events = list(archived_events(install, project, args.home))
+    events = list(archived_events(install, project, home))
     registrations = windows_registrations()
     runtime_model = args.hf_home / "hub" / MODEL
-    conda_bin = args.active_conda.parent
-    reference = conda_bin.parent if conda_bin.name.lower() in {"scripts", "bin"} and conda_bin.is_relative_to(runtime) else None
-    allowed = list(candidates(args.home, args.user_packages, args.machine_packages))
-    # An interrupted uninstall can have removed the original folder already.
-    # Admit only the same exact portable names under the two approved WinGet roots.
+    allowed = list(candidates(home, args.user_packages, args.machine_packages))
+    conda_roots = [(path, scope) for kind, path, scope in allowed if kind == "conda"
+                   and not path.is_relative_to(install) and not install.is_relative_to(path)]
+    roots = legacy_conda_locations(install, home, getattr(args, "legacy_conda_root", ()))
+    cache_roots = list(roots.items())
+    installs = amadeus_installs(install, home, (path for path, _ in conda_roots))
+    arrived = first_arrival(install, home, installs=installs)
+    env_names = conda_env_names(installs)
+    keep_lfs = (args.apply and not machine_only and metadata(home / ".gitconfig")
+                and user_has_git_lfs(install, home, arrived, registrations))
+    # Reconcile portable packages that already lost their original folders.
     for name in pending:
         path = Path(name)
         for parent, scope in ((args.user_packages, "user"), (args.machine_packages, "machine")):
             if parent and path.parent == parent and path.name.startswith(f"{FFMPEG_ID}_"):
                 allowed.append(("ffmpeg", path, scope))
-    eligible, discovered_portables = {}, {}
+    if WINDOWS:
+        for entry in registrations:
+            if entry.package == FFMPEG_ID and entry.path:
+                path = Path(entry.path)
+                parent = args.machine_packages if entry.scope == "machine" else args.user_packages
+                if path.parent == parent and path.name.startswith(f"{FFMPEG_ID}_"):
+                    allowed.append(("ffmpeg", path, entry.scope))
+    eligible, elevate = {}, {}
     for kind, path, scope in dict.fromkeys(allowed):
-        if path.is_relative_to(install) or install.is_relative_to(path):
+        if path.is_relative_to(install) or install.is_relative_to(path) or (machine_only and scope != "machine"):
             continue
         registration = matching_registration(registrations, kind, path, scope)
         record = pending.get(str(path))
         size = record.get("size") if record else None
+        needs_admin = WINDOWS and scope == "machine" and not machine_only
         try:
-            if not metadata(path) and not record and not (kind in WINDOWS_TOOL_IDS and registration):
+            predating_base = False
+            exists = bool(metadata(path))
+            if not (exists or record or registration):
                 continue
             ordinary(path, leaf_link=True)
             if path in links and same_link(path, links[path]):
                 continue
             ordinary(path)
-            if (record and not is_vendor(record)
-                    and (args.apply or not (record.get("edits") or record.get("conda_leftovers")))
-                    and removal_finished(kind, path, scope, record)):
-                eligible[kind, path, scope] = (record, registration)
-                continue
-            if size is None and metadata(path):
+            if not record or record.get("phase") == "prepared":
+                installed = item_install_date(kind, path, registration)
+                if owned_before_arrival(installed, arrived):
+                    if not machine_only:
+                        show_result(kind, path, size, reason=(
+                            f"you had it since {installed:%Y-%m-%d %H:%M:%S}, "
+                            f"before Amadeus first arrived ({arrived:%Y-%m-%d %H:%M:%S})"))
+                    if kind != "conda" or not args.apply or not exists:
+                        continue
+                    predating_base = True
+            if size is None and exists:
                 size = size_of(path)
-            if kind == "ffmpeg" and registration and not record:
-                discovered_portables[path] = proof(kind, path, events, registration, runtime_model, links, args.home, size)
             if not args.apply:
                 raise ValueError("the final startup check did not pass")
-            if (kind in WINDOWS_TOOL_IDS or kind in MAC_BREW_FORMULAE or kind == "clt") and not getattr(
+            if kind in {*WINDOWS_TOOL_IDS, *MAC_BREW_FORMULAE, "clt"} and not getattr(
                     args, "own_dev_tools_ready", False):
                 raise ValueError("Amadeus's own Git, Git LFS and Node.js have not passed their checks")
-            if record and is_vendor(record):
-                phase = record.get("phase")
-                if phase == "removal-in-progress" and kind == "conda" and WINDOWS:
-                    status = vendor_exit(runtime, record)
-                    if status is not None:
-                        record.update(phase="vendor-exited", vendor_status=status)
-                        save_json(journal, pending)
-                        phase = record["phase"]
-                if phase == "removal-in-progress" and kind != "conda" and removal_finished(kind, path, scope, record):
-                    record["phase"] = phase = "vendor-exited"
-                    save_json(journal, pending)
-                if phase == "removal-in-progress" or phase is None:
-                    raise ValueError("the vendor process tree has not been confirmed stopped")
-                if phase == "vendor-exited" and not vendor_retry_is_intact(kind, path, scope, record):
-                    eligible[kind, path, scope] = (record, registration)
-                    continue
             if kind == "ffmpeg" and not args.own_ffmpeg_ready:
                 raise ValueError("Amadeus's own FFmpeg has not passed its check")
             if kind == "conda":
@@ -2801,7 +2917,31 @@ def cleanup(args):
                     raise ValueError("Amadeus's runtime Conda is missing")
             if kind == "embedder" and not runtime_model.is_relative_to(runtime):
                 raise ValueError("Amadeus's model copy is still outside its runtime")
-            if record and record["method"] == "tree" and not metadata(path):
+
+            queue = elevate if needs_admin else eligible
+            if record and is_vendor(record):
+                phase = record.get("phase")
+                nsis = WINDOWS and record["method"] == "conda-uninstaller"
+                if phase == "removal-in-progress" and nsis:
+                    status = vendor_exit(runtime, record)
+                    if status is not None and not needs_admin:
+                        record.update(phase="vendor-exited", vendor_status=status)
+                        save_json(journal, pending)
+                        phase = record["phase"]
+                    elif status is not None:
+                        queue[kind, path, scope] = (record, registration)
+                        continue
+                if phase == "removal-in-progress" and not nsis and removal_finished(kind, path, scope, record):
+                    if not needs_admin:
+                        record["phase"] = "vendor-exited"
+                        save_json(journal, pending)
+                    phase = "vendor-exited"
+                if phase in (None, "removal-in-progress"):
+                    raise ValueError("the vendor process tree has not been confirmed stopped")
+                if phase == "vendor-exited" and not vendor_retry_is_intact(kind, path, scope, record):
+                    queue[kind, path, scope] = (record, registration)
+                    continue
+            if record and record["method"] == "tree" and not exists:
                 stage = quarantine(path)
                 if metadata(stage) and instance(stage) != record["key"]:
                     raise ValueError("the cleanup staging folder changed")
@@ -2810,37 +2950,50 @@ def cleanup(args):
                     expected = {name: checksum for name, checksum in record["model"].items() if not name.startswith("blobs/")}
                     if {name.as_posix(): digest(file) for name, file in files.items()} != expected:
                         raise ValueError("the runtime model copy changed since cleanup started")
-                eligible[kind, path, scope] = (record, registration)
+                queue[kind, path, scope] = (record, registration)
                 continue
+            envs, edits = set(), []
+            if kind == "conda" and exists:
+                user, envs = conda_contents(path, home, links, env_names, arrived)
+                retired = {Path(name) for name in pending
+                           if Path(name).parent == path / "envs" and Path(name).name.lower() in env_names}
+                user.difference_update(quarantine(env) for env in retired)
+                if user or predating_base:
+                    if not machine_only and user and not predating_base:
+                        show_result(kind, path, size, reason="kept because your own environments "
+                                    + ", ".join(sorted(env.name for env in user)) + " are inside")
+                    if not machine_only:
+                        for env in sorted(user):
+                            if env.name.lower() in env_names and not linked(env.lstat()):
+                                date = conda_install_date(env)
+                                if owned_before_arrival(date, arrived):
+                                    show_result("conda-env", env, None, reason=predating_reason(date, arrived))
+                    if needs_admin:
+                        queue_elevated_conda_parts(queue, envs | retired, links, pending)
+                        continue
+                    check_conda_replacements(envs, links, runtime)
+                    retire_conda_parts(path, home, envs | retired, links, env_names, journal, pending, receipt, changes)
+                    continue
+                check_conda_replacements(envs, links, runtime)
+                edits = cleanup_conda_edits(path, home, arrived, removing=True)
             if record:
                 verify_payload(path, record)
-            if kind == "ffmpeg" and path in discovered_portables:
-                new_record = discovered_portables[path]
-            elif kind == "ffmpeg" and registration is None and (not record or record["method"] == "tree"):
-                new_record = orphan_proof(path, scope, size, changes.get(str(path)), registrations)
-            else:
-                new_record = proof(kind, path, events, registration, runtime_model, links, args.home, size, reference, runtime=runtime)
+            new_record = proof(kind, path, registration, runtime_model, links, size, conda_envs=envs, edits=edits)
             if record and any(record.get(field) != new_record.get(field) for field in ("method", "registration")):
                 raise ValueError("the original uninstall information changed")
-            if record and is_vendor(record):
+            if record and is_vendor(record) and not needs_admin:
                 discard_vendor_stage(runtime, record)
-                new_record["attempts"] = record.get("attempts", 0)
-            eligible[kind, path, scope] = (new_record, registration)
+            queue[kind, path, scope] = (new_record, registration)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             remaining = vendor_remainders(kind, path, scope, record) if record else ()
             waiting = bool(record and is_vendor(record) and record.get("phase") in (None, "removal-in-progress"))
-            show_result(kind, path, size, reason=str(exc), registration=registration, incomplete=bool(record),
-                        remaining=remaining, waiting=waiting)
+            show_result(kind, path, size, reason=str(exc), registration=registration, scope=scope, incomplete=True,
+                        remaining=remaining, waiting=waiting, record=record)
 
-    if len(discovered_portables) == 1:
-        path, matching = next(iter(discovered_portables.items()))
-        changes[str(path)] = portable_receipt(matching)
-        save_json(receipt, changes)
-    for (kind, path, scope), (record, registration) in eligible.items():
-        if kind == "ffmpeg" and len(discovered_portables) > 1 and path in discovered_portables:
-            show_result(kind, path, record["size"], reason="more than one WinGet installation matches the log",
-                        registration=registration)
-            continue
+    # Inno's Git LFS uninstaller can use Git to deregister its filters.
+    order = sorted(eligible, key=lambda item: item[0] == "win-git")
+    for kind, path, scope in order:
+        record, registration = eligible[kind, path, scope]
         try:
             def checkpoint(phase):
                 record["phase"] = phase
@@ -2850,18 +3003,16 @@ def cleanup(args):
                 reconcile_vendor(kind, path, scope, record, links)
             elif not removal_finished(kind, path, scope, record):
                 pending[str(path)] = record
-                if is_vendor(record):
-                    record["attempts"] = record.get("attempts", 0) + 1
-                    if kind == "conda" and WINDOWS:
-                        record["vendor_token"] = uuid.uuid4().hex[:12]
+                if WINDOWS and record["method"] == "conda-uninstaller":
+                    record["vendor_token"] = uuid.uuid4().hex[:12]
                 checkpoint("prepared")
-                process_removal(kind, path, scope, record, links, args.home, reference, runtime, checkpoint)
+                process_removal(kind, path, scope, record, links, runtime, checkpoint)
                 if is_vendor(record):
                     reconcile_vendor(kind, path, scope, record, links)
             if not removal_finished(kind, path, scope, record):
                 raise ValueError("files or an uninstall registration remain")
-            apply_config_edits(record, args.home)
-            registry = prune_conda_env_registry(path, record, args.home) if kind == "conda" else None
+            apply_config_edits(record, home)
+            registry = prune_conda_env_registry(path, record, home) if kind == "conda" else None
             discard_vendor_stage(runtime, record)
             pending.pop(str(path), None)
             changes.pop(str(path), None)
@@ -2880,19 +3031,74 @@ def cleanup(args):
                 size += sum(blob["bytes"] for blob in record.get("shared_blobs", {}).values()
                             if blob["phase"] == "removed") / GIB
             show_result(kind, path, size, removed=True)
+            logged = [event.time for event in events if event.kind == kind and event.path in (None, path)]
+            if logged:
+                print(f"    An earlier installer logged this component on {min(logged):%Y-%m-%d}.")
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
             if kind == "conda" and record.get("phase") in {"prepared", "vendor-exited"}:
                 try:
                     restore_links(path, record, links)
                 except (OSError, ValueError, subprocess.SubprocessError):
                     pass
-            show_result(kind, path, record["size"], reason=str(exc), registration=registration, incomplete=True,
-                        remaining=vendor_remainders(kind, path, scope, record),
+            show_result(kind, path, record["size"], reason=str(exc), registration=registration, scope=scope,
+                        incomplete=True, record=record, remaining=vendor_remainders(kind, path, scope, record),
                         waiting=record.get("phase") == "removal-in-progress")
-    retire_old_tool_links(args, install, links, journal, pending, receipt, changes)
+    if args.apply:
+        retire_extra_conda_envs(args, roots, {path for path, _ in conda_roots}, env_names, links, arrived,
+                                runtime, journal, pending, receipt, changes, elevate)
+        if not machine_only:
+            retire_legacy_tool_parts(args, arrived, links, journal, pending, receipt, changes)
+            retire_legacy_temp(args, arrived, journal, pending)
+            retire_git_lfs_settings(home, keep_lfs)
+        retire_conda_settings(home, [root for root, scope in cache_roots if (scope == "machine") == machine_only], arrived)
+        clear_caches(args, cache_roots, journal, pending)
+        if WINDOWS and not machine_only:
+            for root, scope in cache_roots:
+                cache = root / "pkgs"
+                if scope == "machine" and ("conda", root, scope) not in elevate:
+                    try:
+                        ordinary(cache)
+                        if cache.is_dir() and (any(Path(name).parent == cache for name in pending) or
+                                               any(file.name == "cache" or file.name.endswith((".conda", ".tar.bz2"))
+                                                  or (file.is_dir() and not linked(file.lstat()) and
+                                                      (file / "info/index.json").is_file()) for file in cache.iterdir())):
+                            elevate["conda-cache", cache, scope] = ({"size": size_of(cache)}, None)
+                    except (OSError, ValueError):
+                        continue
+    if elevate:
+        try:
+            elevated = run_elevated_cleanup(args, runtime)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            elevated = False
+        if not elevated:
+            for (kind, path, scope), (record, registration) in elevate.items():
+                show_result(kind, path, record["size"], reason="administrator cleanup was declined or failed",
+                            registration=registration, scope=scope, incomplete=True, record=record)
 
 
 def main():
+    if sys.argv[1:2] == ["--legacy-migration-paths"]:
+        parser = argparse.ArgumentParser(description="Find dated legacy migration sources.")
+        parser.add_argument("--legacy-migration-paths", type=Path, nargs="+", required=True)
+        args = parser.parse_args().legacy_migration_paths
+        if len(args) < 2:
+            parser.error("supply INSTALL and HOME")
+        try:
+            for category, path in migration_paths(args[0], args[1], args[2:]):
+                print(f"{category}\t{path}")
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"  Could not date legacy migration sources: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if sys.argv[1:2] == ["--remember-first-arrival"]:
+        parser = argparse.ArgumentParser(description="Save the oldest known Amadeus installation date.")
+        parser.add_argument("--remember-first-arrival", type=Path, nargs=2, required=True, metavar=("INSTALL", "HOME"))
+        try:
+            remember_first_arrival(*parser.parse_args().remember_first_arrival)
+        except (OSError, ValueError) as exc:
+            print(f"  Could not save Amadeus's first installation date: {exc}", file=sys.stderr)
+            return 1
+        return 0
     if sys.argv[1:2] == ["--has-legacy-log"]:
         parser = argparse.ArgumentParser(description="Find evidence of a previous installer run.")
         parser.add_argument("--has-legacy-log", type=Path, required=True, metavar="INSTALL")
@@ -2902,10 +3108,10 @@ def main():
             print(f"  Could not check old install logs: {exc}", file=sys.stderr)
             return 1
     if sys.argv[1:2] == ["--legacy-conda-roots"]:
-        parser = argparse.ArgumentParser(description="Identify legacy Unix Conda prefixes installed by Amadeus.")
+        parser = argparse.ArgumentParser(description="Find Conda prefixes eligible for legacy migration.")
         parser.add_argument("--legacy-conda-roots", type=Path, nargs=2, required=True, metavar=("INSTALL", "HOME"))
         try:
-            for root in verified_legacy_conda_roots(*parser.parse_args().legacy_conda_roots):
+            for root in legacy_conda_roots(*parser.parse_args().legacy_conda_roots):
                 print(root)
         except (OSError, ValueError) as exc:
             print(f"  Could not verify old Conda installations: {exc}", file=sys.stderr)
@@ -2925,13 +3131,30 @@ def main():
         parser.add_argument(f"--{option}", type=Path, required=True)
     for option in ("user-packages", "machine-packages", "menu"):
         parser.add_argument(f"--{option}", type=Path)
+    parser.add_argument("--legacy-temp", type=Path, action="append", default=[])
+    parser.add_argument("--legacy-conda-root", type=Path, action="append", default=[])
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--own-ffmpeg-ready", action="store_true")
     parser.add_argument("--own-dev-tools-ready", action="store_true")
     parser.add_argument("--receipts-only", action="store_true")
+    parser.add_argument("--machine-cleanup", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--elevated-report", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:
-        cleanup(args)
+        if args.machine_cleanup:
+            import ctypes
+
+            if not WINDOWS or not ctypes.windll.shell32.IsUserAnAdmin():
+                raise ValueError("the Windows machine cleanup worker needs administrator access")
+            runtime = args.install / "runtime"
+            ordinary(args.elevated_report)
+            if args.elevated_report.parent != runtime or not re.fullmatch(
+                    r"\.outside-cleanup-[a-f0-9]{32}\.txt", args.elevated_report.name):
+                raise ValueError("the elevated report must be in the runtime folder")
+            with args.elevated_report.open("x", encoding="utf-8") as report, redirect_stdout(report):
+                cleanup(args)
+        else:
+            cleanup(args)
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
         print(f"  Outside cleanup could not continue: {exc}", file=sys.stderr)
         print("  Could not check the outside-install records. See the install log for details.")

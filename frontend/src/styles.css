@@ -176,6 +176,8 @@ button {
   width: min(100cqw, 75cqh);
   aspect-ratio: 3 / 4;
   transform: translate(-50%, -50%);
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 
 .live2d-canvas {
@@ -1630,6 +1632,53 @@ button {
 
 .touch-button:focus-visible {
   outline: 2px solid white;
+}
+
+.touch-feedback {
+  position: absolute;
+  z-index: 12;
+  pointer-events: none;
+  color: inherit;
+}
+
+.touch-feedback::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 15px;
+  height: 15px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px color-mix(in srgb, Canvas 65%, transparent);
+  translate: -50% -50%;
+  animation: touch-feedback-ripple 450ms ease-out both;
+}
+
+@keyframes touch-feedback-ripple {
+  from { scale: 0.65; opacity: 0.95; }
+  to { scale: 1.8; opacity: 0; }
+}
+
+.touch-feedback-label {
+  position: absolute;
+  top: 13px;
+  left: 0;
+  translate: -50% 0;
+  width: max-content;
+  max-width: min(8rem, 42cqw);
+  padding: 2px 6px;
+  border-radius: 8px;
+  color-scheme: dark;
+  color: CanvasText;
+  background: color-mix(in srgb, Canvas 86%, transparent);
+  font-size: 11px;
+  line-height: 1.25;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .touch-feedback::before { animation: none; }
 }
 
 /* The quiet note beneath the composer while the first-launch ceremony is

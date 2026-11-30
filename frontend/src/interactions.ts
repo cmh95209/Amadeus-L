@@ -37,7 +37,7 @@ export const interactions = {
   },
   chest: {
     motion: "TapReaction",
-    label: "Special touch",
+    label: "Touch her chest",
     // All four values use the shared 600 x 800 character design space.
     position: { top: "38%", left: "50%", width: "12%", height: "5%" },
     hold: true,

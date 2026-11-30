@@ -30,6 +30,7 @@ try {
   await server.ssrLoadModule("/tests/systemStatus.test.ts");
   await server.ssrLoadModule("/tests/voicePacing.test.ts");
   await server.ssrLoadModule("/tests/pagePerf.test.ts");
+  await server.ssrLoadModule("/tests/touchAim.test.ts");
   await server.ssrLoadModule("/tests/touchBursts.test.ts");
   await server.ssrLoadModule("/tests/touchStream.test.ts");
   await server.ssrLoadModule("/tests/motions.test.ts");

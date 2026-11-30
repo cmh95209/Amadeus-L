@@ -27,6 +27,29 @@ export function readDraft(): string {
   }
 }
 
+// A phone's on-screen keyboard has no Shift+Enter, so there Enter adds a line
+// break and the Send button sends. A real keyboard keeps Enter = send.
+const TOUCH_KEYBOARD_QUERY = "(hover: none) and (pointer: coarse)";
+
+export function touchKeyboard(): boolean {
+  try {
+    return window.matchMedia?.(TOUCH_KEYBOARD_QUERY).matches ?? false;
+  } catch {
+    return false;
+  }
+}
+
+/** Should this key press send the message? Never while an input method
+ *  (Japanese, Chinese...) is still composing a word. */
+export function enterSends(
+  key: { key: string; shiftKey: boolean; isComposing?: boolean; keyCode?: number },
+  onTouchKeyboard: boolean,
+): boolean {
+  if (key.key !== "Enter" || key.shiftKey) return false;
+  if (key.isComposing || key.keyCode === 229) return false;
+  return !onTouchKeyboard;
+}
+
 export type ComposerBoxHandle = {
   /** What is typed right now. */
   text: () => string;
@@ -126,11 +149,14 @@ const ComposerBox = memo(forwardRef<ComposerBoxHandle, Props>(function ComposerB
       onChange={(event) => setInput(event.target.value)}
       onPaste={onPaste}
       onKeyDown={(event) => {
-        if (event.key === "Enter" && !event.shiftKey) {
+        if (enterSends({ key: event.key, shiftKey: event.shiftKey,
+                         isComposing: event.nativeEvent.isComposing,
+                         keyCode: event.nativeEvent.keyCode }, touchKeyboard())) {
           event.preventDefault();
           event.currentTarget.form?.requestSubmit();
         }
       }}
+      enterKeyHint={touchKeyboard() ? "enter" : "send"}
       disabled={disabled}
       placeholder={placeholder}
       rows={1}

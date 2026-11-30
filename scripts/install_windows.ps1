@@ -4093,7 +4093,9 @@ try {
     $CondaScratchPkgs = Join-Path $Layout.Cache "conda-pkgs"
     $env:CONDA_PKGS_DIRS = $CondaScratchPkgs
     $env:CONDA_ALLOW_SOFTLINKS = "false"
-    if ($script:UpdateTransaction) { $env:CONDA_REGISTER_ENVS = "false" }
+    # Her environments are used by path (-p), so Conda must not list them in ~\.conda\environments.txt (outside her
+    # install), on fresh installs as well as updates. Linux and Mac do the same.
+    $env:CONDA_REGISTER_ENVS = "false"
     if (-not $conda) {
         $condaInstall = $Layout.Conda
         if ($script:UpdateTransaction) { $condaInstall = Start-PartReplacement $Layout.Conda }

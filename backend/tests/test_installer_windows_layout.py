@@ -1083,3 +1083,10 @@ def test_installer_calls_only_functions_it_defines(tmp_path):
                              "-File", str(_INSTALLER)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "", "calls to undefined functions:\n" + result.stdout
+
+
+def test_conda_never_lists_her_envs_outside_the_install():
+    # A fresh-style install once wrote ~\.conda\environments.txt (outside her folder).
+    text = _INSTALLER.read_text(encoding="utf-8")
+    assert '\n    $env:CONDA_REGISTER_ENVS = "false"\n' in text
+    assert 'if ($script:UpdateTransaction) { $env:CONDA_REGISTER_ENVS' not in text

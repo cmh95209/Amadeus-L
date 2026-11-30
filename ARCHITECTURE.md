@@ -213,6 +213,7 @@ memory data in an issue, log paste or test fixture.
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
 | `interactions.ts`, `touchBursts.ts`, `touchMessages.ts` | Live2D hit areas, motions, hold cancellation, Natural tap bursts, pending and saved localized touch bubbles |
+| `touchAim.ts`, `components/TouchViewport.tsx` | always-on nearest-spot aiming in viewport pixels for finger and pen, pointer routing, visual feedback and its browser-local switch |
 | `touchDelivery.ts` | Natural touch dispatch during typed replies and speech interruption |
 | `linkText.ts`, `components/LinkedText.tsx` | clickable links and single-asterisk italics in chat bubbles |
 | `picker/` | resizable emoji, GIF and sticker picker below the composer, appearance preferences and inline chat media |

@@ -1,5 +1,8 @@
 {
  "page": {
+  "Touch feedback": "タッチの視覚効果",
+  "Show a small ripple and label where a touch lands.": "触れた場所に小さな波紋と部位名を表示します。",
+  "Touch her chest": "胸元に触れる",
   "You touched her": "彼女に触れた",
   "You patted her head": "頭をぽんぽんとたたいた",
   "You touched her chest": "胸に触れた",

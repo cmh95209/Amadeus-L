@@ -1,5 +1,8 @@
 {
  "page": {
+  "Touch feedback": "การแสดงผลเมื่อแตะ",
+  "Show a small ripple and label where a touch lands.": "แสดงวงคลื่นเล็ก ๆ และชื่อจุดตรงตำแหน่งที่แตะ",
+  "Touch her chest": "แตะหน้าอกของเธอ",
   "You touched her": "คุณแตะตัวเธอ",
   "You patted her head": "คุณตบหัวเธอเบา ๆ",
   "You touched her chest": "คุณแตะหน้าอกเธอ",

@@ -1,6 +1,7 @@
 import { FormEvent, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
 import Live2DCharacter from "./components/Live2DCharacter";
+import { TouchViewport } from "./components/TouchViewport";
 import SamplingSettings from "./components/SamplingSettings";
 import ChatGPTConnection, { REASONING_HELP, useChatGPTConnection } from "./components/ChatGPTConnection";
 import MoodPanel from "./components/MoodPanel";
@@ -175,6 +176,7 @@ const eyeOffIcon = (
 
 import { interactions, canHold, hasRecording, HOLD_MOTION } from "./interactions";
 import type { InteractionName } from "./interactions";
+import { readTouchFeedback, saveTouchFeedback } from "./touchAim";
 import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "./touchBursts";
 import type { TouchBurst, TouchMode } from "./touchBursts";
 import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "./touchDelivery";
@@ -574,6 +576,7 @@ export default function App() {
   const [attachNote, setAttachNote] = useState("");
   const [reactionChoice, setReactionChoice] = useState<ReactionChoice>("always");
   const [touchMode, setTouchMode] = useState<TouchMode | null>(null);
+  const [touchFeedback, setTouchFeedback] = useState(readTouchFeedback);
   const [touchSettingBusy, setTouchSettingBusy] = useState(false);
   const [touchNotice, setTouchNotice] = useState(false);
   const [pendingTouches, dispatchPendingTouch] = useReducer(pendingTouchReducer, []);
@@ -705,6 +708,11 @@ export default function App() {
     touchSpeech.current = { done: Promise.resolve() };
     dispatchPendingTouch({ type: "clear" });
     setTouchNotice(false);
+  }
+
+  function changeTouchFeedback(enabled: boolean) {
+    setTouchFeedback(enabled);
+    saveTouchFeedback(enabled);
   }
 
   async function changeTouchMode(mode: TouchMode) {
@@ -2464,6 +2472,11 @@ export default function App() {
     else if (pointerLeft) takeTouchPressInterrupt(spot);
   }
 
+  function cancelTouchHold(spot: InteractionName) {
+    touchHold.cancel(spot);
+    takeTouchPressInterrupt(spot);
+  }
+
   function clickTouch(spot: InteractionName) {
     if (!touchHold.consumeClick(spot)) handleInteraction(spot, undefined, takeTouchPressInterrupt(spot));
   }
@@ -2998,7 +3011,17 @@ export default function App() {
         <div className="character-stage">
           <div className="scanline" />
 
-          <div className="character-viewport">
+          <TouchViewport
+            disabled={touchMode === null || sessionsBusy || touchSettingBusy ||
+              (touchMode === "natural" && ceremonyPending)}
+            feedback={touchFeedback}
+            recorded={touchMode === "pre-recorded"}
+            scope={touchScope}
+            onStart={startTouchHold}
+            onEnd={endTouchHold}
+            onCancel={cancelTouchHold}
+            onTap={clickTouch}
+          >
             <Live2DCharacter
               ref={characterRef}
               onSpeechError={setStatus}
@@ -3006,35 +3029,7 @@ export default function App() {
               onVoicePreparing={setVoicePreparing}
             />
 
-            {(Object.keys(interactions) as InteractionName[]).map((name) => {
-              const interaction = interactions[name];
-              return (
-                <button
-                  key={name}
-                  type="button"
-                  className="touch-button"
-                  style={interaction.position}
-                  aria-label={interaction.label}
-                  disabled={touchMode === null || sessionsBusy || touchSettingBusy ||
-                    (touchMode === "natural" && ceremonyPending)}
-                  onClick={() => clickTouch(name)}
-                  onPointerDown={(event) => {
-                    if (event.button === 0 || touchMode === "pre-recorded") startTouchHold(name);
-                  }}
-                  onPointerUp={() => endTouchHold(name)}
-                  onPointerLeave={() => endTouchHold(name, true)}
-                  onPointerCancel={() => {
-                    touchHold.cancel(name);
-                    takeTouchPressInterrupt(name);
-                  }}
-                  onContextMenu={canHold(name) ? (event) => event.preventDefault() : undefined}
-                >
-                  {interaction.label}
-                </button>
-              );
-            })}
-
-          </div>
+          </TouchViewport>
         </div>
 
         <footer className="system-footer" role="status" aria-live="polite">
@@ -4508,6 +4503,23 @@ export default function App() {
                     <option value="natural">Natural</option>
                     <option value="pre-recorded">Pre-recorded</option>
                   </select>
+                </div>
+
+                <div className="settings-toggle-row">
+                  <div className="settings-label-line">
+                    <span className="settings-label" id="touch-preference-feedback">Touch feedback</span>
+                    <InfoIcon>Show a small ripple and label where a touch lands.</InfoIcon>
+                  </div>
+                  <button
+                    type="button"
+                    className={`settings-toggle${touchFeedback ? " on" : ""}`}
+                    onClick={() => changeTouchFeedback(!touchFeedback)}
+                    aria-labelledby="touch-preference-feedback"
+                    aria-pressed={touchFeedback}
+                  >
+                    <span className="settings-toggle-knob" aria-hidden="true" />
+                    <span>{touchFeedback ? "On" : "Off"}</span>
+                  </button>
                 </div>
 
                 {greetingCooldown !== null && (

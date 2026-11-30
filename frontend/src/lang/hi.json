@@ -1,5 +1,8 @@
 {
  "page": {
+  "Touch feedback": "स्पर्श का संकेत",
+  "Show a small ripple and label where a touch lands.": "जहाँ छुआ गया है, वहाँ एक छोटी लहर और जगह का नाम दिखाएँ।",
+  "Touch her chest": "उसकी छाती छुएँ",
   "You touched her": "आपने उसे छुआ",
   "You patted her head": "आपने उसके सिर पर हल्की थपकी दी",
   "You touched her chest": "आपने उसकी छाती को छुआ",

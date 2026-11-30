@@ -1,5 +1,8 @@
 {
  "page": {
+  "Touch feedback": "Retour visuel du toucher",
+  "Show a small ripple and label where a touch lands.": "Affiche une petite onde et le nom de la zone à l’endroit touché.",
+  "Touch her chest": "Toucher sa poitrine",
   "You touched her": "Tu l’as touchée",
   "You patted her head": "Tu lui as tapoté la tête",
   "You touched her chest": "Tu lui as touché la poitrine",

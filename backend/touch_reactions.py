@@ -253,10 +253,14 @@ def _compact_event(bursts):
     ))
 
 
+def _touch_detail(bursts):
+    return [{"spot": b.spot, "count": b.count, "hold_ms": b.hold_ms} for b in bursts]
+
+
 def _save(conversation_id, bursts, display, japanese, *, audio=None,
           after_user_id=None, deadline=None):
     spot = bursts[0].spot
-    detail = [{"spot": b.spot, "count": b.count, "hold_ms": b.hold_ms} for b in bursts]
+    detail = _touch_detail(bursts)
     ids = store.append_touch_reaction(
         conversation_id, spot, _compact_event(bursts), display, japanese, detail=detail, audio=audio,
         after_user_id=after_user_id, deadline=deadline,
@@ -309,7 +313,7 @@ def _generate(conversation_id, pending, deadline):
     return chat.generate_touch_pack(conversation_id, read_event, deadline, BLOCK_RETRIES)
 
 
-def natural_reaction(conversation_id, request):
+def natural_reaction(conversation_id, request, *, on_accepted=None):
     bursts = _natural_bursts(request)
     with _flight_lock:
         queue = _queues.setdefault(conversation_id, deque())
@@ -327,6 +331,9 @@ def natural_reaction(conversation_id, request):
             queue.append(pending)
             if len(queue) == 1:
                 pending.ready.set()
+        if on_accepted is not None:
+            # Publish the request's own detail before the worker can seal the prompt.
+            on_accepted(_touch_detail(bursts), joined)
 
     if joined:
         return pending.result.result(), False

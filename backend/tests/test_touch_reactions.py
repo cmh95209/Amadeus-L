@@ -2,6 +2,7 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
+import json
 from pathlib import Path
 import sys
 from threading import Event
@@ -30,6 +31,150 @@ class TouchReactionTests(_Base):
     def post(self, conv=None, **changes):
         conv = self.tab_a if conv is None else conv
         return self.api.application.test_client().post(f"/conversations/{conv}/touch", json=self.burst(**changes))
+
+    def stream_event(self, frames):
+        frame = next(frames)
+        self.assertTrue(frame.startswith(b"data: "), frame)
+        return json.loads(frame[6:])
+
+    def test_stream_accepts_the_resolved_detail_while_the_model_reply_is_pending(self):
+        release = Event()
+        fake = _FakeLLM(eng="Hey, careful.", jps="ちょっと、気をつけて。")
+        invoke = fake.invoke
+
+        def wait_for_acceptance(messages):
+            self.assertTrue(release.wait(5))
+            return invoke(messages)
+
+        fake.invoke = Mock(side_effect=wait_for_acceptance)
+        detail = [{"spot": "chest", "count": 2, "hold_ms": None},
+                  {"spot": "lips", "count": 1, "hold_ms": None}]
+        bursts = [
+            {"spot": "left_breast", "count": 2, "elapsed_ms": 200},
+            {"spot": "lips", "count": 1, "elapsed_ms": 0, "hold_ms": 650},
+        ]
+        before = self.rows()
+        with self.patched(fake), patch.object(self.touch.stats, "load_stat", return_value=109):
+            try:
+                with closing(self.post(stream=True, bursts=bursts)) as response:
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.mimetype, "text/event-stream")
+                    frames = iter(response.response)
+                    self.assertEqual(self.stream_event(frames),
+                                     {"phase": "accepted", "touch_detail": detail, "joined": False})
+                    self.assertEqual(self.rows(), before)
+                    release.set()
+                    reply = self.stream_event(frames)
+                    self.assertIsNone(next(frames, None))
+            finally:
+                release.set()
+        self.assertEqual(reply["phase"], "reply")
+        self.assertEqual(reply["status"], "ok")
+        self.assertEqual(reply["touch_detail"], detail)
+        self.assertIn("speech_id", reply)
+        self.assertEqual(self.memory.load_memory_raw(self.tab_a)[-2]["id"], reply["event_id"])
+        fake.invoke.assert_called_once()
+
+    def test_stream_distinguishes_joined_and_queued_groups(self):
+        planning = Event()
+        allow_dispatch = Event()
+        dispatched = Event()
+        release = Event()
+        pack = self.chat.AmadeusPack(assistant_reply_JPS="ちょっとね。", assistant_reply_ENG="Hey now.")
+
+        def generate(_conversation_id, read_event, _deadline, _retries):
+            if not planning.is_set():
+                planning.set()
+                self.assertTrue(allow_dispatch.wait(5))
+                revision, _ = read_event()
+                self.assertIsNone(read_event(revision))
+                dispatched.set()
+                self.assertTrue(release.wait(5))
+            else:
+                revision, _ = read_event()
+                self.assertIsNone(read_event(revision))
+            return pack, "event"
+
+        with patch.object(self.chat, "generate_touch_pack", side_effect=generate) as call:
+            try:
+                with closing(self.post(stream=True, spot="chest")) as first:
+                    first_frames = iter(first.response)
+                    self.assertFalse(self.stream_event(first_frames)["joined"])
+                    self.assertTrue(planning.wait(5))
+                    with closing(self.post(stream=True, spot="neck")) as second:
+                        second_frames = iter(second.response)
+                        self.assertEqual(self.stream_event(second_frames), {
+                            "phase": "accepted", "joined": True,
+                            "touch_detail": [{"spot": "neck", "count": 4, "hold_ms": None}],
+                        })
+                        allow_dispatch.set()
+                        self.assertTrue(dispatched.wait(5))
+                        with closing(self.post(stream=True, spot="belly")) as third:
+                            third_frames = iter(third.response)
+                            self.assertFalse(self.stream_event(third_frames)["joined"])
+                            call.assert_called_once()
+                            release.set()
+                            original = self.stream_event(first_frames)
+                            joined = self.stream_event(second_frames)
+                            queued = self.stream_event(third_frames)
+            finally:
+                allow_dispatch.set()
+                release.set()
+        self.assertEqual(original["response_id"], joined["response_id"])
+        self.assertEqual(original["touch_detail"], joined["touch_detail"])
+        self.assertIn("speech_id", original)
+        self.assertNotIn("speech_id", joined)
+        self.assertGreater(queued["response_id"], original["response_id"])
+        self.assertEqual(call.call_count, 2)
+
+    def test_stream_superseded_by_a_newer_user_message(self):
+        fake = _FakeLLM(eng="Hey, careful.", jps="ちょっと、気をつけて。",
+                        before=lambda: self.memory.append_message("user", "New turn",
+                                                                  conversation_id=self.tab_a))
+        with self.patched(fake), closing(self.post(stream=True, spot="neck")) as response:
+            frames = iter(response.response)
+            self.assertEqual(self.stream_event(frames)["phase"], "accepted")
+            self.assertEqual(self.stream_event(frames),
+                             {"phase": "superseded", "superseded": True, "status_code": 409})
+        self.assertFalse(any(row.get("is_touch") for row in self.memory.load_memory_raw(self.tab_a)))
+
+    def test_stream_errors_report_the_json_status_without_saving(self):
+        before = self.rows()
+        for error, status_code, message in [
+            (ValueError(), 502, "Touch reaction failed"),
+            (TimeoutError(), 504, "Touch reaction timed out"),
+        ]:
+            with self.subTest(status_code=status_code), patch.object(self.touch, "_generate", side_effect=error):
+                with closing(self.post(stream=True)) as response:
+                    frames = iter(response.response)
+                    self.assertEqual(self.stream_event(frames)["phase"], "accepted")
+                    self.assertEqual(self.stream_event(frames),
+                                     {"phase": "error", "status_code": status_code, "message": message})
+        self.assertEqual(self.rows(), before)
+        with closing(self.post(stream=True, count=0)) as response:
+            self.assertEqual(self.stream_event(iter(response.response)),
+                             {"phase": "error", "status_code": 400, "message": "Invalid touch burst"})
+
+    def test_touch_stream_requires_natural_mode_and_explicit_opt_in(self):
+        fake = _FakeLLM(eng="Hey, careful.", jps="ちょっと、気をつけて。")
+        with self.patched(fake):
+            response = self.post(spot="neck")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.mimetype, "application/json")
+        self.assertEqual(set(response.json), {
+            "status", "response", "japanese", "audio_url", "speech_id", "event_id",
+            "response_id", "conversation_id", "touch_detail",
+        })
+        self.touch.save_mode("pre-recorded")
+        with closing(self.post(stream=True)) as response:
+            self.assertEqual(self.stream_event(iter(response.response)), {
+                "phase": "superseded", "status_code": 409, "superseded": True, "mode": "pre-recorded",
+            })
+        recorded = self.post(mode="pre-recorded", stream=True)
+        self.assertEqual(recorded.status_code, 200)
+        self.assertEqual(recorded.mimetype, "application/json")
+        self.assertIn("/reaction_audio/", recorded.json["audio_url"])
+        self.assertNotIn("speech_id", recorded.json)
 
     def test_natural_one_call_in_en_ja_zh(self):
         spoken = "ちょっと、くすぐったいよ。"

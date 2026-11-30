@@ -26,7 +26,7 @@ class ReplyRecoveryTests(_FreshAppTests):
         self.jobs = self.api.reply_jobs
         self.patch(self.api, "has_api_key", return_value=True)
         self.patch(self.memory, "load_web_access", return_value=True)
-        self.patch(self.api, "WEB_STREAM_KEEPALIVE", new=0.01)
+        self.patch(self.api, "SSE_KEEPALIVE", new=0.01)
         self.mirror = self.patch(self.chat.cm_bridge, "save_turn", create=True)
         self.patch(self.chat, "maybe_schedule_trust_rescore")
         self.patch(self.chat, "_note_reply_feelings")

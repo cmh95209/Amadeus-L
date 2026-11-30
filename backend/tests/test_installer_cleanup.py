@@ -485,7 +485,7 @@ def add_runtime_package(prefix, record):
     (meta / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
-@pytest.mark.parametrize("case", ["owned", "build-info", "metapackage", "metapackage-extra", "dir-link", "dir-link-wrong-size", "dangling-link", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
+@pytest.mark.parametrize("case", ["owned", "build-info", "metapackage", "metapackage-extra", "dir-link", "dir-link-wrong-size", "dangling-link", "sharded", "shard-db-alone", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
                                   "wrong-package-url", "unknown-urls-line", "unused-channel", "unattributed-q", "unknown-channel",
                                   "unverified-q"])
 def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc, monkeypatch, case):
@@ -571,10 +571,17 @@ def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc
         # Repository indexes list available packages that were never installed here.
         (cache / "cache/9abcdef0.json").write_text(json.dumps({"packages.conda": {"available-only-2-0.conda": {}}}),
                                                         encoding="utf-8")
+    if case in ("sharded", "shard-db-alone"):
+        # Newer conda caches a sharded index: <hash>.msgpack.zst plus a SQLite repodata_shards.db.
+        (cache / "cache/repodata_shards.db").write_bytes(b"SQLite format 3\x00" + b"\x00" * 84)
+        if case == "sharded":
+            (cache / "cache/7abcdef0.info.json").write_text(
+                json.dumps({"url": channel + "/repodata_shards.msgpack.zst"}), encoding="utf-8")
+            (cache / "cache/7abcdef0.msgpack.zst").write_bytes(b"\x28\xb5\x2f\xfd")
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
 
     cleanup.cleanup(pc)
-    assert prefix.exists() == (case not in {"owned", "build-info", "metapackage", "dir-link", "dangling-link", "suffixed", "md5-only"})
+    assert prefix.exists() == (case not in {"owned", "build-info", "metapackage", "dir-link", "dangling-link", "sharded", "suffixed", "md5-only"})
     assert (env / "conda-meta" / "owned-package-1-0.json").is_file()
 
 

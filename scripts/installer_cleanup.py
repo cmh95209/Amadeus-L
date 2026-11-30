@@ -710,12 +710,23 @@ def conda_channel(url):
 
 def stock_cache_index(cache, channels):
     groups = {}
+    shard_db = []
     for file in cache.iterdir():
         ordinary(file)
-        match = re.fullmatch(r"([a-f0-9]{8}1?)\.(json|info\.json|q|solv)", file.name)
+        if file.name in ("repodata_shards.db", "repodata_shards.db-wal", "repodata_shards.db-shm") and file.is_file():
+            # Conda's sharded-index cache (SQLite); accepted only next to a verified sharded channel index below.
+            shard_db.append(file)
+            continue
+        match = re.fullmatch(r"([a-f0-9]{8}1?)\.(json|info\.json|q|solv|msgpack\.zst)", file.name)
         if not file.is_file() or not match or (WINDOWS and match[2] == "solv"):
-            raise ValueError("the Conda index cache contains unverified files")
+            raise ValueError(f"the Conda index cache contains unverified files ({file.name})")
         groups.setdefault(match[1], {})[match[2]] = file
+    if shard_db:
+        sharded = [read_json(files["info.json"], {}).get("url", "") for files in groups.values() if "info.json" in files]
+        main = next((file for file in shard_db if file.name == "repodata_shards.db"), None)
+        if (not main or not any(isinstance(url, str) and url.endswith("/repodata_shards.msgpack.zst") for url in sharded)
+                or main.open("rb").read(16) != b"SQLite format 3\x00"):
+            raise ValueError("the Conda index cache contains an unverified shard database")
 
     for files in groups.values():
         state = read_json(files["info.json"], {}) if "info.json" in files else {}

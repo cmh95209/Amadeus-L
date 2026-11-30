@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,7 @@ SPEC.loader.exec_module(cleanup)
 
 @pytest.fixture
 def pc(tmp_path, monkeypatch):
+    monkeypatch.setattr(cleanup, "MACOS", False)
     home, install = tmp_path / "home", tmp_path / "Amadeus"
     home.mkdir()
     (install / "Amadeus-Project" / ".runtime").mkdir(parents=True)
@@ -35,7 +37,8 @@ def pc(tmp_path, monkeypatch):
     active_conda.parent.mkdir(parents=True)
     active_conda.touch()
     for name in ("CONDA_ENVS_PATH", "CONDA_ENVS_DIRS", "CONDA_PKGS_DIRS", "CONDA_PREFIX", "CONDA_EXE", "CONDARC",
-                 "ProgramData", "LOCALAPPDATA", "AMADEUS_SHARED_TOOLS"):
+                 "ProgramData", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
+                 "AMADEUS_SHARED_TOOLS"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     event_time = datetime.now().replace(microsecond=0) + timedelta(seconds=30)
@@ -120,6 +123,144 @@ def test_ffmpeg_inventory_rejects_invalid_range_responses(monkeypatch, failure):
     monkeypatch.setattr(cleanup, "urlopen", bad_reply)
     with pytest.raises(ValueError, match="publisher"):
         cleanup.ffmpeg_archive_inventory("9.1")
+
+
+WINDOWS_RELEASE_LOG_VERSIONS = (
+    ("v1.0", "v2"), ("v1.1", "v2"), ("v2.0", "v4.11"), ("v2.1", "v4.12"),
+    ("v2.1.1", "v4.12.1"), ("v3.0", "v4.13"), ("v3.0.1", "v4.13.4"), ("v3.0.2", "v4.13.4"),
+    ("v3.0.3", "v4.13.4"), ("v3.1.0", "v4.13.4"), ("v3.1.1", "v3.1.1"),
+    ("v3.2.0", "v3.2.0"), ("v3.2.1", "v3.2.1"), ("v3.3.0", "v3.3.0"),
+)
+
+
+@pytest.mark.parametrize("release,installer", WINDOWS_RELEASE_LOG_VERSIONS,
+                         ids=[release for release, _ in WINDOWS_RELEASE_LOG_VERSIONS])
+def test_windows_released_installer_log_formats(pc, release, installer):
+    prefix = pc.home / "miniconda3"
+    old_dependencies = release.startswith(("v1.", "v2."))
+    prefix_install = " ... (can take a few minutes)" if old_dependencies else " for this user ... (can take a few minutes)"
+    lines = [f"Amadeus install (installer {installer}) started 11/29/2026 07:55:00",
+             f"07:55:00   AMADEUS INSTALLER {installer}  (safe to re-run - it resumes where it stopped)"]
+    if old_dependencies:
+        lines += [f"07:55:10   Installing Git{prefix_install}", "07:55:40   Installed Git."]
+    lines += [f"07:55:41   Installing Miniconda{prefix_install}", "07:56:30   Installed Miniconda.",
+              f"07:56:31   Using conda: {prefix}\\Scripts\\conda.exe"]
+    if installer != "v2":
+        lines.append("07:56:40   Conda terms of service handled (required by newer conda before it will build environments unattended).")
+    if old_dependencies:
+        lines += [f"07:56:45   Installing Node.js{prefix_install}", "07:57:15   Installed Node.js."]
+    else:
+        lines += [f"07:56:45   Git ready: {pc.home / '.amadeus-tools' / 'git'}"]
+    lines.append(f"07:57:16   Installing FFmpeg{prefix_install}")
+    if not old_dependencies:
+        lines += ['07:57:17  >>> Installing FFmpeg (for this user): "C:\\Windows\\winget.exe" install -e --id Gyan.FFmpeg --silent --scope user --accept-source-agreements --accept-package-agreements',
+                  "      | Found FFmpeg [Gyan.FFmpeg] Version 9.1"]
+    lines += ["07:57:45   Installed FFmpeg.", "07:58:00   Git + LFS ready."]
+    if not old_dependencies:
+        lines += ["08:00:00   Her memory's search model (about 1.2 GB) starts downloading in the background now.",
+                  "08:00:00   background download 'memory' (python pid 1234): Qwen/Qwen3-Embedding-0.6B",
+                  "08:08:00   Her memory's search model is in place."]
+    filename = pc.install / "install_log.txt"
+    filename.write_text("\n".join(lines), encoding="utf-8-sig")
+    events = {event.kind: event for event in cleanup.archived_events(pc.install, pc.install / "Amadeus-Project", pc.home)}
+    assert events["conda"].path == prefix
+    assert events["conda"].notify_setting == (installer != "v2")
+    ffmpeg = events["ffmpeg"]
+    if old_dependencies:
+        assert set(events) == {"win-git", "win-node", "win-lfs", "conda", "ffmpeg"}
+        assert (ffmpeg.scope, ffmpeg.version, ffmpeg.product) == (None, None, None)
+        assert events["win-lfs"].started == datetime(2026, 11, 29, 7, 57, 45)
+    else:
+        assert set(events) == {"conda", "ffmpeg", "embedder"}
+        assert (ffmpeg.scope, ffmpeg.version, ffmpeg.product) == ("user", "9.1", "Gyan.FFmpeg")
+        assert events["embedder"].path == cleanup.default_embedder(pc.home)
+        assert events["embedder"].started == datetime(2026, 11, 29, 8)
+
+
+@pytest.mark.parametrize("installer", ["v4.11", "v4.12", "v4.12.1", "v4.13"])
+@pytest.mark.parametrize("used", ["default", "other-prefix", "failed"])
+def test_older_windows_anaconda_download_requires_the_home_prefix(pc, installer, used):
+    default = pc.home / "miniconda3"
+    prefix = pc.home / "elsewhere" if used == "other-prefix" else default
+    lines = [f"Amadeus install (installer {installer}) started 11/29/2026 07:55:00",
+             "07:55:10  winget could not install Miniconda here - falling back to Anaconda's official download (the same program, just a different door).",
+             "07:55:20  Downloading Miniconda from Anaconda (about 125 MB, can take a few minutes)..."]
+    if used == "failed":
+        lines.append("07:56:01  Miniconda download/install failed: download interrupted")
+    lines += [f"07:57:00  Using conda: {prefix}\\Scripts\\conda.exe",
+              "07:57:02  Conda terms of service handled (required by newer conda before it will build environments unattended)."]
+    events = list(cleanup.legacy_events(lines, pc.install, pc.install / "install_log.txt", pc.home))
+    assert len(events) == int(used == "default")
+    if events:
+        assert events[0].path == default
+        assert events[0].started == datetime(2026, 11, 29, 7, 55, 20)
+        assert events[0].notify_setting
+
+
+@pytest.mark.parametrize("installer", ["v4.13.4", "v3.1.1", "v3.2.0", "v3.2.1", "v3.3.0"])
+def test_windows_private_conda_status_can_follow_a_direct_install(pc, installer):
+    prefix = pc.home / ".amadeus-tools" / "miniconda3"
+    lines = [f"Amadeus install (installer {installer}) started 11/29/2026 07:55:00",
+             "07:55:20   Downloading Miniconda from Anaconda (about 125 MB, can take a few minutes)...",
+             f"07:55:40   Installing Miniconda into {prefix} ...",
+             "07:57:00   Miniconda already present (Amadeus' own copy), conda 26.9.4.",
+             f"07:57:01   Using conda: {prefix}\\Scripts\\conda.exe",
+             f"07:57:30   FFmpeg ready: {pc.home / '.amadeus-tools' / 'ffmpeg'}"]
+    events = list(cleanup.legacy_events(lines, pc.install, pc.install / "install_log.txt", pc.home))
+    assert [(event.kind, event.path) for event in events] == [("conda", prefix)]
+    assert events[0].started == datetime(2026, 11, 29, 7, 55, 40)
+
+
+UNIX_RELEASE_LOG_VERSIONS = (
+    ("macos", "v3.0", "v1.6"), ("macos", "v3.0.1", "v1.6"), ("macos", "v3.0.2", "v1.6"),
+    ("macos", "v3.0.3", "v1.7"), ("macos", "v3.1.0", "v1.7"), ("macos", "v3.1.1", "v3.1.1"),
+    ("macos", "v3.2.0", "v3.2.0"), ("macos", "v3.2.1", "v3.2.1"), ("macos", "v3.3.0", "v3.3.0"),
+    ("linux", "v3.0.1", "v1.0"), ("linux", "v3.0.2", "v1.0"), ("linux", "v3.0.3", "v1.1"),
+    ("linux", "v3.1.0", "v1.1"), ("linux", "v3.1.1", "v3.1.1"), ("linux", "v3.2.0", "v3.2.0"),
+    ("linux", "v3.2.1", "v3.2.1"), ("linux", "v3.3.0", "v3.3.0"),
+)
+
+
+@pytest.mark.parametrize("platform,release,installer", UNIX_RELEASE_LOG_VERSIONS,
+                         ids=[f"{platform}-{release}" for platform, release, _ in UNIX_RELEASE_LOG_VERSIONS])
+def test_unix_released_installer_banners_and_archive_formats(pc, platform, release, installer):
+    prefix = "/home/legacy/miniforge3"
+    os_label = "MAC OS" if platform == "macos" else "LINUX"
+    banner = f"AMADEUS INSTALLER for {os_label}  {installer}"
+    assert cleanup.UNIX_LOG_BANNER.fullmatch(banner)[1] == installer
+    lines = [f"\x1b[1m {banner}\x1b[0m", f"   - the app (into: {pc.install})",
+             " STEP 0: How should Amadeus think?",
+             " STEP 2: Making sure the basic tools are present"]
+    if platform == "macos":
+        lines += ["  Apple developer tools are not installed yet - asking macOS for them...",
+                  "  Apple developer tools installed - continuing.",
+                  "  Installing Git-LFS (needed so the voice models download as real files)...",
+                  "  (trying your Homebrew first...)", "  Git-LFS ready."]
+    lines += [f"  Miniforge installed at {prefix}.",
+              "  (Conda was also added to your terminal's startup file - undo with 'conda init --reverse'.)"]
+    if platform == "macos":
+        lines += ["  Node.js not found - installing it with Homebrew...", "  Node.js ready (v24.21.0)."]
+    lines += ["  FFmpeg for videos ready (from conda-forge, in your home folder).", "  Her memory is set up.",
+              f"(Install log saved to: {pc.install / f'install_{platform}.log'})"]
+    archive = pc.install / f"install_{platform}_legacy.mtime.123abc"
+    event_kinds = {"conda", "brew-git-lfs", "brew-node", "clt"} if platform == "macos" else {"conda"}
+    assert {event.kind for event in cleanup.legacy_events(lines, pc.install, archive, pc.home,
+                                                         log_end=pc.event_time)} == event_kinds
+    copied = [lines[0], f"   - the app (into: {pc.home / 'AnotherAmadeus'})", *lines[2:]]
+    assert not list(cleanup.legacy_events(copied, pc.install, archive, pc.home, log_end=pc.event_time))
+    if platform == "macos":
+        fallback = lines.copy()
+        fallback.insert(fallback.index("  Git-LFS ready."),
+                        "  (this Mac does not offer 'unzip' yet - using the built-in bsdtar...)")
+        assert {event.kind for event in cleanup.legacy_events(fallback, pc.install, archive, pc.home,
+                                                             log_end=pc.event_time)} == event_kinds - {"brew-git-lfs"}
+    archive.write_text("\n".join(lines[2:]), encoding="utf-8")  # Released scripts truncate the on-disk banner.
+    timestamp = pc.event_time.timestamp()
+    os.utime(archive, (timestamp, timestamp))
+    events = {event.kind: event for event in cleanup.archived_events(pc.install, pc.install / "Amadeus-Project", pc.home)}
+    assert set(events) == event_kinds
+    assert events["conda"] == cleanup.Event("conda", Path(prefix), pc.event_time, product="Miniforge3",
+                                            unix_undated=True, shell_init=True, notify_setting=True)
 
 
 def test_windows_v330_sandbox_log_records_three_install_events(pc):
@@ -838,6 +979,29 @@ def test_unix_legacy_bin_wrappers_retire_only_with_their_recorded_tools(pc, monk
     assert tools.exists() == (case in {"changed", "extra", "unrecorded"})
 
 
+@pytest.mark.parametrize("contents", ["recorded", "with-empty-bin", "unrecorded", "unverified-target", "user-file"])
+def test_unix_flat_legacy_git_lfs_links_retire_without_touching_the_binary(pc, monkeypatch, contents):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    tools = pc.home / ".amadeus-tools"
+    tools.mkdir()
+    runtime = pc.install / "runtime"
+    target = runtime / "tools/git-lfs"
+    if contents == "unverified-target":
+        target = target.with_name("other-file")
+    target.parent.mkdir()
+    target.write_bytes(b"legacy Git LFS binary")
+    file_symlink(tools / "git-lfs", target)
+    if contents != "unrecorded":
+        (runtime / "env_links.txt").write_text(f"{tools / 'git-lfs'}\n{target}\n", encoding="utf-8")
+    if contents == "with-empty-bin":
+        (tools / "bin").mkdir()
+    if contents == "user-file":
+        (tools / "notes.txt").write_text("preserve", encoding="utf-8")
+    cleanup.cleanup(pc)
+    assert target.read_bytes() == b"legacy Git LFS binary"
+    assert tools.exists() == (contents not in {"recorded", "with-empty-bin"})
+
+
 def test_conda_kept_for_user_environment_also_keeps_its_recorded_link(pc, monkeypatch):
     prefix = make_conda(pc)
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
@@ -1503,11 +1667,206 @@ def test_interrupted_tree_removal_resumes_only_after_startup(pc, monkeypatch, ca
     assert "Removed Conda" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("kind", ["win-git", "win-node", "win-lfs"])
+@pytest.mark.parametrize("case", ["owned", "user", "wrong-date", "wrong-birth", "incomplete", "no-runtime", "refused", "resume"])
+def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc, monkeypatch, capsys, kind, case):
+    monkeypatch.setattr(cleanup, "WINDOWS", True)
+    machine = pc.home / "Program Files"
+    monkeypatch.setenv("ProgramFiles", str(machine))
+    monkeypatch.delenv("ProgramW6432", raising=False)
+    root = machine / cleanup.WINDOWS_TOOL_FOLDERS[kind]
+    markers = list(cleanup.WINDOWS_TOOL_FILES[kind])
+    if kind == "win-node":
+        key = "{4F69AE96-1DB2-4864-BFC5-13D73F54F2F1}"
+        name, command, publisher = "Node.js", f"MsiExec.exe /I{key}", "OpenJS Foundation"
+        markers.append("node_modules/npm/bin/npm-cli.js")
+    else:
+        key = "Git_is1" if kind == "win-git" else "{286391DE-F778-44EA-9375-1B21AAA04FF0}_is1"
+        name = "Git version 2.56.0" if kind == "win-git" else "Git LFS"
+        command, publisher = f'"{root / "unins000.exe"}"', ""
+        markers.extend(("unins000.exe", "unins000.dat"))
+    for marker in markers[:-1] if case == "incomplete" else markers:
+        file = root / marker
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"vendor file")
+    current = pc.event_time
+    registered = current - timedelta(days=1) if case == "wrong-date" else current
+    installed_at = current - timedelta(hours=1) if case == "wrong-birth" else current
+    monkeypatch.setattr(cleanup, "installation_time", lambda path: installed_at)
+    entry = cleanup.Registration(key, "machine", "" if kind == "win-node" else str(root), name, "",
+                                 "2.56.0", registered.strftime("%Y%m%d"), command, publisher)
+    registrations = [entry]
+    monkeypatch.setattr(cleanup, "windows_registrations", lambda: registrations)
+    monkeypatch.setattr(cleanup, "winget_command", lambda: "winget.exe")
+    pc.own_dev_tools_ready = case != "no-runtime"
+
+    before, after = current - timedelta(seconds=3), current + timedelta(seconds=3)
+    word = {"win-git": "Git", "win-node": "Node.js", "win-lfs": "Git LFS"}[kind]
+    lines = [f"Amadeus install (installer v2) started {before - timedelta(seconds=1)}"]
+    if case == "user":
+        lines.append(f"{after:%Y-%m-%d %H:%M:%S}  {word} already present.")
+    elif kind == "win-lfs":
+        lines.extend((f"{before:%Y-%m-%d %H:%M:%S}  FFmpeg already present.",
+                      f"{after:%Y-%m-%d %H:%M:%S}  Git + LFS ready."))
+    else:
+        lines.extend((f"{before:%Y-%m-%d %H:%M:%S}  Installing {word} ... (can take a few minutes)",
+                      f"{after:%Y-%m-%d %H:%M:%S}  Installed {word}."))
+    (pc.install / "install_log.txt").write_text("\n".join(lines), encoding="utf-8")
+
+    def remove(argv, **kwargs):
+        assert argv == ["winget.exe", "uninstall", "--id", cleanup.WINDOWS_TOOL_IDS[kind], "--exact", "--scope",
+                        "machine", "--source", "winget", "--silent", "--disable-interactivity"]
+        if case in {"refused", "resume"} and not started:
+            started.append(True)
+            raise subprocess.CalledProcessError(1, argv)
+        shutil.rmtree(root)
+        registrations.clear()
+
+    started = []
+    with patch.object(cleanup.subprocess, "run", side_effect=remove) as command:
+        cleanup.cleanup(pc)
+        if case == "resume":
+            assert root.is_dir()
+            cleanup.cleanup(pc)
+        expected_calls = 2 if case == "resume" else int(case in {"owned", "refused"})
+        assert command.call_count == expected_calls
+    assert root.exists() == (case not in {"owned", "resume"})
+    if root.exists():
+        assert f"winget uninstall --id {cleanup.WINDOWS_TOOL_IDS[kind]}" in capsys.readouterr().out
+
+
+def write_mac_tools_log(pc, *lines):
+    log = pc.install / "install_macos_legacy.mtime.abc123"
+    log.write_text("\n".join((*lines, f"(Install log saved to: {pc.install / 'install_macos.log'})")), encoding="utf-8")
+    end = pc.event_time + timedelta(minutes=20)
+    os.utime(log, (end.timestamp(), end.timestamp()))
+
+
+@pytest.mark.parametrize("formula", ["node", "git-lfs"])
+@pytest.mark.parametrize("case", ["owned", "preclone", "dependency", "user", "new-receipt", "failed-brew", "missing-marker"])
+def test_legacy_mac_formula_cleanup_needs_the_original_receipt_and_no_dependents(pc, monkeypatch, formula, case):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    monkeypatch.setattr(cleanup, "MACOS", True)
+    homebrew = pc.home / "homebrew"
+    monkeypatch.setattr(cleanup, "MAC_BREW_ROOTS", (homebrew,))
+    monkeypatch.setattr(cleanup, "MAC_CLT", pc.home / "no Apple tools")
+    brew = homebrew / "bin/brew"
+    brew.parent.mkdir(parents=True)
+    brew.touch()
+    root = homebrew / "Cellar" / formula
+    keg = root / "3.8.0"
+    (keg / "bin").mkdir(parents=True)
+    if case != "missing-marker":
+        (keg / "bin" / formula).touch()
+    stamp = pc.event_time + (timedelta(days=1) if case == "new-receipt" else timedelta(0))
+    (keg / "INSTALL_RECEIPT.json").write_text(json.dumps(
+        {"installed_on_request": True, "source": {"tap": "homebrew/core"}, "time": stamp.timestamp()}), encoding="utf-8")
+    pc.own_dev_tools_ready = True
+    if formula == "node":
+        lights = ["Node.js: found yours (v3.8.0) - reusing it."] if case == "user" else [
+            "Node.js not found - installing it with Homebrew...",
+            ("Node.js not found - installing the official build for this Mac (no admin password needed)..."
+             if case == "failed-brew" else "Node.js ready (v3.8.0).")]
+    else:
+        lights = ["Git-LFS: present."] if case == "user" else [
+            "Installing Git-LFS (needed so the voice models download as real files)...",
+            "(trying your Homebrew first...)", "Git-LFS ready."]
+        if case != "failed-brew":
+            (pc.install / "git-lfs-err.log").write_text(f"🍺  {keg}: 10 files, 1 MB\n", encoding="utf-8")
+    write_mac_tools_log(pc, *lights)
+    if case == "preclone":
+        old_log = pc.install / "install_macos_legacy.mtime.abc123"
+        old_log.write_text("\n".join(("STEP 0: How should Amadeus think?", "macOS version : 26.0",
+                                      "STEP 2: Making sure the basic tools are present", *lights)), encoding="utf-8")
+        end = pc.event_time + timedelta(minutes=20)
+        os.utime(old_log, (end.timestamp(), end.timestamp()))
+
+    def query(*argv):
+        assert argv == (str(brew), "uses", "--installed", formula)
+        return b"required-by-me" if case == "dependency" else b""
+
+    def remove(argv, **kwargs):
+        assert argv == [str(brew), "uninstall", formula]
+        shutil.rmtree(root)
+
+    with patch.object(cleanup, "mac_tool_output", side_effect=query), patch.object(cleanup.subprocess, "run", side_effect=remove) as call:
+        cleanup.cleanup(pc)
+        assert call.call_count == int(case in {"owned", "preclone"})
+    assert root.exists() == (case not in {"owned", "preclone"})
+
+
+@pytest.mark.parametrize("case", ["owned", "declined", "user", "new-receipt", "extra-file", "incomplete"])
+def test_mac_clt_uses_apple_receipts_and_prompts_before_sudo(pc, monkeypatch, case):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    monkeypatch.setattr(cleanup, "MACOS", True)
+    monkeypatch.setattr(cleanup, "MAC_BREW_ROOTS", ())
+    root = pc.home / "Library/Developer/CommandLineTools"
+    monkeypatch.setattr(cleanup, "MAC_CLT", root)
+    (root / "usr/bin").mkdir(parents=True)
+    (root / "usr/bin/git").touch()
+    if case != "incomplete":
+        (root / "usr/bin/clang").touch()
+    if case == "extra-file":
+        (root / "owned-by-user").touch()
+    pc.own_dev_tools_ready = True
+    if case == "user":
+        write_mac_tools_log(pc, "Apple developer tools: present.")
+    else:
+        write_mac_tools_log(pc, "Apple developer tools are not installed yet - asking macOS for them...",
+                            "Apple developer tools installed - continuing.")
+    stamp = pc.event_time + (timedelta(days=1) if case == "new-receipt" else timedelta(0))
+
+    def query(tool, arg, *args):
+        assert tool == "/usr/sbin/pkgutil"
+        if arg == "--pkg-info-plist":
+            return plistlib.dumps({"install-time": int(stamp.timestamp()), "install-location": str(root), "volume": "/"})
+        if arg == "--files":
+            return b"usr/bin/git\nusr/bin/clang\n"
+        return (cleanup.MAC_CLT_PKG + "\n").encode()
+
+    def terminal(path, mode="r", **kwargs):
+        assert path == "/dev/tty"
+        return io.StringIO("n\n" if case == "declined" else "y\n")
+
+    def sudo(argv, **kwargs):
+        assert argv == ["/usr/bin/sudo", "/bin/rm", "-rf", "--", str(root)]
+        shutil.rmtree(root)
+        return subprocess.CompletedProcess(argv, 0)
+
+    with patch.object(cleanup, "mac_tool_output", side_effect=query), patch.object(cleanup, "open", create=True,
+            side_effect=terminal) as prompt, patch.object(cleanup.subprocess, "run", side_effect=sudo) as call:
+        cleanup.cleanup(pc)
+        assert prompt.call_count == 2 * int(case in {"owned", "declined"})
+        assert call.call_count == int(case == "owned")
+    assert root.exists() == (case != "owned")
+
+
+@pytest.mark.parametrize("platform", ["windows", "linux", "macos"])
+def test_half_finished_install_log_is_detected_without_a_project(pc, platform):
+    shutil.rmtree(pc.install / "Amadeus-Project")
+    assert not cleanup.has_legacy_install_log(pc.install)
+    if platform == "windows":
+        name = "install_log_legacy_" + "a" * 32 + ".txt"
+        line = f"Amadeus install (installer v2) started {pc.event_time}\n"
+    else:
+        name = f"install_{platform}_legacy.mtime.abc123"
+        line = " STEP 0: How should Amadeus think?\n STEP 2: Making sure the basic tools are present\n"
+    log = pc.install / name
+    log.write_text(line, encoding="utf-8")
+    assert cleanup.has_legacy_install_log(pc.install)
+    log.write_text(line + f"Install folder: {pc.home / 'somewhere else'}\n", encoding="utf-8")
+    assert not cleanup.has_legacy_install_log(pc.install)
+
+
 def test_late_cleanup_is_wired_after_move_commits_and_startup_checks():
     windows = (ROOT / "scripts/install_windows.ps1").read_text(encoding="utf-8-sig")
     assert windows.index("Save-RuntimePaths $proj $amPy") < windows.index("\n    Invoke-OutsideCleanup\n")
     invocation = windows.split("function Invoke-OutsideCleanup", 1)[1].split("function Show-InstallSummary", 1)[0]
-    assert invocation.index("Test-CleanupStartup") < invocation.index("'--apply'") < invocation.index("& $amPy")
+    assert invocation.index("--has-legacy-log") < invocation.index("'--receipts-only'") < invocation.index("Test-CleanupStartup")
+    assert invocation.index("Test-CleanupStartup") < invocation.index("'--apply'") < invocation.index("& $amPy -I -B $helper @arguments")
+    assert "Test-PrivateDevTools" in invocation
+    private_tools = windows.split("function Test-PrivateDevTools", 1)[1].split("function Invoke-OutsideCleanup", 1)[0]
+    assert "Join-Path $ToolsDir $_" in private_tools and "Get-Command" not in private_tools
     assert "@arguments 2>&1" in invocation and "[System.Management.Automation.ErrorRecord]" in invocation
     assert "Write-LogOnly ($_.ToString())" in invocation
     for platform in ("linux", "macos"):
@@ -1515,6 +1874,8 @@ def test_late_cleanup_is_wired_after_move_commits_and_startup_checks():
         assert unix.index("\nwrite_runtime ||") < unix.index("\nretire_outside_installs\n")
         invocation = unix.split("retire_outside_installs() {", 1)[1].split("\n}\n", 1)[0]
         assert invocation.index("cleanup_startup_check") < invocation.index("--apply") < invocation.index('"$helper" \\')
+        assert invocation.index("--has-legacy-log") < invocation.index("--receipts-only") < invocation.index("cleanup_startup_check")
+        assert "private_dev_tools_ready" in invocation
         assert '2>>"$INSTALL_LOG"' in invocation
 
 

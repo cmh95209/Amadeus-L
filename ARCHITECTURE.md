@@ -264,6 +264,11 @@ The installers record scoped Conda configuration changes and can retire an old
 tools folder containing only their recorded links and verified Unix launchers.
 The summary lists pip and other retained caches. Older Amadeus copies that used
 removed links need to update.
+Archived installer logs also enable cleanup after an interrupted install
+that stopped before creating the project checkout. With private Git, Git LFS
+and Node.js working, the cleanup can retire matching legacy WinGet packages,
+Homebrew formulae without installed dependents, and Apple Command Line Tools
+the user confirms they want removed.
 
 Runtime readers look for environments, tools and the Hugging Face cache under
 `<install>/runtime/`, then use valid paths recorded in the project's

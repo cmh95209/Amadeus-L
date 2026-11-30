@@ -326,6 +326,7 @@ SPACE_NODE_MODULES=0.3
 SPACE_TOOLS=0.9
 SPACE_TOOLS_NODE=0.1
 SPACE_TOOLS_SPEECH=0.5
+SPACE_PRIVATE_GIT=0.2
 SPACE_CONDA=0.9
 SPACE_LLAMA=0.8
 SPACE_MARGIN=1.10
@@ -1956,7 +1957,13 @@ check_tools_space() {
     local node_dir
     node_dir="$(tool_source node)"
     node_major="$(PATH="${node_dir:-$TOOLS_DIR/node}/bin:$PATH" node -p 'process.versions.node.split(".")[0]' 2>/dev/null)"
-    [ "${node_major:-0}" -ge "$NODE_MIN_MAJOR" ] 2>/dev/null || space_add "$TOOLS_DIR" "$SPACE_TOOLS_NODE" "$TOOLS_DIR"
+    if ! [ "${node_major:-0}" -ge "$NODE_MIN_MAJOR" ] 2>/dev/null ||
+        { [ "${PREFER_PRIVATE_MAC_TOOLS:-0}" = 1 ] && [ -z "$node_dir" ]; }; then
+        space_add "$TOOLS_DIR" "$SPACE_TOOLS_NODE" "$TOOLS_DIR"
+    fi
+    if [ "$INSTALL_OS" = Darwin ] && [ ! -x "$TOOLS_DIR/git/bin/git" ]; then
+        space_add "$TOOLS_DIR" "${SPACE_PRIVATE_GIT:-0.2}" "$TOOLS_DIR"
+    fi
     if [ ! -s "$speech/.verified" ] || [ ! -s "$speech/model.bin" ] || [ ! -s "$speech/config.json" ] || \
             [ ! -s "$speech/tokenizer.json" ] || [ ! -s "$speech/vocabulary.txt" ]; then
         space_add "$TOOLS_DIR" "$SPACE_TOOLS_SPEECH" "$TOOLS_DIR"
@@ -2707,10 +2714,14 @@ retire_outside_installs() {
     local helper="$PROJ/scripts/installer_cleanup.py" args=() output
     [ -f "$helper" ] && [ ! -L "$helper" ] && [ -x "$app_py" ] || return 0
     [ "$app_py" = "$APP_PREFIX/bin/python" ] || return 0
-    if [ "${existing_install:-0}" != 1 ]; then
+    if [ "${existing_install:-0}" != 1 ] &&
+        ! "$app_py" -I -B "$helper" --has-legacy-log "$INSTALL_DIR" 2>>"$INSTALL_LOG"; then
         args+=(--receipts-only)
     elif cleanup_startup_check >>"$INSTALL_LOG" 2>&1; then
         args+=(--apply)
+        if [ "$INSTALL_OS" = Darwin ] && private_dev_tools_ready >>"$INSTALL_LOG" 2>&1; then
+            args+=(--own-dev-tools-ready)
+        fi
     fi
     if [ -n "${OUTSIDE_MENU_DIR:-}" ]; then args+=(--menu "$OUTSIDE_MENU_DIR"); fi
     if output="$(CONDA_PKGS_DIRS="${ORIGINAL_CONDA_PKGS_DIRS:-}" "$app_py" -I -B "$helper" \
@@ -2720,6 +2731,22 @@ retire_outside_installs() {
     fi
     if [ -n "$output" ]; then printf '%s\n' "$output" | tee_to; fi
 }
+
+private_dev_tools_ready() (
+    local exe tool paths=()
+    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR:/usr/bin:/bin:/usr/sbin:/sbin"
+    for tool in git git-lfs node npm; do
+        exe="$(type -P "$tool")" || return 1
+        paths+=("$exe")
+    done
+    "$app_py" -I -B -c '
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+sys.exit(not all(Path(exe).resolve(strict=True).is_relative_to(root) for exe in sys.argv[2:]))
+' "$TOOLS_DIR" "${paths[@]}" || return 1
+    git --version && git-lfs version && node --version && npm --version
+)
 
 write_runtime() {
     local runtime="$PROJ/.runtime" i
@@ -2767,13 +2794,21 @@ fi
 # Preserve dated install events before rotating the log.
 if [ -f "$INSTALL_LOG" ] && [ ! -L "$INSTALL_LOG" ]; then
     if [ "$(cd "$INSTALL_DIR" && pwd -P)" = "$INSTALL_DIR" ] &&
-        grep -Eq "(Miniconda|Miniforge) installed at /|Download(ing|ed) the memory model into|Her memory's search model .* starts downloading in the background now" "$INSTALL_LOG"; then
+        grep -Eq "Install started at |AMADEUS INSTALLER for |STEP [012]: |(Miniconda|Miniforge) installed at /|Download(ing|ed) the memory model into|Her memory's search model .* starts downloading in the background now" "$INSTALL_LOG"; then
         if archive="$(mktemp "$INSTALL_DIR/install_macos_legacy.mtime.XXXXXX")"; then
             cp -p "$INSTALL_LOG" "$archive" || log "  Could not preserve the previous install log."
         fi
     fi
 fi
 ORIGINAL_CONDA_PKGS_DIRS="${CONDA_PKGS_DIRS:-}"
+PREFER_PRIVATE_MAC_TOOLS=0
+for old_log in "$INSTALL_DIR"/install_macos_legacy.mtime.*; do
+    if [ -f "$old_log" ] && [ ! -L "$old_log" ] &&
+        grep -Eq "Apple developer tools are not installed yet|Node.js not found - installing it with Homebrew|trying your Homebrew first" "$old_log"; then
+        PREFER_PRIVATE_MAC_TOOLS=1
+        break
+    fi
+done
 
 # The folder first: the banner below already goes to the install log.
 mkdir -p "$INSTALL_DIR" || die "Could not create the install folder." "Check that you can write to $INSTALL_DIR."
@@ -2835,7 +2870,8 @@ check_install_space
 # update that brings a newer version and when they differ from it). Only
 # with Apple's developer tools in place: without them "git" is just a stub
 # that opens an install dialog (an existing install always has them).
-if [ "$FROM_LAUNCHER" = 0 ] && xcode-select -p >/dev/null 2>&1; then confirm_new_defaults; fi
+if [ "$FROM_LAUNCHER" = 0 ] &&
+    { [ -x "$TOOLS_DIR/git/bin/git" ] || xcode-select -p >/dev/null 2>&1; }; then confirm_new_defaults; fi
 log ""
 log "Everything else installs now. It downloads several gigabytes, so give it time."
 if [ "$FROM_LAUNCHER" = 0 ]; then read -r -p "Press Enter to begin " _ || true; fi
@@ -2869,30 +2905,6 @@ fi
 #  STEP 2: prerequisites (Apple tools, git, conda, node, ffmpeg)
 # ----------------------------------------------------------------------------
 step 2 "Making sure the basic tools are present"
-
-# --- 2a. Apple's command-line developer tools (provides git + the compiler)
-if xcode-select -p >/dev/null 2>&1; then
-    log "  Apple developer tools: present."
-else
-    [ "$FROM_LAUNCHER" = 0 ] || die "Apple developer tools are missing." "Run the Mac installer manually to set them up."
-    log "  Apple developer tools are not installed yet - asking macOS for them..."
-    log "  A dialog will appear: click 'Install' and wait for it to finish."
-    xcode-select --install >/dev/null 2>&1 || true
-    waited=0
-    while ! xcode-select -p >/dev/null 2>&1; do
-        if [ $waited -ge 1800 ]; then
-            die "Still waiting for Apple's developer tools." \
-                "Finish the 'Install Command Line Developer Tools' dialog, then re-run this installer (everything else is saved and will be skipped)."
-        fi
-        sleep 5; waited=$((waited + 5))
-    done
-    log "  Apple developer tools installed - continuing."
-fi
-if ! command -v git >/dev/null 2>&1; then
-    die "git was not found (it comes with Apple's developer tools)." \
-        "If you just installed them, open a NEW terminal window and re-run the installer."
-fi
-log "  git: $(git --version 2>/dev/null | head -1)"
 
 install_managed_conda() {
     local mf_url
@@ -2934,18 +2946,29 @@ if [ "$existing_install" = 1 ]; then
     export PATH="$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR:$OLD_TOOLS_DIR/git/bin:$OLD_TOOLS_DIR/git-lfs/bin:$OLD_TOOLS_DIR/bin:$OLD_TOOLS_DIR:$PATH"
 fi
 
+# Git must continue working after Apple's developer tools are retired.
+if ! "$TOOLS_DIR/git/bin/git" --version >/dev/null 2>&1; then
+    log "  Setting up Amadeus's own Git..."
+    "$CONDA" create -y -q -p "$TOOLS_DIR/git" -c conda-forge --override-channels git >>"$INSTALL_LOG" 2>&1 ||
+        die "Could not set up Amadeus's Git." "See $INSTALL_LOG."
+fi
+export PATH="$TOOLS_DIR/git/bin:$PATH"
+hash -r
+git_private_version="$("$TOOLS_DIR/git/bin/git" --version)" || die "Amadeus's Git did not pass its check."
+log "  git: $git_private_version"
 
 # --- 2b. Git-LFS (the voice models are stored with Git-LFS)
-if command -v git-lfs >/dev/null 2>&1; then
+if command -v git-lfs >/dev/null 2>&1 && { [ "$PREFER_PRIVATE_MAC_TOOLS" = 0 ] ||
+        [ -x "$TOOLS_DIR/git-lfs" ] || [ -x "$TOOLS_DIR/git-lfs/bin/git-lfs" ]; }; then
     log "  Git-LFS: present."
 else
     log "  Installing Git-LFS (needed so the voice models download as real files)..."
-    lfs_err="$INSTALL_DIR/git-lfs-err.log"
+    lfs_err="$TMP/git-lfs.log"
     : > "$lfs_err"
     lfs_zip="$TMP/git-lfs.zip"
     lfs_unpack="$TMP/git-lfs"
     mkdir -p "$lfs_unpack"
-    if ! command -v git-lfs >/dev/null 2>&1; then
+    if [ "$PREFER_PRIVATE_MAC_TOOLS" = 1 ] || ! command -v git-lfs >/dev/null 2>&1; then
         ensure_tools_dir
         lfs_url=$([ $IS_SILICON = 1 ] && echo "$GITLFS_URL_ARM" || echo "$GITLFS_URL_X64")
         curl -L --fail --progress-bar -o "$lfs_zip" "$lfs_url" \
@@ -3087,17 +3110,13 @@ hash -r
 
 # --- 2d. Node.js (runs the web page). Prefers what you already have.
 node_ok() {
-    command -v node >/dev/null 2>&1 || return 1
-    local major
-    major="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+    local executable="${1:-node}" major
+    command -v "$executable" >/dev/null 2>&1 || return 1
+    major="$("$executable" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
     [ "${major:-0}" -ge "$NODE_MIN_MAJOR" ] 2>/dev/null
 }
-if node_ok; then
-    NODE_BIN_DIR="$(dirname "$(command -v node)")"
-    log "  Node.js: found yours ($(node --version)) - reusing it."
-fi
-if ! node_ok; then
-    log "  Node.js not found - installing the official build for this Mac (no admin password needed)..."
+if ! node_ok || { [ "$PREFER_PRIVATE_MAC_TOOLS" = 1 ] && ! node_ok "$TOOLS_DIR/node/bin/node"; }; then
+    log "  Installing the official Node.js build into Amadeus's folder..."
     ensure_tools_dir
     node_arch=$([ $IS_SILICON = 1 ] && echo "darwin-arm64" || echo "darwin-x64")
     curl -L --fail --progress-bar -o "$TMP/node.tar.gz" \
@@ -3113,6 +3132,9 @@ if ! node_ok; then
     node_ok || die "Node.js was installed but does not run on this Mac." "Send the install log."
     NODE_BIN_DIR="$TOOLS_DIR/node/bin"
     log "  Node.js ready ($(node --version), in $TOOLS_DIR)."
+else
+    NODE_BIN_DIR="$(dirname "$(command -v node)")"
+    log "  Node.js: using $(node --version) at $NODE_BIN_DIR."
 fi
 NPM="$NODE_BIN_DIR/npm"
 

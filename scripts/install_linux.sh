@@ -2289,7 +2289,13 @@ check_tools_space() {
     local node_dir
     node_dir="$(tool_source node)"
     node_major="$(PATH="${node_dir:-$TOOLS_DIR/node}/bin:$PATH" node -p 'process.versions.node.split(".")[0]' 2>/dev/null)"
-    [ "${node_major:-0}" -ge "$NODE_MIN_MAJOR" ] 2>/dev/null || space_add "$TOOLS_DIR" "$SPACE_TOOLS_NODE" "$TOOLS_DIR"
+    if ! [ "${node_major:-0}" -ge "$NODE_MIN_MAJOR" ] 2>/dev/null ||
+        { [ "${PREFER_PRIVATE_MAC_TOOLS:-0}" = 1 ] && [ -z "$node_dir" ]; }; then
+        space_add "$TOOLS_DIR" "$SPACE_TOOLS_NODE" "$TOOLS_DIR"
+    fi
+    if [ "$INSTALL_OS" = Darwin ] && [ ! -x "$TOOLS_DIR/git/bin/git" ]; then
+        space_add "$TOOLS_DIR" "${SPACE_PRIVATE_GIT:-0.2}" "$TOOLS_DIR"
+    fi
     if [ ! -s "$speech/.verified" ] || [ ! -s "$speech/model.bin" ] || [ ! -s "$speech/config.json" ] || \
             [ ! -s "$speech/tokenizer.json" ] || [ ! -s "$speech/vocabulary.txt" ]; then
         space_add "$TOOLS_DIR" "$SPACE_TOOLS_SPEECH" "$TOOLS_DIR"
@@ -3040,10 +3046,14 @@ retire_outside_installs() {
     local helper="$PROJ/scripts/installer_cleanup.py" args=() output
     [ -f "$helper" ] && [ ! -L "$helper" ] && [ -x "$app_py" ] || return 0
     [ "$app_py" = "$APP_PREFIX/bin/python" ] || return 0
-    if [ "${existing_install:-0}" != 1 ]; then
+    if [ "${existing_install:-0}" != 1 ] &&
+        ! "$app_py" -I -B "$helper" --has-legacy-log "$INSTALL_DIR" 2>>"$INSTALL_LOG"; then
         args+=(--receipts-only)
     elif cleanup_startup_check >>"$INSTALL_LOG" 2>&1; then
         args+=(--apply)
+        if [ "$INSTALL_OS" = Darwin ] && private_dev_tools_ready >>"$INSTALL_LOG" 2>&1; then
+            args+=(--own-dev-tools-ready)
+        fi
     fi
     if [ -n "${OUTSIDE_MENU_DIR:-}" ]; then args+=(--menu "$OUTSIDE_MENU_DIR"); fi
     if output="$(CONDA_PKGS_DIRS="${ORIGINAL_CONDA_PKGS_DIRS:-}" "$app_py" -I -B "$helper" \
@@ -3053,6 +3063,22 @@ retire_outside_installs() {
     fi
     if [ -n "$output" ]; then printf '%s\n' "$output" | tee_to; fi
 }
+
+private_dev_tools_ready() (
+    local exe tool paths=()
+    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR:/usr/bin:/bin:/usr/sbin:/sbin"
+    for tool in git git-lfs node npm; do
+        exe="$(type -P "$tool")" || return 1
+        paths+=("$exe")
+    done
+    "$app_py" -I -B -c '
+from pathlib import Path
+import sys
+root = Path(sys.argv[1])
+sys.exit(not all(Path(exe).resolve(strict=True).is_relative_to(root) for exe in sys.argv[2:]))
+' "$TOOLS_DIR" "${paths[@]}" || return 1
+    git --version && git-lfs version && node --version && npm --version
+)
 
 write_runtime() {
     local runtime="$PROJ/.runtime" i
@@ -3100,7 +3126,7 @@ fi
 # Preserve dated install events before rotating the log.
 if [ -f "$INSTALL_LOG" ] && [ ! -L "$INSTALL_LOG" ]; then
     if [ "$(cd "$INSTALL_DIR" && pwd -P)" = "$INSTALL_DIR" ] &&
-        grep -Eq "(Miniconda|Miniforge) installed at /|Download(ing|ed) the memory model into|Her memory's search model .* starts downloading in the background now" "$INSTALL_LOG"; then
+        grep -Eq "Install started at |AMADEUS INSTALLER for |STEP [012]: |(Miniconda|Miniforge) installed at /|Download(ing|ed) the memory model into|Her memory's search model .* starts downloading in the background now" "$INSTALL_LOG"; then
         if archive="$(mktemp "$INSTALL_DIR/install_linux_legacy.mtime.XXXXXX")"; then
             cp -p "$INSTALL_LOG" "$archive" || log "  Could not preserve the previous install log."
         fi

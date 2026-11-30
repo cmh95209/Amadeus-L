@@ -3224,6 +3224,9 @@ function Get-ToolsSpace {
         $gitMissing = $gitMissing -or $LASTEXITCODE -ne 0
     }
     $nodeMissing = $NodeNeedsSetup
+    if ($preferOwnDevTools -and (-not (Test-ToolPart $ToolsDir 'git') -or -not (Test-ToolPart $ToolsDir 'git-lfs'))) {
+        $gitMissing = $true
+    }
     $ffmpegMissing = (-not (Test-FfmpegPair) -or $preferOwnFfmpeg) -and
         -not (Test-ToolPart $ToolsDir 'ffmpeg') -and -not $planned.ffmpeg
     $speechMissing = -not (Test-SpeechFiles $SpeechDir) -and -not $planned.speech
@@ -3298,26 +3301,47 @@ function Test-ExternalCleanupPath($path){
 }
 
 function Get-LegacyInstallEvidence($proj){
-    $evidence = @{ CondaRoots = @() }
+    $evidence = @{ CondaRoots = @(); PreviousRun = $false; DevTools = $false }
     $projectLogs = Join-Path $proj "logs"
+    $logOwners = @{
+        'Install folder: ' = $InstallDir
+        'App and voice files: ' = $proj
+        'Install log also copied to: ' = (Join-Path $projectLogs 'install_log.txt')
+    }
     $logs = Get-ChildItem -LiteralPath $InstallDir, $projectLogs -Filter "install_log*.txt" -File -ErrorAction SilentlyContinue
     foreach ($file in $logs) {
         try {
             Assert-OrdinaryPath $file.FullName
             $lines = @(Get-Content -LiteralPath $file.FullName -ErrorAction Stop |
                 ForEach-Object { ($_ -replace '^\s*(?:\d{4}-\d\d-\d\d\s+)?(?:\d\d:\d\d:\d\d\s+)?', '').TrimEnd() })
+            $otherOwner = $lines | Where-Object {
+                $line = $_
+                $logOwners.Keys | Where-Object { $line.StartsWith($_) -and
+                    -not (Test-SamePath ($line.Substring($_.Length)) $logOwners[$_]) } | Select-Object -First 1
+            } | Select-Object -First 1
+            if ($otherOwner) { continue }
+            $header = $lines | Where-Object { $_ -match '^Amadeus install \(installer v[0-9]+(\.[0-9]+){0,2}(-pinned)?\) started ' } |
+                Select-Object -First 1
+            $oldDirect = $header -match '\(installer (v4\.11|v4\.12(\.1)?|v4\.13)(-pinned)?\)' -and
+                ($lines -contains 'Downloading Miniconda from Anaconda (about 125 MB, can take a few minutes)...') -and
+                -not ($lines | Where-Object { $_ -match '^Miniconda (download/install failed:|already present)' } | Select-Object -First 1)
             $used = @($lines | Where-Object { $_ -match '^Using conda: .+\\Scripts\\conda\.exe$' } |
                 ForEach-Object { ($_ -replace '^Using conda: ', '') -replace '\\Scripts\\conda\.exe$', '' })
             $roots = @(foreach ($root in $used) {
                 $direct = "Installing Miniconda into $root ..."
                 if ((Test-ExternalCleanupPath $root) -and ($lines -contains $direct -or
-                    ($lines -contains 'Installed Miniconda.' -and (Test-SamePath $root $DefaultCondaDir)))) { $root }
+                    (($oldDirect -or $lines -contains 'Installed Miniconda.') -and (Test-SamePath $root $DefaultCondaDir)))) { $root }
             })
             $evidence.CondaRoots += $roots
             $cleanupLead = $lines | Where-Object {
                 $_ -match '^Installed (FFmpeg|Miniconda)\.$|^Installing Miniconda into |^Download(ing|ed) the memory model into |^Her memory''s search model .* starts downloading in the background now\.$'
             } | Select-Object -First 1
-            if (($roots.Count -or $cleanupLead) -and $file.Name -eq "install_log.txt") {
+            if ($header -or $cleanupLead) { $evidence.PreviousRun = $true }
+            if ($header -match '\(installer (v2|v4\.11|v4\.12(\.1)?)\)' -and
+                ($lines | Where-Object { $_ -match '^Installed (Git|Node\.js)\.$|^Git \+ LFS ready\.$' } | Select-Object -First 1)) {
+                $evidence.DevTools = $true
+            }
+            if (($roots.Count -or $cleanupLead -or $header) -and $file.Name -eq "install_log.txt") {
                 $archive = Join-Path $file.DirectoryName ("install_log_legacy_" + [guid]::NewGuid().ToString('N') + ".txt")
                 Copy-Item -LiteralPath $file.FullName -Destination $archive -ErrorAction Stop
             }
@@ -3422,6 +3446,20 @@ function Test-CleanupStartup {
     }
 }
 
+function Test-PrivateDevTools {
+    try {
+        $git, $lfs, $node, $npm = @('git\cmd\git.exe', 'git-lfs\git-lfs.exe', 'node\node.exe', 'node\npm.cmd' |
+            ForEach-Object { Join-Path $ToolsDir $_ })
+        foreach ($exe in @($git, $lfs, $node, $npm)) {
+            Assert-OrdinaryPath $exe
+            if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { return $false }
+            $argument = if ($exe -eq $lfs) { 'version' } else { '--version' }
+            if (-not (Test-VersionCommand $exe $argument)) { return $false }
+        }
+        return $true
+    } catch { return $false }
+}
+
 function Invoke-OutsideCleanup {
     $helper = Join-Path $proj 'scripts\installer_cleanup.py'
     if (-not (Test-Path -LiteralPath $helper -PathType Leaf) -or -not $amPy -or -not $conda) { return }
@@ -3432,8 +3470,14 @@ function Invoke-OutsideCleanup {
         $arguments = @('--install', $InstallDir, '--home', $env:USERPROFILE, '--hf-home', (Get-HfHome), '--active-conda', $conda)
         if ($env:LOCALAPPDATA) { $arguments += '--user-packages', (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages') }
         if ($env:ProgramFiles) { $arguments += '--machine-packages', (Join-Path $env:ProgramFiles 'WinGet\Packages') }
-        if (-not $existingInstall) { $arguments += '--receipts-only' }
-        elseif (Test-CleanupStartup) { $arguments += '--apply', '--own-ffmpeg-ready' }
+        if (-not $existingInstall) {
+            & $amPy -I -B $helper --has-legacy-log $InstallDir 2>$null | Out-Null
+            if ($LASTEXITCODE -ne 0) { $arguments += '--receipts-only' }
+        }
+        if ('--receipts-only' -notin $arguments -and (Test-CleanupStartup)) {
+            $arguments += '--apply', '--own-ffmpeg-ready'
+            if (Test-PrivateDevTools) { $arguments += '--own-dev-tools-ready' }
+        }
         & $amPy -I -B $helper @arguments 2>&1 | ForEach-Object {
             if ($_ -is [System.Management.Automation.ErrorRecord]) { Write-LogOnly ($_.ToString()) }
             else { Log $_ 'Cyan' }
@@ -3683,12 +3727,16 @@ try {
 
     Log ""
     if (-not $FromLauncher) { Read-Host "Press Enter to begin" | Out-Null }
-    $preferOwnConda = $existingInstall -and (Test-Path -LiteralPath $DefaultCondaDir -PathType Container)
+    $preferOwnConda = ($existingInstall -or $legacyEvidence.PreviousRun) -and
+        (Test-Path -LiteralPath $DefaultCondaDir -PathType Container)
+    if ($legacyEvidence.PreviousRun -and -not $existingInstall) { $legacyFfmpeg = @(Get-LegacyWingetFfmpeg) }
     $preferOwnFfmpeg = $legacyFfmpeg.Count -gt 0
+    $preferOwnDevTools = [bool]$legacyEvidence.DevTools
     $conda = Find-UsableConda @(Get-InstallCondaCandidates)
     Refresh-Path @($recordedTools, $Layout.LegacyTools)
     $sysNode = Get-Command node -ErrorAction SilentlyContinue
-    $NodeNeedsSetup = -not $sysNode -or [bool](Get-NodeProblem $sysNode.Source)
+    $NodeNeedsSetup = -not $sysNode -or [bool](Get-NodeProblem $sysNode.Source) -or
+        ($preferOwnDevTools -and -not (Test-ToolPart $ToolsDir 'node'))
     $nodeRecordAtStart = Join-Path $proj "frontend\node_modules\.amadeus-node.txt"
     $nodeBefore = if (Test-Path -LiteralPath $nodeRecordAtStart) { [IO.File]::ReadAllText($nodeRecordAtStart).Trim() }
     $nodeIdAtStart = if ($sysNode) { Get-NodeId $sysNode.Source }
@@ -3728,7 +3776,7 @@ try {
     # Git (downloads the project): MinGit, Git for Windows' own portable
     # build for programs like this one. It has no Git LFS (some project
     # files need it) - that comes next, the same way.
-    if (Get-Command git -ErrorAction SilentlyContinue) { Log "  Git already present." "Green" }
+    if (-not $preferOwnDevTools -and (Get-Command git -ErrorAction SilentlyContinue)) { Log "  Git already present." "Green" }
     else {
         if (-not (Test-Path (Join-Path $GitDir "cmd\git.exe"))) {
             Install-PortableZip "Git 2.56.0.2 (MinGit)" "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.2/MinGit-2.56.0.2-64-bit.zip" 39806486 "da35e72aa21c005a5a0d298cfbae110bc1609a815730ea0dde84b01a1b3cd3be" "" $GitDir
@@ -3741,7 +3789,7 @@ try {
     # Git LFS: Git for Windows already includes it; MinGit does not - then
     # its official portable git-lfs.exe goes next to the other tools.
     & (Resolve-Exe "git") lfs version 2>$null | Out-Null
-    if ($LASTEXITCODE -ne 0) {
+    if ($LASTEXITCODE -ne 0 -or $preferOwnDevTools) {
         if (-not (Test-Path (Join-Path $LfsDir "git-lfs.exe"))) {
             Install-PortableZip "Git LFS 3.8.0" "https://github.com/git-lfs/git-lfs/releases/download/v3.8.0/git-lfs-windows-amd64-v3.8.0.zip" 5862396 "b62e7b8ceddee635f691233d77de8eaa4b213e9209e0173811d8cfa77f7882c1" "git-lfs-3.8.0" $LfsDir
         }
@@ -3846,7 +3894,7 @@ try {
     $sysNode = Get-Command node -ErrorAction SilentlyContinue
     $sysNodeProblem = $null
     if ($sysNode) { $sysNodeProblem = Get-NodeProblem $sysNode.Source }
-    if ($sysNode -and -not $sysNodeProblem -and -not $failedMoves.node) { Log ("  Node.js already present (" + $sysNode.Source + ").") "Green" }
+    if ($sysNode -and -not $sysNodeProblem -and -not $failedMoves.node -and -not $preferOwnDevTools) { Log ("  Node.js already present (" + $sysNode.Source + ").") "Green" }
     else {
         if ($sysNodeProblem) {
             Log ("  The Node.js on this PC (" + $sysNode.Source + ") cannot run her web page: " + $sysNodeProblem + ". Amadeus gets her own copy instead - yours stays as it is.") "Yellow"

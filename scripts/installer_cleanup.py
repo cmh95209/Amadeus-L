@@ -10,6 +10,7 @@ import io
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import sqlite3
@@ -37,14 +38,28 @@ ARCHIVE_TIMEOUT = 12
 UNIX_INSTALL_WINDOW = timedelta(hours=8)
 GIB = 1024**3
 WINDOWS = os.name == "nt"
+MACOS = sys.platform == "darwin"
 REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 DIRECTORY_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 LABELS = {"ffmpeg": "FFmpeg", "conda": "Conda", "embedder": "older copy of her memory model",
-          "tools": "old Amadeus tool links"}
-WINDOWS_LOG_HEADER = re.compile(r"Amadeus install \(installer (v\d+\.\d+\.\d+(?:-pinned)?)\) started (.+)")
-UNIX_LOG_BANNER = re.compile(r"AMADEUS INSTALLER for (?:LINUX|MAC OS)\s+(v\d+\.\d+\.\d+(?:-pinned)?)")
+          "tools": "old Amadeus tool links", "win-git": "Git", "win-lfs": "Git LFS", "win-node": "Node.js",
+          "brew-node": "Homebrew Node.js", "brew-git-lfs": "Homebrew Git LFS", "clt": "Apple Command Line Tools"}
+WINDOWS_LOG_HEADER = re.compile(r"Amadeus install \(installer (v\d+(?:\.\d+){0,2}(?:-pinned)?)\) started (.+)")
+LEGACY_WINDOWS_TOOLS = {"v2", "v4.11", "v4.12", "v4.12.1"}
+WINDOWS_TOOL_IDS = {"win-lfs": "Git.LFS", "win-git": "Git.Git", "win-node": "OpenJS.NodeJS.LTS"}
+WINDOWS_TOOL_FOLDERS = {"win-lfs": "Git LFS", "win-git": "Git", "win-node": "nodejs"}
+WINDOWS_TOOL_FILES = {"win-lfs": ("git-lfs.exe",), "win-git": ("cmd/git.exe",), "win-node": ("node.exe", "npm.cmd")}
+MAC_BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"))
+MAC_CLT = Path("/Library/Developer/CommandLineTools")
+MAC_CLT_PKG = "com.apple.pkg.CLTools_Executables"
+MAC_BREW_FORMULAE = {"brew-node": "node", "brew-git-lfs": "git-lfs"}
+UNIX_LOG_BANNER = re.compile(r"AMADEUS INSTALLER for (?:LINUX|MAC OS)\s+(v\d+(?:\.\d+){1,2}(?:-pinned)?)")
 LEGACY_EMBED_VERSIONS = re.compile(r"v3\.(?:2\.\d+|3\.0)(?:-pinned)?")
+# Windows used different installer versions from the app tags through v3.1.0.
+WINDOWS_BACKGROUND_EMBED = {"v4.13", "v4.13.4", "v3.1.1", "v3.2.0", "v3.2.1", "v3.3.0"}
+WINDOWS_CONDA_DOWNLOAD_VERSIONS = {"v4.11", "v4.12", "v4.12.1", "v4.13"}
+WINDOWS_CONDA_DOWNLOAD = "Downloading Miniconda from Anaconda (about 125 MB, can take a few minutes)..."
 LEGACY_EMBED_START = "Her memory's search model (about 1.2 GB) starts downloading in the background now."
 LEGACY_SHELL_INIT = "(Conda was also added to your terminal's startup file - undo with 'conda init --reverse'.)"
 # The NSIS build observed in the v3.3.0 Windows Sandbox migration.
@@ -183,6 +198,7 @@ def log_is_bound(lines, install, log_path):
     project = install / "Amadeus-Project"
     owners = {"Install folder: ": (install,), "App and voice files: ": (project,),
               "Install log also copied to: ": (project / "logs" / "install_log.txt",),
+              "- the app (into: ": (install,),
               "(Install log saved to: ": tuple(install / name for name in
                                                ("install_log.txt", "install_linux.log", "install_macos.log"))}
     has_owner = False
@@ -190,7 +206,7 @@ def log_is_bound(lines, install, log_path):
         for prefix, paths in owners.items():
             if line.startswith(prefix):
                 owner = line[len(prefix):]
-                if prefix.startswith("("):
+                if prefix in {"(Install log saved to: ", "- the app (into: "}:
                     owner = owner.removesuffix(")")
                 if Path(owner) not in paths:
                     return False
@@ -198,8 +214,16 @@ def log_is_bound(lines, install, log_path):
     if has_owner:
         return True
     header = WINDOWS_LOG_HEADER.fullmatch(next((line for line in lines if line), ""))
-    return bool(header and parse_date(header[2]) and log_path.parent in (install, project / "logs") and (
-        log_path.name == "install_log.txt" or re.fullmatch(r"install_log_legacy_[0-9a-f]{32}\.txt", log_path.name)))
+    if header and parse_date(header[2]) and log_path.parent in (install, project / "logs"):
+        return log_path.name == "install_log.txt" or bool(re.fullmatch(r"install_log_legacy_[0-9a-f]{32}\.txt", log_path.name))
+    # The older Unix scripts could truncate their banner and stop before writing an owner footer.
+    archive = re.fullmatch(r"install_(linux|macos)_legacy\.mtime\.[A-Za-z0-9]{6}", log_path.name)
+    if archive and log_path.parent == install:
+        os_label = "Linux version" if archive[1] == "linux" else "macOS version"
+        return ("STEP 0: How should Amadeus think?" in lines
+                and any(line.startswith(os_label) for line in lines)
+                and "STEP 2: Making sure the basic tools are present" in lines)
+    return False
 
 
 def legacy_events(lines, install, log_path, home, *, log_end=None):
@@ -209,6 +233,9 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
     cleaned = [re.sub(clocks, "", line).strip() for line in raw_lines]
     if not log_is_bound(cleaned, install, log_path):
         return
+    if log_end and (log_path.name.startswith("install_macos_legacy.mtime.") or
+                    f"(Install log saved to: {install / 'install_macos.log'})" in cleaned):
+        yield from legacy_mac_tool_events(cleaned, log_end)
     started = None
     legacy_embed = False
     install_starts = {}
@@ -216,11 +243,15 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
     ffmpeg_ids = set()
     ffmpeg_versions = set()
     conda_install = None
+    windows_version = ""
+    old_windows_tools = False
+    prior_clock = None
+    already_present = set()
     events = []
     install_finished = None
     embed_download = None
     completed_embed = None
-    # Every released Windows installer (v2.1.1 / installer v4.x onward) runs `conda config --set
+    # Released Windows installers from v2.0 / installer v4.11 run `conda config --set
     # notify_outdated_conda false` right after logging this terms-of-service line.
     windows_log = any(WINDOWS_LOG_HEADER.fullmatch(line) for line in cleaned)
     notify_setting = windows_log and any(line.startswith("Conda terms of service handled") for line in cleaned)
@@ -228,12 +259,17 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
     for raw, line in zip(raw_lines, cleaned):
         windows_header = WINDOWS_LOG_HEADER.fullmatch(line)
         unix_banner = UNIX_LOG_BANNER.fullmatch(line)
-        if version_line := windows_header or unix_banner:
-            legacy_embed = bool(LEGACY_EMBED_VERSIONS.fullmatch(version_line[1]))
+        if windows_header:
+            windows_version = windows_header[1].removesuffix("-pinned")
+            legacy_embed = windows_version in WINDOWS_BACKGROUND_EMBED
+        elif unix_banner:
+            legacy_embed = bool(LEGACY_EMBED_VERSIONS.fullmatch(unix_banner[1]))
         date_line = re.fullmatch(r"Install started at (.+)", line)
         if windows_header or date_line:
-            yield from with_install_finish(events, install_finished)
+            yield from with_install_finish(events, install_finished, already_present)
             events.clear()
+            already_present.clear()
+            old_windows_tools = bool(windows_header and windows_version in LEGACY_WINDOWS_TOOLS)
             started = parse_date(windows_header[2] if windows_header else date_line[1])
             install_starts.clear()
             ffmpeg_scopes.clear()
@@ -241,6 +277,9 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
             ffmpeg_versions.clear()
             conda_install = embed_download = None
             install_finished = None
+            prior_clock = None
+            if not windows_header:
+                windows_version = ""
             continue
         clock = re.match(clocks, raw)
         when = started
@@ -256,6 +295,18 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
             install_finished = when if clock else log_end
         if not when:
             continue
+        if old_windows_tools and clock:
+            for name, kind in (("Git", "win-git"), ("Node.js", "win-node")):
+                if line == f"{name} already present.":
+                    already_present.add(kind)
+                elif line == f"Installing {name} ... (can take a few minutes)":
+                    install_starts[kind] = when
+                elif line == f"Installed {name}." and kind in install_starts:
+                    events.append(Event(kind, None, when, install_starts.pop(kind)))
+            if line == "Git + LFS ready." and prior_clock and prior_clock <= when:
+                events.append(Event("win-lfs", None, when, prior_clock))
+            if line:
+                prior_clock = when
         installing = re.fullmatch(r"Installing (FFmpeg|Miniconda)(?: for (this user|all users))? \.\.\."
                                   r"(?: \(can take a few minutes\))?", line)
         if installing:
@@ -285,9 +336,17 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
             ffmpeg_versions.clear()
         if line == "Installed Miniconda." and not conda_install:
             conda_install = (None, install_starts.pop("Miniconda", started))
+        # Before the direct installer logged its destination, these builds
+        # always downloaded the official installer to install into the home prefix.
+        if line == WINDOWS_CONDA_DOWNLOAD and windows_version in WINDOWS_CONDA_DOWNLOAD_VERSIONS:
+            conda_install = (home / "miniconda3", when)
         direct = re.fullmatch(r"Installing Miniconda into (.+) \.\.\.", line)
         if direct:
             conda_install = (Path(direct[1]), when)
+        # The direct-install branch also logs this stock status before "Using conda".
+        if (line.startswith("Miniconda download/install failed:") or
+                (line.startswith("Miniconda already present") and "(Amadeus' own copy)" not in line)):
+            conda_install = None
         used = re.fullmatch(r"Using conda: (.+)[\\/]Scripts[\\/]conda\.exe", line)
         if used and conda_install:
             root = Path(used[1])
@@ -309,16 +368,46 @@ def legacy_events(lines, install, log_path, home, *, log_end=None):
         if "already cached" in line.lower() or "could not be downloaded" in line.lower():
             embed_download = None
             completed_embed = None
-    yield from with_install_finish(events, install_finished)
+    yield from with_install_finish(events, install_finished, already_present)
     if completed_embed:
         yield completed_embed
 
 
-def with_install_finish(events, finished):
+def with_install_finish(events, finished, already_present=()):
     for event in events:
+        if event.kind in already_present:
+            continue
         if event.kind == "conda" and finished and finished > event.time:
             event = replace(event, install_finished=finished)
         yield event
+
+
+def legacy_mac_tool_events(lines, ended):
+    attempted = set()
+    complete = {}
+    for line in lines:
+        if line == "Apple developer tools are not installed yet - asking macOS for them...":
+            attempted.add("clt")
+        elif line == "Apple developer tools installed - continuing." and "clt" in attempted:
+            complete["clt"] = None
+        elif line == "Node.js not found - installing it with Homebrew...":
+            attempted.add("brew-node")
+        elif match := re.fullmatch(r"Node\.js ready \(v([0-9.]+)\)\.", line):
+            if "brew-node" in attempted:
+                complete["brew-node"] = match[1]
+        elif line.startswith("Node.js not found - installing the official build"):
+            complete.pop("brew-node", None)
+            attempted.discard("brew-node")
+        elif line == "Installing Git-LFS (needed so the voice models download as real files)...":
+            attempted.add("brew-git-lfs")
+        elif line == "(trying your Homebrew first...)" and "brew-git-lfs" in attempted:
+            attempted.add("brew-lfs-attempt")
+        elif line == "(this Mac does not offer 'unzip' yet - using the built-in bsdtar...)":
+            attempted.discard("brew-lfs-attempt")
+        elif line == "Git-LFS ready." and "brew-lfs-attempt" in attempted:
+            complete["brew-git-lfs"] = None
+    for kind, version in complete.items():
+        yield Event(kind, None, ended, ended - UNIX_INSTALL_WINDOW, version=version)
 
 
 def installation_time(path):
@@ -375,6 +464,7 @@ class Registration:
     version: str
     date: str
     uninstaller: str
+    publisher: str = ""
 
 
 def windows_registrations():
@@ -399,9 +489,11 @@ def windows_registrations():
                             except FileNotFoundError:
                                 return ""
 
-                        records.add(Registration(name, scope, field("InstallLocation"), field("DisplayName"),
+                        display = field("DisplayName")
+                        records.add(Registration(name, scope, field("InstallLocation"), display,
                                                  field("WinGetPackageIdentifier"), field("DisplayVersion"),
-                                                 field("InstallDate"), field("UninstallString")))
+                                                 field("InstallDate"), field("UninstallString"),
+                                                 field("Publisher") if display.casefold() == "node.js" else ""))
     return records
 
 
@@ -1185,16 +1277,16 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
     return edits
 
 
-def same_link(path, target):
+def same_link(path, target, *, allow_file=False):
     ordinary(path, leaf_link=True)
     ordinary(target)
     info = metadata(path)
     return bool(info and linked(info) and Path(os.readlink(path).removeprefix('\\\\?\\')) == target
-                and target.is_dir())
+                and (target.is_dir() or (allow_file and not WINDOWS and target.is_file())))
 
 
-def unlink_link(path, target):
-    if not same_link(path, target):
+def unlink_link(path, target, *, allow_file=False):
+    if not same_link(path, target, allow_file=allow_file):
         raise ValueError("the recorded link changed")
     if WINDOWS and not path.is_symlink():
         path.rmdir()
@@ -1213,18 +1305,52 @@ def read_links(runtime, install):
             and Path(target).is_relative_to(runtime) and ".." not in (*Path(source).parts, *Path(target).parts)}
 
 
-def archived_events(install, project, home):
+def install_logs(install, project, *, archived_only=False):
     for directory, pattern in ((install, "install_log*.txt"), (project / "logs", "install_log*.txt"),
                                (install, "install_*legacy.*")):
         ordinary(directory)
         for log in directory.glob(pattern):
             ordinary(log)
             if log.is_file():
-                lines = log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
-                # Only these archives preserve the original Unix log's time across the copy.
-                preserved = re.fullmatch(r"install_(linux|macos)_legacy\.mtime\.[A-Za-z0-9]{6}", log.name)
-                log_end = datetime.fromtimestamp(log.stat().st_mtime) if preserved else None
-                yield from legacy_events(lines, install, log, home, log_end=log_end)
+                if not archived_only or "legacy" in log.name:
+                    yield log
+
+
+def read_install_log(log):
+    return log.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+
+
+def has_legacy_install_log(install):
+    for log in install_logs(install, install / "Amadeus-Project", archived_only=True):
+        lines = [re.sub(r"\x1b\[[0-9;]*m", "", line).strip() for line in read_install_log(log)]
+        unclocked = [re.sub(r"^(?:\d{4}-\d\d-\d\d )?\d\d:\d\d:\d\d\s+", "", line).strip() for line in lines]
+        if log_is_bound(unclocked, install, log):
+            return True
+        unix_archive = re.fullmatch(r"install_(linux|macos)_legacy\.mtime\.[A-Za-z0-9]{6}", log.name)
+        if unix_archive and not any(line.startswith(("Install folder: ", "App and voice files: ", "(Install log saved to: ",
+                                                     "- the app (into: ",
+                                                     "Install log also copied to: ")) for line in unclocked):
+            if (any(UNIX_LOG_BANNER.fullmatch(line) or line == "STEP 0: How should Amadeus think?" for line in unclocked)
+                    or any(line.startswith(("STEP 1: Checking your ", "STEP 2: Making sure the basic tools")) for line in unclocked)):
+                return True
+    return False
+
+
+def archived_events(install, project, home):
+    for log in install_logs(install, project):
+        # These archives preserve the old Unix log's modification time.
+        preserved = re.fullmatch(r"install_(linux|macos)_legacy\.mtime\.[A-Za-z0-9]{6}", log.name)
+        log_end = datetime.fromtimestamp(log.stat().st_mtime) if preserved else None
+        yield from legacy_events(read_install_log(log), install, log, home, log_end=log_end)
+
+
+def windows_tool_locations():
+    for kind, folder in WINDOWS_TOOL_FOLDERS.items():
+        for name in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"):
+            if parent := os.environ.get(name):
+                yield kind, Path(parent) / folder, "machine"
+        if kind == "win-lfs" and (local := os.environ.get("LOCALAPPDATA")):
+            yield kind, Path(local) / "Programs" / folder, "user"
 
 
 def candidates(home, user_packages, machine_packages):
@@ -1246,6 +1372,13 @@ def candidates(home, user_packages, machine_packages):
             except (OSError, ValueError):
                 continue
     yield "embedder", default_embedder(home), "user"
+    if WINDOWS:
+        yield from windows_tool_locations()
+    elif MACOS:
+        for root in MAC_BREW_ROOTS:
+            for kind, name in MAC_BREW_FORMULAE.items():
+                yield kind, root / "Cellar" / name, "user"
+        yield "clt", MAC_CLT, "machine"
 
 
 def size_of(path):
@@ -1284,7 +1417,27 @@ def matching_registration(records, kind, path, scope):
         return entry
     if kind == "conda":
         return entry
+    if kind in WINDOWS_TOOL_IDS:
+        return entry
     return None
+
+
+def windows_tool_registration(entry, kind):
+    if entry.package and entry.package.casefold() != WINDOWS_TOOL_IDS[kind].casefold():
+        return False
+    key, name = entry.key.casefold(), entry.name.casefold()
+    if kind == "win-git":
+        return key == "git_is1" and (name == "git" or name.startswith("git version "))
+    if kind == "win-lfs":
+        return key == "{286391de-f778-44ea-9375-1b21aaa04ff0}_is1" and name == "git lfs"
+    return (name == "node.js" and bool(re.fullmatch(r"\{[0-9a-f-]{36}\}", key))
+            and "msiexec" in entry.uninstaller.casefold() and key in entry.uninstaller.casefold()
+            and (bool(entry.package) or entry.publisher in {"Node.js Foundation", "OpenJS Foundation", "Node.js"}))
+
+
+def inno_tool_uninstaller(entry):
+    command = re.match(r'^"?(.+?[\\/]unins\d{3}\.exe)"?(?:\s|$)', entry.uninstaller, re.I)
+    return Path(command[1]) if command and Path(command[1]).is_absolute() else None
 
 
 def conda_uninstaller_path(entry):
@@ -1299,6 +1452,16 @@ def conda_uninstaller_path(entry):
 
 
 def registration_prefix(entry, kind):
+    if kind in WINDOWS_TOOL_IDS:
+        if not windows_tool_registration(entry, kind):
+            return None
+        if entry.path:
+            return Path(entry.path)
+        if kind != "win-node":
+            executable = inno_tool_uninstaller(entry)
+            return executable.parent if executable else None
+        system_programs = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles")
+        return Path(system_programs) / "nodejs" if system_programs and entry.scope == "machine" else None
     location = Path(entry.path) if entry.path else None
     if kind != "conda":
         return location
@@ -1535,9 +1698,118 @@ def stock_ffmpeg(path, registration):
     return executables
 
 
+def windows_tool_proof(kind, path, events, registration, size):
+    if not registration:
+        raise ValueError("there is no matching uninstall registration")
+    if not any(event.started.strftime("%Y%m%d") <= registration.date <= event.time.strftime("%Y%m%d")
+               and near_event(path, event) for event in events):
+        raise ValueError("the registered installation does not match the legacy install window")
+    markers = [path / relative for relative in WINDOWS_TOOL_FILES[kind]]
+    if kind == "win-node":
+        markers.append(path / "node_modules/npm/bin/npm-cli.js")
+    else:
+        uninstaller = inno_tool_uninstaller(registration)
+        if not uninstaller or uninstaller.parent != path:
+            raise ValueError("the registered Inno uninstaller is outside the program folder")
+        markers += [uninstaller, uninstaller.with_suffix(".dat")]
+    for item in markers:
+        ordinary(item)
+        if not item.is_file() or not item.stat().st_size:
+            raise ValueError("the legacy program is missing files from a complete installation")
+    return {"method": "winget", "key": instance(path), "size": size, "registration": asdict(registration),
+            "tree": tree_inventory(path)}
+
+
+def mac_tool_output(*command):
+    environment = dict(os.environ, HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ANALYTICS="1")
+    return subprocess.run(command, capture_output=True, check=True, timeout=UNINSTALL_TIMEOUT, env=environment).stdout
+
+
+def mac_clt_inventory(path):
+    prefix_info = plistlib.loads(mac_tool_output("/usr/sbin/pkgutil", "--pkg-info-plist", MAC_CLT_PKG))
+    if not isinstance(prefix_info, dict) or not isinstance(prefix_info.get("install-time"), (int, float)):
+        raise ValueError("the Apple package receipt has no installation date")
+    installed = datetime.fromtimestamp(prefix_info["install-time"])
+    known = set()
+    packages = mac_tool_output("/usr/sbin/pkgutil", "--pkgs=com.apple.pkg.CLTools_.*").decode().splitlines()
+    if MAC_CLT_PKG not in packages:
+        raise ValueError("the Apple Command Line Tools package receipt is missing")
+    for package in packages:
+        if not re.fullmatch(r"com\.apple\.pkg\.CLTools_[A-Za-z0-9_.-]+", package):
+            continue
+        receipt = plistlib.loads(mac_tool_output("/usr/sbin/pkgutil", "--pkg-info-plist", package))
+        if not isinstance(receipt, dict) or not isinstance(receipt.get("install-location"), str):
+            raise ValueError("an Apple package receipt has no installation location")
+        location = Path("/") / receipt["install-location"]
+        if ".." in location.parts or receipt.get("volume", "/") != "/":
+            raise ValueError("an Apple package receipt names an unexpected location")
+        for entry in mac_tool_output("/usr/sbin/pkgutil", "--files", package).decode().splitlines():
+            file = location / entry
+            if ".." not in file.parts and file.is_relative_to(path):
+                known.add(file)
+    for marker in (path / "usr/bin/git", path / "usr/bin/clang"):
+        ordinary(marker)
+        if marker not in known or not marker.is_file():
+            raise ValueError("the Apple tools installation is incomplete")
+    if any(file not in known for file, _ in tree_files(path, allow_links=True)):
+        raise ValueError("the Apple tools folder contains files outside Apple's package receipts")
+    return installed
+
+
+def brew_executable(path):
+    root = path.parent.parent
+    for candidate in (root / "Homebrew/bin/brew", root / "bin/brew"):
+        if candidate.is_symlink():
+            continue
+        ordinary(candidate)
+        if candidate.is_file():
+            return candidate
+    raise ValueError("the associated Homebrew executable is unavailable")
+
+
+def mac_tool_proof(kind, path, events, size, install):
+    if not events:
+        raise ValueError("there is no matching legacy install log")
+    if kind == "clt":
+        installed = mac_clt_inventory(path)
+        version = None
+        method = "clt"
+    else:
+        formula = MAC_BREW_FORMULAE[kind]
+        kegs = list(path.iterdir())
+        if len(kegs) != 1:
+            raise ValueError("the formula does not have one verifiable installed version")
+        keg = kegs[0]
+        receipt = read_json(keg / "INSTALL_RECEIPT.json", {})
+        marker = keg / "bin" / formula
+        ordinary(marker)
+        source = receipt.get("source") if isinstance(receipt, dict) else None
+        if (not marker.is_file() or not isinstance(source, dict) or source.get("tap") != "homebrew/core"
+                or not receipt.get("installed_on_request") or not isinstance(receipt.get("time"), (int, float))):
+            raise ValueError("the Homebrew keg is missing its executable or a stock install receipt")
+        installed = datetime.fromtimestamp(receipt["time"])
+        version = keg.name
+        method = "brew"
+        if formula == "git-lfs":
+            # "Git-LFS ready" also followed the ZIP fallback. The separate
+            # Brew transcript must actually name the installed Cellar keg.
+            log = install / "git-lfs-err.log"
+            if not metadata(log) or not any(
+                    line.lstrip("🍺 ").startswith(str(keg) + ":") for line in read_config(log).splitlines()):
+                raise ValueError("the Git LFS log does not confirm Homebrew installed this keg")
+    if not any(event.started <= installed <= event.time + LOG_RESOLUTION
+               and (not event.version or event.version == version) for event in events):
+        raise ValueError("the package receipt does not match the legacy install window and version")
+    return {"method": method, "key": instance(path), "size": size, "tree": tree_inventory(path)}
+
+
 def proof(kind, path, events, registration, runtime_model, links, home, size, reference=None, *, runtime=None):
     ordinary(path)
     applicable = [event for event in reversed(events) if event.kind == kind and event.path in (None, path)]
+    if kind in WINDOWS_TOOL_IDS:
+        return windows_tool_proof(kind, path, applicable, registration, size)
+    if kind in MAC_BREW_FORMULAE or kind == "clt":
+        return mac_tool_proof(kind, path, applicable, size, runtime.parent)
     if kind == "ffmpeg" and registration:
         installed = [entry for entry in windows_registrations() if entry.package == FFMPEG_ID]
 
@@ -1846,6 +2118,22 @@ $receipt = Join-Path $env:AMADEUS_VENDOR_STAGE 'complete.txt'
     return int(result.read_text(encoding="ascii"))
 
 
+def remove_apple_tools(path, record, checkpoint):
+    with open("/dev/tty", encoding="utf-8") as response, open("/dev/tty", "w", encoding="utf-8") as terminal:
+        terminal.write(f"Remove Apple Command Line Tools installed by Amadeus at {path}? [y/N] ")
+        terminal.flush()
+        if response.readline().strip().lower() not in {"y", "yes"}:
+            raise ValueError("Apple Command Line Tools removal was declined")
+        if path != MAC_CLT or tree_inventory(path) != record["tree"]:
+            raise ValueError("the Apple tools folder changed before removal")
+        checkpoint("removal-in-progress")
+        result = subprocess.run(["/usr/bin/sudo", "/bin/rm", "-rf", "--", str(path)],
+                                stdin=response, stdout=terminal, stderr=terminal, timeout=UNINSTALL_TIMEOUT)
+    record["vendor_status"] = result.returncode
+    checkpoint("vendor-exited")
+    result.check_returncode()
+
+
 def vendor_removal(kind, path, scope, record, runtime, checkpoint):
     saved = Registration(**record["registration"]) if "registration" in record else None
     if saved and matching_registration(windows_registrations(), kind, path, scope) != saved:
@@ -1857,8 +2145,24 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
         winget = winget_command()
         if not winget:
             raise ValueError("WinGet is unavailable")
-        command = [winget, "uninstall", "--id", FFMPEG_ID, "--exact", "--scope", scope,
-                   "--version", saved.version, "--source", "winget", "--silent", "--disable-interactivity", "--preserve"]
+        package = WINDOWS_TOOL_IDS.get(kind, FFMPEG_ID)
+        command = [winget, "uninstall", "--id", package, "--exact", "--scope", scope]
+        if kind == "ffmpeg":
+            command += ["--version", saved.version]
+        command += ["--source", "winget", "--silent", "--disable-interactivity"]
+        if kind == "ffmpeg":
+            command.append("--preserve")
+    elif record["method"] == "brew":
+        brew = str(brew_executable(path))
+        formula = MAC_BREW_FORMULAE[kind]
+        if mac_tool_output(brew, "uses", "--installed", formula).strip():
+            raise ValueError("other installed Homebrew formulae depend on this formula")
+        if tree_inventory(path) != record["tree"]:
+            raise ValueError("the Homebrew formula changed before uninstall")
+        command = [brew, "uninstall", formula]
+    elif record["method"] == "clt":
+        remove_apple_tools(path, record, checkpoint)
+        return
     else:
         if WINDOWS:
             if windows_nsis_effects(path, saved) != record.get("expected_effects"):
@@ -1884,6 +2188,16 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
     if not WINDOWS:
         environment.pop("BASH_ENV", None)
         environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+        if record["method"] == "brew":
+            environment.update(HOMEBREW_NO_AUTO_UPDATE="1", HOMEBREW_NO_ANALYTICS="1")
+    elif kind == "win-lfs":
+        # The vendor runs Git LFS deregistration. Keep the active runtime's filter configuration.
+        environment.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        bundled_git = next((folder / "cmd" for name, folder, _ in windows_tool_locations()
+                            if name == "win-git" and (folder / "cmd/git.exe").is_file()), None)
+        if bundled_git:
+            ordinary(bundled_git / "git.exe")
+            environment["PATH"] = str(bundled_git) + os.pathsep + environment.get("PATH", "")
     checkpoint("removal-in-progress")
     try:
         subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment,
@@ -1963,6 +2277,11 @@ def reconcile_vendor(kind, path, scope, record, links):
         return
     if "registration" in record and remaining_registrations(kind, path, scope, Registration(**record["registration"])):
         raise ValueError("the vendor uninstaller left a Windows uninstall entry")
+    if kind in WINDOWS_TOOL_IDS or kind in MAC_BREW_FORMULAE or kind == "clt":
+        if metadata(path) and instance(path) == record["key"] and not any(path.iterdir()):
+            path.rmdir()
+            return
+        raise ValueError("the vendor removal left files at the original location")
     actual = record.get("tree", {})
     if metadata(path):
         if instance(path) != record["key"]:
@@ -2053,6 +2372,13 @@ def prune_conda_env_registry(root, record, home):
 
 
 def manual(kind, registration):
+    if kind in WINDOWS_TOOL_IDS:
+        scope = registration.scope if registration else "machine"
+        return f"If you no longer need it, run winget uninstall --id {WINDOWS_TOOL_IDS[kind]} --exact --scope {scope}."
+    if kind in MAC_BREW_FORMULAE:
+        return f"If you no longer need it, run brew uninstall {MAC_BREW_FORMULAE[kind]}."
+    if kind == "clt":
+        return f"If you no longer need it, run sudo /bin/rm -rf -- {MAC_CLT}."
     if kind == "ffmpeg" and registration:
         return f"If you no longer need it, run winget uninstall --id {FFMPEG_ID} --exact --scope {registration.scope} --preserve."
     if kind == "conda":
@@ -2086,7 +2412,7 @@ def show_result(kind, path, size, *, removed=False, reason="", registration=None
 def record_outside_changes(receipt, changes, links, install, menu):
     for source, target in links.items():
         try:
-            if same_link(source, target):
+            if same_link(source, target, allow_file=legacy_flat_lfs(source, target, install)):
                 changes[str(source)] = {"kind": "link", "target": str(target),
                                         "key": list((source.lstat().st_dev, source.lstat().st_ino))}
         except (OSError, ValueError):
@@ -2156,7 +2482,7 @@ def process_removal(kind, path, scope, record, links, home, reference, runtime, 
 
 
 def is_vendor(record):
-    return record["method"] in ("winget", "conda-uninstaller")
+    return record["method"] in ("winget", "conda-uninstaller", "brew", "clt")
 
 
 def vendor_retry_is_intact(kind, path, scope, record):
@@ -2209,6 +2535,11 @@ def legacy_tool_wrappers(root, links):
     return {"key": instance(folder), "files": files}
 
 
+def legacy_flat_lfs(source, target, install):
+    return (not WINDOWS and source.parent.name == ".amadeus-tools" and source.name == "git-lfs"
+            and target == install / "runtime/tools/git-lfs")
+
+
 def retire_old_tool_links(args, install, links, journal, pending, receipt, changes):
     root = args.home / ".amadeus-tools"
     if root.is_relative_to(install) or install.is_relative_to(root) or args.active_conda.is_relative_to(root):
@@ -2229,11 +2560,13 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
             if not WINDOWS:
                 actual.discard(bin_dir)
             if not record:
-                if not actual or any(item not in links or not same_link(item, links[item]) for item in actual):
+                if not actual or any(item not in links or not same_link(
+                        item, links[item], allow_file=legacy_flat_lfs(item, links[item], install)) for item in actual):
                     return
                 originals = {item: links[item] for item in actual}
                 wrappers = legacy_tool_wrappers(root, originals) if not WINDOWS else None
-                if wrappers is not None and not wrappers["files"]:
+                if (wrappers is not None and not wrappers["files"] and
+                        not any(legacy_flat_lfs(old, new, install) and new.is_file() for old, new in originals.items())):
                     return
                 record = {"method": "links-only", "key": instance(root), "size": 0.0,
                           "links": {str(old): str(new) for old, new in originals.items()}}
@@ -2245,7 +2578,8 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
             if record["method"] != "links-only" or instance(root) != record["key"]:
                 raise ValueError("the old tools folder changed")
             expected = {Path(old): Path(new) for old, new in record["links"].items()}
-            if any(item not in expected or links.get(item) != expected[item] or not same_link(item, expected[item])
+            if any(item not in expected or links.get(item) != expected[item] or not same_link(
+                    item, expected[item], allow_file=legacy_flat_lfs(item, expected[item], install))
                    for item in actual):
                 raise ValueError("the old tools folder has files or links of unknown ownership")
             if not WINDOWS and metadata(bin_dir):
@@ -2258,7 +2592,10 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
                     (bin_dir / name).unlink()
                 bin_dir.rmdir()
             for item in actual:
-                unlink_link(item, expected[item])
+                if legacy_flat_lfs(item, expected[item], install) and expected[item].is_file():
+                    unlink_link(item, expected[item], allow_file=True)
+                else:
+                    unlink_link(item, expected[item])
             root.rmdir()
         # Conda listed the old tool prefixes (basics, ffmpeg/conda, libs) as environments: drop those lines too.
         prune_conda_env_registry(root, {}, args.home)
@@ -2305,7 +2642,7 @@ def cleanup(args):
         record = pending.get(str(path))
         size = record.get("size") if record else None
         try:
-            if not metadata(path) and not record:
+            if not metadata(path) and not record and not (kind in WINDOWS_TOOL_IDS and registration):
                 continue
             ordinary(path, leaf_link=True)
             if path in links and same_link(path, links[path]):
@@ -2316,12 +2653,15 @@ def cleanup(args):
                     and removal_finished(kind, path, scope, record)):
                 eligible[kind, path, scope] = (record, registration)
                 continue
-            if size is None:
+            if size is None and metadata(path):
                 size = size_of(path)
             if kind == "ffmpeg" and registration and not record:
                 discovered_portables[path] = proof(kind, path, events, registration, runtime_model, links, args.home, size)
             if not args.apply:
                 raise ValueError("the final startup check did not pass")
+            if (kind in WINDOWS_TOOL_IDS or kind in MAC_BREW_FORMULAE or kind == "clt") and not getattr(
+                    args, "own_dev_tools_ready", False):
+                raise ValueError("Amadeus's own Git, Git LFS and Node.js have not passed their checks")
             if record and is_vendor(record):
                 phase = record.get("phase")
                 if phase == "removal-in-progress" and kind == "conda" and WINDOWS:
@@ -2330,7 +2670,7 @@ def cleanup(args):
                         record.update(phase="vendor-exited", vendor_status=status)
                         save_json(journal, pending)
                         phase = record["phase"]
-                if phase == "removal-in-progress" and kind == "ffmpeg" and removal_finished(kind, path, scope, record):
+                if phase == "removal-in-progress" and kind != "conda" and removal_finished(kind, path, scope, record):
                     record["phase"] = phase = "vendor-exited"
                     save_json(journal, pending)
                 if phase == "removal-in-progress" or phase is None:
@@ -2440,6 +2780,14 @@ def cleanup(args):
 
 
 def main():
+    if sys.argv[1:2] == ["--has-legacy-log"]:
+        parser = argparse.ArgumentParser(description="Find evidence of a previous installer run.")
+        parser.add_argument("--has-legacy-log", type=Path, required=True, metavar="INSTALL")
+        try:
+            return 0 if has_legacy_install_log(parser.parse_args().has_legacy_log) else 1
+        except (OSError, ValueError) as exc:
+            print(f"  Could not check old install logs: {exc}", file=sys.stderr)
+            return 1
     if sys.argv[1:2] == ["--legacy-conda-roots"]:
         parser = argparse.ArgumentParser(description="Identify legacy Unix Conda prefixes installed by Amadeus.")
         parser.add_argument("--legacy-conda-roots", type=Path, nargs=2, required=True, metavar=("INSTALL", "HOME"))
@@ -2466,6 +2814,7 @@ def main():
         parser.add_argument(f"--{option}", type=Path)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--own-ffmpeg-ready", action="store_true")
+    parser.add_argument("--own-dev-tools-ready", action="store_true")
     parser.add_argument("--receipts-only", action="store_true")
     args = parser.parse_args()
     try:

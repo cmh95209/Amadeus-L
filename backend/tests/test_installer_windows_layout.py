@@ -197,6 +197,24 @@ $again = Get-LegacyInstallEvidence $proj
                 str(self.tmp / "miniconda3"), str(self.tmp / "Custom Miniconda"),
             ])
 
+    def test_legacy_anaconda_download_proves_only_a_local_log_and_home_prefix(self):
+        found = self.run_helpers(r"""
+New-Item -ItemType Directory -Path $InstallDir | Out-Null
+$old = Join-Path $InstallDir 'install_log_legacy_00112233445566778899aabbccddeeff.txt'
+$header = 'Amadeus install (installer v4.13) started 11/29/2026 07:55:00'
+$download = '07:55:20  Downloading Miniconda from Anaconda (about 125 MB, can take a few minutes)...'
+[IO.File]::WriteAllLines($old, @($header, $download, "07:57:00  Using conda: $DefaultCondaDir\Scripts\conda.exe"))
+$own = Get-LegacyInstallEvidence $proj
+[IO.File]::AppendAllText($old, "07:59:00  Install log also copied to: $Fixture\Other install\Amadeus-Project\logs\install_log.txt`n")
+$copied = Get-LegacyInstallEvidence $proj
+[IO.File]::WriteAllLines($old, @($header, $download, "07:57:00  Using conda: $Fixture\Other Conda\Scripts\conda.exe"))
+$otherPrefix = Get-LegacyInstallEvidence $proj
+@{ Own = $own.CondaRoots; Copied = $copied.CondaRoots; OtherPrefix = $otherPrefix.CondaRoots } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(found["Own"], [str(self.tmp / "miniconda3")])
+        self.assertEqual(found["Copied"], [])
+        self.assertEqual(found["OtherPrefix"], [])
+
     def test_same_named_envs_require_ownership_or_a_unique_saved_suffix(self):
         found = self.run_helpers(r"""
 $unownedRoot = Join-Path $Fixture 'Anaconda'

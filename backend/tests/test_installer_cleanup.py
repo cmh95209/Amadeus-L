@@ -485,7 +485,7 @@ def add_runtime_package(prefix, record):
     (meta / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
-@pytest.mark.parametrize("case", ["owned", "build-info", "metapackage", "metapackage-extra", "dir-link", "dir-link-wrong-size", "dangling-link", "sharded", "shard-db-alone", "envs-probe", "envs-probe-data", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
+@pytest.mark.parametrize("case", ["owned", "build-info", "metapackage", "metapackage-extra", "dir-link", "dir-link-wrong-size", "dangling-link", "sharded", "shard-db-alone", "envs-probe", "envs-probe-data", "aau-token", "aau-token-notes", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
                                   "wrong-package-url", "unknown-urls-line", "unused-channel", "unattributed-q", "unknown-channel",
                                   "unverified-q"])
 def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc, monkeypatch, case):
@@ -571,6 +571,10 @@ def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc
         # Repository indexes list available packages that were never installed here.
         (cache / "cache/9abcdef0.json").write_text(json.dumps({"packages.conda": {"available-only-2-0.conda": {}}}),
                                                         encoding="utf-8")
+    if case.startswith("aau-token"):
+        # anaconda-anon-usage writes a random id to etc/aau_token on conda's first run.
+        (prefix / "etc").mkdir(exist_ok=True)
+        (prefix / "etc" / "aau_token").write_bytes(b"Xk3vQ9_aZ-1b2c3d4e5f6g7h" if case == "aau-token" else b"my secret notes\n")
     if case.startswith("envs-probe"):
         # Conda writes an empty envs/.conda_envs_dir_test to check it can use the folder.
         (prefix / "envs").mkdir(exist_ok=True)
@@ -585,7 +589,7 @@ def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
 
     cleanup.cleanup(pc)
-    assert prefix.exists() == (case not in {"owned", "build-info", "metapackage", "dir-link", "dangling-link", "sharded", "envs-probe", "suffixed", "md5-only"})
+    assert prefix.exists() == (case not in {"owned", "build-info", "metapackage", "dir-link", "dangling-link", "sharded", "envs-probe", "aau-token", "suffixed", "md5-only"})
     assert (env / "conda-meta" / "owned-package-1-0.json").is_file()
 
 

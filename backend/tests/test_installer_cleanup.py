@@ -1515,3 +1515,19 @@ def test_installers_use_verified_flattening_for_legacy_embedder_copy():
         assert 'helper="$PROJ/scripts/installer_cleanup.py"' in unix
         assert '"$helper" --copy-embedder "$2" "$3"' in unix
         assert 'move_python copy-embedder "$from" "$stage" && mv "$stage" "$to"' in unix
+
+
+@pytest.mark.parametrize("user_line", [False, True])
+def test_registry_drops_only_lines_for_the_removed_prefix_and_tools(pc, user_line):
+    prefix = pc.home / "miniforge3"
+    registry = pc.home / ".conda" / "environments.txt"
+    registry.parent.mkdir()
+    ours = [prefix / "envs" / "amadeus", prefix / "envs" / "GPTSoVITS", pc.home / ".amadeus-tools" / "basics"]
+    other = pc.home / "research" / "envs" / "mine"
+    lines = [*ours, *([other] if user_line else [])]
+    registry.write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+    cleanup.prune_conda_env_registry(prefix, {}, pc.home)
+    if user_line:
+        assert registry.read_text(encoding="utf-8") == f"{other}\n"
+    else:
+        assert not registry.exists() and not registry.parent.exists()

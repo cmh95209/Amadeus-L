@@ -2005,20 +2005,39 @@ def apply_config_edits(record, home):
 
 
 def prune_conda_env_registry(root, record, home):
+    """Drop Conda's registry lines for environments that went away with the removed prefix."""
     removed = {Path(name) for name in record.get("conda_leftovers", ())}
-    if not removed:
-        return None
     if any(env.parent != root / "envs" or ".." in env.parts for env in removed):
         raise ValueError("the cleanup receipt names an unexpected Conda environment")
     registry = home / ".conda" / "environments.txt"
     ordinary(registry)
-    if not registry.is_file():
+    if not registry.is_file() or metadata(root):
         return None
+    old_tools = home / ".amadeus-tools"
+
+    def gone(entry):
+        # Only lines for folders that no longer exist and that lived in the removed prefix (or the retired
+        # ~/.amadeus-tools): a line for any other environment, existing or not, is the user's.
+        if not entry.is_absolute() or ".." in entry.parts or metadata(entry):
+            return False
+        return entry in removed or entry == root or entry.is_relative_to(root) or (
+            entry.is_relative_to(old_tools) and not metadata(old_tools))
+
     before = registry.read_bytes()
     bom = b"\xef\xbb\xbf" if before.startswith(b"\xef\xbb\xbf") else b""
     lines = before[len(bom):].splitlines(keepends=True)
-    after = bom + b"".join(line for line in lines if Path(line.decode("utf-8").rstrip("\r\n")) not in removed)
-    if after != before:
+    kept = [line for line in lines if not gone(Path(line.decode("utf-8").strip()))]
+    after = bom + b"".join(kept)
+    if after == before:
+        return None
+    folder = registry.parent
+    if not b"".join(kept).strip() and {item.name for item in folder.iterdir()} == {"environments.txt"}:
+        # Nothing but our own registry lines was in it: remove the file and the folder Conda made for it.
+        if registry.read_bytes() != before:
+            raise ValueError(f"the config file changed during cleanup: {registry}")
+        registry.unlink()
+        folder.rmdir()
+    else:
         replace_config(registry, before, after)
     return str(registry)
 

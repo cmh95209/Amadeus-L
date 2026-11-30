@@ -43,6 +43,7 @@ def pc(tmp_path, monkeypatch):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     event_time = datetime.now().replace(microsecond=0) + timedelta(seconds=30)
     monkeypatch.setattr(cleanup, "installation_time", lambda path: event_time)
+    monkeypatch.setattr(cleanup, "VENDOR_SETTLE_SECONDS", 0)
     monkeypatch.setattr(cleanup, "windows_nsis_effects", lambda path, entry: [f"HKCU\\Uninstall\\{entry.key}"])
     monkeypatch.setattr(cleanup, "ffmpeg_archive_inventory", lambda version: {
         Path(f"ffmpeg-{version}-full_build/bin/ffmpeg.exe"): (0, 0),
@@ -1757,7 +1758,7 @@ def test_interrupted_tree_removal_resumes_only_after_startup(pc, monkeypatch, ca
 
 
 @pytest.mark.parametrize("kind", ["win-git", "win-node", "win-lfs"])
-@pytest.mark.parametrize("case", ["owned", "user", "wrong-date", "wrong-birth", "incomplete", "no-runtime", "refused", "resume"])
+@pytest.mark.parametrize("case", ["owned", "delayed", "user", "wrong-date", "wrong-birth", "incomplete", "no-runtime", "refused", "resume"])
 def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc, monkeypatch, capsys, kind, case):
     monkeypatch.setattr(cleanup, "WINDOWS", True)
     machine = pc.home / "Program Files"
@@ -1808,18 +1809,28 @@ def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc,
         if case in {"refused", "resume"} and not started:
             started.append(True)
             raise subprocess.CalledProcessError(1, argv)
+        if case == "delayed":
+            return  # the real uninstaller is still running in a temp copy; it finishes during the wait
         shutil.rmtree(root)
         registrations.clear()
 
+    def finish_later(seconds):
+        if root.exists():
+            shutil.rmtree(root)
+            registrations.clear()
+
+    if case == "delayed":
+        monkeypatch.setattr(cleanup, "VENDOR_SETTLE_SECONDS", 30)
+        monkeypatch.setattr(cleanup.time, "sleep", finish_later)
     started = []
     with patch.object(cleanup.subprocess, "run", side_effect=remove) as command:
         cleanup.cleanup(pc)
         if case == "resume":
             assert root.is_dir()
             cleanup.cleanup(pc)
-        expected_calls = 2 if case == "resume" else int(case in {"owned", "refused"})
+        expected_calls = 2 if case == "resume" else int(case in {"owned", "delayed", "refused"})
         assert command.call_count == expected_calls
-    assert root.exists() == (case not in {"owned", "resume"})
+    assert root.exists() == (case not in {"owned", "delayed", "resume"})
     if root.exists():
         assert f"winget uninstall --id {cleanup.WINDOWS_TOOL_IDS[kind]}" in capsys.readouterr().out
 

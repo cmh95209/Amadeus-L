@@ -19,6 +19,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 import uuid
@@ -34,6 +35,7 @@ MODEL_FILES = frozenset(map(Path, (".gitattributes", "README.md", "config.json",
 INSTALL_WINDOW = timedelta(minutes=15)
 LOG_RESOLUTION = timedelta(seconds=1)
 UNINSTALL_TIMEOUT = 180
+VENDOR_SETTLE_SECONDS = 180  # time a vendor uninstaller may keep deleting after it returns
 ARCHIVE_TAIL = 1024 * 1024
 ARCHIVE_TIMEOUT = 12
 UNIX_INSTALL_WINDOW = timedelta(hours=8)
@@ -2282,6 +2284,15 @@ def stock_tree_without_links(path, record):
 
 
 def reconcile_vendor(kind, path, scope, record, links):
+    if kind in WINDOWS_TOOL_IDS:
+        # Git's Inno uninstaller re-launches from a temp copy and returns at once; MSI can finish deleting
+        # a moment later. Give the real removal time to end before judging what is left.
+        deadline = time.monotonic() + VENDOR_SETTLE_SECONDS
+        while time.monotonic() < deadline and not removal_finished(kind, path, scope, record):
+            if metadata(path) and not any(path.iterdir()) and not (
+                    "registration" in record and remaining_registrations(kind, path, scope, Registration(**record["registration"]))):
+                break
+            time.sleep(2)
     if removal_finished(kind, path, scope, record):
         return
     if "registration" in record and remaining_registrations(kind, path, scope, Registration(**record["registration"])):

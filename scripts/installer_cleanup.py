@@ -1828,6 +1828,9 @@ $receipt = Join-Path $env:AMADEUS_VENDOR_STAGE 'complete.txt'
 """
     environment = dict(os.environ, AMADEUS_VENDOR_EXE=str(executable), AMADEUS_VENDOR_PREFIX=str(prefix),
                        AMADEUS_VENDOR_STAGE=str(stage))
+    # The stock pre_uninstall.bat deletes %USERPROFILE%\.anaconda when this is 1: never inherit it.
+    for name in [key for key in environment if key.upper() == "UNINSTALLER_REMOVE_USER_DATA"]:
+        environment.pop(name)
     waiter = subprocess.Popen([str(powershell), "-NoProfile", "-NonInteractive", "-Command", program], env=environment,
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               creationflags=subprocess.CREATE_NO_WINDOW)

@@ -935,7 +935,7 @@ export async function sendTouchReaction(
   mode: TouchMode,
   bursts: TouchBurst[],
   afterUserId: number,
-  busyTaps: number,
+  interrupted: boolean,
   chestBurst?: TouchBurst,
   onAccepted?: (accepted: TouchAccepted) => void,
 ): Promise<TouchResult> {
@@ -943,8 +943,9 @@ export async function sendTouchReaction(
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      ...(mode === "natural" ? { bursts, chest_burst: chestBurst, stream: true } : bursts[0]),
-      mode, after_user_id: afterUserId, busy_taps: busyTaps,
+      ...(mode === "natural" ? { bursts, chest_burst: chestBurst, stream: true,
+        interrupted: interrupted ? true : undefined } : { ...bursts[0], busy_taps: 0 }),
+      mode, after_user_id: afterUserId,
     }),
   });
   if ((response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {

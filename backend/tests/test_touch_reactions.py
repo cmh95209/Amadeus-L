@@ -2,6 +2,7 @@
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
@@ -36,6 +37,26 @@ class TouchReactionTests(_Base):
         frame = next(frames)
         self.assertTrue(frame.startswith(b"data: "), frame)
         return json.loads(frame[6:])
+
+    def test_natural_interruption_uses_only_a_literal_true_and_preserves_the_legacy_event(self):
+        line = "This touch interrupted you while you were still speaking."
+        with patch.object(self.touch, "datetime") as clock:
+            clock.now.return_value.astimezone.return_value = datetime(2026, 11, 30, 13, 15)
+
+            def event(**changes):
+                request = self.touch.validate_burst(self.burst(**changes))
+                return self.touch._event(request.bursts, request.busy_taps, request.interrupted)
+
+            legacy = ("[Touch event - The user patted your head (4 taps over 620 ms). "
+                      "Time since previous touch on this spot: 2.1 seconds.\n"
+                      "Earlier interruption: 3 taps while you were speaking. "
+                      "Those were separate from the current burst, and their pace is unknown.\n"
+                      "Local time: 13:15.]")
+            self.assertEqual(event(), legacy)
+            self.assertEqual(event(interrupted=True), legacy.replace("Local time:", f"{line}\nLocal time:"))
+            for value in (False, None, 1, "true", [], {}):
+                with self.subTest(value=value):
+                    self.assertEqual(event(interrupted=value), legacy)
 
     def test_stream_accepts_the_resolved_detail_while_the_model_reply_is_pending(self):
         release = Event()
@@ -81,17 +102,20 @@ class TouchReactionTests(_Base):
         dispatched = Event()
         release = Event()
         pack = self.chat.AmadeusPack(assistant_reply_JPS="ちょっとね。", assistant_reply_ENG="Hey now.")
+        prompts = []
 
         def generate(_conversation_id, read_event, _deadline, _retries):
             if not planning.is_set():
                 planning.set()
                 self.assertTrue(allow_dispatch.wait(5))
-                revision, _ = read_event()
+                revision, event = read_event()
+                prompts.append(event)
                 self.assertIsNone(read_event(revision))
                 dispatched.set()
                 self.assertTrue(release.wait(5))
             else:
-                revision, _ = read_event()
+                revision, event = read_event()
+                prompts.append(event)
                 self.assertIsNone(read_event(revision))
             return pack, "event"
 
@@ -101,7 +125,7 @@ class TouchReactionTests(_Base):
                     first_frames = iter(first.response)
                     self.assertFalse(self.stream_event(first_frames)["joined"])
                     self.assertTrue(planning.wait(5))
-                    with closing(self.post(stream=True, spot="neck")) as second:
+                    with closing(self.post(stream=True, spot="neck", interrupted=True)) as second:
                         second_frames = iter(second.response)
                         self.assertEqual(self.stream_event(second_frames), {
                             "phase": "accepted", "joined": True,
@@ -126,6 +150,9 @@ class TouchReactionTests(_Base):
         self.assertNotIn("speech_id", joined)
         self.assertGreater(queued["response_id"], original["response_id"])
         self.assertEqual(call.call_count, 2)
+        line = "This touch interrupted you while you were still speaking."
+        self.assertEqual(prompts[0].count(line), 1)
+        self.assertNotIn(line, prompts[1])
 
     def test_stream_superseded_by_a_newer_user_message(self):
         fake = _FakeLLM(eng="Hey, careful.", jps="ちょっと、気をつけて。",
@@ -284,7 +311,7 @@ class TouchReactionTests(_Base):
         with self.patched(fake), patch.object(self.chat.display_lang, "get", return_value="en"), \
                 patch.object(planner, "plan_history", side_effect=pause_first_plan), \
                 ThreadPoolExecutor(max_workers=2) as pool:
-            first = pool.submit(self.post, spot="chest")
+            first = pool.submit(self.post, spot="chest", interrupted=True)
             try:
                 self.assertTrue(planned.wait(3))
                 pending = self.touch._queues[self.tab_a][0]
@@ -316,6 +343,7 @@ class TouchReactionTests(_Base):
         self.assertIn("speech_id", original.json)
         self.assertNotIn("speech_id", result.json)
         fake.invoke.assert_called_once()
+        self.assertEqual(self.prompt_text(fake).count("This touch interrupted you while you were still speaking."), 1)
         self.assertIn("touched your chest", self.prompt_text(fake))
         self.assertIn("patted your head", self.prompt_text(fake))
         self.assertAlmostEqual(stats.load_stat("trust"), 10.025)
@@ -334,8 +362,8 @@ class TouchReactionTests(_Base):
                 release.wait(5)
             return invoke(messages)
 
-        def track_queue(*args):
-            pending = create_pending(*args)
+        def track_queue(*args, **kwargs):
+            pending = create_pending(*args, **kwargs)
             wait_until_ready = pending.ready.wait
 
             def mark_waiting():

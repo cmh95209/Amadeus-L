@@ -4,16 +4,22 @@ import type { InteractionName } from "./interactions";
 type TouchSpot = InteractionName | "arm";
 export type TouchDetail = { spot: TouchSpot; count: number; hold_ms?: number | null };
 
-type PendingTouch = { requestId: number; detail: TouchDetail[] };
+type PendingTouch = { requestId: number; detail?: TouchDetail[] };
 type PendingTouchAction =
-  | ({ type: "accepted" } & PendingTouch)
+  | { type: "queued"; requestId: number }
+  | { type: "accepted"; requestId: number; detail: TouchDetail[] }
   | { type: "settled"; requestId: number }
   | { type: "clear" };
 
 export function pendingTouchReducer(pending: PendingTouch[], action: PendingTouchAction): PendingTouch[] {
   switch (action.type) {
+    case "queued":
+      return [...pending, { requestId: action.requestId }];
     case "accepted":
-      if (pending.some((touch) => touch.requestId === action.requestId)) return pending;
+      if (pending.some((touch) => touch.requestId === action.requestId)) {
+        return pending.map((touch) => touch.requestId === action.requestId
+          ? { ...touch, detail: action.detail } : touch);
+      }
       return [...pending, { requestId: action.requestId, detail: action.detail }];
     case "settled": {
       const remaining = pending.filter((touch) => touch.requestId !== action.requestId);

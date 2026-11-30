@@ -133,6 +133,7 @@ class TouchRequest:
     busy_taps: int
     after_user_id: int
     chest_burst: Burst | None = None
+    interrupted: bool = False
 
 
 @dataclass
@@ -140,6 +141,7 @@ class _PendingReaction:
     bursts: list[Burst]
     busy_taps: int
     after_user_id: int
+    interrupted: bool = False
     accepting: bool = True
     ready: Event = field(default_factory=Event)
     result: Future = field(default_factory=Future)
@@ -187,6 +189,7 @@ def validate_burst(data):
         _bounded_int(data.get("busy_taps", 0), 0, MAX_BUSY_TAPS),
         _bounded_int(data.get("after_user_id"), 0, _MAX_PAGE_ID),
         chest,
+        interrupted=data.get("interrupted") is True,
     )
 
 
@@ -225,7 +228,7 @@ def legacy_spot(interaction_id):
     return next((spot for spot, value in RECORDED_BY_SPOT.items() if value == interaction_id), None)
 
 
-def _event(bursts, busy_taps):
+def _event(bursts, busy_taps, interrupted=False):
     lines = []
     for burst in bursts:
         action = _action(burst)
@@ -235,6 +238,8 @@ def _event(bursts, busy_taps):
     if busy_taps:
         lines.append(f"Earlier interruption: {busy_taps} taps while you were speaking. "
                      "Those were separate from the current burst, and their pace is unknown.")
+    if interrupted:
+        lines.append("This touch interrupted you while you were still speaking.")
     lines.append(f"Local time: {datetime.now().astimezone():%H:%M}.")
     return action_lines.touch_note("\n".join(lines))
 
@@ -307,8 +312,8 @@ def _generate(conversation_id, pending, deadline):
                 # here on, new touches belong to the next model request.
                 pending.accepting = False
                 return None
-            bursts, busy = tuple(pending.bursts), pending.busy_taps
-        return revision, _event(bursts, busy)
+            bursts, busy, interrupted = tuple(pending.bursts), pending.busy_taps, pending.interrupted
+        return revision, _event(bursts, busy, interrupted)
 
     return chat.generate_touch_pack(conversation_id, read_event, deadline, BLOCK_RETRIES)
 
@@ -325,9 +330,11 @@ def natural_reaction(conversation_id, request, *, on_accepted=None):
         if joined:
             current.bursts.extend(bursts)
             current.busy_taps += request.busy_taps
+            current.interrupted |= request.interrupted
             pending = current
         else:
-            pending = _PendingReaction(list(bursts), request.busy_taps, request.after_user_id)
+            pending = _PendingReaction(list(bursts), request.busy_taps, request.after_user_id,
+                                       interrupted=request.interrupted)
             queue.append(pending)
             if len(queue) == 1:
                 pending.ready.set()

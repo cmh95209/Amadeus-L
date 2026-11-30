@@ -526,11 +526,17 @@ def _silent_speech():
 #     data: {"phase": "aside", "assistant_id", "response", "japanese", "speech_id"}
 #     data: {"phase": "reply", ...}            (last)
 #     data: {"phase": "error", "message"}      (last)
-WEB_STREAM_KEEPALIVE = 15.0   # seconds between keep-alive comments
+SSE_KEEPALIVE = 15.0   # seconds between keep-alive comments
 
 
 def _sse(payload: dict) -> str:
     return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+
+
+def _sse_response(events):
+    response = Response(events, mimetype="text/event-stream")
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 def _web_stream(work, finish, with_aside: bool):
@@ -565,7 +571,7 @@ def _web_stream(work, finish, with_aside: bool):
     def generate():
         while True:
             try:
-                kind, payload = events.get(timeout=WEB_STREAM_KEEPALIVE)
+                kind, payload = events.get(timeout=SSE_KEEPALIVE)
             except queue.Empty:
                 yield ": keep-alive\n\n"
                 continue
@@ -579,9 +585,7 @@ def _web_stream(work, finish, with_aside: bool):
                 yield _sse(finish(payload))
                 return
 
-    response = Response(generate(), mimetype="text/event-stream")
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    return _sse_response(generate())
 
 
 # --- Pictures the user attaches (attachments Phase 1, 2026-10-26) --------------
@@ -1359,11 +1363,10 @@ def default_answer():
     return jsonify({"status": "ok"})
 
 
-# pre: Interaction number is given. e.g., 1,2,3
-def _recorded_touch_response(reply):
+def _recorded_touch_payload(reply):
     audio = voice_lang.reaction_clip_path(reply["audio_url"])
     audio_url = "/reaction_audio/" + Path(audio).name if audio else None
-    return jsonify({"status": "ok", **reply, "audio_url": audio_url})
+    return {"status": "ok", **reply, "audio_url": audio_url}
 
 
 @application.route("/doSpecialInteraction", methods=["POST"])
@@ -1380,7 +1383,7 @@ def doSpecialInteraction():
     except touch_reactions.Superseded:
         return jsonify({"message": "Conversation not found"}), 404
     reply.pop("touch_detail", None)
-    return _recorded_touch_response(reply)
+    return jsonify(_recorded_touch_payload(reply))
 
 
 @application.route("/touchReactionSetting", methods=["GET", "POST"])
@@ -1395,37 +1398,88 @@ def touch_reaction_setting():
     return jsonify({"value": value})
 
 
-@application.route("/conversations/<int:conversation_id>/touch", methods=["POST"])
-def touch_conversation(conversation_id):
-    data = request.get_json(silent=True)
-    try:
-        burst = touch_reactions.validate_burst(data)
-    except ValueError as exc:
-        return jsonify({"message": str(exc)}), 400
-    mode = touch_reactions.load_mode()
-    if data.get("mode") != mode:
-        return jsonify({"mode": mode, "superseded": True}), 409
+def _touch_result(conversation_id, burst, mode, *, on_accepted=None):
     try:
         if mode == touch_reactions.PRE_RECORDED:
             if not touch_reactions.has_recording(burst.bursts[0].spot):
-                return jsonify({"message": "No recorded line for this spot"}), 400
-            return _recorded_touch_response(touch_reactions.recorded_reaction(
+                return {"message": "No recorded line for this spot"}, 400
+            return _recorded_touch_payload(touch_reactions.recorded_reaction(
                 conversation_id, burst.bursts[0].spot, after_user_id=burst.after_user_id,
                 burst=burst.bursts[0],
-            ))
+            )), 200
         if memory.load_ceremony_state() != memory.CEREMONY_DONE or not has_api_key():
-            return jsonify({"message": "Touch reaction failed"}), 503
-        reply, owns_speech = touch_reactions.natural_reaction(conversation_id, burst)
+            return {"message": "Touch reaction failed"}, 503
+        reply, owns_speech = touch_reactions.natural_reaction(
+            conversation_id, burst, on_accepted=on_accepted,
+        )
+        if owns_speech:
+            reply = {**reply, "speech_id": _mint_speech_id_text(reply["japanese"], reply["response_id"])}
+        return {"status": "ok", **reply}, 200
     except touch_reactions.Superseded:
-        return jsonify({"superseded": True}), 409
+        return {"superseded": True}, 409
     except TimeoutError:
-        return jsonify({"message": "Touch reaction timed out"}), 504
+        return {"message": "Touch reaction timed out"}, 504
     except Exception as exc:
         print("[Touch] Reaction failed:", type(exc).__name__)
-        return jsonify({"message": "Touch reaction failed"}), 502
-    if owns_speech:
-        reply = {**reply, "speech_id": _mint_speech_id_text(reply["japanese"], reply["response_id"])}
-    return jsonify({"status": "ok", **reply})
+        return {"message": "Touch reaction failed"}, 502
+
+
+def _touch_terminal_event(payload, status_code):
+    if status_code == 200:
+        return {"phase": "reply", **payload}
+    phase = "superseded" if status_code == 409 else "error"
+    return {"phase": phase, "status_code": status_code, **payload}
+
+
+def _touch_stream(conversation_id, burst, mode):
+    events = queue.Queue()
+
+    def accepted(detail, joined):
+        events.put({"phase": "accepted", "touch_detail": detail, "joined": joined})
+
+    def runner():
+        payload, status_code = _touch_result(conversation_id, burst, mode, on_accepted=accepted)
+        events.put(_touch_terminal_event(payload, status_code))
+
+    # The request can finish saving the pair even if the page closes its stream.
+    threading.Thread(target=runner, daemon=True).start()
+
+    def generate():
+        while True:
+            try:
+                event = events.get(timeout=SSE_KEEPALIVE)
+            except queue.Empty:
+                yield ": keep-alive\n\n"
+                continue
+            yield _sse(event)
+            if event["phase"] != "accepted":
+                return
+
+    return _sse_response(generate())
+
+
+@application.route("/conversations/<int:conversation_id>/touch", methods=["POST"])
+def touch_conversation(conversation_id):
+    data = request.get_json(silent=True)
+    stream = (isinstance(data, dict) and data.get("mode") == touch_reactions.NATURAL
+              and data.get("stream") is True)
+
+    def reject(payload, status_code):
+        if stream:
+            return _sse_response(iter((_sse(_touch_terminal_event(payload, status_code)),)))
+        return jsonify(payload), status_code
+
+    try:
+        burst = touch_reactions.validate_burst(data)
+    except ValueError as exc:
+        return reject({"message": str(exc)}, 400)
+    mode = touch_reactions.load_mode()
+    if data.get("mode") != mode:
+        return reject({"mode": mode, "superseded": True}, 409)
+    if stream:
+        return _touch_stream(conversation_id, burst, mode)
+    payload, status_code = _touch_result(conversation_id, burst, mode)
+    return jsonify(payload), status_code
 
 
 @application.route("/getWebAccess", methods=["GET"])

@@ -56,11 +56,18 @@ go to the conversation-scoped touch route. `touch_reactions.py` chooses a
 recording or treats the facts as a pending user turn in the normal chat prompt.
 Natural uses chat history planning, sidecar and cross-tab recall, reasoning,
 and provider limits. Additional bursts join until dispatch and queue behind
-the running call after dispatch. Each reaction saves the event and reply
-together, and deleting either removes the pair. The event appears as an
-italic user bubble in the page language, using saved spots, counts and hold
-durations. The backend uses trust to resolve intimate Natural touches before
-building the prompt and saved event. The page sends combined chest timing so
+the running call after dispatch. The page opts into a Natural touch stream.
+Each validated request emits an `accepted` event at queue entry with its
+resolved spots, counts, hold durations, and whether it joined a reaction.
+The page shows one pending italic bubble per accepted group and keeps the
+typing dots visible while any touch is pending. Pending touches leave the
+composer available and clear when sending a message or switching tabs.
+Each reaction saves the event and reply together, and deleting either removes
+the pair. The `reply` event replaces the pending bubble with the saved rows,
+deduplicated by ID. The `superseded` and `error` events remove the pending bubble.
+Natural clients without stream opt-in and Pre-recorded requests use JSON.
+The backend uses trust to resolve intimate Natural touches before building
+the confirmation, prompt and saved event. The page sends combined chest timing so
 chest and breast touches can share one burst when resolved to chest. The
 latest real user message anchors consecutive reactions.
 Neither touch row is exported to summaries, sidecar learning or transcript
@@ -192,7 +199,7 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `App.tsx` | the whole screen: chat, tabs, Settings, status (the biggest file) |
-| `api.ts` | shared backend address (`API_BASE`), chat and settings calls, reply stream |
+| `api.ts` | shared backend address (`API_BASE`), chat and settings calls, typed-message and Natural touch streams |
 | `audio/SpeechPlayer.ts`, `audio/voicePacing.ts` | playing her voice smoothly |
 | `greetingFlow.ts` | placing greetings and the status bar text (`deriveFooter`) |
 | `attachments.ts`, `useAttachments.ts` | pictures, documents, videos in the composer |
@@ -200,7 +207,7 @@ memory data in an issue, log paste or test fixture.
 | `providers.ts`, `components/ModelPicker.tsx` | Settings: model provider and model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
-| `interactions.ts`, `touchBursts.ts`, `touchMessages.ts` | Live2D hit areas, motions, hold cancellation, Natural tap bursts and localized touch bubbles |
+| `interactions.ts`, `touchBursts.ts`, `touchMessages.ts` | Live2D hit areas, motions, hold cancellation, Natural tap bursts, pending and saved localized touch bubbles |
 | `linkText.ts`, `components/LinkedText.tsx` | clickable links and single-asterisk italics in chat bubbles |
 | `picker/` | resizable emoji, GIF and sticker picker below the composer, appearance preferences and inline chat media |
 | `../public/icons/amadeus-logo.png` | logo in the desktop header |

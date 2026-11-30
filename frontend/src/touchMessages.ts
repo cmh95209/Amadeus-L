@@ -1,8 +1,28 @@
-import type { MemoryMessage } from "./api";
+import type { MemoryMessage, TouchReply } from "./api";
 import type { InteractionName } from "./interactions";
 
 type TouchSpot = InteractionName | "arm";
 export type TouchDetail = { spot: TouchSpot; count: number; hold_ms?: number | null };
+
+type PendingTouch = { requestId: number; detail: TouchDetail[] };
+type PendingTouchAction =
+  | ({ type: "accepted" } & PendingTouch)
+  | { type: "settled"; requestId: number }
+  | { type: "clear" };
+
+export function pendingTouchReducer(pending: PendingTouch[], action: PendingTouchAction): PendingTouch[] {
+  switch (action.type) {
+    case "accepted":
+      if (pending.some((touch) => touch.requestId === action.requestId)) return pending;
+      return [...pending, { requestId: action.requestId, detail: action.detail }];
+    case "settled": {
+      const remaining = pending.filter((touch) => touch.requestId !== action.requestId);
+      return remaining.length === pending.length ? pending : remaining;
+    }
+    case "clear":
+      return pending.length ? [] : pending;
+  }
+}
 
 const TAP: Record<TouchSpot, string> = {
   head: "You patted her head",
@@ -68,6 +88,20 @@ export function touchLines(detail: TouchDetail[] | undefined,
 export function latestRealUserId(messages: MemoryMessage[]): number {
   return messages.reduce((last, row) =>
     row.role === "user" && !row.is_touch ? Math.max(last, row.id ?? 0) : last, 0);
+}
+
+export function savedTouchRows(conversationId: number, { reply, detail }: TouchReply) {
+  return [
+    {
+      role: "user", content: "", id: reply.userId, conversation_id: conversationId,
+      is_touch: true, touch_detail: detail,
+    },
+    {
+      role: "assistant", content: reply.response, id: reply.assistantId, conversation_id: conversationId,
+      japanese: reply.japanese, has_japanese: !!reply.japanese,
+      audio_url: reply.audioRelUrl, is_touch: true,
+    },
+  ];
 }
 
 export function mergeTouchRows(messages: MemoryMessage[], rows: (MemoryMessage & { id: number })[],

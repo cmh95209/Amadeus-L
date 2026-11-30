@@ -243,6 +243,44 @@ function replyFromEvent(event: VoiceFirstEvent, response: string): MessageReply 
   };
 }
 
+function eventStreamReader(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    throw new Error("This browser does not support streaming responses");
+  }
+  return reader;
+}
+
+async function* readSseEvents<T>(reader: ReadableStreamDefaultReader<Uint8Array>) {
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      buffer += decoder.decode(value, { stream: true });
+      // Events are "data: <json>" frames terminated by a blank line.
+      let cut: number;
+      while ((cut = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, cut);
+        buffer = buffer.slice(cut + 2);
+        for (const line of frame.split("\n")) {
+          if (!line.startsWith("data: ")) continue;
+          let event: T;
+          try {
+            event = JSON.parse(line.slice(6)) as T;
+          } catch {
+            continue;
+          }
+          if (event && typeof event === "object") yield event;
+        }
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 // Hands the turn back as soon as the "voice" event arrives, so her voice can
 // start while the backend is still writing the English line; the rest of the
 // stream is read in the background and settles `text`. (Until 2026-10-20 this
@@ -259,10 +297,7 @@ export async function readVoiceFirstStream(
     const data = await parseResponse(response);
     throw new Error(codedMessage(data, `Request failed (${response.status})`));
   }
-  const reader = response.body?.getReader();
-  if (!reader) {
-    throw new Error("This browser does not support streaming responses");
-  }
+  const reader = eventStreamReader(response);
 
   let resolveReply: ((reply: MessageReply) => void) | null = null;
   let rejectReply: ((error: unknown) => void) | null = null;
@@ -299,58 +334,36 @@ export async function readVoiceFirstStream(
 
   const pump = async () => {
     let failure: unknown = null;
-    const decoder = new TextDecoder();
-    let buffer = "";
     try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        // Events are "data: <json>" frames terminated by a blank line.
-        let cut: number;
-        while ((cut = buffer.indexOf("\n\n")) !== -1) {
-          const frame = buffer.slice(0, cut);
-          buffer = buffer.slice(cut + 2);
-          for (const line of frame.split("\n")) {
-            if (!line.startsWith("data: ")) continue;
-            let event: VoiceFirstEvent;
-            try {
-              event = JSON.parse(line.slice(6)) as VoiceFirstEvent;
-            } catch {
-              continue; // a torn frame - the server always terminates frames
-            }
-            if (event.phase === "voice") {
-              reply = replyFromEvent(event, "");
-              settleReply();
-            } else if (event.phase === "text_pending") {
-              (resolvePending as (() => void) | null)?.();
-            } else if (event.phase === "text") {
-              if (typeof event.response === "string") text = event.response;
-              textFailed = event.translation_failed === true;
-              if (event.message) hooks.onTranslationError?.(event.message);
-              settleText(text);
-            } else if (event.phase === "status") {
-              if (typeof event.text === "string") hooks.onStatus?.(event.text, event.step ?? "");
-            } else if (event.phase === "aside") {
-              if (typeof event.response === "string") {
-                hooks.onAside?.(replyFromEvent(event, event.response));
-              }
-            } else if (event.phase === "reply") {
-              const full = typeof event.response === "string" ? event.response : "";
-              reply = { ...replyFromEvent(event, full), sources: normalizeSources(event.sources) };
-              text = full;
-              settleReply();
-              settleText(full);
-            } else if (event.phase === "error") {
-              failure = new Error(codedMessage(event, "The reply failed. Please try again."));
-            }
+      for await (const event of readSseEvents<VoiceFirstEvent>(reader)) {
+        if (event.phase === "voice") {
+          reply = replyFromEvent(event, "");
+          settleReply();
+        } else if (event.phase === "text_pending") {
+          (resolvePending as (() => void) | null)?.();
+        } else if (event.phase === "text") {
+          if (typeof event.response === "string") text = event.response;
+          textFailed = event.translation_failed === true;
+          if (event.message) hooks.onTranslationError?.(event.message);
+          settleText(text);
+        } else if (event.phase === "status") {
+          if (typeof event.text === "string") hooks.onStatus?.(event.text, event.step ?? "");
+        } else if (event.phase === "aside") {
+          if (typeof event.response === "string") {
+            hooks.onAside?.(replyFromEvent(event, event.response));
           }
+        } else if (event.phase === "reply") {
+          const full = typeof event.response === "string" ? event.response : "";
+          reply = { ...replyFromEvent(event, full), sources: normalizeSources(event.sources) };
+          text = full;
+          settleReply();
+          settleText(full);
+        } else if (event.phase === "error") {
+          failure = new Error(codedMessage(event, "The reply failed. Please try again."));
         }
       }
     } catch (error) {
       failure = error;
-    } finally {
-      reader.releaseLock();
     }
     // The server always sends both events (the text event is bounded by a
     // server-side timeout and then carries her Japanese line). If the stream
@@ -765,33 +778,36 @@ export async function setTouchMode(value: TouchMode): Promise<TouchMode> {
   return readTouchMode(data.value);
 }
 
-export async function sendTouchReaction(
-  conversationId: number,
-  mode: TouchMode,
-  bursts: TouchBurst[],
-  afterUserId: number,
-  busyTaps: number,
-  chestBurst?: TouchBurst,
-): Promise<{ reply: MessageReply & { assistantId: number; userId: number; japanese: string };
-             detail?: TouchDetail[] } |
-           { superseded: true; mode?: TouchMode }> {
-  const response = await fetch(`${API_BASE}/conversations/${conversationId}/touch`, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ ...(mode === "natural" ? { bursts, chest_burst: chestBurst } : bursts[0]),
-      mode, after_user_id: afterUserId, busy_taps: busyTaps }),
-  });
+type TouchAccepted = { detail: TouchDetail[]; joined: boolean };
+export type TouchReply = {
+  reply: MessageReply & { assistantId: number; userId: number; japanese: string };
+  detail?: TouchDetail[];
+};
+type TouchSuperseded = { superseded: true; mode?: TouchMode };
+type TouchResult = TouchReply | TouchSuperseded;
 
-  if (response.status === 409) {
-    const data = await response.json();
-    if (data.superseded === true) {
-      return { superseded: true, mode: data.mode === undefined ? undefined : readTouchMode(data.mode) };
-    }
-    throw new Error("Touch reaction failed");
-  }
-  const data = await parseResponse(response);
+type TouchEvent = {
+  phase?: string;
+  touch_detail?: TouchDetail[];
+  joined?: boolean;
+  response?: string;
+  response_id?: number;
+  event_id?: number;
+  conversation_id?: number;
+  japanese?: string;
+  audio_url?: string;
+  speech_id?: string;
+  superseded?: boolean;
+  mode?: unknown;
+  message?: string;
+};
+
+function readTouchSuperseded(data: TouchEvent): TouchSuperseded {
+  if (data.superseded !== true) throw new Error("Touch reaction failed");
+  return { superseded: true, mode: data.mode === undefined ? undefined : readTouchMode(data.mode) };
+}
+
+function readTouchReply(data: TouchEvent, conversationId: number): TouchReply {
   if (typeof data.response !== "string" || typeof data.response_id !== "number" ||
       typeof data.event_id !== "number" || data.conversation_id !== conversationId ||
       typeof data.japanese !== "string") {
@@ -811,6 +827,54 @@ export async function sendTouchReaction(
     conversationId,
     audioRelUrl,
   }, detail: Array.isArray(data.touch_detail) ? data.touch_detail : undefined };
+}
+
+export async function readTouchStream(
+  response: Response, conversationId: number, onAccepted?: (accepted: TouchAccepted) => void,
+): Promise<TouchResult> {
+  if (!response.ok) await parseResponse(response);
+  for await (const event of readSseEvents<TouchEvent>(eventStreamReader(response))) {
+    switch (event.phase) {
+      case "accepted":
+        if (!Array.isArray(event.touch_detail) || !event.touch_detail.length ||
+            typeof event.joined !== "boolean") {
+          throw new Error("Invalid touch acceptance");
+        }
+        onAccepted?.({ detail: event.touch_detail, joined: event.joined });
+        break;
+      case "reply":
+        return readTouchReply(event, conversationId);
+      case "superseded":
+        return readTouchSuperseded(event);
+      case "error":
+        throw new Error(codedMessage(event, "Touch reaction failed"));
+    }
+  }
+  throw new Error("The backend stream ended before the touch reply");
+}
+
+export async function sendTouchReaction(
+  conversationId: number,
+  mode: TouchMode,
+  bursts: TouchBurst[],
+  afterUserId: number,
+  busyTaps: number,
+  chestBurst?: TouchBurst,
+  onAccepted?: (accepted: TouchAccepted) => void,
+): Promise<TouchResult> {
+  const response = await fetch(`${API_BASE}/conversations/${conversationId}/touch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      ...(mode === "natural" ? { bursts, chest_burst: chestBurst, stream: true } : bursts[0]),
+      mode, after_user_id: afterUserId, busy_taps: busyTaps,
+    }),
+  });
+  if ((response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
+    return readTouchStream(response, conversationId, onAccepted);
+  }
+  if (response.status === 409) return readTouchSuperseded(await response.json());
+  return readTouchReply(await parseResponse(response), conversationId);
 }
 
 /** Saves an edit. For one of HER replies the backend also rewrites her

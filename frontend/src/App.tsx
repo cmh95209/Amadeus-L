@@ -1,4 +1,4 @@
-import { FormEvent, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { FormEvent, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
 import Live2DCharacter from "./components/Live2DCharacter";
 import SamplingSettings from "./components/SamplingSettings";
@@ -177,7 +177,7 @@ import { interactions, canHold, hasRecording, HOLD_MOTION } from "./interactions
 import type { InteractionName } from "./interactions";
 import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "./touchBursts";
 import type { TouchBurst, TouchMode } from "./touchBursts";
-import { latestRealUserId, mergeTouchRows, touchLines } from "./touchMessages";
+import { latestRealUserId, mergeTouchRows, pendingTouchReducer, savedTouchRows, touchLines } from "./touchMessages";
 import type { TouchDetail } from "./touchMessages";
 
 // Server tags can carry an "org/" prefix (e.g. "unsloth/Qwen3.8-27B-GGUF")
@@ -574,10 +574,12 @@ export default function App() {
   const [touchMode, setTouchMode] = useState<TouchMode | null>(null);
   const [touchSettingBusy, setTouchSettingBusy] = useState(false);
   const [touchNotice, setTouchNotice] = useState(false);
+  const [pendingTouches, dispatchPendingTouch] = useReducer(pendingTouchReducer, []);
   const [touchBursts] = useState(() => new TouchBursts());
   const [touchHold] = useState(() => new TouchHold());
   const deletedTouchRows = useRef(new Set<number>());
   const touchScope = useRef(0);
+  const touchRequestSequence = useRef(0);
   const recordedTouchRequests = useRef(new Set<number>());
   const touchSpeech = useRef<{ done: Promise<void>; revision?: number; id?: number }>({
     done: Promise.resolve(),
@@ -696,6 +698,7 @@ export default function App() {
     touchBursts.reset();
     touchHold.cancel();
     touchSpeech.current = { done: Promise.resolve() };
+    dispatchPendingTouch({ type: "clear" });
     setTouchNotice(false);
   }
 
@@ -774,7 +777,7 @@ export default function App() {
     if (!list) return;
     const distance = list.scrollHeight - list.clientHeight - list.scrollTop;
     list.scrollTo({ top: list.scrollHeight, behavior: distance > list.clientHeight * 2 ? "auto" : "smooth" });
-  }, [messages, loading]);
+  }, [messages, loading, pendingTouches]);
 
   useEffect(() => {
     // Safety net: if anything still scrolls the page itself (a phone browser
@@ -1836,6 +1839,7 @@ export default function App() {
     const speechReady = picked?.speechReady ?? prepareReplyAudio();
 
     userSpokeSeq.current += 1;
+    dispatchPendingTouch({ type: "clear" });
     // The ready pictures go with this message (her reaction, if not said
     // yet, is dropped).
     const sent = pictures.takeForSend();
@@ -2476,7 +2480,8 @@ export default function App() {
                               bursts: TouchBurst[], chestBurst?: TouchBurst) {
     const tabStillShown = () => displayedConvIdRef.current === convId && !sessionsBusyRef.current;
     const stillCurrent = () => tabStillShown() && touchScope.current === scope;
-    const canReact = () => stillCurrent() && userSpokeSeq.current === spokeBefore && !loadingRef.current;
+    const sameUserTurn = () => stillCurrent() && userSpokeSeq.current === spokeBefore;
+    const canReact = () => sameUserTurn() && !loadingRef.current;
     if (!canReact()) return;
     if (mode === "pre-recorded") {
       if (recordedTouchRequests.current.has(convId)) {
@@ -2487,28 +2492,23 @@ export default function App() {
     }
     const busyTaps = mode === "natural" ? touchBursts.previousBusyTaps() : 0;
     touchBursts.acknowledgeBusyTaps(busyTaps);
+    const requestId = ++touchRequestSequence.current;
     let saved = false;
     try {
-      const result = await sendTouchReaction(convId, mode, bursts, afterUserId, busyTaps, chestBurst);
+      const result = await sendTouchReaction(convId, mode, bursts, afterUserId, busyTaps, chestBurst, ({ detail }) => {
+        if (sameUserTurn()) dispatchPendingTouch({ type: "accepted", requestId, detail });
+      });
       if ("superseded" in result) {
         if (stillCurrent() && result.mode) setTouchMode(result.mode);
         return;
       }
       saved = true;
       if (!tabStillShown()) return;
-      const { reply, detail } = result;
+      const { reply } = result;
       const id = reply.assistantId;
       if (deletedTouchRows.current.has(id)) return;
-      const row = {
-        role: "assistant", content: reply.response, id, conversation_id: convId,
-        japanese: reply.japanese, has_japanese: !!reply.japanese,
-        audio_url: reply.audioRelUrl, is_touch: true,
-      };
-      const event = {
-        role: "user", content: "", id: reply.userId, conversation_id: convId,
-        is_touch: true, touch_detail: detail,
-      };
-      setMessages((current) => mergeTouchRows(current, [event, row], deletedTouchRows.current));
+      const rows = savedTouchRows(convId, result);
+      setMessages((current) => mergeTouchRows(current, rows, deletedTouchRows.current));
       void refreshConversations();
       if (mode === "natural" && reply.speechUrl && stillCurrent()) {
         const queue = touchSpeech.current;
@@ -2537,8 +2537,9 @@ export default function App() {
         });
       }
     } catch {
-      if (stillCurrent()) setTouchNotice(true);
+      if (mode === "natural" ? sameUserTurn() : stillCurrent()) setTouchNotice(true);
     } finally {
+      if (mode === "natural") dispatchPendingTouch({ type: "settled", requestId });
       if (!saved && stillCurrent()) touchBursts.restoreBusyTaps(busyTaps);
       if (mode === "pre-recorded") recordedTouchRequests.current.delete(convId);
     }
@@ -3171,7 +3172,7 @@ export default function App() {
 
         {/* Messages */}
         <div className="messages">
-          {messages.length === 0 && (
+          {messages.length === 0 && pendingTouches.length === 0 && (
             <div className="empty-state">
               <span>
                 AMADEUS SYSTEM READY
@@ -3396,8 +3397,15 @@ export default function App() {
             </article>
           ))}
 
+          {pendingTouches.map(({ requestId, detail }) => (
+            <article key={requestId} className="message user">
+              <div className="message-meta">YOU</div>
+              <div className="bubble"><TouchEventText detail={detail} /></div>
+            </article>
+          ))}
+
           {/* Typing Indicator */}
-          {loading && (
+          {(loading || pendingTouches.length > 0) && (
             <article className="message assistant">
               <div className="message-meta">
                 AMADEUS
@@ -3408,7 +3416,7 @@ export default function App() {
                 <i />
                 <i />
               </div>
-              {webStatus && (
+              {loading && webStatus && (
                 <div className="web-status" role="status" aria-live="polite">
                   <span className="web-status-spinner" aria-hidden="true" />
                   {webStatus}

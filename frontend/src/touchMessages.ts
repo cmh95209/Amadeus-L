@@ -1,4 +1,4 @@
-import type { MemoryMessage, TouchReply } from "./api";
+import type { MemoryMessage, TouchJob, TouchReply } from "./api";
 import type { InteractionName } from "./interactions";
 import { updateReplyProgress } from "./replyProgress";
 import type { ReplyProgress } from "./replyProgress";
@@ -6,22 +6,54 @@ import type { ReplyProgress } from "./replyProgress";
 type TouchSpot = InteractionName | "arm";
 export type TouchDetail = { spot: TouchSpot; count: number; hold_ms?: number | null };
 
-type PendingTouch = { requestId: number; detail?: TouchDetail[]; progress?: ReplyProgress; retryId?: string };
+// recovered: shown again from the backend's running jobs after a reload or a
+// tab switch (no stream of its own; the page polls its status instead).
+export type PendingTouch = {
+  requestId: number; detail?: TouchDetail[]; progress?: ReplyProgress; retryId?: string; recovered?: boolean;
+};
 type PendingTouchAction =
   | { type: "queued"; requestId: number; retryId?: string }
   | { type: "accepted"; requestId: number; detail: TouchDetail[]; jobId?: string }
   | { type: "status"; requestId: number; step: string; text: string }
   | { type: "settled"; requestId: number }
+  | { type: "sync"; jobs: (TouchJob & { requestId: number })[] }
   | { type: "clear" };
+
+function jobProgress(job: TouchJob): ReplyProgress {
+  return { step: job.step || "thinking", text: job.text || "", slow: !!job.slow, jobId: job.job_id };
+}
+
+/** Running touch jobs from the backend -> recovered pending touches. Touches
+ * this page still streams are left alone; recovered ones follow the list. */
+function syncTouchJobs(pending: PendingTouch[], jobs: (TouchJob & { requestId: number })[]): PendingTouch[] {
+  const byId = new Map(jobs.map((job) => [job.job_id, job]));
+  const kept = pending.flatMap((touch) => {
+    if (!touch.recovered) return [touch];
+    const job = touch.progress?.jobId ? byId.get(touch.progress.jobId) : undefined;
+    return job ? [{ ...touch, detail: job.detail, progress: jobProgress(job) }] : [];
+  });
+  // A live touch not yet accepted may be one of these jobs: add nothing yet.
+  if (kept.some((touch) => !touch.recovered && !touch.progress?.jobId)) return kept;
+  const known = new Set(kept.map((touch) => touch.progress?.jobId));
+  const added = jobs.filter((job) => !known.has(job.job_id)).map((job): PendingTouch => ({
+    requestId: job.requestId, detail: job.detail, progress: jobProgress(job), recovered: true,
+    ...(job.retry_id ? { retryId: job.retry_id } : {}),
+  }));
+  return added.length || kept.length !== pending.length || kept.some((touch, i) => touch !== pending[i])
+    ? [...kept, ...added] : pending;
+}
 
 export function pendingTouchReducer(pending: PendingTouch[], action: PendingTouchAction): PendingTouch[] {
   switch (action.type) {
     case "queued":
       return [...pending, { requestId: action.requestId,
         ...(action.retryId ? { retryId: action.retryId } : {}) }];
+    case "sync":
+      return syncTouchJobs(pending, action.jobs);
     case "accepted":
+      // The backend's first status event says "queued" only when it really waits.
       const accepted: PendingTouch = { requestId: action.requestId, detail: action.detail,
-        ...(action.jobId ? { progress: { step: "queued", jobId: action.jobId } } : {}) };
+        ...(action.jobId ? { progress: { step: "thinking", jobId: action.jobId } } : {}) };
       if (pending.some((touch) => touch.requestId === action.requestId)) {
         return pending.map((touch) => touch.requestId === action.requestId ? { ...touch, ...accepted } : touch);
       }
@@ -102,6 +134,36 @@ export function touchLines(detail: TouchDetail[] | undefined,
 export function latestRealUserId(messages: MemoryMessage[]): number {
   return messages.reduce((last, row) =>
     row.role === "user" && !row.is_touch ? Math.max(last, row.id ?? 0) : last, 0);
+}
+
+export type TouchOutcome = {
+  id: string; outcome: "cancelled" | "failed";
+  detail: TouchDetail[]; after_user_id?: number; anchor_id?: number; touched_at?: number | null;
+};
+
+function touchOutcomeMessage(outcome: TouchOutcome): MemoryMessage {
+  return { role: "user", content: "", is_touch: true, reply_outcome: outcome.outcome,
+    touch_detail: outcome.detail, touch_outcome_id: outcome.id };
+}
+
+/** Failed/cancelled touch bubbles go where the touch happened: right after
+ * the newest saved row at that time (anchor_id), not after every message. */
+export function placeTouchOutcomes(messages: MemoryMessage[], outcomes: TouchOutcome[]): MemoryMessage[] {
+  if (!outcomes.length) return messages;
+  const anchored = outcomes.map((outcome, order) => ({
+    message: touchOutcomeMessage(outcome), order,
+    anchor: outcome.anchor_id ?? outcome.after_user_id ?? Number.MAX_SAFE_INTEGER,
+    at: outcome.touched_at ?? 0,
+  })).sort((a, b) => a.anchor - b.anchor || a.at - b.at || a.order - b.order);
+  const out: MemoryMessage[] = [];
+  let next = 0;
+  for (const message of messages) {
+    while (next < anchored.length && message.id != null && message.id > anchored[next].anchor) {
+      out.push(anchored[next++].message);
+    }
+    out.push(message);
+  }
+  return [...out, ...anchored.slice(next).map(({ message }) => message)];
 }
 
 export function savedTouchRows(conversationId: number, { reply, detail }: TouchReply) {

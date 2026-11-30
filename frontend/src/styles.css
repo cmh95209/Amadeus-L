@@ -820,6 +820,31 @@ button {
   gap: 0.5rem;
 }
 
+/* Same look as the message action buttons, but always shown while she answers. */
+.reply-indicator-actions .reply-cancel {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: #9aa7b8;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.reply-indicator-actions .reply-cancel:hover:not(:disabled),
+.reply-indicator-actions .reply-cancel:focus-visible {
+  color: #ff9a9a;
+  border-color: rgba(255, 107, 107, 0.55);
+  background: rgba(255, 107, 107, 0.08);
+}
+
+.reply-indicator-actions .reply-cancel:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
 @keyframes web-status-spin {
   to { transform: rotate(360deg); }
 }

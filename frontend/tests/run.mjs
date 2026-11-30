@@ -33,6 +33,7 @@ try {
   await server.ssrLoadModule("/tests/touchAim.test.ts");
   await server.ssrLoadModule("/tests/touchBursts.test.ts");
   await server.ssrLoadModule("/tests/touchStream.test.ts");
+  await server.ssrLoadModule("/tests/touchRecovery.test.ts");
   await server.ssrLoadModule("/tests/motions.test.ts");
   await server.ssrLoadModule("/tests/speech.test.ts");
   await server.ssrLoadModule("/tests/languageRetry.test.ts");

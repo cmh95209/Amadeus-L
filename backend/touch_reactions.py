@@ -32,6 +32,9 @@ HEAD_TRUST_DELTA = 0.025
 INTIMATE_TRUST_MIN = 110
 BLOCK_RETRIES = 1          # ask once more when the provider blocks a reply (safety filter)
 GENERATION_WORKERS = 4
+# A touch reaction is short: one stuck model call must not hold the touch
+# queue for minutes (typed replies keep chat.reply_timeout()).
+TOUCH_TIMEOUT_S = 90.0
 # ---------------------------------------------------------------------------
 
 NATURAL = "natural"
@@ -166,6 +169,8 @@ class _PendingReaction:
     job: reply_jobs.Job
     retry_id: str | None = None
     interrupted: bool = False
+    anchor_id: int = 0
+    touched_at: float = 0.0
     accepting: bool = True
     ready: Event = field(default_factory=Event)
     turn_ready: Event = field(default_factory=Event)
@@ -353,21 +358,44 @@ def _generate(conversation_id, pending, deadline):
 
 def _record_outcome(conversation_id, pending, outcome):
     request = {"bursts": [asdict(b) for b in pending.bursts], "busy_taps": pending.busy_taps,
-               "after_user_id": pending.after_user_id, "interrupted": pending.interrupted}
+               "after_user_id": pending.after_user_id, "interrupted": pending.interrupted,
+               "anchor_id": pending.anchor_id, "touched_at": pending.touched_at}
     store.mark_touch_outcome(conversation_id, pending.retry_id or pending.job.id, outcome,
                              _touch_detail(pending.bursts), request)
 
 
 def delete_outcome(conversation_id, outcome_id):
+    """Remove a failed/cancelled touch bubble; a retry still running for it
+    is cancelled first (its late reply is never saved)."""
     with _flight_lock:
-        if _retrying(conversation_id, outcome_id):
-            return False
+        for pending in _retries(conversation_id, outcome_id):
+            reply_jobs.cancel(conversation_id, pending.job.id)
         return store.delete_touch_outcome(conversation_id, outcome_id)
 
 
+def _retries(conversation_id, retry_id):
+    return [pending for pending in _queues.get(conversation_id, ())
+            if pending.retry_id == retry_id and pending.job.state == "busy"]
+
+
 def _retrying(conversation_id, retry_id):
-    return any(pending.retry_id == retry_id and pending.job.state == "busy"
-               for pending in _queues.get(conversation_id, ()))
+    return bool(_retries(conversation_id, retry_id))
+
+
+def active_touches(conversation_id):
+    """Touch reactions still running for a chat, so a reloaded page can show
+    them again (bubble, dots, live status, Cancel)."""
+    with _flight_lock:
+        pending = list(_queues.get(conversation_id, ()))
+    jobs = []
+    for item in pending:
+        progress = reply_jobs.progress_fields(item.job)
+        if item.job.state != "busy" or not progress.get("job_id"):
+            continue
+        with _flight_lock:
+            detail = _touch_detail(item.bursts)
+        jobs.append({**progress, "detail": detail, "retry_id": item.retry_id})
+    return jobs
 
 
 def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=None, trace=None,
@@ -377,9 +405,12 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
     typed = reply_jobs.current(conversation_id) if on_status is not None else None
     if typed is not None and not typed.recovery:
         typed = None
+    saved = store.load_touch_retry(conversation_id, retry_id) if retry_id else None
+    # Where the touch happened (a retry keeps its bubble's place).
+    anchor_id = ((saved.get("anchor_id") or saved.get("after_user_id") or 0) if saved
+                 else store.latest_message_id(conversation_id))
     with _flight_lock:
-        if retry_id and (_retrying(conversation_id, retry_id)
-                         or store.load_touch_retry(conversation_id, retry_id) is None):
+        if retry_id and (_retrying(conversation_id, retry_id) or saved is None):
             trace.received(bursts, interrupted=request.interrupted)
             raise Superseded("retry already used")
         queue = _queues.setdefault(conversation_id, deque())
@@ -397,9 +428,14 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
                 pending.busy_taps += request.busy_taps
                 pending.interrupted |= request.interrupted
             else:
-                job = reply_jobs.Job(conversation_id, None, None, recovery=True, status=("queued", ""))
+                # "queued" only when it really waits behind another reply.
+                waiting = bool(queue) or (typed is not None and typed.state == "busy")
+                job = reply_jobs.Job(conversation_id, None, None, recovery=True,
+                                     status=("queued" if waiting else "thinking", ""))
                 pending = _PendingReaction(list(bursts), request.busy_taps, request.after_user_id,
-                                           job, retry_id, interrupted=request.interrupted)
+                                           job, retry_id, interrupted=request.interrupted,
+                                           anchor_id=anchor_id,
+                                           touched_at=(saved or {}).get("touched_at") or time.time())
                 queue.append(pending)
                 if len(queue) == 1:
                     pending.ready.set()
@@ -440,7 +476,7 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
             reply_jobs.remaining()
             if not model_available:
                 raise TouchUnavailable()
-            job.deadline = time.monotonic() + chat.reply_timeout()
+            job.deadline = time.monotonic() + TOUCH_TIMEOUT_S
             job.publish("thinking")
 
             def generate():
@@ -480,8 +516,8 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
             raise exc
         finally:
             reply_jobs.finish(job)
-            if future is not None and not future.done() and job.state != "cancelled":
+            # The queue moves on at once, also after a time-out: a model call
+            # still hanging can only produce a late result, which is never saved.
+            if future is not None and not future.done():
                 future.cancel()
-                future.add_done_callback(release)
-            else:
-                release()
+            release()

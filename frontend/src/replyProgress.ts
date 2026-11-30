@@ -8,7 +8,8 @@ export type ReplyProgress = {
 const STEP_LINES: Record<string, string> = {
   thinking: "Amadeus is thinking...",
   ready: "Amadeus is thinking...",
-  queued: "Touch reaction queued",
+  // Sent by the backend only when a touch really waits behind another reply.
+  queued: "Waiting for her to finish her current reply…",
   asking_again: "No answer yet. Asking again…",
   standard_lane: "Google is busy. Using the standard lane…",
   writing_english: "Writing the English line…",

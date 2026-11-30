@@ -100,6 +100,123 @@ class TouchReactionTests(_Base):
         self.assertTrue(any("saved duration_s=" in line for line in lines))
         self.assertNotIn(pack.assistant_reply_ENG, "\n".join(lines))
 
+    def touch_jobs(self):
+        return self.client.get(f"/conversations/{self.tab_a}/touch-jobs").json["jobs"]
+
+    def failed_touch(self, spot="neck"):
+        with patch.object(self.chat, "generate_touch_pack", side_effect=RuntimeError("model down")):
+            self.post(stream=True, live_reply=True, spot=spot).get_data()
+        marker, = self.live_history()["touch_outcomes"]
+        self.assertEqual(marker["outcome"], "failed")
+        return marker
+
+    def test_running_touches_are_listed_for_a_reloaded_page(self):
+        dispatched, release = Event(), Event()
+        pack = self.chat.AmadeusPack(assistant_reply_JPS="ちょっとね。", assistant_reply_ENG="Hey now.")
+
+        def generate(_conv, read_event, _deadline, _retries):
+            revision, event = read_event()
+            self.assertIsNone(read_event(revision))
+            if not dispatched.is_set():
+                dispatched.set()
+                self.assertTrue(release.wait(5))
+            return pack, event
+
+        with patch.object(self.chat, "generate_touch_pack", side_effect=generate):
+            try:
+                with closing(self.post(stream=True, live_reply=True, spot="neck")) as first:
+                    frames = iter(first.response)
+                    accepted = self.stream_event(frames)
+                    # Alone in the queue: straight to "thinking", never "queued".
+                    self.assertEqual(self.stream_event(frames)["step"], "thinking")
+                    self.assertTrue(dispatched.wait(3))
+                    with closing(self.post(stream=True, live_reply=True, spot="belly")) as second:
+                        second_frames = iter(second.response)
+                        queued = self.stream_event(second_frames)
+                        self.assertEqual(self.stream_event(second_frames)["step"], "queued")
+                        jobs = self.touch_jobs()
+                        self.assertEqual([(j["job_id"], j["step"], j["detail"][0]["spot"], j["retry_id"])
+                                          for j in jobs],
+                                         [(accepted["job_id"], "thinking", "neck", None),
+                                          (queued["job_id"], "queued", "belly", None)])
+                        release.set()
+                        self.assertIn(b'"phase": "reply"', second.get_data())
+            finally:
+                release.set()
+        self.assertEqual(self.touch_jobs(), [])
+
+    def test_touch_jobs_needs_an_existing_chat(self):
+        self.assertEqual(self.client.get("/conversations/999999/touch-jobs").status_code, 404)
+
+    def test_delete_during_a_retry_cancels_the_retry_then_removes_the_bubble(self):
+        marker = self.failed_touch()
+        before = self.rows()
+        dispatched, release = Event(), Event()
+        pack = self.chat.AmadeusPack(assistant_reply_JPS="ちょっとね。", assistant_reply_ENG="Hey now.")
+
+        def generate(*_args):
+            dispatched.set()
+            self.assertTrue(release.wait(5))
+            return pack, "event"
+
+        url = f"/conversations/{self.tab_a}/touch-outcomes/{marker['id']}"
+        with patch.object(self.touch, "_generate", side_effect=generate):
+            try:
+                with closing(self.client.post(url)) as retry:
+                    frames = iter(retry.response)
+                    self.assertEqual(self.stream_event(frames)["phase"], "accepted")
+                    self.assertTrue(dispatched.wait(3))
+                    self.assertEqual(self.touch_jobs()[0]["retry_id"], marker["id"])
+                    self.assertEqual(self.client.delete(url).status_code, 200)
+                    events = [self.stream_event(frames) for _ in range(2)]
+                    self.assertIn("cancelled", [e["phase"] for e in events])
+            finally:
+                release.set()
+            self.touch._generation.shutdown(wait=True)
+        self.assertEqual(self.rows(), before)
+        self.assertEqual(self.live_history()["touch_outcomes"], [])
+        self.assertEqual(self.touch_jobs(), [])
+
+    def test_outcome_keeps_the_place_where_the_touch_happened(self):
+        anchor = self.memory.latest_message_id(self.tab_a)
+        marker = self.failed_touch()
+        self.assertEqual(marker["anchor_id"], anchor)
+        self.memory.append_message("user", "Later message", conversation_id=self.tab_a)
+        with patch.object(self.chat, "generate_touch_pack", side_effect=RuntimeError("still down")):
+            self.client.post(f"/conversations/{self.tab_a}/touch-outcomes/{marker['id']}").get_data()
+        again, = self.live_history()["touch_outcomes"]
+        self.assertEqual((again["id"], again["anchor_id"]), (marker["id"], anchor))
+        self.assertIsNotNone(marker["touched_at"])
+        self.assertEqual(again["touched_at"], marker["touched_at"])
+
+    def test_a_timed_out_touch_frees_the_queue_at_once(self):
+        hung, release = Event(), Event()
+        self.addCleanup(release.set)
+        pack = self.chat.AmadeusPack(assistant_reply_JPS="ちょっとね。", assistant_reply_ENG="Hey now.")
+        calls = []
+
+        def generate(_conv, read_event, _deadline, _retries):
+            revision, event = read_event()
+            read_event(revision)
+            calls.append(1)
+            if len(calls) == 1:
+                hung.set()
+                release.wait(10)
+            return pack, event
+
+        with patch.object(self.chat, "generate_touch_pack", side_effect=generate), \
+                patch.object(self.touch, "TOUCH_TIMEOUT_S", 0.3):
+            with closing(self.post(stream=True, live_reply=True, spot="neck")) as first:
+                self.assertTrue(hung.wait(3))
+                with closing(self.post(stream=True, live_reply=True, spot="belly")) as second:
+                    self.assertIn(b"Touch reaction timed out", first.get_data())
+                    started = time.monotonic()
+                    self.assertIn(b'"phase": "reply"', second.get_data())
+                    # The hung call is still running: the queue did not wait for it.
+                    self.assertFalse(release.is_set())
+                    self.assertLess(time.monotonic() - started, 3)
+            release.set()
+
     def test_disconnected_touch_finishes_and_logs_the_disconnect(self):
         dispatched, release = Event(), Event()
         pack = self.chat.AmadeusPack(assistant_reply_JPS="ちょっとね。", assistant_reply_ENG="Hey now.")
@@ -860,7 +977,7 @@ class TouchReactionTests(_Base):
         burst = self.touch.validate_burst(self.burst())
         try:
             with patch.object(self.touch._generation, "submit", return_value=future), \
-                    patch.object(self.chat, "reply_timeout", return_value=0):
+                    patch.object(self.touch, "TOUCH_TIMEOUT_S", 0):
                 with self.assertRaisesRegex(TimeoutError, "Touch reaction timed out"):
                     self.touch.natural_reaction(self.tab_a, burst)
         finally:
@@ -879,7 +996,7 @@ class TouchReactionTests(_Base):
             return pack, "late event"
 
         with patch.object(self.touch, "_generate", side_effect=generate), \
-                patch.object(self.chat, "reply_timeout", return_value=0.2):
+                patch.object(self.touch, "TOUCH_TIMEOUT_S", 0.2):
             response = self.post()
             self.assertEqual(response.status_code, 504, response.json)
             self.assertEqual(response.json, {"message": "Touch reaction timed out"})

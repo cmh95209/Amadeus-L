@@ -92,6 +92,7 @@ import {
   dismissReplyOutcome,
   ReplyCancelled,
   retryTouch,
+  getTouchJobs,
   deleteTouchOutcome,
   type StreamHooks,
   getGreeting,
@@ -262,25 +263,42 @@ function TouchEventText({ detail }: { detail?: TouchDetail[] }) {
   return <em translate="no">{touchLines(detail, t, language).join("\n")}</em>;
 }
 
-function ReplyIndicator({ progress, cancelling, onCancel }: {
+type ProgressProps = {
   progress?: ReplyProgress | null;
   cancelling?: boolean;
   onCancel?: () => void;
-}) {
+  // Shown instead of the step line (e.g. "Retrying…"); a real wait still wins.
+  label?: string;
+};
+
+// Her typing dots, the Cancel button (always shown while she answers; usable
+// once the backend gave the job's id) and the live status line.
+function ReplyProgressBody({ progress, cancelling, onCancel, label }: ProgressProps) {
+  const line = progress?.step === "queued" || !label ? replyProgressText(progress) : label;
   return (
-    <article className="message assistant reply-indicator">
-      <div className="message-meta">AMADEUS</div>
+    <>
       <div className="reply-indicator-actions">
         <div className="bubble typing"><i /><i /><i /></div>
-        {onCancel && <button type="button" disabled={cancelling} onClick={onCancel}>Cancel</button>}
+        <button type="button" className="reply-cancel" disabled={!onCancel || cancelling} onClick={onCancel}>
+          Cancel
+        </button>
       </div>
-      {replyProgressText(progress) && (
+      {line && (
         <div className="web-status" role="status">
           <span className="web-status-spinner" aria-hidden="true" />
-          <span>{replyProgressText(progress)}</span>
+          <span>{line}</span>
           {progress?.slow && <span>Taking longer than usual…</span>}
         </div>
       )}
+    </>
+  );
+}
+
+function ReplyIndicator(props: ProgressProps) {
+  return (
+    <article className="message assistant reply-indicator">
+      <div className="message-meta">AMADEUS</div>
+      <ReplyProgressBody {...props} />
     </article>
   );
 }
@@ -767,6 +785,54 @@ export default function App() {
     const timer = window.setTimeout(() => setTouchNotice(false), TOUCH_TUNABLES.noticeMs);
     return () => window.clearTimeout(timer);
   }, [touchNotice]);
+
+  // Touches still running after a reload / tab switch: shown again from the
+  // backend's job list and polled until they finish (then the chat reloads).
+  const touchJobSync = useRef<{ conv: number | null; ids: Set<string>; busy: boolean }>(
+    { conv: null, ids: new Set(), busy: false });
+  const recoveredTouches = pendingTouches.some((touch) => touch.recovered);
+
+  async function syncRunningTouches(conv: number | null) {
+    const state = touchJobSync.current;
+    if (conv == null || state.busy) return;
+    state.busy = true;
+    try {
+      const jobs = await getTouchJobs(conv);
+      if (displayedConvIdRef.current !== conv) return;
+      const previous = state.conv === conv ? state.ids : new Set<string>();
+      const ids = new Set(jobs.map((job) => job.job_id));
+      state.conv = conv;
+      state.ids = ids;
+      dispatchPendingTouch({ type: "sync",
+        jobs: jobs.map((job) => ({ ...job, requestId: ++touchRequestSequence.current })) });
+      if ([...previous].some((id) => !ids.has(id)) && !loadingRef.current && !replySync.current) {
+        const fresh = await getMemory(conv);
+        if (displayedConvIdRef.current === conv && !loadingRef.current && !replySync.current) setMessages(fresh);
+      }
+    } catch {
+      // The next check (poll or the page becoming visible) tries again.
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  useEffect(() => {
+    if (displayedConvId == null || touchMode !== "natural") return;
+    void syncRunningTouches(displayedConvId);
+    const visible = () => {
+      if (document.visibilityState === "visible") void syncRunningTouches(displayedConvIdRef.current);
+    };
+    document.addEventListener("visibilitychange", visible);
+    const timer = recoveredTouches
+      ? window.setInterval(() => void syncRunningTouches(displayedConvIdRef.current), TOUCH_TUNABLES.jobPollMs)
+      : undefined;
+    return () => {
+      document.removeEventListener("visibilitychange", visible);
+      if (timer !== undefined) window.clearInterval(timer);
+    };
+    // Call through refs so the check always uses the chat on screen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [displayedConvId, touchMode, recoveredTouches]);
 
   function resetTouchScope() {
     touchScope.current += 1;
@@ -3141,7 +3207,13 @@ export default function App() {
           : current.map((entry) => entry.id === messageId ? { ...entry, reply_outcome: "dismissed" } : entry));
       }
     } catch {
-      if (displayedConvIdRef.current === conv) setStatus("Could not remove the message");
+      if (displayedConvIdRef.current !== conv) return;
+      setStatus("Could not remove the message");
+      // e.g. its retry had just answered: show what the chat really holds now.
+      if (touchId && !loadingRef.current && !replySync.current) {
+        const fresh = await getMemory(conv).catch(() => null);
+        if (fresh && displayedConvIdRef.current === conv) setMessages(fresh);
+      }
     }
   }
 
@@ -3575,8 +3647,10 @@ export default function App() {
             const isEditing = editKey != null && editingId === editKey;
             const recovery = message.reply_outcome === "cancelled" || message.reply_outcome === "failed";
             const unanswered = !recovery && unansweredId != null && message.id === unansweredId;
-            const retrying = message.touch_outcome_id != null &&
-              pendingTouches.some((touch) => touch.retryId === message.touch_outcome_id);
+            const retryPending = message.touch_outcome_id != null
+              ? pendingTouches.find((touch) => touch.retryId === message.touch_outcome_id) : undefined;
+            const retrying = retryPending !== undefined;
+            const retryJob = retryPending?.progress?.jobId;
             return (
             <Fragment key={message.request_id ?? message.touch_outcome_id ?? `${message.id ?? "message"}-${index}`}>
             <article
@@ -3816,7 +3890,15 @@ export default function App() {
                 </p>
               )}
             </article>
-            {recovery && (
+            {recovery && retrying && (
+              <article className="message assistant reply-indicator">
+                <div className="message-meta">AMADEUS</div>
+                <ReplyProgressBody progress={retryPending?.progress} label="Retrying…"
+                  cancelling={!!retryJob && cancellingJobs.includes(retryJob)}
+                  onCancel={retryJob ? () => void requestReplyCancel(retryJob) : undefined} />
+              </article>
+            )}
+            {recovery && !retrying && (
               <article className="message assistant delivery-problem">
                 <div className="message-meta">AMADEUS</div>
                 <div className="bubble">
@@ -3844,7 +3926,9 @@ export default function App() {
               onCancel={typedProgress?.jobId ? () => void requestReplyCancel(typedProgress.jobId!) : undefined} />
           )}
 
-          {pendingTouches.map(({ requestId, detail, progress }, index) => {
+          {pendingTouches.map(({ requestId, detail, progress, retryId }, index) => {
+            // A retry shows inside its failed/cancelled bubble ("Retrying…").
+            if (retryId && messages.some((message) => message.touch_outcome_id === retryId)) return null;
             const jobId = progress?.jobId;
             const firstInGroup = !jobId || pendingTouches.findIndex((touch) => touch.progress?.jobId === jobId) === index;
             return <Fragment key={requestId}>

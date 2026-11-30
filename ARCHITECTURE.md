@@ -102,6 +102,13 @@ payload and display details in the UI-only `touch_outcomes` table. Retry
 reuses the gesture in the current chat and clears its marker in the same
 transaction as saving the new reaction. Touch attempt numbers correlate
 queue, model, save, failure and disconnect lines in the backend log.
+A touch has its own time limit (`touch_reactions.TOUCH_TIMEOUT_S`), and the
+queue moves on at once after a time-out. Each outcome keeps `anchor_id` (the
+newest row when the touch happened), so the page places it there.
+`GET /conversations/<id>/touch-jobs` lists touches still running. A
+reloaded page shows them again and polls until they finish. A running retry
+shows "Retrying…" inside its bubble, and deleting the bubble cancels the
+retry first.
 Natural clients without stream opt-in and Pre-recorded requests use JSON.
 The backend uses trust to resolve intimate Natural touches before building
 the confirmation, prompt and saved event. The page sends combined chest timing so

@@ -10,6 +10,8 @@ export const TOUCH_TUNABLES = {
   maxTaps: 32,
   maxSinceMs: 24 * 60 * 60 * 1000,
   noticeMs: 5_000,
+  // How often a page that came back (reload, tab switch) checks touches still running.
+  jobPollMs: 2_000,
 };
 
 export type TouchMode = "natural" | "pre-recorded";

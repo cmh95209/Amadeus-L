@@ -7,6 +7,8 @@ import type { SourceEntry } from "./sources";
 import type { PictureInfo } from "./attachments";
 import type { TouchBurst, TouchMode } from "./touchBursts";
 import type { TouchDetail } from "./touchMessages";
+import { placeTouchOutcomes } from "./touchMessages";
+import type { TouchOutcome } from "./touchMessages";
 
 export type Conversation = {
   id: number;
@@ -722,19 +724,21 @@ export async function getMemory(conversationId?: number | null, signal?: AbortSi
   const data = await parseResponse(response);
   const messages: MemoryMessage[] = Array.isArray(data.messages) ? data.messages : [];
   const outcomes = Array.isArray(data.touch_outcomes) ? data.touch_outcomes as TouchOutcome[] : [];
-  return [...messages.map((m) =>
+  return placeTouchOutcomes(messages.map((m) =>
     m.sources === undefined ? m : { ...m, sources: normalizeSources(m.sources) }
-  ), ...outcomes.map(touchOutcomeMessage)];
+  ), outcomes);
 }
 
-type TouchOutcome = {
-  id: string; outcome: "cancelled" | "failed";
-  detail: TouchDetail[];
+/** A touch reaction still running in the chat (shown again after a reload). */
+export type TouchJob = {
+  job_id: string; step: string; text?: string; slow?: boolean;
+  detail: TouchDetail[]; retry_id?: string | null;
 };
 
-function touchOutcomeMessage(outcome: TouchOutcome): MemoryMessage {
-  return { role: "user", content: "", is_touch: true, reply_outcome: outcome.outcome,
-    touch_detail: outcome.detail, touch_outcome_id: outcome.id };
+export async function getTouchJobs(conversationId: number, signal?: AbortSignal): Promise<TouchJob[]> {
+  const data = await parseResponse(await fetch(`${API_BASE}/conversations/${conversationId}/touch-jobs`,
+    { cache: "no-store", signal }));
+  return Array.isArray(data.jobs) ? data.jobs as TouchJob[] : [];
 }
 
 export type ReplyStatus = {

@@ -3130,9 +3130,16 @@ def mark_touch_outcome(conversation_id, outcome_id, outcome, detail, touch_reque
 def _touch_outcomes(c, conversation_id):
     rows = c.execute("SELECT id, outcome, detail, request FROM touch_outcomes "
                      "WHERE conversation_id = ? ORDER BY rowid", (conversation_id,))
-    return [{"id": mid, "outcome": outcome, "detail": json.loads(detail),
-             "after_user_id": json.loads(payload)["after_user_id"]}
-            for mid, outcome, detail, payload in rows]
+    out = []
+    for mid, outcome, detail, payload in rows:
+        request = json.loads(payload)
+        # anchor_id: the newest row when the touch happened (older rows: the
+        # user message it followed), so the page shows it in its real place.
+        out.append({"id": mid, "outcome": outcome, "detail": json.loads(detail),
+                    "after_user_id": request["after_user_id"],
+                    "anchor_id": request.get("anchor_id", request["after_user_id"]),
+                    "touched_at": request.get("touched_at")})
+    return out
 
 
 def load_touch_retry(conversation_id, outcome_id):
@@ -3173,6 +3180,21 @@ def latest_user_message_id(conversation_id: int) -> int:
         c = conn.cursor()
         _ensure_messages_table(c)
         return _latest_real_user(c, int(conversation_id))
+    finally:
+        conn.close()
+
+
+def latest_message_id(conversation_id: int) -> int:
+    """Id of the newest stored row of a conversation (0 when none): where a
+    touch happened, so its failed/cancelled bubble keeps its place.
+    Never modifies memory."""
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        (newest,) = c.execute("SELECT COALESCE(MAX(id), 0) FROM messages WHERE conversation_id = ?",
+                              (int(conversation_id),)).fetchone()
+        return int(newest)
     finally:
         conn.close()
 

@@ -1707,6 +1707,16 @@ def touch_conversation(conversation_id):
     return jsonify(payload), status_code
 
 
+@application.route("/conversations/<int:conv>/touch-jobs", methods=["GET"])
+def touch_jobs(conv):
+    """Touch reactions still running in this chat (a reloaded page shows them again)."""
+    if not memory.conversation_exists(conv):
+        abort(404)
+    response = jsonify({"jobs": touch_reactions.active_touches(conv)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @application.route("/conversations/<int:conv>/touch-outcomes/<uuid:outcome_id>", methods=["DELETE", "POST"])
 def touch_outcome(conv, outcome_id):
     key = str(outcome_id)

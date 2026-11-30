@@ -1131,7 +1131,7 @@ def stock_conda(root, links, home, product, event=None, reference=None, *, check
         raise ValueError("the stock installer transaction could not be identified")
     known = {"conda-meta/history", "conda-meta/initial-state.explicit.txt", ".amadeus-managed", ".nonadmin",
              "_conda", "_conda.exe", ".installer.info", "pre_uninstall.bat", "install.log", ".condarc",
-             "Uninstall-Miniconda3.exe", "Uninstall-Miniforge3.exe", "uninstall.sh", "LICENSE.txt", "EULA.txt", "cwp.py",
+             "Uninstall-Miniconda3.exe", "Uninstall-Miniforge3.exe", "uninstall.sh", "LICENSE.txt", "EULA.txt", "cwp.py", "Menu/menuinst.toml",
              "condarc.d/anaconda-auth.yml"}
     if not WINDOWS and product == "Miniforge3" and metadata(root / "micromamba") and reference:
         bootstrap = root / "micromamba"

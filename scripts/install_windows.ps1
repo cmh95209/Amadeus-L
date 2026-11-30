@@ -3106,7 +3106,9 @@ function Invoke-RuntimeMove($move){
     } catch {
         Log ("  Could not relocate " + $move.From + ": " + $_.Exception.Message) "Yellow"
         Repair-MoveJournal
-        if ($script:UpdateTransaction) { throw }
+        # The copy is discarded and the original is untouched. An old part that fails its checks (for example a
+        # v2.1.1 app toolbox without a newer package, or a half-built one) is set up again by the caller
+        # ($failedMoves); cleanup retires the old one later.
         return $false
     }
     Repair-MoveJournal

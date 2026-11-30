@@ -2119,6 +2119,74 @@ def prune_conda_env_registry(root, record, home, *, keep_base=False):
     return str(registry)
 
 
+def tidy_conda_env_registry(home):
+    """Drop ~/.conda/environments.txt lines for folders that no longer exist inside the places old installers
+    put Conda (a line for any other folder may be the user's, e.g. on a drive that is not plugged in); remove the
+    file and the folder when nothing else is left in them."""
+    registry = home / ".conda" / "environments.txt"
+    local = Path(os.environ["LOCALAPPDATA"]) if WINDOWS and os.environ.get("LOCALAPPDATA") else None
+    program_data = Path(os.environ["ProgramData"]) if WINDOWS and os.environ.get("ProgramData") else None
+    legacy = [home / "miniconda3", home / "miniforge3", home / ".amadeus-tools",
+              *([local / "Continuum" / "miniconda3"] if local else []),
+              *([program_data / "miniconda3"] if program_data else [])]
+    try:
+        ordinary(registry.parent)
+        ordinary(registry)
+        if not registry.is_file():
+            return
+        before = registry.read_bytes()
+        bom = b"\xef\xbb\xbf" if before.startswith(b"\xef\xbb\xbf") else b""
+        kept = []
+        for line in before[len(bom):].splitlines(keepends=True):
+            entry = Path(line.decode("utf-8", errors="replace").strip())
+            if (not str(entry).strip() or not entry.is_absolute() or ".." in entry.parts or metadata(entry)
+                    or not any(entry.is_relative_to(root) and not metadata(root) for root in legacy)):
+                kept.append(line)
+        if len(kept) == len(before[len(bom):].splitlines(keepends=True)):
+            return
+        folder = registry.parent
+        if not b"".join(kept).strip() and {item.name for item in folder.iterdir()} == {"environments.txt"}:
+            if registry.read_bytes() != before:
+                raise ValueError(f"the config file changed during cleanup: {registry}")
+            registry.unlink()
+            folder.rmdir()
+            show_result("settings", folder, 0.0, removed=True)
+        else:
+            replace_config(registry, before, bom + b"".join(kept))
+    except (OSError, ValueError) as exc:
+        show_result("settings", registry, None, reason=str(exc), incomplete=True)
+
+
+HF_SHELL = {".locks", "blobs", "refs", "CACHEDIR.TAG", "version.txt"}
+
+
+def tidy_empty_hf_cache(home):
+    """Remove the default Hugging Face cache when only its empty shell is left (no model of anyone's in it),
+    then ~/.cache/huggingface and ~/.cache if they became empty."""
+    hub = home / ".cache" / "huggingface" / "hub"
+    try:
+        ordinary(hub)
+        if not hub.is_dir():
+            return
+        entries = list(hub.iterdir())
+        if any(entry.name not in HF_SHELL for entry in entries):
+            return
+        for entry in entries:
+            ordinary(entry, leaf_link=True)
+            if linked(entry.lstat()):
+                return
+            if entry.is_dir() and any(info for _, info in tree_files(entry, allow_links=False) if not stat.S_ISDIR(info.st_mode)
+                                      and info.st_size):
+                return
+        shutil.rmtree(hub)
+        for folder in (hub.parent, hub.parent.parent):
+            if folder.is_dir() and not any(folder.iterdir()):
+                folder.rmdir()
+        show_result("temp", hub, 0.0, removed=True)
+    except (OSError, ValueError) as exc:
+        show_result("settings", hub, None, reason=str(exc), incomplete=True)
+
+
 def winget_uninstall_args(kind, scope, registration):
     package = registration.package if kind == "conda" else WINDOWS_TOOL_IDS.get(kind, FFMPEG_ID)
     command = ["uninstall", "--id", package, "--exact", "--scope", scope]
@@ -3074,6 +3142,9 @@ def cleanup(args):
             retire_git_lfs_settings(home, keep_lfs)
         retire_conda_settings(home, [root for root, scope in cache_roots if (scope == "machine") == machine_only], arrived)
         clear_caches(args, cache_roots, journal, pending)
+        if not machine_only:
+            tidy_conda_env_registry(home)
+            tidy_empty_hf_cache(home)
         if WINDOWS and not machine_only:
             for root, scope in cache_roots:
                 cache = root / "pkgs"

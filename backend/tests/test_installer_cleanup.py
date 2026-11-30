@@ -1845,3 +1845,40 @@ def test_conda_download_build_date_is_not_an_install_date(pc, monkeypatch, capsy
     cleanup.cleanup(pc)
     assert not prefix.is_dir()
     assert "Removed: Conda" in capsys.readouterr().out
+
+
+def test_dead_conda_registry_lines_go_and_an_empty_registry_folder_is_removed(tmp_path):
+    home = tmp_path / "home"
+    registry = home / ".conda" / "environments.txt"
+    registry.parent.mkdir(parents=True)
+    alive = tmp_path / "users-own-env"
+    alive.mkdir()
+    unplugged = tmp_path / "usb-drive" / "envs" / "mine"   # missing, but not in an old Amadeus place: kept
+    old = home / "miniconda3" / "envs" / "amadeus"         # inside the removed old Miniconda
+    registry.write_text(f"{old}\n{alive}\n{unplugged}\n", encoding="utf-8")
+    cleanup.tidy_conda_env_registry(home)
+    assert registry.read_text(encoding="utf-8").splitlines() == [str(alive), str(unplugged)]
+    registry.write_text(f"{old}\n", encoding="utf-8")
+    cleanup.tidy_conda_env_registry(home)
+    assert not (home / ".conda").exists()
+
+
+def test_empty_hf_cache_shell_is_removed_but_never_one_with_a_model(tmp_path):
+    home = tmp_path / "home"
+    hub = home / ".cache" / "huggingface" / "hub"
+    (hub / ".locks" / f"{cleanup.MODEL}").mkdir(parents=True)
+    (hub / "blobs").mkdir()
+    (hub / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+    other = home / ".cache" / "pip"
+    other.mkdir()
+    cleanup.tidy_empty_hf_cache(home)
+    assert not (home / ".cache" / "huggingface").exists()
+    assert other.is_dir()                       # ~/.cache stays while anything else is in it
+    (hub / "models--someone--else").mkdir(parents=True)
+    cleanup.tidy_empty_hf_cache(home)
+    assert (hub / "models--someone--else").is_dir()
+    (hub / "models--someone--else").rmdir()
+    (hub / "blobs").mkdir()
+    (hub / "blobs" / "abc").write_bytes(b"weights")
+    cleanup.tidy_empty_hf_cache(home)
+    assert (hub / "blobs" / "abc").is_file()

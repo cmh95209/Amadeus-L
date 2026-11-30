@@ -1012,12 +1012,17 @@ def test_windows_vendor_failure_keeps_the_package_and_retries_after_startup(pc, 
     assert "Removed FFmpeg" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("include_location", [True, False])
-def test_windows_conda_requires_matching_registration_and_waits_for_vendor(pc, monkeypatch, include_location):
+@pytest.mark.parametrize("include_location, real_hook", [(True, False), (False, False), (True, True)])
+def test_windows_conda_requires_matching_registration_and_waits_for_vendor(pc, monkeypatch, include_location, real_hook):
     prefix = make_conda(pc)
     executable = prefix / "Uninstall-Miniconda3.exe"
     entry = make_nsis(pc, prefix, include_location)
     support = prefix / "pre_uninstall.bat"
+    if real_hook:
+        # Real builds ship a longer stock script; the same build in Amadeus's runtime has the identical one.
+        script = b"@echo off\r\nrem stock constructor pre-uninstall hook\r\nset CONDA_ROOT=%~dp0\r\n"
+        support.write_bytes(script)
+        (pc.active_conda.parent.parent / "pre_uninstall.bat").write_bytes(script)
     build_time = pc.event_time - timedelta(days=10)
     for file in (prefix / "conda-meta" / "history", support):
         os.utime(file, (build_time.timestamp(), build_time.timestamp()))

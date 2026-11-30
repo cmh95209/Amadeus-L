@@ -1367,7 +1367,11 @@ def verified_nsis(path, registration, reference):
             or original.get("version") != registration.version or original.get("type") != "exe"):
         raise ValueError("there is no matching trusted Miniconda build in Amadeus's runtime")
     hook = path / "pre_uninstall.bat"
-    if metadata(hook) and read_config(hook).strip() != ":: this is an empty pre uninstall .bat script":
+    trusted_hook = reference / "pre_uninstall.bat"
+    ordinary(trusted_hook)
+    # The same Miniconda build in Amadeus's runtime carries the stock script: an identical copy is stock too.
+    if metadata(hook) and read_config(hook).strip() != ":: this is an empty pre uninstall .bat script" and not (
+            trusted_hook.is_file() and not trusted_hook.is_symlink() and hook.read_bytes() == trusted_hook.read_bytes()):
         raise ValueError("the Conda uninstaller has an unverified pre-uninstall script")
     files = [registered_uninstaller(path, registration), path / "_conda.exe", path / "condabin" / "conda.bat"]
     if metadata(hook):

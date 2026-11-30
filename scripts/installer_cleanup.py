@@ -951,8 +951,9 @@ def unpacked_conda_file(path, info, root, record):
     target = confined_conda_link(path, root)
     if target.is_file():
         return expected and digest(target) == expected
-    # Conda uses an empty SHA-256 for the directory or unresolved links recorded in a package.
-    return record.get("size_in_bytes") == 0 and expected == hashlib.sha256(b"").hexdigest()
+    # Conda uses an empty SHA-256 for directory or unresolved links; their size is 0 or the link text's length.
+    return (record.get("size_in_bytes") in (0, len(os.fsencode(os.readlink(path))))
+            and expected == hashlib.sha256(b"").hexdigest())
 
 
 def stock_conda_cache(cache, records, reference, owned_records, product, stock_auth=False, stock_mirror=False):

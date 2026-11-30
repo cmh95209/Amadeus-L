@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -23,6 +24,16 @@ SPEC = importlib.util.spec_from_file_location("amadeus_installer_cleanup", ROOT 
 cleanup = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = cleanup
 SPEC.loader.exec_module(cleanup)
+
+
+def history_birth(path, default):
+    """A test folder counts as created when its conda history begins (a real one cannot be older)."""
+    try:
+        first = (path / "conda-meta/history").read_text(encoding="utf-8").split("\n", 1)[0]
+    except OSError:
+        return default
+    match = re.fullmatch(r"==> (.+) <==", first.strip())
+    return datetime.fromisoformat(match[1]) if match else default
 
 
 @pytest.fixture
@@ -42,7 +53,7 @@ def pc(tmp_path, monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     event_time = datetime.now().replace(microsecond=0) + timedelta(seconds=30)
-    monkeypatch.setattr(cleanup, "installation_time", lambda path: event_time)
+    monkeypatch.setattr(cleanup, "installation_time", lambda path: history_birth(path, event_time))
     monkeypatch.setattr(cleanup, "VENDOR_SETTLE_SECONDS", 0)
     monkeypatch.setattr(cleanup, "windows_registrations", lambda: [])
     monkeypatch.setattr(cleanup, "windows_nsis_effects",
@@ -354,6 +365,7 @@ def test_conda_dates_use_the_first_history_transaction_and_six_hour_window(pc, m
         first = pc.event_time - timedelta(hours=hours_before)
         # A later update transaction does not replace the date of the first.
         history.write_text(f"==> {first} <==\n==> {pc.event_time} <==\n", encoding="utf-8")
+        birth = first  # the folder appeared with its first transaction
     monkeypatch.setattr(cleanup, "installation_time", lambda path: birth if path == prefix else pc.event_time)
     cleanup.cleanup(pc)
     assert prefix.is_dir() is kept
@@ -1700,7 +1712,8 @@ def test_migration_dates_same_named_envs_and_tools_and_cleans_only_later_envs_in
     node.mkdir(parents=True)
     archive.mkdir()
     (node / "important").touch()
-    monkeypatch.setattr(cleanup, "installation_time", lambda path: old if path == node else pc.event_time)
+    monkeypatch.setattr(cleanup, "installation_time",
+                        lambda path: old if path == node else history_birth(path, pc.event_time))
     assert set(cleanup.migration_paths(pc.install, pc.home)) == {("env", later), ("keep-tool", node)}
     cleanup.cleanup(pc)
     assert prefix.is_dir() and older.is_dir() and (node / "important").is_file()
@@ -1818,3 +1831,17 @@ def test_registry_drops_only_lines_for_the_removed_prefix_and_tools(pc, user_lin
         assert registry.read_text(encoding="utf-8") == f"{other}\n"
     else:
         assert not registry.exists() and not registry.parent.exists()
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_conda_download_build_date_is_not_an_install_date(pc, monkeypatch, capsys, windows):
+    # Miniconda/Miniforge installers ship a history whose first entry is the date the download was BUILT.
+    monkeypatch.setattr(cleanup, "WINDOWS", windows)
+    prefix = make_conda(pc)
+    built = pc.event_time - timedelta(days=25)
+    (prefix / "conda-meta/history").write_text(
+        f"==> {built} <==\n# cmd: constructor /tmp/tmp.abc/Miniforge3/ --platform linux-64\n", encoding="utf-8")
+    monkeypatch.setattr(cleanup, "installation_time", lambda path: pc.event_time)
+    cleanup.cleanup(pc)
+    assert not prefix.is_dir()
+    assert "Removed: Conda" in capsys.readouterr().out

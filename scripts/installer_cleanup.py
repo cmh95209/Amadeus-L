@@ -970,8 +970,10 @@ def folder_install_date(path):
     birth = installation_time(path)
     if birth is not None or WINDOWS:
         return birth
-    return oldest_date(timestamp_date(path.stat().st_mtime), *(
-        timestamp_date(info.st_mtime) for _, info in tree_files(path, allow_links=True, include_dirs=True)
+    # No birth time: use change times. Unpacking an archive restores old modification times, but a change time
+    # is always set by this PC, so it can never make a copy look older than it is.
+    return oldest_date(timestamp_date(path.stat().st_ctime), *(
+        timestamp_date(info.st_ctime) for _, info in tree_files(path, allow_links=True, include_dirs=True)
         if not linked(info)))
 
 
@@ -987,14 +989,33 @@ def windows_install_date(registration):
 
 
 def conda_install_date(path):
+    """Date of the first real conda transaction in this prefix.
+
+    Installers built with `constructor` (Miniconda, Miniforge) ship a history whose first entry is the date the
+    download was BUILT, often weeks before anyone installed it. That entry, and any entry older than the folder
+    itself, says nothing about when this copy arrived on the PC."""
     history = path / "conda-meta" / "history"
     ordinary(history)
-    if history.is_file():
-        with history.open(encoding="utf-8", errors="replace") as handle:
-            for line in handle:
-                match = re.fullmatch(r"==> (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) <==\s*", line)
-                if match:
-                    return parse_date(match[1])
+    if not history.is_file():
+        return None
+    try:
+        born = installation_time(path)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        born = None
+    transactions = []
+    with history.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            match = re.fullmatch(r"==> (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) <==\s*", line)
+            if match:
+                transactions.append([parse_date(match[1]), ""])
+            elif transactions and not transactions[-1][1] and line.startswith("# cmd:"):
+                transactions[-1][1] = line
+    for date, command in transactions:
+        if date is None or re.search(r"\bconstructor\b", command):
+            continue
+        if born is not None and date < born - timedelta(minutes=1):
+            continue
+        return date
     return None
 
 
@@ -1542,7 +1563,8 @@ def cleanup_conda_edits(root, home, arrived, *, removing):
                             after = after.replace(generated, "", 1)
                             break
             if data != after:
-                edits.append(edit_receipt(settings, data, data, after=after, remove_empty=removing and not WINDOWS))
+                # A .condarc left with nothing but Amadeus' settings in it is removed, also when the conda stays.
+                edits.append(edit_receipt(settings, data, data, after=after, remove_empty=not WINDOWS))
     if removing and not WINDOWS:
         for shell in ("bash", "zsh"):
             profile = home / f".{shell}rc"
@@ -2051,7 +2073,7 @@ def apply_config_edits(record, home):
         after = before.replace(fragment, edit.get("replacement", "").encode("utf-8"), 1)
         if fragment not in before or hashlib.sha256(after).hexdigest() != edit["after"]:
             raise ValueError(f"the verified Conda setting could not be located: {path}")
-        if not after and edit.get("remove_empty") and path.name == ".condarc" and not WINDOWS:
+        if not after.strip() and edit.get("remove_empty") and path.name == ".condarc" and not WINDOWS:
             path.unlink()
             continue
         replace_config(path, before, after)

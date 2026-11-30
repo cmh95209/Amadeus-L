@@ -485,7 +485,7 @@ def add_runtime_package(prefix, record):
     (meta / f"{name}.json").write_text(json.dumps(record), encoding="utf-8")
 
 
-@pytest.mark.parametrize("case", ["owned", "build-info", "metapackage", "metapackage-extra", "dir-link", "dir-link-wrong-size", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
+@pytest.mark.parametrize("case", ["owned", "build-info", "metapackage", "metapackage-extra", "dir-link", "dir-link-wrong-size", "dangling-link", "suffixed", "md5-only", "user-env", "unrecorded-suffix", "archive-changed", "unpacked-extra",
                                   "wrong-package-url", "unknown-urls-line", "unused-channel", "unattributed-q", "unknown-channel",
                                   "unverified-q"])
 def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc, monkeypatch, case):
@@ -523,9 +523,21 @@ def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc
                                                         "sha256": hashlib.sha256(body).hexdigest()}]}), encoding="utf-8")
     if case == "unpacked-extra":
         (unpacked / "my-notes.txt").write_text("keep", encoding="utf-8")
+    if case == "dangling-link":
+        # freetype lists lib/libfreetype.so -> libfreetype.so.6.20.6, whose target may not be unpacked here.
+        (unpacked / "lib").mkdir()
+        try:
+            (unpacked / "lib" / "libfreetype.so").symlink_to("libfreetype.so.6.20.6")
+        except OSError:
+            pytest.skip("this test runner cannot create symlinks")
+        (unpacked / "info" / "paths.json").write_text(json.dumps({"paths": [
+            {"_path": "data.txt", "sha256": hashlib.sha256(body).hexdigest()},
+            {"_path": "lib/libfreetype.so", "path_type": "softlink", "sha256": "59" * 32, "size_in_bytes": 874488}]}),
+            encoding="utf-8")
     if case.startswith("dir-link"):
         # xkeyboard-config ships share/X11/xkb -> ../xkeyboard-config-2: Conda records the link text's length.
-        (unpacked / "share" / "X11" / "xkeyboard-config-2").mkdir(parents=True)
+        (unpacked / "share" / "X11").mkdir(parents=True)
+        (unpacked / "share" / "xkeyboard-config-2").mkdir()
         try:
             (unpacked / "share" / "X11" / "xkb").symlink_to("../xkeyboard-config-2", target_is_directory=True)
         except OSError:
@@ -562,7 +574,7 @@ def test_conda_cache_uses_only_verified_packages_and_repodata_from_owned_envs(pc
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
 
     cleanup.cleanup(pc)
-    assert prefix.exists() == (case not in {"owned", "build-info", "metapackage", "dir-link", "suffixed", "md5-only"})
+    assert prefix.exists() == (case not in {"owned", "build-info", "metapackage", "dir-link", "dangling-link", "suffixed", "md5-only"})
     assert (env / "conda-meta" / "owned-package-1-0.json").is_file()
 
 

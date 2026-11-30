@@ -952,6 +952,9 @@ def unpacked_conda_file(path, info, root, record):
     if WINDOWS or record.get("path_type") != "softlink" or not stat.S_ISLNK(info.st_mode):
         return False
     target = confined_conda_link(path, root)
+    if not metadata(target):
+        # A dangling link the package lists (its target was not unpacked here) holds no data.
+        return True
     if target.is_file():
         return expected and digest(target) == expected
     # Conda uses an empty SHA-256 for directory or unresolved links; their size is 0 or the link text's length.

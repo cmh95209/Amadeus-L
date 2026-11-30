@@ -3444,7 +3444,8 @@ function Get-InstallSpace($proj, $choice, $hw, $build, $moves){
     if (-not $planned.embed -and -not (Test-EmbedModelCached)) { Get-SpaceItem (Get-HfHome) $InstallGb.Embedder }
     $baseSpace = 0
     if (-not $conda) { $baseSpace = $InstallGb.Miniconda }
-    if ($migratePreviousInstall -and (Test-OwnedLegacyCondaForEnvs $LegacyCondaDir) -and
+    # Same condition as the move itself (Get-CondaMove): Amadeus' own old Miniconda, not a shared one.
+    if ($migratePreviousInstall -and -not (Test-SharedAmadeusTools) -and $LegacyCondaDir -in $legacyEvidence.CondaRoots -and
         (Get-InstallDrive $LegacyCondaDir) -ne (Get-InstallDrive $Layout.Conda) -and
         (Test-Path -LiteralPath (Join-Path $LegacyCondaDir "Scripts\\conda.exe") -PathType Leaf)) {
         $baseSpace = [math]::Max($baseSpace, (Measure-TreeGb $LegacyCondaDir @("envs")))

@@ -1058,3 +1058,28 @@ def test_mingit_download_address_matches_the_published_release_tag():
         version = re.fullmatch(r"MinGit-(\d+\.\d+\.\d+)(?:\.(\d+))?-64-bit\.zip", name)
         assert version, name
         assert tag == f"v{version[1]}.windows.{version[2] or 1}", (tag, name)
+
+
+_UNDEFINED_CALLS = r"""
+param($File)
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($File, [ref]$null, [ref]$null)
+$defined = @{}
+$ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true) |
+    ForEach-Object { $defined[$_.Name] = 1 }
+$ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true) | ForEach-Object {
+    $name = $_.GetCommandName()
+    if ($name -and $name -match '^[A-Za-z]+-[A-Za-z]+$' -and -not $defined[$name] -and
+        -not (Get-Command $name -ErrorAction SilentlyContinue)) { "{0}:{1}" -f $_.Extent.StartLineNumber, $name }
+} | Sort-Object -Unique
+"""
+
+
+@unittest.skipUnless(_POWERSHELL, "Windows PowerShell needed")
+def test_installer_calls_only_functions_it_defines(tmp_path):
+    # An update once died at its first step because a removed helper was still called.
+    script = tmp_path / "undefined_calls.ps1"
+    script.write_text(_UNDEFINED_CALLS, encoding="utf-8")
+    result = subprocess.run([_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                             "-File", str(_INSTALLER)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "", "calls to undefined functions:\n" + result.stdout

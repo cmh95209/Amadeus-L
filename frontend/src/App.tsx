@@ -177,6 +177,8 @@ import { interactions, canHold, hasRecording, HOLD_MOTION } from "./interactions
 import type { InteractionName } from "./interactions";
 import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "./touchBursts";
 import type { TouchBurst, TouchMode } from "./touchBursts";
+import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "./touchDelivery";
+import type { TouchReplyGate } from "./touchDelivery";
 import { latestRealUserId, mergeTouchRows, pendingTouchReducer, savedTouchRows, touchLines } from "./touchMessages";
 import type { TouchDetail } from "./touchMessages";
 
@@ -580,6 +582,8 @@ export default function App() {
   const deletedTouchRows = useRef(new Set<number>());
   const touchScope = useRef(0);
   const touchRequestSequence = useRef(0);
+  const touchReplyGate = useRef<TouchReplyGate | null>(null);
+  const touchPressInterrupt = useRef<InteractionName | null>(null);
   const recordedTouchRequests = useRef(new Set<number>());
   const touchSpeech = useRef<{ done: Promise<void>; revision?: number; id?: number }>({
     done: Promise.resolve(),
@@ -697,6 +701,7 @@ export default function App() {
     touchScope.current += 1;
     touchBursts.reset();
     touchHold.cancel();
+    touchPressInterrupt.current = null;
     touchSpeech.current = { done: Promise.resolve() };
     dispatchPendingTouch({ type: "clear" });
     setTouchNotice(false);
@@ -1814,6 +1819,22 @@ export default function App() {
     return characterRef.current?.prepareSpeech().then(() => true, () => false);
   }
 
+  function startPageReply() {
+    const gate = createTouchReplyGate();
+    touchReplyGate.current = gate;
+    loadingRef.current = true;
+    setLoading(true);
+    return gate;
+  }
+
+  function finishPageReply(gate: TouchReplyGate) {
+    gate.finish(characterRef.current?.speechRevision());
+    if (touchReplyGate.current !== gate) return;
+    touchReplyGate.current = null;
+    loadingRef.current = false;
+    setLoading(false);
+  }
+
   async function sendComposer(picked?: PickerMessage) {
     const draft = (composerRef.current?.text() ?? "").trim();
     const text = picked?.text ?? draft;
@@ -1839,6 +1860,9 @@ export default function App() {
     const speechReady = picked?.speechReady ?? prepareReplyAudio();
 
     userSpokeSeq.current += 1;
+    touchBursts.cancelPending();
+    if (touchMode === "natural") touchHold.cancel();
+    touchPressInterrupt.current = null;
     dispatchPendingTouch({ type: "clear" });
     // The ready pictures go with this message (her reaction, if not said
     // yet, is dropped).
@@ -1853,7 +1877,7 @@ export default function App() {
     ]);
 
     if (draft === text) composerRef.current?.clear();
-    setLoading(true);
+    const touchGate = startPageReply();
     setStatus(sent.ids.length ? "Amadeus is looking..." : "Amadeus is thinking...");
     if (sent.ids.length) characterRef.current?.setLooking(true);
 
@@ -1955,6 +1979,7 @@ export default function App() {
         });
         return next;
       });
+      touchGate.arrive(reply.userId);
 
       setStatus("Online");
       setWebStatus("");
@@ -2046,7 +2071,7 @@ export default function App() {
       );
       void refreshConnection();
     } finally {
-      setLoading(false);
+      finishPageReply(touchGate);
       setWebStatus("");
       void refreshConversations();
     }
@@ -2413,13 +2438,19 @@ export default function App() {
     }
   }
 
-  function touchChatBusy() {
-    return loadingRef.current || (characterRef.current?.isSpeechBusy() ?? false);
+  function takeTouchPressInterrupt(spot: InteractionName) {
+    if (touchPressInterrupt.current !== spot) return false;
+    touchPressInterrupt.current = null;
+    return true;
   }
 
   // A press shorter than holdMinMs stays a tap. Longer presses commit on release.
   function startTouchHold(spot: InteractionName) {
     if (!canHold(spot) || touchMode === null) return;
+    if (touchMode === "natural" && (displayedConvIdRef.current == null ||
+        sessionsBusyRef.current || touchSettingBusy || ceremonyPendingRef.current)) return;
+    touchPressInterrupt.current = interruptTouchSpeech(touchMode, loadingRef.current, characterRef.current)
+      ? spot : null;
     touchHold.start(spot, () => {
       if (touchMode === "pre-recorded" && hasRecording(spot) && loadingRef.current) return;
       if (!touchBursts.canStartMotion(spot)) return;
@@ -2427,16 +2458,17 @@ export default function App() {
     });
   }
 
-  function endTouchHold(spot: InteractionName) {
+  function endTouchHold(spot: InteractionName, pointerLeft = false) {
     const held = touchHold.release(spot);
-    if (held !== undefined) handleInteraction(spot, Math.round(held));
+    if (held !== undefined) handleInteraction(spot, Math.round(held), takeTouchPressInterrupt(spot));
+    else if (pointerLeft) takeTouchPressInterrupt(spot);
   }
 
   function clickTouch(spot: InteractionName) {
-    if (!touchHold.consumeClick(spot)) handleInteraction(spot);
+    if (!touchHold.consumeClick(spot)) handleInteraction(spot, undefined, takeTouchPressInterrupt(spot));
   }
 
-  function handleInteraction(spot: InteractionName, holdMs?: number) {
+  function handleInteraction(spot: InteractionName, holdMs?: number, pressInterrupted = false) {
     const convId = displayedConvIdRef.current;
     const mode = touchMode;
     if (convId == null || mode == null || sessionsBusyRef.current || touchSettingBusy) return;
@@ -2455,54 +2487,61 @@ export default function App() {
       else if (recorded && !motionOnly && !holdMs) return;
     }
     if (motionOnly) return;
-    if (mode === "natural" && touchChatBusy()) {
-      touchBursts.tap(spot);
-      return;
-    }
 
+    const interrupted = interruptTouchSpeech(mode, loadingRef.current, characterRef.current) || pressInterrupted;
     const scope = touchScope.current;
     const spokeBefore = userSpokeSeq.current;
+    const requestId = ++touchRequestSequence.current;
+    const gestureGate = touchReplyGate.current;
     const playbackBefore = characterRef.current?.speechRevision();
     const afterUserId = latestRealUserId(messages);
     // Unlock Web Audio during a real gesture, before the timer or request.
     const speechReady = prepareReplyAudio();
-    const deliver = (bursts: TouchBurst[], chestBurst?: TouchBurst) => void deliverTouch(
-      convId, mode, scope, spokeBefore, playbackBefore, afterUserId, speechReady, bursts, chestBurst,
-    );
-    if (mode === "natural" && holdMs) touchBursts.hold(spot, holdMs, deliver);
-    else if (mode === "natural") touchBursts.tap(spot, deliver);
-    else deliver([{ spot, count: 1, elapsed_ms: 0, since_ms: null, hold_ms: holdMs }]);
+    const deliver = (bursts: TouchBurst[], chestBurst: TouchBurst | undefined, cutSpeech: boolean) =>
+      void deliverTouch({ convId, mode, scope, spokeBefore, requestId, gestureGate, playbackBefore,
+        afterUserId, speechReady }, bursts, chestBurst, cutSpeech);
+    if (recorded) {
+      deliver([{ spot, count: 1, elapsed_ms: 0, since_ms: null, hold_ms: holdMs }], undefined, false);
+    } else {
+      const opened = holdMs ? touchBursts.hold(spot, holdMs, deliver, interrupted)
+        : touchBursts.tap(spot, deliver, interrupted);
+      if (opened && gestureGate) dispatchPendingTouch({ type: "queued", requestId });
+    }
   }
 
-  async function deliverTouch(convId: number, mode: TouchMode, scope: number, spokeBefore: number,
-                              playbackBefore: number | undefined, afterUserId: number,
-                              speechReady: Promise<boolean> | undefined,
-                              bursts: TouchBurst[], chestBurst?: TouchBurst) {
+  async function deliverTouch(touch: {
+    convId: number; mode: TouchMode; scope: number; spokeBefore: number; requestId: number;
+    gestureGate: TouchReplyGate | null; playbackBefore?: number; afterUserId: number;
+    speechReady?: Promise<boolean>;
+  }, bursts: TouchBurst[], chestBurst: TouchBurst | undefined, interrupted: boolean) {
+    const { convId, mode, scope, spokeBefore, requestId, gestureGate, afterUserId, speechReady } = touch;
     const tabStillShown = () => displayedConvIdRef.current === convId && !sessionsBusyRef.current;
     const stillCurrent = () => tabStillShown() && touchScope.current === scope;
     const sameUserTurn = () => stillCurrent() && userSpokeSeq.current === spokeBefore;
     const canReact = () => sameUserTurn() && !loadingRef.current;
-    if (!canReact()) return;
     if (mode === "pre-recorded") {
+      if (!canReact()) return;
       if (recordedTouchRequests.current.has(convId)) {
         setTouchNotice(true);
         return;
       }
       recordedTouchRequests.current.add(convId);
     }
-    const busyTaps = mode === "natural" ? touchBursts.previousBusyTaps() : 0;
-    touchBursts.acknowledgeBusyTaps(busyTaps);
-    const requestId = ++touchRequestSequence.current;
-    let saved = false;
-    try {
-      const result = await sendTouchReaction(convId, mode, bursts, afterUserId, busyTaps, chestBurst, ({ detail }) => {
+    const send = (userId: number | undefined, cutSpeech: boolean) =>
+      sendTouchReaction(convId, mode, bursts, userId ?? afterUserId, cutSpeech, chestBurst, ({ detail }) => {
         if (sameUserTurn()) dispatchPendingTouch({ type: "accepted", requestId, detail });
       });
+    try {
+      const delivery = mode === "natural"
+        ? await deliverNaturalTouch(() => touchReplyGate.current, gestureGate, () => characterRef.current,
+          sameUserTurn, interrupted, send)
+        : { result: await send(afterUserId, false), playbackBefore: touch.playbackBefore, voiceAfter: undefined };
+      if (!delivery) return;
+      const { result, playbackBefore, voiceAfter } = delivery;
       if ("superseded" in result) {
         if (stillCurrent() && result.mode) setTouchMode(result.mode);
         return;
       }
-      saved = true;
       if (!tabStillShown()) return;
       const { reply } = result;
       const id = reply.assistantId;
@@ -2514,11 +2553,12 @@ export default function App() {
         const queue = touchSpeech.current;
         const url = reply.speechUrl;
         queue.done = queue.done.then(async () => {
+          const expectedRevision = voiceAfter ? await voiceAfter : playbackBefore;
           const character = characterRef.current;
           if (!canReact() || !character || !(await speechReady) || id <= (queue.id ?? 0)) return;
           const revision = character.speechRevision();
-          if (revision !== playbackBefore && revision !== queue.revision) return;
-          if (revision === queue.revision && character.isSpeechBusy()) {
+          if (revision !== expectedRevision && revision !== queue.revision) return;
+          if (voiceAfter || (revision === queue.revision && character.isSpeechBusy())) {
             await waitUntilQuiet(() => canReact() && character.speechRevision() === revision &&
               character.isSpeechBusy());
           }
@@ -2540,7 +2580,6 @@ export default function App() {
       if (mode === "natural" ? sameUserTurn() : stillCurrent()) setTouchNotice(true);
     } finally {
       if (mode === "natural") dispatchPendingTouch({ type: "settled", requestId });
-      if (!saved && stillCurrent()) touchBursts.restoreBusyTaps(busyTaps);
       if (mode === "pre-recorded") recordedTouchRequests.current.delete(convId);
     }
   }
@@ -2851,7 +2890,7 @@ export default function App() {
       () => true,
       () => false
     );
-    setLoading(true);
+    const touchGate = startPageReply();
     setStatus("Amadeus is rethinking...");
     try {
       setWebStatus("");
@@ -2859,6 +2898,7 @@ export default function App() {
       // The previous reply is kept as an earlier version; reload the active
       // view so the new version and the version arrows appear correctly.
       setMessages(await getMemory());
+      touchGate.arrive();
       setStatus("Online");
       if (reply.speechUrl && (await speechReady)) {
         void characterRef.current?.playSpeech(reply.speechUrl).catch(() => undefined);
@@ -2868,7 +2908,7 @@ export default function App() {
       setStatus(error instanceof Error ? error.message : "Regeneration failed");
       void refreshConnection();
     } finally {
-      setLoading(false);
+      finishPageReply(touchGate);
       setWebStatus("");
     }
   }
@@ -2882,11 +2922,12 @@ export default function App() {
       () => true,
       () => false
     );
-    setLoading(true);
+    const touchGate = startPageReply();
     setStatus("Amadeus is rethinking her greeting...");
     try {
       const g = await regenerateGreeting(messageId);
       setMessages(await getMemory());
+      touchGate.arrive();
       setStatus("Online");
       if (g.ready && g.speechUrl && (await speechReady)) {
         void characterRef.current?.playSpeech(g.speechUrl).catch(() => undefined);
@@ -2896,7 +2937,7 @@ export default function App() {
       setStatus(error instanceof Error ? error.message : "Could not regenerate her greeting");
       void refreshConnection();
     } finally {
-      setLoading(false);
+      finishPageReply(touchGate);
     }
   }
 
@@ -2912,7 +2953,7 @@ export default function App() {
       () => true,
       () => false
     );
-    setLoading(true);
+    const touchGate = startPageReply();
     setStatus("Amadeus is thinking...");
     try {
       const g = await pokeConversation(convId);
@@ -2927,6 +2968,7 @@ export default function App() {
         role: "assistant", content: line, id: g.assistantId, is_greeting: true,
         greeting_regenerable: true,
       }));
+      touchGate.arrive();
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (g.speechUrl && (await speechReady)) {
         void characterRef.current?.playSpeech(g.speechUrl).catch(() => undefined);
@@ -2935,7 +2977,7 @@ export default function App() {
       setStatus(error instanceof Error ? error.message : "Poke failed");
       void refreshConnection();
     } finally {
-      setLoading(false);
+      finishPageReply(touchGate);
       void refreshConversations();
     }
   }
@@ -2976,10 +3018,15 @@ export default function App() {
                   disabled={touchMode === null || sessionsBusy || touchSettingBusy ||
                     (touchMode === "natural" && ceremonyPending)}
                   onClick={() => clickTouch(name)}
-                  onPointerDown={() => startTouchHold(name)}
+                  onPointerDown={(event) => {
+                    if (event.button === 0 || touchMode === "pre-recorded") startTouchHold(name);
+                  }}
                   onPointerUp={() => endTouchHold(name)}
-                  onPointerLeave={() => endTouchHold(name)}
-                  onPointerCancel={() => touchHold.cancel(name)}
+                  onPointerLeave={() => endTouchHold(name, true)}
+                  onPointerCancel={() => {
+                    touchHold.cancel(name);
+                    takeTouchPressInterrupt(name);
+                  }}
                   onContextMenu={canHold(name) ? (event) => event.preventDefault() : undefined}
                 >
                   {interaction.label}
@@ -3405,7 +3452,7 @@ export default function App() {
           ))}
 
           {/* Typing Indicator */}
-          {(loading || pendingTouches.length > 0) && (
+          {(loading || pendingTouches.some((touch) => touch.detail !== undefined)) && (
             <article className="message assistant">
               <div className="message-meta">
                 AMADEUS

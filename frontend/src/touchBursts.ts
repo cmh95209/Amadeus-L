@@ -8,7 +8,6 @@ export const TOUCH_TUNABLES = {
   holdCapMs: 3_000,
   motionCooldownMs: 4_000,
   maxTaps: 32,
-  maxBusyTaps: 64,
   maxSinceMs: 24 * 60 * 60 * 1000,
   noticeMs: 5_000,
 };
@@ -81,9 +80,10 @@ type Pending = {
   spots: Map<InteractionName | typeof CHEST_GROUP, { first: number; burst: TouchBurst }>;
   timer: Timer;
   deliver: Deliver;
+  interrupted: boolean;
 };
 
-type Deliver = (bursts: TouchBurst[], chestBurst?: TouchBurst) => void;
+type Deliver = (bursts: TouchBurst[], chestBurst: TouchBurst | undefined, interrupted: boolean) => void;
 const CHEST_GROUP = Symbol("chest group");
 const CHEST_SPOTS = new Set<InteractionName>(["chest", "left_breast", "right_breast"]);
 
@@ -92,7 +92,6 @@ export class TouchBursts {
   private pending?: Pending;
   private readonly lastTap = new Map<InteractionName | typeof CHEST_GROUP, number>();
   private readonly lastMotion = new Map<InteractionName, number>();
-  private busyTaps = 0;
 
   constructor(private readonly time: Clock = clock) {}
 
@@ -102,7 +101,7 @@ export class TouchBursts {
     this.pending = undefined;
     const chest = pending.spots.get(CHEST_GROUP)?.burst;
     pending.spots.delete(CHEST_GROUP);
-    pending.deliver(Array.from(pending.spots.values(), (spot) => spot.burst), chest);
+    pending.deliver(Array.from(pending.spots.values(), (spot) => spot.burst), chest, pending.interrupted);
   }
 
   private remember(spot: InteractionName | typeof CHEST_GROUP, now: number) {
@@ -111,28 +110,28 @@ export class TouchBursts {
     return previous === undefined ? null : Math.min(TOUCH_TUNABLES.maxSinceMs, Math.round(now - previous));
   }
 
-  private add(spot: InteractionName, deliver: Deliver | undefined, holdMs?: number) {
+  private add(spot: InteractionName, deliver: Deliver, interrupted: boolean, holdMs?: number) {
     const now = this.time.now();
     const since = this.remember(spot, now);
     const chest = CHEST_SPOTS.has(spot);
     const chestSince = chest ? this.remember(CHEST_GROUP, now) : null;
-    if (!deliver) {
-      this.busyTaps += 1;
-      return;
-    }
     if (this.pending && now - this.pending.first >= TOUCH_TUNABLES.windowMs) {
       this.finish(this.pending);
     }
+    let opened = false;
     if (!this.pending) {
       const pending: Pending = {
-        first: now, spots: new Map(), deliver,
+        first: now, spots: new Map(), deliver, interrupted: false,
         timer: this.time.set(() => this.finish(pending), TOUCH_TUNABLES.windowMs),
       };
       this.pending = pending;
+      opened = true;
     }
+    this.pending.interrupted ||= interrupted;
     this.addToSpot(this.pending, spot, now, since, holdMs);
     // The server may use the same timing as if all three spots had been chest.
     if (chest) this.addToSpot(this.pending, CHEST_GROUP, now, chestSince, holdMs);
+    return opened;
   }
 
   private addToSpot(pending: Pending, spot: InteractionName | typeof CHEST_GROUP, now: number,
@@ -154,26 +153,14 @@ export class TouchBursts {
     pending.spots.set(spot, { first: now, burst });
   }
 
-  tap(spot: InteractionName, deliver?: Deliver) {
-    this.add(spot, deliver);
+  tap(spot: InteractionName, deliver: Deliver, interrupted = false) {
+    return this.add(spot, deliver, interrupted);
   }
 
   /** A finished hold (ms, capped) joins the current window like a tap would. */
-  hold(spot: InteractionName, ms: number, deliver: Deliver) {
+  hold(spot: InteractionName, ms: number, deliver: Deliver, interrupted = false) {
     const holdMs = Math.max(1, Math.min(TOUCH_TUNABLES.holdCapMs, Math.round(ms)));
-    this.add(spot, deliver, holdMs);
-  }
-
-  previousBusyTaps() {
-    return Math.min(this.busyTaps, TOUCH_TUNABLES.maxBusyTaps);
-  }
-
-  acknowledgeBusyTaps(count: number) {
-    this.busyTaps = Math.max(0, this.busyTaps - count);
-  }
-
-  restoreBusyTaps(count: number) {
-    this.busyTaps += count;
+    return this.add(spot, deliver, interrupted, holdMs);
   }
 
   canStartMotion(spot: InteractionName) {
@@ -184,11 +171,14 @@ export class TouchBursts {
     this.lastMotion.set(spot, this.time.now());
   }
 
-  reset() {
+  cancelPending() {
     if (this.pending) this.time.clear(this.pending.timer);
     this.pending = undefined;
+  }
+
+  reset() {
+    this.cancelPending();
     this.lastTap.clear();
     this.lastMotion.clear();
-    this.busyTaps = 0;
   }
 }

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import { readTouchStream } from "../src/api";
+import { readTouchStream, sendTouchReaction } from "../src/api";
 import type { MemoryMessage } from "../src/api";
+import type { TouchBurst } from "../src/touchBursts";
+import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "../src/touchDelivery";
 import { mergeTouchRows, pendingTouchReducer, savedTouchRows } from "../src/touchMessages";
 
 const conversation = 3;
@@ -127,6 +129,115 @@ function chatView() {
   stream.close();
   await assert.rejects(turn.result, /ended before the touch reply/);
   assert.deepEqual(view.pending, []);
+}
+
+const batch: TouchBurst[] = [{ spot: "neck", count: 1, elapsed_ms: 0, since_ms: null, hold_ms: 420 }];
+const requests: Record<string, unknown>[] = [];
+const originalFetch = globalThis.fetch;
+let fetchReply: Response;
+globalThis.fetch = async (_input, options) => {
+  requests.push(JSON.parse(String(options?.body)));
+  return fetchReply;
+};
+try {
+  let busy = true;
+  let stops = 0;
+  let revision = 0;
+  const speaker = {
+    isSpeechBusy: () => busy,
+    stopSpeech: () => { stops += 1; busy = false; revision += 1; },
+    speechRevision: () => revision,
+  };
+  const stillCurrent = () => true;
+
+  {
+    const stream = openStream();
+    fetchReply = stream.response;
+    let pending: Parameters<typeof pendingTouchReducer>[0] = [];
+    let accepted!: () => void;
+    const confirmed = new Promise<void>((resolve) => { accepted = resolve; });
+    const interrupted = interruptTouchSpeech("natural", false, speaker);
+    assert.equal(stops, 1, "the gesture cuts speech before dispatch");
+    assert.equal(requests.length, 0);
+    const result = deliverNaturalTouch(() => null, null, () => speaker, stillCurrent, interrupted, (_id, cut) =>
+      sendTouchReaction(conversation, "natural", batch, 5, cut, undefined, ({ detail }) => {
+        pending = pendingTouchReducer(pending, { type: "accepted", requestId: 1, detail });
+        accepted();
+      }));
+    assert.equal(requests.at(-1)?.interrupted, true);
+    assert.equal(requests.at(-1)?.stream, true);
+    assert.equal(requests.at(-1)?.busy_taps, undefined);
+    stream.emit({ phase: "accepted", touch_detail: [neck], joined: false });
+    await confirmed;
+    assert.deepEqual(pending, [{ requestId: 1, detail: [neck] }]);
+    stream.emit(saved);
+    stream.close();
+    assert.equal((await result)?.playbackBefore, revision);
+    assert.equal(stops, 1);
+  }
+
+  {
+    const stream = openStream();
+    fetchReply = stream.response;
+    let gate: ReturnType<typeof createTouchReplyGate> | null = createTouchReplyGate();
+    const thinking = gate;
+    busy = true; // A web reply can speak an aside while the main reply is pending.
+    const interrupted = interruptTouchSpeech("natural", true, speaker);
+    assert.equal(interrupted, false);
+    assert.equal(stops, 1);
+    let pending = pendingTouchReducer([], { type: "queued", requestId: 2 });
+    assert.deepEqual(pending, [{ requestId: 2 }], "the bubble is visible before the request");
+    const result = deliverNaturalTouch(() => gate, thinking, () => speaker, stillCurrent, interrupted, (id, cut) =>
+      sendTouchReaction(conversation, "natural", batch, id ?? 5, cut, undefined, ({ detail }) => {
+        pending = pendingTouchReducer(pending, { type: "accepted", requestId: 2, detail });
+      }));
+    await Promise.resolve();
+    assert.equal(requests.length, 1, "the touch waits for the typed reply and its saved user ID");
+    thinking.arrive(6);
+    await Promise.resolve();
+    assert.equal(requests.length, 2, "the touch sends before the typed voice starts");
+    assert.equal(requests.at(-1)?.after_user_id, 6);
+    assert.equal(requests.at(-1)?.interrupted, undefined);
+    assert.equal(stops, 1);
+    revision += 1; // The typed reply starts speaking after dispatch.
+    thinking.finish(revision);
+    gate = null;
+    stream.emit({ phase: "accepted", touch_detail: [neck], joined: false });
+    stream.emit(saved);
+    stream.close();
+    assert.deepEqual(pending, [{ requestId: 2 }]);
+    assert.equal(await (await result)?.voiceAfter, revision);
+    assert.deepEqual(pending, [{ requestId: 2, detail: [neck] }]);
+
+    // A separate group whose window ends later interrupts the now-playing reply.
+    const late = await deliverNaturalTouch(() => gate, thinking, () => speaker, stillCurrent, false,
+      async (id, cut) => ({ id, cut }));
+    assert.deepEqual(late?.result, { id: 6, cut: true });
+    assert.equal(stops, 2);
+  }
+
+  {
+    const gate = createTouchReplyGate();
+    const result = deliverNaturalTouch(() => gate, gate, () => speaker, () => false, false,
+      async () => assert.fail("A superseded touch was sent"));
+    gate.finish(revision);
+    assert.equal(await result, undefined);
+  }
+
+  {
+    busy = true;
+    assert.equal(interruptTouchSpeech("pre-recorded", false, speaker), false);
+    assert.equal(stops, 2);
+    const { phase, ...recording } = saved;
+    fetchReply = Response.json({ ...recording, audio_url: "/reaction_audio/neck.wav" });
+    const response = await sendTouchReaction(conversation, "pre-recorded", batch, 6, false, undefined,
+      () => assert.fail("Pre-recorded playback showed a pending bubble"));
+    assert.deepEqual(requests.at(-1), { ...batch[0], busy_taps: 0, mode: "pre-recorded", after_user_id: 6 });
+    assert.ok("reply" in response);
+    assert.equal(response.reply.audioRelUrl, "/reaction_audio/neck.wav");
+  }
+} finally {
+  globalThis.fetch = originalFetch;
 }
 
 console.log("touchStream.test.ts: ok");

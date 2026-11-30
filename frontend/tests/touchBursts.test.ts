@@ -126,33 +126,39 @@ function setup() {
   bursts.motionStarted("head");
   assert.equal(bursts.canStartMotion("head"), false);
   assert.equal(bursts.canStartMotion("neck"), true);
-  bursts.tap("head");
-  advance(120);
-  bursts.tap("head");
-  assert.equal(bursts.previousBusyTaps(), 2);
-  advance(280);
-  const got: TouchBurst[][] = [];
-  bursts.tap("head", (burst) => got.push(burst));
-  advance(TOUCH_TUNABLES.windowMs);
-  assert.equal(got[0][0].since_ms, 280, "taps while speaking still update recency");
-  assert.equal(got[0][0].count, 1, "taps while speaking do not open a burst");
-  bursts.acknowledgeBusyTaps(2);
-  bursts.tap("belly");
-  assert.equal(bursts.previousBusyTaps(), 1, "keep taps received after request submission");
-  bursts.restoreBusyTaps(2);
-  assert.equal(bursts.previousBusyTaps(), 3, "return reserved interruption counts after failure");
-  assert.equal(bursts.canStartMotion("head"), false);
   advance(TOUCH_TUNABLES.motionCooldownMs);
   assert.equal(bursts.canStartMotion("head"), true);
 }
 
 {
   const { bursts, advance } = setup();
+  const got: { detail: TouchBurst[]; interrupted: boolean }[] = [];
+  const deliver = (detail: TouchBurst[], _chest: TouchBurst | undefined, interrupted: boolean) => {
+    got.push({ detail, interrupted });
+  };
+  assert.equal(bursts.tap("head", deliver), true);
+  advance(100);
+  assert.equal(bursts.hold("neck", 500, deliver, true), false);
+  advance(100);
+  assert.equal(bursts.tap("head", deliver), false);
+  advance(TOUCH_TUNABLES.windowMs);
+  assert.deepEqual(got, [{
+    detail: [
+      { spot: "head", count: 2, elapsed_ms: 200, since_ms: null },
+      { spot: "neck", count: 1, elapsed_ms: 0, since_ms: null, hold_ms: 500 },
+    ],
+    interrupted: true,
+  }]);
+  assert.equal(bursts.tap("head", deliver), true);
+  advance(TOUCH_TUNABLES.windowMs);
+  assert.equal(got[1].interrupted, false);
+}
+
+{
+  const { bursts, advance } = setup();
   bursts.tap("belly", () => assert.fail("A canceled burst was delivered"));
-  bursts.tap("head");
   bursts.reset();
   advance(TOUCH_TUNABLES.windowMs);
-  assert.equal(bursts.previousBusyTaps(), 0);
 
   const got: TouchBurst[][] = [];
   const deliver = (batch: TouchBurst[]) => got.push(batch);
@@ -160,6 +166,17 @@ function setup() {
   advance(TOUCH_TUNABLES.windowMs);
   assert.equal(got[0][0].count, TOUCH_TUNABLES.maxTaps);
   assert.equal(got[0][0].since_ms, null);
+}
+
+{
+  const { bursts, advance } = setup();
+  bursts.tap("head", () => assert.fail("A pre-Send group was delivered"), true);
+  bursts.cancelPending();
+  assert.equal(bursts.tap("neck", (detail, _chest, interrupted) => {
+    assert.equal(detail[0].spot, "neck");
+    assert.equal(interrupted, false);
+  }), true);
+  advance(TOUCH_TUNABLES.windowMs);
 }
 
 {
@@ -213,8 +230,13 @@ function setup() {
   const { bursts, advance } = setup();
   const received: { spots: TouchBurst[]; chest?: TouchBurst }[] = [];
   const deliver = (spots: TouchBurst[], chest?: TouchBurst) => received.push({ spots, chest });
-  bursts.tap("right_breast"); // While speaking, this updates recency for the combined spot.
-  advance(130);
+  bursts.tap("right_breast", deliver);
+  const sinceFirstTapMs = TOUCH_TUNABLES.windowMs + 130;
+  advance(sinceFirstTapMs);
+  assert.deepEqual(received, [{
+    spots: [{ spot: "right_breast", count: 1, elapsed_ms: 0, since_ms: null }],
+    chest: { spot: "chest", count: 1, elapsed_ms: 0, since_ms: null },
+  }]);
   bursts.tap("left_breast", deliver);
   advance(230);
   bursts.tap("chest", deliver);
@@ -223,13 +245,13 @@ function setup() {
   advance(300);
   bursts.tap("right_breast", deliver);
   advance(TOUCH_TUNABLES.windowMs);
-  assert.deepEqual(received, [{
+  assert.deepEqual(received.slice(1), [{
     spots: [
       { spot: "left_breast", count: 1, elapsed_ms: 0, since_ms: null },
       { spot: "chest", count: 1, elapsed_ms: 0, since_ms: null },
-      { spot: "right_breast", count: 2, elapsed_ms: 300, since_ms: 530, hold_ms: 1800 },
+      { spot: "right_breast", count: 2, elapsed_ms: 300, since_ms: sinceFirstTapMs + 400, hold_ms: 1800 },
     ],
-    chest: { spot: "chest", count: 3, elapsed_ms: 700, since_ms: 130, hold_ms: 1800 },
+    chest: { spot: "chest", count: 3, elapsed_ms: 700, since_ms: sinceFirstTapMs, hold_ms: 1800 },
   }]);
 }
 

@@ -59,8 +59,13 @@ and provider limits. Additional bursts join until dispatch and queue behind
 the running call after dispatch. The page opts into a Natural touch stream.
 Each validated request emits an `accepted` event at queue entry with its
 resolved spots, counts, hold durations, and whether it joined a reaction.
-The page shows one pending italic bubble per accepted group and keeps the
-typing dots visible while any touch is pending. Pending touches leave the
+Natural touches interrupt active speech immediately. If a group cuts off
+speech, its request marks the interruption for the current reaction prompt.
+A touch during a typed reply opens a generic pending bubble. The group waits
+for the saved user message ID, and its reaction voice waits for the typed
+reply's voice. If speech is already playing when the group sends, the touch
+interrupts it. The accepted detail fills the italic bubble, and typing dots
+stay visible while any accepted touch is pending. Pending touches leave the
 composer available and clear when sending a message or switching tabs.
 Each reaction saves the event and reply together, and deleting either removes
 the pair. The `reply` event replaces the pending bubble with the saved rows,
@@ -208,6 +213,7 @@ memory data in an issue, log paste or test fixture.
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
 | `interactions.ts`, `touchBursts.ts`, `touchMessages.ts` | Live2D hit areas, motions, hold cancellation, Natural tap bursts, pending and saved localized touch bubbles |
+| `touchDelivery.ts` | Natural touch dispatch during typed replies and speech interruption |
 | `linkText.ts`, `components/LinkedText.tsx` | clickable links and single-asterisk italics in chat bubbles |
 | `picker/` | resizable emoji, GIF and sticker picker below the composer, appearance preferences and inline chat media |
 | `../public/icons/amadeus-logo.png` | logo in the desktop header |

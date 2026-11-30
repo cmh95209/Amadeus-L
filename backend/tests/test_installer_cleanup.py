@@ -1002,6 +1002,95 @@ def test_unix_flat_legacy_git_lfs_links_retire_without_touching_the_binary(pc, m
     assert tools.exists() == (contents not in {"recorded", "with-empty-bin"})
 
 
+@pytest.mark.parametrize("case", ["stock", "cross-arch", "extra", "changed", "link", "no-record", "bad-zip", "resume"])
+def test_mac_git_lfs_extraction_needs_the_recorded_move_and_publisher_inventory(pc, monkeypatch, case):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    monkeypatch.setattr(cleanup, "MACOS", True)
+    monkeypatch.setattr(cleanup, "MAC_BREW_ROOTS", ())
+    monkeypatch.setattr(cleanup, "MAC_CLT", pc.home / "no Apple tools")
+    monkeypatch.setattr(cleanup.platform, "machine", lambda: "arm64")
+    tools = pc.home / ".amadeus-tools"
+    extracted = tools / "git-lfs-3.8.0"
+    (tools / "bin").mkdir(parents=True)
+    runtime = pc.install / "runtime"
+    moved = runtime / "tools/git-lfs"
+    moved.parent.mkdir()
+    source = tools / "git-lfs"
+    native_binary, x64_binary = b"published arm64 binary", b"published x64 binary"
+    binary = x64_binary if case == "cross-arch" else native_binary
+    moved.write_bytes(binary)
+    file_symlink(source, moved)
+    if case != "no-record":
+        (runtime / "env_links.txt").write_text(f"{source}\n{moved}\n", encoding="utf-8")
+    regular = {"README.md": b"official README", "install.sh": b"official launcher",
+               "man/man1/git-lfs.1": b"official manual"}
+    for name, content in {**regular, "git-lfs": binary}.items():
+        path = extracted / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+    if case == "extra":
+        (extracted / "notes.txt").write_text("user notes", encoding="utf-8")
+    if case == "changed":
+        (extracted / "README.md").write_text("user edits", encoding="utf-8")
+    if case == "link":
+        (extracted / "README.md").unlink()
+        file_symlink(extracted / "README.md", moved)
+
+    def archive_bytes(executable):
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr("git-lfs-3.8.0/", b"")
+            for name, content in {**regular, "git-lfs": executable}.items():
+                archive.writestr(f"git-lfs-3.8.0/{name}", content)
+        return stream.getvalue()
+
+    arm_zip, x64_zip = archive_bytes(native_binary), archive_bytes(x64_binary)
+    monkeypatch.setattr(cleanup, "MAC_LFS_ARCHIVE_SHA256", {
+        "arm64": hashlib.sha256(arm_zip).hexdigest(), "amd64": hashlib.sha256(x64_zip).hexdigest(),
+    })
+
+    class Asset(io.BytesIO):
+        status = 200
+
+        def geturl(self):
+            return "https://release-assets.githubusercontent.com/asset"
+
+    downloads = []
+
+    def download(url, *, timeout):
+        downloads.append(url)
+        if case == "bad-zip":
+            return Asset(b"unexpected response")
+        return Asset(arm_zip if "darwin-arm64" in url else x64_zip)
+
+    monkeypatch.setattr(cleanup, "urlopen", download)
+    if case == "resume":
+        unlink = Path.unlink
+
+        def interrupt(path, *args, **kwargs):
+            if path == extracted / "git-lfs":
+                raise OSError("interrupted")
+            return unlink(path, *args, **kwargs)
+
+        with monkeypatch.context() as attempt:
+            attempt.setattr(Path, "unlink", interrupt)
+            cleanup.cleanup(pc)
+        pending = json.loads((runtime / "outside_cleanup.json").read_text())
+        assert "mac_lfs" in pending[str(tools)]
+        assert not (extracted / "install.sh").exists()
+        assert (extracted / "git-lfs").exists()
+
+    cleanup.cleanup(pc)
+    expected_downloads = 0 if case in {"link", "no-record"} else 2 if case == "cross-arch" else 1
+    assert len(downloads) == expected_downloads
+    assert tools.exists() == (case not in {"stock", "cross-arch", "resume"})
+    assert moved.read_bytes() == binary
+    if case == "extra":
+        assert (extracted / "notes.txt").read_text() == "user notes"
+    if case == "changed":
+        assert (extracted / "README.md").read_text() == "user edits"
+
+
 def test_conda_kept_for_user_environment_also_keeps_its_recorded_link(pc, monkeypatch):
     prefix = make_conda(pc)
     write_log(pc, "Installed Miniconda.", f"Using conda: {prefix}/Scripts/conda.exe")
@@ -1795,8 +1884,8 @@ def test_legacy_mac_formula_cleanup_needs_the_original_receipt_and_no_dependents
     assert root.exists() == (case not in {"owned", "preclone"})
 
 
-@pytest.mark.parametrize("case", ["owned", "declined", "user", "new-receipt", "extra-file", "incomplete"])
-def test_mac_clt_uses_apple_receipts_and_prompts_before_sudo(pc, monkeypatch, case):
+@pytest.mark.parametrize("case", ["owned", "sudo-refused", "no-terminal", "user", "new-receipt", "extra-file", "incomplete"])
+def test_mac_clt_uses_apple_receipts_and_leaves_the_prompt_to_sudo(pc, monkeypatch, capsys, case):
     monkeypatch.setattr(cleanup, "WINDOWS", False)
     monkeypatch.setattr(cleanup, "MACOS", True)
     monkeypatch.setattr(cleanup, "MAC_BREW_ROOTS", ())
@@ -1824,21 +1913,35 @@ def test_mac_clt_uses_apple_receipts_and_prompts_before_sudo(pc, monkeypatch, ca
             return b"usr/bin/git\nusr/bin/clang\n"
         return (cleanup.MAC_CLT_PKG + "\n").encode()
 
-    def terminal(path, mode="r", **kwargs):
+    tty = io.BytesIO()
+
+    def terminal(path, mode, *, buffering):
         assert path == "/dev/tty"
-        return io.StringIO("n\n" if case == "declined" else "y\n")
+        assert (mode, buffering) == ("r+b", 0)
+        if case == "no-terminal":
+            raise OSError("no controlling terminal")
+        return tty
 
     def sudo(argv, **kwargs):
         assert argv == ["/usr/bin/sudo", "/bin/rm", "-rf", "--", str(root)]
+        assert kwargs["stdin"] is kwargs["stdout"] is kwargs["stderr"] is tty
+        assert tty.getvalue() == b"" and tty.tell() == 0
+        if case == "sudo-refused":
+            return subprocess.CompletedProcess(argv, 1)
         shutil.rmtree(root)
         return subprocess.CompletedProcess(argv, 0)
 
     with patch.object(cleanup, "mac_tool_output", side_effect=query), patch.object(cleanup, "open", create=True,
             side_effect=terminal) as prompt, patch.object(cleanup.subprocess, "run", side_effect=sudo) as call:
         cleanup.cleanup(pc)
-        assert prompt.call_count == 2 * int(case in {"owned", "declined"})
-        assert call.call_count == int(case == "owned")
+        assert prompt.call_count == int(case in {"owned", "sudo-refused", "no-terminal"})
+        assert call.call_count == int(case in {"owned", "sudo-refused"})
     assert root.exists() == (case != "owned")
+    output = capsys.readouterr()
+    if case in {"sudo-refused", "no-terminal"}:
+        assert f"sudo /bin/rm -rf -- {root}" in output.out
+    if case == "no-terminal":
+        assert "sudo needs an attached terminal" in output.err
 
 
 @pytest.mark.parametrize("platform", ["windows", "linux", "macos"])

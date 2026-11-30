@@ -9,7 +9,8 @@ import hashlib
 import io
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+import platform
 import plistlib
 import re
 import shutil
@@ -54,6 +55,14 @@ MAC_BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"))
 MAC_CLT = Path("/Library/Developer/CommandLineTools")
 MAC_CLT_PKG = "com.apple.pkg.CLTools_Executables"
 MAC_BREW_FORMULAE = {"brew-node": "node", "brew-git-lfs": "git-lfs"}
+MAC_LFS_VERSION = "3.8.0"
+MAC_LFS_FOLDER = f"git-lfs-{MAC_LFS_VERSION}"
+MAC_LFS_ARCHIVE_LIMIT = 8 * 1024 * 1024
+# Published checksums for the two ZIPs used by the v2.0–v3.3.0 Mac installers.
+MAC_LFS_ARCHIVE_SHA256 = {
+    "arm64": "caff76a7d070d8160c89bc39b6e85d98f24135b6fed038a3b4de2590d25102d8",
+    "amd64": "f1c17aeca0b4eaab9ea606226477dbed3b84b56fe0811a9f967d2ea2b2393c53",
+}
 UNIX_LOG_BANNER = re.compile(r"AMADEUS INSTALLER for (?:LINUX|MAC OS)\s+(v\d+(?:\.\d+){1,2}(?:-pinned)?)")
 LEGACY_EMBED_VERSIONS = re.compile(r"v3\.(?:2\.\d+|3\.0)(?:-pinned)?")
 # Windows used different installer versions from the app tags through v3.1.0.
@@ -2119,16 +2128,16 @@ $receipt = Join-Path $env:AMADEUS_VENDOR_STAGE 'complete.txt'
 
 
 def remove_apple_tools(path, record, checkpoint):
-    with open("/dev/tty", encoding="utf-8") as response, open("/dev/tty", "w", encoding="utf-8") as terminal:
-        terminal.write(f"Remove Apple Command Line Tools installed by Amadeus at {path}? [y/N] ")
-        terminal.flush()
-        if response.readline().strip().lower() not in {"y", "yes"}:
-            raise ValueError("Apple Command Line Tools removal was declined")
+    try:
+        tty = open("/dev/tty", "r+b", buffering=0)
+    except OSError as exc:
+        raise ValueError("sudo needs an attached terminal to remove Apple Command Line Tools") from exc
+    with tty:
         if path != MAC_CLT or tree_inventory(path) != record["tree"]:
             raise ValueError("the Apple tools folder changed before removal")
         checkpoint("removal-in-progress")
         result = subprocess.run(["/usr/bin/sudo", "/bin/rm", "-rf", "--", str(path)],
-                                stdin=response, stdout=terminal, stderr=terminal, timeout=UNINSTALL_TIMEOUT)
+                                stdin=tty, stdout=tty, stderr=tty, timeout=UNINSTALL_TIMEOUT)
     record["vendor_status"] = result.returncode
     checkpoint("vendor-exited")
     result.check_returncode()
@@ -2540,6 +2549,85 @@ def legacy_flat_lfs(source, target, install):
             and target == install / "runtime/tools/git-lfs")
 
 
+def mac_lfs_archive_inventory(arch):
+    tag = f"v{MAC_LFS_VERSION}"
+    url = f"https://github.com/git-lfs/git-lfs/releases/download/{tag}/git-lfs-darwin-{arch}-{tag}.zip"
+    with urlopen(url, timeout=ARCHIVE_TIMEOUT) as response:
+        origin = urlsplit(response.geturl())
+        if (response.status != 200 or origin.scheme != "https"
+                or origin.hostname not in {"github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"}):
+            raise ValueError("the Git LFS archive did not come from the publisher")
+        data = response.read(MAC_LFS_ARCHIVE_LIMIT + 1)
+    if len(data) > MAC_LFS_ARCHIVE_LIMIT or hashlib.sha256(data).hexdigest() != MAC_LFS_ARCHIVE_SHA256[arch]:
+        raise ValueError("the Git LFS archive does not match the published checksum")
+    inventory = {}
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for entry in archive.infolist():
+                path = PurePosixPath(entry.filename)
+                mode = stat.S_IFMT(entry.external_attr >> 16)
+                if (not path.parts or path.parts[0] != MAC_LFS_FOLDER or ".." in path.parts
+                        or mode not in {0, stat.S_IFDIR if entry.is_dir() else stat.S_IFREG}):
+                    raise ValueError("the published Git LFS archive has an unexpected layout")
+                if len(path.parts) == 1 and entry.is_dir():
+                    continue
+                name = path.relative_to(MAC_LFS_FOLDER).as_posix()
+                inventory[name] = None if entry.is_dir() else hashlib.sha256(archive.read(entry)).hexdigest()
+                for parent in PurePosixPath(name).parents:
+                    if parent.parts:
+                        inventory.setdefault(parent.as_posix(), None)
+    except zipfile.BadZipFile as exc:
+        raise ValueError("the published Git LFS inventory could not be read") from exc
+    return inventory
+
+
+def mac_lfs_extraction_inventory(path):
+    files, size = {}, 0
+    for child, info in tree_files(path, include_dirs=True):
+        folder = stat.S_ISDIR(info.st_mode)
+        files[child.relative_to(path).as_posix()] = None if folder else digest(child)
+        if not folder:
+            size += info.st_size
+    return files, size
+
+
+def prove_mac_lfs_extraction(path, links, install):
+    source = path.with_name("git-lfs")
+    moved = links.get(source)
+    if moved is None or not legacy_flat_lfs(source, moved, install) or not same_link(source, moved, allow_file=True):
+        raise ValueError("the Git LFS extraction has no recorded move for its executable")
+    actual, size = mac_lfs_extraction_inventory(path)
+    checksum = actual.get("git-lfs")
+    if not checksum or checksum != digest(moved):
+        raise ValueError("the Git LFS extraction does not match the moved executable")
+    native = "arm64" if platform.machine().lower() in {"arm64", "aarch64"} else "amd64"
+    alternate = "amd64" if native == "arm64" else "arm64"
+    for arch in (native, alternate):
+        stock = mac_lfs_archive_inventory(arch)
+        if stock.get("git-lfs") == checksum:
+            if all(name in stock and stock[name] == value for name, value in actual.items()):
+                return {"key": instance(path), "contents": actual, "bytes": size}
+            raise ValueError("the Git LFS extraction contains files that differ from the published archive")
+    raise ValueError("the Git LFS executable does not match either published Mac build")
+
+
+def retire_mac_lfs_extraction(path, planned):
+    if instance(path) != planned["key"]:
+        raise ValueError("the Git LFS extraction folder was replaced")
+    actual, _ = mac_lfs_extraction_inventory(path)
+    expected = planned["contents"]
+    if any(name not in expected or expected[name] != value for name, value in actual.items()):
+        raise ValueError("the Git LFS extraction changed after verification")
+    for name, checksum in sorted(actual.items(), reverse=True):
+        child = path / name
+        ordinary(child)
+        if checksum is None:
+            child.rmdir()
+        else:
+            child.unlink()
+    path.rmdir()
+
+
 def retire_old_tool_links(args, install, links, journal, pending, receipt, changes):
     root = args.home / ".amadeus-tools"
     if root.is_relative_to(install) or install.is_relative_to(root) or args.active_conda.is_relative_to(root):
@@ -2557,22 +2645,32 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
         else:
             actual = set(root.iterdir())
             bin_dir = root / "bin"
+            lfs_extraction = root / MAC_LFS_FOLDER
+            has_lfs_extraction = MACOS and not WINDOWS and lfs_extraction in actual
+            if has_lfs_extraction:
+                actual.remove(lfs_extraction)
             if not WINDOWS:
                 actual.discard(bin_dir)
             if not record:
                 if not actual or any(item not in links or not same_link(
                         item, links[item], allow_file=legacy_flat_lfs(item, links[item], install)) for item in actual):
+                    if has_lfs_extraction:
+                        raise ValueError("the old tools folder contains files or links of unknown ownership")
                     return
                 originals = {item: links[item] for item in actual}
                 wrappers = legacy_tool_wrappers(root, originals) if not WINDOWS else None
                 if (wrappers is not None and not wrappers["files"] and
                         not any(legacy_flat_lfs(old, new, install) and new.is_file() for old, new in originals.items())):
                     return
+                extraction = prove_mac_lfs_extraction(lfs_extraction, links, install) if has_lfs_extraction else None
                 record = {"method": "links-only", "key": instance(root), "size": 0.0,
                           "links": {str(old): str(new) for old, new in originals.items()}}
                 if wrappers:
                     record["bin"] = wrappers
                     record["size"] = sum(entry["bytes"] for entry in wrappers["files"].values()) / GIB
+                if extraction:
+                    record["mac_lfs"] = extraction
+                    record["size"] += extraction["bytes"] / GIB
                 pending[str(root)] = record
                 save_json(journal, pending)
             if record["method"] != "links-only" or instance(root) != record["key"]:
@@ -2582,6 +2680,10 @@ def retire_old_tool_links(args, install, links, journal, pending, receipt, chang
                     item, expected[item], allow_file=legacy_flat_lfs(item, expected[item], install))
                    for item in actual):
                 raise ValueError("the old tools folder has files or links of unknown ownership")
+            if has_lfs_extraction:
+                if "mac_lfs" not in record:
+                    raise ValueError("a Git LFS extraction appeared after verification")
+                retire_mac_lfs_extraction(lfs_extraction, record["mac_lfs"])
             if not WINDOWS and metadata(bin_dir):
                 wrappers = legacy_tool_wrappers(root, expected)
                 planned = record.get("bin", {})

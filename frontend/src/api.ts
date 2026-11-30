@@ -23,6 +23,9 @@ export type MemoryMessage = {
   conversation_id?: number;
   client?: ClientDevice;
   request_id?: string;
+  reply_to?: number;
+  reply_outcome?: "cancelled" | "failed" | "dismissed";
+  touch_outcome_id?: string;
   /** A local user bubble with no confirmed server row. */
   not_sent?: boolean;
   audio_url?: string;
@@ -175,6 +178,8 @@ export type StreamHooks = {
   onTranslationError?: (message: string) => void;
   /** A real step: "Searching the web: ...", "Reading game8.co...", ... */
   onStatus?: (text: string, step: string) => void;
+  onReady?: (jobId: string, userId?: number) => void;
+  onCommitted?: () => void;
   /** Her "hold on, let me check" line (saved; speak it at once). */
   onAside?: (aside: MessageReply) => void;
 };
@@ -192,6 +197,7 @@ export async function sendMessage(
       user_input: userInput,
       conversation_id: options?.conversationId,
       request_id: options?.requestId,
+      ...(options ? { live_reply: true } : {}),
       client: currentDevice(),
       // The pictures sent with this message (uploaded when attached).
       ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
@@ -212,7 +218,7 @@ export async function askAgain(
   const response = await fetch(`${API_BASE}/conversations/${conversationId}/messages/${messageId}/ask-again`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ voice_early: voiceEarly }),
+    body: JSON.stringify({ voice_early: voiceEarly, live_reply: true }),
     signal,
   });
   return readMessageTurn(response, hooks);
@@ -252,6 +258,7 @@ async function readMessageTurn(response: Response, hooks: StreamHooks): Promise<
 
 type VoiceFirstEvent = {
   phase?: string;
+  job_id?: string;
   speech_id?: string;
   user_id?: number;
   assistant_id?: number;
@@ -266,6 +273,10 @@ type VoiceFirstEvent = {
   translation_failed?: boolean;
   incomplete?: boolean;
 };
+
+export class ReplyCancelled extends Error {
+  constructor() { super("Response cancelled"); }
+}
 
 function replyFromEvent(event: VoiceFirstEvent, response: string): MessageReply {
   return {
@@ -380,6 +391,7 @@ export async function readVoiceFirstStream(
     try {
       for await (const event of readSseEvents<VoiceFirstEvent>(reader)) {
         if (event.phase === "voice") {
+          hooks.onCommitted?.();
           reply = replyFromEvent(event, "");
           settleReply();
         } else if (event.phase === "text_pending") {
@@ -392,11 +404,17 @@ export async function readVoiceFirstStream(
           settleText(text);
         } else if (event.phase === "status") {
           if (typeof event.text === "string") hooks.onStatus?.(event.text, event.step ?? "");
+        } else if (event.phase === "ready") {
+          if (typeof event.job_id === "string") hooks.onReady?.(event.job_id, event.user_id);
+        } else if (event.phase === "cancelled") {
+          failure = new ReplyCancelled();
+          break;
         } else if (event.phase === "aside") {
           if (typeof event.response === "string") {
             hooks.onAside?.(replyFromEvent(event, event.response));
           }
         } else if (event.phase === "reply") {
+          hooks.onCommitted?.();
           const full = typeof event.response === "string" ? event.response : "";
           completed = typeof event.response === "string";
           reply = { ...replyFromEvent(event, full), sources: normalizeSources(event.sources) };
@@ -703,16 +721,45 @@ export async function getMemory(conversationId?: number | null, signal?: AbortSi
 
   const data = await parseResponse(response);
   const messages: MemoryMessage[] = Array.isArray(data.messages) ? data.messages : [];
-  return messages.map((m) =>
+  const outcomes = Array.isArray(data.touch_outcomes) ? data.touch_outcomes as TouchOutcome[] : [];
+  return [...messages.map((m) =>
     m.sources === undefined ? m : { ...m, sources: normalizeSources(m.sources) }
-  );
+  ), ...outcomes.map(touchOutcomeMessage)];
+}
+
+type TouchOutcome = {
+  id: string; outcome: "cancelled" | "failed";
+  detail: TouchDetail[];
+};
+
+function touchOutcomeMessage(outcome: TouchOutcome): MemoryMessage {
+  return { role: "user", content: "", is_touch: true, reply_outcome: outcome.outcome,
+    touch_detail: outcome.detail, touch_outcome_id: outcome.id };
 }
 
 export type ReplyStatus = {
   busy: boolean;
-  state: "busy" | "done" | "interrupted" | "unknown";
+  state: "busy" | "done" | "interrupted" | "cancelled" | "failed" | "unknown";
   assistant_id?: number;
+  job_id?: string | null;
+  step?: string;
+  text?: string;
+  slow?: boolean;
 };
+
+export async function cancelReply(conversationId: number, jobId: string): Promise<{ state: string }> {
+  return parseResponse(await fetch(
+    `${API_BASE}/conversations/${conversationId}/reply-jobs/${encodeURIComponent(jobId)}/cancel`,
+    { method: "POST" },
+  ));
+}
+
+export async function dismissReplyOutcome(conversationId: number, messageId: number): Promise<void> {
+  await parseResponse(await fetch(
+    `${API_BASE}/conversations/${conversationId}/messages/${messageId}/reply-outcome`,
+    { method: "DELETE" },
+  ));
+}
 
 export async function getReplyStatus(
   conversationId: number, requestId?: string, signal?: AbortSignal,
@@ -855,7 +902,7 @@ export async function setTouchMode(value: TouchMode): Promise<TouchMode> {
   return readTouchMode(data.value);
 }
 
-type TouchAccepted = { detail: TouchDetail[]; joined: boolean };
+type TouchAccepted = { detail: TouchDetail[]; joined: boolean; jobId?: string };
 export type TouchReply = {
   reply: MessageReply & { assistantId: number; userId: number; japanese: string };
   detail?: TouchDetail[];
@@ -877,6 +924,9 @@ type TouchEvent = {
   superseded?: boolean;
   mode?: unknown;
   message?: string;
+  job_id?: string;
+  step?: string;
+  text?: string;
 };
 
 function readTouchSuperseded(data: TouchEvent): TouchSuperseded {
@@ -908,6 +958,7 @@ function readTouchReply(data: TouchEvent, conversationId: number): TouchReply {
 
 export async function readTouchStream(
   response: Response, conversationId: number, onAccepted?: (accepted: TouchAccepted) => void,
+  onStatus?: StreamHooks["onStatus"],
 ): Promise<TouchResult> {
   if (!response.ok) await parseResponse(response);
   for await (const event of readSseEvents<TouchEvent>(eventStreamReader(response))) {
@@ -917,8 +968,13 @@ export async function readTouchStream(
             typeof event.joined !== "boolean") {
           throw new Error("Invalid touch acceptance");
         }
-        onAccepted?.({ detail: event.touch_detail, joined: event.joined });
+        onAccepted?.({ detail: event.touch_detail, joined: event.joined, jobId: event.job_id });
         break;
+      case "status":
+        if (typeof event.text === "string") onStatus?.(event.text, event.step ?? "");
+        break;
+      case "cancelled":
+        throw new ReplyCancelled();
       case "reply":
         return readTouchReply(event, conversationId);
       case "superseded":
@@ -938,21 +994,38 @@ export async function sendTouchReaction(
   interrupted: boolean,
   chestBurst?: TouchBurst,
   onAccepted?: (accepted: TouchAccepted) => void,
+  onStatus?: StreamHooks["onStatus"],
 ): Promise<TouchResult> {
   const response = await fetch(`${API_BASE}/conversations/${conversationId}/touch`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       ...(mode === "natural" ? { bursts, chest_burst: chestBurst, stream: true,
+        ...(onStatus ? { live_reply: true } : {}),
         interrupted: interrupted ? true : undefined } : { ...bursts[0], busy_taps: 0 }),
       mode, after_user_id: afterUserId,
     }),
   });
   if ((response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
-    return readTouchStream(response, conversationId, onAccepted);
+    return readTouchStream(response, conversationId, onAccepted, onStatus);
   }
   if (response.status === 409) return readTouchSuperseded(await response.json());
   return readTouchReply(await parseResponse(response), conversationId);
+}
+
+function touchOutcomeUrl(conversationId: number, id: string) {
+  return `${API_BASE}/conversations/${conversationId}/touch-outcomes/${encodeURIComponent(id)}`;
+}
+
+export async function retryTouch(conversationId: number, id: string,
+                                 onAccepted: (accepted: TouchAccepted) => void,
+                                 onStatus: NonNullable<StreamHooks["onStatus"]>): Promise<TouchResult> {
+  const response = await fetch(touchOutcomeUrl(conversationId, id), { method: "POST" });
+  return readTouchStream(response, conversationId, onAccepted, onStatus);
+}
+
+export async function deleteTouchOutcome(conversationId: number, id: string): Promise<void> {
+  await parseResponse(await fetch(touchOutcomeUrl(conversationId, id), { method: "DELETE" }));
 }
 
 /** Saves an edit. For one of HER replies the backend also rewrites her

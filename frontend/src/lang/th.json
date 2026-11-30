@@ -1,5 +1,16 @@
 {
  "page": {
+  "Response cancelled": "ยกเลิกการตอบแล้ว",
+  "Response failed": "ตอบกลับไม่สำเร็จ",
+  "Retry": "ลองใหม่",
+  "Edit before retrying": "แก้ไขก่อนลองใหม่",
+  "Save and send": "บันทึกและส่ง",
+  "Touch reaction queued": "การตอบสนองต่อการสัมผัสอยู่ในคิว",
+  "No answer yet. Asking again…": "ยังไม่มีคำตอบ กำลังส่งคำขออีกครั้ง…",
+  "Google is busy. Using the standard lane…": "Google มีคำขอจำนวนมาก กำลังใช้ช่องทางมาตรฐาน…",
+  "Writing the English line…": "กำลังเขียนประโยคภาษาอังกฤษ…",
+  "Taking longer than usual…": "ใช้เวลานานกว่าปกติ…",
+  "Could not cancel the response": "ยกเลิกการตอบไม่ได้",
   "Not sent": "ไม่ได้ส่ง",
   "She didn't answer": "เธอไม่ได้ตอบ",
   "Resend": "ส่งอีกครั้ง",

@@ -1,0 +1,32 @@
+export type ReplyProgress = {
+  step: string;
+  text?: string;
+  slow?: boolean;
+  jobId?: string;
+};
+
+const STEP_LINES: Record<string, string> = {
+  thinking: "Amadeus is thinking...",
+  ready: "Amadeus is thinking...",
+  queued: "Touch reaction queued",
+  asking_again: "No answer yet. Asking again…",
+  standard_lane: "Google is busy. Using the standard lane…",
+  writing_english: "Writing the English line…",
+  preparing_voice: "Preparing her voice…",
+};
+
+export function replyProgressText(progress?: ReplyProgress | null): string {
+  return progress ? progress.text || STEP_LINES[progress.step] || "" : "";
+}
+
+export function updateReplyProgress(progress: ReplyProgress | undefined | null, text: string, step: string): ReplyProgress {
+  if (step === "slow") return { ...(progress ?? { step: "thinking" }), slow: true };
+  return { ...progress, step, text };
+}
+
+export async function saveReplyEdit<R>(text: string, save: (text: string) => Promise<R>,
+                                       apply: (result: R) => void, send?: (text: string) => void) {
+  const result = await save(text);
+  apply(result);
+  send?.(text);
+}

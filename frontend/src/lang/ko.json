@@ -1,5 +1,16 @@
 {
  "page": {
+  "Response cancelled": "응답이 취소되었습니다",
+  "Response failed": "응답에 실패했습니다",
+  "Retry": "다시 시도",
+  "Edit before retrying": "수정 후 다시 시도",
+  "Save and send": "저장 후 보내기",
+  "Touch reaction queued": "터치 반응 대기 중",
+  "No answer yet. Asking again…": "아직 답변이 없습니다. 다시 요청하는 중…",
+  "Google is busy. Using the standard lane…": "Google이 혼잡합니다. 일반 처리로 전환 중…",
+  "Writing the English line…": "영어 대사를 쓰는 중…",
+  "Taking longer than usual…": "평소보다 오래 걸리고 있습니다…",
+  "Could not cancel the response": "응답을 취소할 수 없습니다",
   "Not sent": "전송되지 않음",
   "She didn't answer": "답변이 오지 않았어요",
   "Resend": "다시 보내기",

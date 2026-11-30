@@ -1,26 +1,34 @@
 import type { MemoryMessage, TouchReply } from "./api";
 import type { InteractionName } from "./interactions";
+import { updateReplyProgress } from "./replyProgress";
+import type { ReplyProgress } from "./replyProgress";
 
 type TouchSpot = InteractionName | "arm";
 export type TouchDetail = { spot: TouchSpot; count: number; hold_ms?: number | null };
 
-type PendingTouch = { requestId: number; detail?: TouchDetail[] };
+type PendingTouch = { requestId: number; detail?: TouchDetail[]; progress?: ReplyProgress; retryId?: string };
 type PendingTouchAction =
-  | { type: "queued"; requestId: number }
-  | { type: "accepted"; requestId: number; detail: TouchDetail[] }
+  | { type: "queued"; requestId: number; retryId?: string }
+  | { type: "accepted"; requestId: number; detail: TouchDetail[]; jobId?: string }
+  | { type: "status"; requestId: number; step: string; text: string }
   | { type: "settled"; requestId: number }
   | { type: "clear" };
 
 export function pendingTouchReducer(pending: PendingTouch[], action: PendingTouchAction): PendingTouch[] {
   switch (action.type) {
     case "queued":
-      return [...pending, { requestId: action.requestId }];
+      return [...pending, { requestId: action.requestId,
+        ...(action.retryId ? { retryId: action.retryId } : {}) }];
     case "accepted":
+      const accepted: PendingTouch = { requestId: action.requestId, detail: action.detail,
+        ...(action.jobId ? { progress: { step: "queued", jobId: action.jobId } } : {}) };
       if (pending.some((touch) => touch.requestId === action.requestId)) {
-        return pending.map((touch) => touch.requestId === action.requestId
-          ? { ...touch, detail: action.detail } : touch);
+        return pending.map((touch) => touch.requestId === action.requestId ? { ...touch, ...accepted } : touch);
       }
-      return [...pending, { requestId: action.requestId, detail: action.detail }];
+      return [...pending, accepted];
+    case "status":
+      return pending.map((touch) => touch.requestId === action.requestId
+        ? { ...touch, progress: updateReplyProgress(touch.progress, action.text, action.step) } : touch);
     case "settled": {
       const remaining = pending.filter((touch) => touch.requestId !== action.requestId);
       return remaining.length === pending.length ? pending : remaining;

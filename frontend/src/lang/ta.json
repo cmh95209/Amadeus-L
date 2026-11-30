@@ -1,5 +1,16 @@
 {
  "page": {
+  "Response cancelled": "பதில் ரத்து செய்யப்பட்டது",
+  "Response failed": "பதில் உருவாக்க முடியவில்லை",
+  "Retry": "மீண்டும் முயலவும்",
+  "Edit before retrying": "மீண்டும் முயல்வதற்கு முன் திருத்தவும்",
+  "Save and send": "சேமித்து அனுப்பவும்",
+  "Touch reaction queued": "தொடுதலுக்கான பதில் வரிசையில் உள்ளது",
+  "No answer yet. Asking again…": "இன்னும் பதில் வரவில்லை. மீண்டும் கேட்கிறது…",
+  "Google is busy. Using the standard lane…": "Google பரபரப்பாக உள்ளது. வழக்கமான பாதை பயன்படுத்தப்படுகிறது…",
+  "Writing the English line…": "ஆங்கில வரியை எழுதுகிறது…",
+  "Taking longer than usual…": "வழக்கத்தை விட அதிக நேரம் ஆகிறது…",
+  "Could not cancel the response": "பதிலை ரத்து செய்ய முடியவில்லை",
   "Not sent": "அனுப்பப்படவில்லை",
   "She didn't answer": "அவள் பதிலளிக்கவில்லை",
   "Resend": "மீண்டும் அனுப்பு",

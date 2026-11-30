@@ -1,5 +1,16 @@
 {
  "page": {
+  "Response cancelled": "Ответ отменён",
+  "Response failed": "Не удалось получить ответ",
+  "Retry": "Повторить",
+  "Edit before retrying": "Изменить перед повтором",
+  "Save and send": "Сохранить и отправить",
+  "Touch reaction queued": "Реакция на касание в очереди",
+  "No answer yet. Asking again…": "Ответа пока нет. Повторяем запрос…",
+  "Google is busy. Using the standard lane…": "Сервис Google перегружен. Используется стандартный доступ…",
+  "Writing the English line…": "Подготовка реплики на английском…",
+  "Taking longer than usual…": "Дольше обычного…",
+  "Could not cancel the response": "Не удалось отменить ответ",
   "Not sent": "Не отправлено",
   "She didn't answer": "Она не ответила",
   "Resend": "Отправить снова",

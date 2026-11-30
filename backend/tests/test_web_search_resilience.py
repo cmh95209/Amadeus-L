@@ -17,6 +17,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import chat  # noqa: E402
+import reply_jobs  # noqa: E402
 
 
 class _Fake429(Exception):
@@ -229,6 +230,32 @@ class WebLoopHonestyNetTests(unittest.TestCase):
         self.assertIn("temporary glitch", pack.assistant_reply_ENG)
         self.assertNotIn("search for information regarding", pack.assistant_reply_ENG)
         self.assertTrue(chat._has_japanese(pack.assistant_reply_JPS))
+
+    def test_cancel_during_web_loop_skips_fallback_and_another_model_call(self):
+        job = reply_jobs.Job(1, None, None, recovery=True)
+        reply_jobs.cancellable(job, lambda _state: None)
+        self.addCleanup(reply_jobs.finish, job)
+        calls = []
+
+        def cancel_during_call(_messages):
+            self.assertEqual(reply_jobs.cancel(job.conversation_id, job.id), "cancelled")
+            return FakeReply(content="A late plain-text result.")
+
+        llm = FakeLLM(cancel_during_call, calls)
+        with (
+            reply_jobs.work(job),
+            patch.object(chat, "_recent_lookups", return_value=[]),
+            patch.object(chat, "_web_triage_candidate", return_value=False),
+            patch.object(chat, "maybe_strip_rejected_params") as sampling_retry,
+            patch.object(chat, "_honest_search_failure_pack") as fallback,
+            patch("builtins.print") as printed,
+        ):
+            with self.assertRaises(reply_jobs.Cancelled):
+                chat._getResponsePackedWithWebSearch(llm, [{"role": "user", "content": "Hello there."}])
+        self.assertEqual(len(calls), 1)
+        sampling_retry.assert_not_called()
+        fallback.assert_not_called()
+        printed.assert_not_called()
 
     def test_failed_final_call_returns_honest_pack(self):
         def handler(convo):

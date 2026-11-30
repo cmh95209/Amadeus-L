@@ -32,11 +32,12 @@ one log per part to `logs/`, and stops everything on exit. The sidecar is
 page  POST /  (frontend/src/api.ts -> backend/api.py request_message)
   pin the conversation; atomically admit one foreground reply per conversation
   a persisted request ID resolves to the saved reply without a new model call
+  the page opts into live progress and cancellation with live_reply
   web access OFF (default): chat.getOutputPackedVoiceFirst()
     1. store the user turn (memory.py), including its request ID and device
     2. build the prompt (section 3) and make ONE model call -> her line in her
        voice language (AmadeusReply format, guarded and retried in chat.py)
-    3. stream event "voice": speech id -> page opens GET /speech/<id>
+    3. after saving the spoken line, stream event "voice": speech id -> page opens GET /speech/<id>
        -> tts.streamVoiceChunks -> GPT-SoVITS :9880 -> audio streams to the page
     4. background: one short call writes the translation line in the user's
        display language (chat._backfill_english / _translate_reply_en)
@@ -59,6 +60,19 @@ and attachments, and links the new answer to the same user row. If no user row
 was saved, the page keeps a **Not sent** bubble with its text and attachments in
 session storage. Resend reuses its request ID while the text is unchanged.
 
+Live typed and Natural touch streams report the current stage and warn after
+the slow-reply threshold in `reply_jobs.py`. The page cancels by conversation
+and job ID. A job lock serializes cancellation with the assistant save: a
+committed reply stands (including voice-first replies still translating), or
+cancellation persists the outcome and prevents late results from saving or
+starting speech. Foreground work checks cancellation at the same checkpoints
+as the deadline. Cancelled and failed typed replies keep a `reply_outcome`
+field on the sent user row. The page can edit that row and retry it through
+Ask again, including when a newer message has been sent. Deleting the
+recovery bubble dismisses it and keeps the sent message. The UI history
+response alone exposes recovery metadata. Prompt, summary, transcript, lookup
+and CharacterMemory inputs use their normal dialogue projections.
+
 Other entry points in `chat.py`: `generate_greeting` (startup, tab switch, wake;
 greetings READ the sidecar but never WRITE to it), `regenerateReply`,
 `regenerate_greeting`, the picture reaction, and `generate_touch_pack`.
@@ -74,15 +88,20 @@ Each validated request emits an `accepted` event at queue entry with its
 resolved spots, counts, hold durations, and whether it joined a reaction.
 Natural touches interrupt active speech immediately. If a group cuts off
 speech, its request marks the interruption for the current reaction prompt.
-A touch during a typed reply opens a generic pending bubble. The group waits
-for the saved user message ID, and its reaction voice waits for the typed
-reply's voice. If speech is already playing when the group sends, the touch
-interrupts it. The accepted detail fills the italic bubble, and typing dots
-stay visible while any accepted touch is pending. Pending touches leave the
-composer available and clear when sending a message or switching tabs.
+A touch during a typed reply opens a generic pending bubble. After the typed
+user row is ready, the touch can queue on the server and be cancelled while
+waiting for the typed reply to settle. Its reaction voice waits for the
+typed reply's voice. If speech is already playing when the group sends, the
+touch interrupts it. The accepted detail fills the italic bubble, and the
+typing dots show the group's status and Cancel control. Joined requests share
+one job. Pending touches leave the composer available.
 Each reaction saves the event and reply together, and deleting either removes
 the pair. The `reply` event replaces the pending bubble with the saved rows,
-deduplicated by ID. The `superseded` and `error` events remove the pending bubble.
+deduplicated by ID. Cancelled or failed Natural touches store their retry
+payload and display details in the UI-only `touch_outcomes` table. Retry
+reuses the gesture in the current chat and clears its marker in the same
+transaction as saving the new reaction. Touch attempt numbers correlate
+queue, model, save, failure and disconnect lines in the backend log.
 Natural clients without stream opt-in and Pre-recorded requests use JSON.
 The backend uses trust to resolve intimate Natural touches before building
 the confirmation, prompt and saved event. The page sends combined chest timing so
@@ -152,11 +171,11 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `main.py` | process entry: patches, UTF-8 console, default refresh, starts the Flask app |
-| `api.py` | HTTP routes, conversation-scoped chat admission, saved request replay, Ask again, and reply status |
-| `reply_jobs.py` | per-conversation worker ownership and cooperative reply deadline |
+| `api.py` | HTTP routes, conversation-scoped chat admission, saved request replay, Ask again, typed/touch progress streams and recovery routes |
+| `reply_jobs.py` | worker ownership, cooperative deadlines, context-scoped status and cancellation serialized with reply saves |
 | `client_context.py` | validated device metadata and response-prompt labels |
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
-| `memory.py` | SQLite store (`memory.db`): messages, tabs, versions, presence, attachments index; most setting readers; `build_prompt_messages`; rolling summary |
+| `memory.py` | SQLite store (`memory.db`): messages, tabs, versions, presence, attachments index and UI reply outcomes; most setting readers; `build_prompt_messages`; rolling summary |
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
@@ -188,7 +207,7 @@ memory data in an issue, log paste or test fixture.
 | `ceremony.py` | the first-launch ceremony and its saved state |
 | `greeting_cooldown.py` | no second greeting right after a reopen |
 | `chat_interactions.py` | touch/pat/tap events, display keys and spoken scripts for the recordings |
-| `touch_reactions.py` | touch mode preference, recorded and generated reactions, burst validation, trust rules and deadlines |
+| `touch_reactions.py` | touch mode preference, recorded and generated reactions, burst validation, trust rules, queueing, recovery and numbered touch logs |
 | `ja_voice.py` | her editable voice rules and the closeness-tier context |
 | `stats.py` | key-value stats (trust and others) in `stats.db` |
 | `feelings.py` | short-term feelings that fade by half-life |
@@ -223,6 +242,8 @@ memory data in an issue, log paste or test fixture.
 | `api.ts` | shared backend address (`API_BASE`), conversation-scoped chat and settings calls, typed-message reply stream and Natural touch stream |
 | `clientContext.ts` | per-browser device preference and default detection |
 | `replyRecovery.ts` | local unsent messages, retry request IDs, unanswered history, and reply-status polling |
+| `replyProgress.ts` | live reply status labels and the edit-and-retry save flow |
+| `components/ReplyRecoveryActions.tsx` | Retry, Edit before retrying and Delete on recovery bubbles, with Retry and Delete for touches |
 | `audio/SpeechPlayer.ts`, `audio/voicePacing.ts` | playing her voice smoothly |
 | `greetingFlow.ts` | placing greetings and the status bar text (`deriveFooter`) |
 | `attachments.ts`, `useAttachments.ts` | pictures, documents, videos in the composer |

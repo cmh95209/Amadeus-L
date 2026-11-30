@@ -1,5 +1,16 @@
 {
  "page": {
+  "Response cancelled": "Respons dibatalkan",
+  "Response failed": "Respons gagal",
+  "Retry": "Cuba lagi",
+  "Edit before retrying": "Edit sebelum mencuba lagi",
+  "Save and send": "Simpan dan hantar",
+  "Touch reaction queued": "Reaksi sentuhan dalam giliran",
+  "No answer yet. Asking again…": "Belum ada jawapan. Menghantar semula permintaan…",
+  "Google is busy. Using the standard lane…": "Google sedang sibuk. Menggunakan laluan standard…",
+  "Writing the English line…": "Menulis ayat bahasa Inggeris…",
+  "Taking longer than usual…": "Mengambil masa lebih lama daripada biasa…",
+  "Could not cancel the response": "Respons tidak dapat dibatalkan",
   "Not sent": "Tidak dihantar",
   "She didn't answer": "Dia tidak menjawab",
   "Resend": "Hantar semula",

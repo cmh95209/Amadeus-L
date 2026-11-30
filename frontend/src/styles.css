@@ -788,9 +788,10 @@ button {
   color: #8fd1ac;
 }
 
-/* Web ON: what her reply is doing right now, under the typing dots. */
+/* Live reply progress under the typing dots. */
 .web-status {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: 8px 5px 0;
@@ -808,6 +809,13 @@ button {
   border-top-color: #8fb3dd;
   border-radius: 50%;
   animation: web-status-spin 0.8s linear infinite;
+}
+
+.reply-indicator-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
 }
 
 @keyframes web-status-spin {
@@ -1665,6 +1673,10 @@ button {
   display: inline-flex;
   gap: 6px;
   margin-left: 10px;
+}
+
+.message-actions.reply-recovery-actions {
+  margin: 0.5rem 0 0;
 }
 
 .message-actions button {

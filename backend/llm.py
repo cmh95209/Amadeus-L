@@ -395,6 +395,8 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             try:
                 result = self._generate_once(messages, stop, run_manager, committed,
                                              share_client=True, **kwargs)
+            except reply_jobs.Cancelled:
+                raise
             except Exception:
                 self._apply_extra_body(committed)   # a refused setting sticks, as before
                 raise
@@ -445,6 +447,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 can_retry = False
             if not can_retry:
                 first_thread.join()
+        reply_jobs.check_cancelled()
         if first_box.get("done"):
             # The first attempt finished inside the patience: exactly
             # today's outcome (its answer, or its error) - no re-send.
@@ -457,6 +460,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         # It has not answered in time: send the same request again.
         print(f"[Amadeus] The model server has not answered after {patience:g} s - "
               "sending the request again.")
+        reply_jobs.report("asking_again")
         second_thread, second_box = _spawn(2)
 
         # Whichever of the two finishes first with an answer wins; a finished
@@ -464,6 +468,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         # still answer). Both attempts keep their normal request timeout, so
         # the total wait stays bounded like today's single call.
         while not (first_box.get("done") or second_box.get("done")):
+            reply_jobs.remaining()
             first_thread.join(timeout=0.05)
             second_thread.join(timeout=0.05)
         if first_box.get("done") and "error" not in first_box:
@@ -477,6 +482,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 first_thread.join()
             if not second_box.get("done"):
                 second_thread.join()
+            reply_jobs.check_cancelled()
             if "error" not in first_box:
                 winner = first_box
             elif "error" not in second_box:
@@ -499,7 +505,10 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             # The SDK honors a per-request timeout. Allow for its configured retry.
             budget = left / (1 + (self.max_retries or 0))
             kwargs["timeout"] = min(timeout, budget) if isinstance(timeout, (int, float)) else budget
-        return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        try:
+            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+        finally:
+            reply_jobs.check_cancelled()
 
     def _generate_once(self, messages, stop, run_manager, committed=None,
                        share_client=False, **kwargs):
@@ -522,6 +531,8 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
           only."""
         try:
             return self._timed_generate(messages, stop, run_manager, **kwargs)
+        except reply_jobs.Cancelled:
+            raise
         except Exception as exc:
             softer = _reasoning_fallback(self.extra_body, exc)
             if softer is not None:
@@ -562,6 +573,9 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             self.extra_body = plain or None
             try:
                 result = self._timed_generate(messages, stop, run_manager, **kwargs)
+            except reply_jobs.Cancelled:
+                self.extra_body = before
+                raise
             except Exception:
                 self.extra_body = before
                 raise exc
@@ -571,6 +585,8 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 retry_kwargs["extra_body"] = plain or None
             try:
                 result = self._timed_generate(messages, stop, run_manager, **retry_kwargs)
+            except reply_jobs.Cancelled:
+                raise
             except Exception:
                 # The retry failed: the shared client was never touched,
                 # so there is nothing to put back; the first error surfaces
@@ -656,6 +672,7 @@ def _busy_on_wait(seconds: float) -> None:
     with no hook attached (the app's own calls, the tests) cloud_retry's log
     line alone is enough."""
     try:
+        reply_jobs.report("busy", f"The AI service is busy - trying again in {seconds:.0f} s...")
         module = sys.modules.get("chat")
         if module is None:
             return
@@ -709,6 +726,7 @@ def _log_vertex_tier(client, response, generation_info, result) -> None:
             print("[Amadeus] Vertex tier: priority")
         else:
             print("[Amadeus] Vertex tier: normal (Google was full)")
+            reply_jobs.report("standard_lane")
     except Exception:  # noqa: BLE001 - never fail the call for this
         pass
 

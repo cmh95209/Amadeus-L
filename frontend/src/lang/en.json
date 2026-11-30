@@ -1,5 +1,16 @@
 {
  "page": {
+  "Response cancelled": "Response cancelled",
+  "Response failed": "Response failed",
+  "Retry": "Retry",
+  "Edit before retrying": "Edit before retrying",
+  "Save and send": "Save and send",
+  "Touch reaction queued": "Touch reaction queued",
+  "No answer yet. Asking again…": "No answer yet. Asking again…",
+  "Google is busy. Using the standard lane…": "Google is busy. Using the standard lane…",
+  "Writing the English line…": "Writing the English line…",
+  "Taking longer than usual…": "Taking longer than usual…",
+  "Could not cancel the response": "Could not cancel the response",
   "Not sent": "Not sent",
   "She didn't answer": "She didn't answer",
   "Resend": "Resend",

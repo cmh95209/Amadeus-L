@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readTouchStream, sendTouchReaction } from "../src/api";
+import { readTouchStream, ReplyCancelled, sendTouchReaction } from "../src/api";
 import type { MemoryMessage } from "../src/api";
 import type { TouchBurst } from "../src/touchBursts";
 import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "../src/touchDelivery";
@@ -129,6 +129,23 @@ function chatView() {
   stream.close();
   await assert.rejects(turn.result, /ended before the touch reply/);
   assert.deepEqual(view.pending, []);
+}
+
+{
+  const stream = openStream();
+  let pending: Parameters<typeof pendingTouchReducer>[0] = [];
+  const response = readTouchStream(stream.response, conversation, ({ detail, jobId }) => {
+    pending = pendingTouchReducer(pending, { type: "accepted", requestId: 1, detail, jobId });
+  }, (text, step) => {
+    pending = pendingTouchReducer(pending, { type: "status", requestId: 1, text, step });
+  });
+  stream.emit({ phase: "accepted", touch_detail: [chest], joined: false, job_id: "queue-job" });
+  stream.emit({ phase: "status", step: "queued", text: "" });
+  stream.emit({ phase: "status", step: "slow", text: "" });
+  stream.emit({ phase: "cancelled", status_code: 409 });
+  stream.close();
+  await assert.rejects(response, ReplyCancelled);
+  assert.deepEqual(pending[0].progress, { jobId: "queue-job", step: "queued", text: "", slow: true });
 }
 
 const batch: TouchBurst[] = [{ spot: "neck", count: 1, elapsed_ms: 0, since_ms: null, hold_ms: 420 }];

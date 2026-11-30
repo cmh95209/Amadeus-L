@@ -1,5 +1,16 @@
 {
  "page": {
+  "Response cancelled": "Đã hủy phản hồi",
+  "Response failed": "Phản hồi thất bại",
+  "Retry": "Thử lại",
+  "Edit before retrying": "Chỉnh sửa trước khi thử lại",
+  "Save and send": "Lưu và gửi",
+  "Touch reaction queued": "Phản ứng với thao tác chạm đang chờ",
+  "No answer yet. Asking again…": "Chưa có câu trả lời. Đang gửi lại yêu cầu…",
+  "Google is busy. Using the standard lane…": "Google đang quá tải. Đang dùng luồng xử lý tiêu chuẩn…",
+  "Writing the English line…": "Đang viết câu tiếng Anh…",
+  "Taking longer than usual…": "Đang mất nhiều thời gian hơn bình thường…",
+  "Could not cancel the response": "Không thể hủy phản hồi",
   "Not sent": "Chưa gửi",
   "She didn't answer": "Cô ấy không trả lời",
   "Resend": "Gửi lại",

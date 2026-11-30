@@ -1,5 +1,16 @@
 {
  "page": {
+  "Response cancelled": "أُلغي الرد",
+  "Response failed": "تعذّر الرد",
+  "Retry": "إعادة المحاولة",
+  "Edit before retrying": "التعديل قبل إعادة المحاولة",
+  "Save and send": "حفظ وإرسال",
+  "Touch reaction queued": "ردّ اللمس في قائمة الانتظار",
+  "No answer yet. Asking again…": "لم يصل ردّ بعد. جارٍ الطلب مجددًا…",
+  "Google is busy. Using the standard lane…": "خدمة Google مشغولة. جارٍ استخدام المسار العادي…",
+  "Writing the English line…": "جارٍ كتابة النص بالإنجليزية…",
+  "Taking longer than usual…": "يستغرق وقتًا أطول من المعتاد…",
+  "Could not cancel the response": "تعذّر إلغاء الرد",
   "Not sent": "لم تُرسل",
   "She didn't answer": "لم تجب",
   "Resend": "إعادة الإرسال",

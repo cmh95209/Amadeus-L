@@ -1,10 +1,12 @@
 """Recorded and generated Live2D reactions, scoped to the tapped conversation."""
 
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
-from dataclasses import dataclass, field, replace
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import nullcontext
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 import os
+from itertools import count
 from pathlib import Path
 import random
 from tempfile import NamedTemporaryFile
@@ -16,6 +18,7 @@ import chat
 from chat_interactions import INTERACTION_RESPONSES, LEGACY_ARM_ID, RECORDED_BY_SPOT
 import display_lang
 import memory as store
+import reply_jobs
 import stats
 
 # --- TUNABLES ---------------------------------------------------------------
@@ -83,10 +86,29 @@ _CHEST_SPOTS = _BREAST_SPOTS | {"chest"}
 _generation = ThreadPoolExecutor(GENERATION_WORKERS, thread_name_prefix="touch")
 _flight_lock = Lock()
 _queues = {}
+_touch_numbers = count(1)
 
 
 class Superseded(Exception):
     """The conversation changed before the reaction could be saved."""
+
+
+class TouchUnavailable(Exception):
+    pass
+
+
+@dataclass
+class TouchLog:
+    number: int = field(default_factory=lambda: next(_touch_numbers))
+    started: float = field(default_factory=time.monotonic)
+
+    def __call__(self, event, **fields):
+        metadata = " ".join(f"{key}={value}" for key, value in fields.items())
+        print(f"[Touch] #{self.number} {event}" + (f" {metadata}" if metadata else ""))
+
+    def received(self, bursts, *, joined=False, queued=False, interrupted=False):
+        self("received", spot=",".join(b.spot for b in bursts), joined=joined, queued=queued,
+             interrupted=interrupted)
 
 
 def _setting_path():
@@ -141,9 +163,13 @@ class _PendingReaction:
     bursts: list[Burst]
     busy_taps: int
     after_user_id: int
+    job: reply_jobs.Job
+    retry_id: str | None = None
     interrupted: bool = False
     accepting: bool = True
     ready: Event = field(default_factory=Event)
+    turn_ready: Event = field(default_factory=Event)
+    generated: Event = field(default_factory=Event)
     result: Future = field(default_factory=Future)
 
 
@@ -263,23 +289,29 @@ def _touch_detail(bursts):
 
 
 def _save(conversation_id, bursts, display, japanese, *, audio=None,
-          after_user_id=None, deadline=None):
+          after_user_id=None, deadline=None, retry_id=None):
     spot = bursts[0].spot
     detail = _touch_detail(bursts)
-    ids = store.append_touch_reaction(
-        conversation_id, spot, _compact_event(bursts), display, japanese, detail=detail, audio=audio,
-        after_user_id=after_user_id, deadline=deadline,
-    )
-    if ids is None:
-        raise Superseded()
+    def save_pair():
+        ids = store.append_touch_reaction(
+            conversation_id, spot, _compact_event(bursts), display, japanese, detail=detail, audio=audio,
+            after_user_id=after_user_id, deadline=deadline, retry_id=retry_id,
+        )
+        if ids is None:
+            raise Superseded("conversation changed before save")
+        return ids
+
+    ids = reply_jobs.commit(save_pair)
     event_id, response_id = ids
     if any(burst.spot == "head" for burst in bursts):
         try:
             stats.adjust_stat("trust", HEAD_TRUST_DELTA)
-        except OSError:
+        except reply_jobs.Cancelled:
+            raise
+        except Exception as exc:
             # The conversation has already committed. A stats file I/O
             # failure must not turn a saved reaction into an apparent failure.
-            print("[Touch] Could not update head-pat trust.")
+            reply_jobs.trace("trust update failed", error_type=type(exc).__name__)
     return {"response": display, "japanese": japanese, "audio_url": audio,
             "event_id": event_id, "response_id": response_id, "conversation_id": conversation_id,
             "touch_detail": detail}
@@ -300,9 +332,10 @@ def recorded_reaction(conversation_id, spot, *, after_user_id=None, burst=None):
 def _generate(conversation_id, pending, deadline):
     if time.monotonic() >= deadline:
         raise TimeoutError("Touch reaction expired")
-    if (not store.conversation_exists(conversation_id)
-            or store.latest_user_message_id(conversation_id) != pending.after_user_id):
-        raise Superseded()
+    if not store.conversation_exists(conversation_id):
+        raise Superseded("conversation deleted")
+    if store.latest_user_message_id(conversation_id) != pending.after_user_id:
+        raise Superseded("newer user message")
 
     def read_event(planned_revision=None):
         with _flight_lock:
@@ -318,65 +351,137 @@ def _generate(conversation_id, pending, deadline):
     return chat.generate_touch_pack(conversation_id, read_event, deadline, BLOCK_RETRIES)
 
 
-def natural_reaction(conversation_id, request, *, on_accepted=None):
-    bursts = _natural_bursts(request)
+def _record_outcome(conversation_id, pending, outcome):
+    request = {"bursts": [asdict(b) for b in pending.bursts], "busy_taps": pending.busy_taps,
+               "after_user_id": pending.after_user_id, "interrupted": pending.interrupted}
+    store.mark_touch_outcome(conversation_id, pending.retry_id or pending.job.id, outcome,
+                             _touch_detail(pending.bursts), request)
+
+
+def delete_outcome(conversation_id, outcome_id):
     with _flight_lock:
+        if _retrying(conversation_id, outcome_id):
+            return False
+        return store.delete_touch_outcome(conversation_id, outcome_id)
+
+
+def _retrying(conversation_id, retry_id):
+    return any(pending.retry_id == retry_id and pending.job.state == "busy"
+               for pending in _queues.get(conversation_id, ()))
+
+
+def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=None, trace=None,
+                     retry_id=None, model_available=True):
+    trace = trace or TouchLog()
+    bursts = _natural_bursts(request)
+    typed = reply_jobs.current(conversation_id) if on_status is not None else None
+    if typed is not None and not typed.recovery:
+        typed = None
+    with _flight_lock:
+        if retry_id and (_retrying(conversation_id, retry_id)
+                         or store.load_touch_retry(conversation_id, retry_id) is None):
+            trace.received(bursts, interrupted=request.interrupted)
+            raise Superseded("retry already used")
         queue = _queues.setdefault(conversation_id, deque())
         current = queue[-1] if queue else None
-        joined = (current is not None and current.accepting
-                  and current.after_user_id == request.after_user_id
-                  and len(current.bursts) + len(bursts) <= MAX_BURSTS_PER_REACTION
-                  and current.busy_taps + request.busy_taps <= MAX_BUSY_TAPS)
-        if joined:
-            current.bursts.extend(bursts)
-            current.busy_taps += request.busy_taps
-            current.interrupted |= request.interrupted
-            pending = current
-        else:
-            pending = _PendingReaction(list(bursts), request.busy_taps, request.after_user_id,
-                                       interrupted=request.interrupted)
-            queue.append(pending)
-            if len(queue) == 1:
-                pending.ready.set()
-        if on_accepted is not None:
-            # Publish the request's own detail before the worker can seal the prompt.
-            on_accepted(_touch_detail(bursts), joined)
+        with current.job.lock if current else nullcontext():
+            joined = (current is not None and current.accepting
+                      and retry_id is None and current.retry_id is None and current.job.state == "busy"
+                      and current.after_user_id == request.after_user_id
+                      and len(current.bursts) + len(bursts) <= MAX_BURSTS_PER_REACTION
+                      and current.busy_taps + request.busy_taps <= MAX_BUSY_TAPS)
+            # The same lock freezes the whole group's retry payload on cancel.
+            if joined:
+                pending = current
+                pending.bursts.extend(bursts)
+                pending.busy_taps += request.busy_taps
+                pending.interrupted |= request.interrupted
+            else:
+                job = reply_jobs.Job(conversation_id, None, None, recovery=True, status=("queued", ""))
+                pending = _PendingReaction(list(bursts), request.busy_taps, request.after_user_id,
+                                           job, retry_id, interrupted=request.interrupted)
+                queue.append(pending)
+                if len(queue) == 1:
+                    pending.ready.set()
+
+                def wake_cancelled():
+                    pending.ready.set()
+                    pending.turn_ready.set()
+                    pending.generated.set()
+                reply_jobs.cancellable(job, lambda state: _record_outcome(conversation_id, pending, state),
+                                       wake_cancelled)
+            job = pending.job
+            trace.received(bursts, joined=joined, queued=queue[0] is not pending
+                           or (typed is not None and typed.state == "busy"),
+                           interrupted=request.interrupted)
+            if on_accepted is not None:
+                on_accepted(_touch_detail(bursts), joined, job.id)
+            if on_status is not None:
+                job.listen(on_status)
 
     if joined:
         return pending.result.result(), False
 
     def release(_future=None):
         with _flight_lock:
-            queue.popleft()
+            queue.remove(pending)
             if queue:
                 queue[0].ready.set()
             else:
                 del _queues[conversation_id]
 
     future = None
-    try:
-        pending.ready.wait()
-        deadline = time.monotonic() + chat.reply_timeout()
-        future = _generation.submit(_generate, conversation_id, pending, deadline)
+    with reply_jobs.work(job, trace=trace):
         try:
-            pack, _ = future.result(timeout=max(0, deadline - time.monotonic()))
-        except FutureTimeout:
-            # Python 3.10: the futures timeout is not the builtin TimeoutError.
-            raise TimeoutError("Touch reaction timed out") from None
-        # Only this request thread may write. A worker that finishes after
-        # the deadline cannot commit, even after a client disconnect.
-        reply = _save(conversation_id, pending.bursts, pack.assistant_reply_ENG,
-                      pack.assistant_reply_JPS, after_user_id=pending.after_user_id, deadline=deadline)
-        pending.result.set_result(reply)
-        return reply, True
-    except Exception as exc:
-        with _flight_lock:
-            pending.accepting = False
-        pending.result.set_exception(exc)
-        raise
-    finally:
-        if future is not None and not future.done():
-            future.cancel()
-            future.add_done_callback(release)
-        else:
-            release()
+            pending.ready.wait()
+            if typed is not None:
+                reply_jobs.wait_until_settled(typed, pending.turn_ready)
+            trace("queue wait ended", wait_s=f"{time.monotonic() - trace.started:.2f}")
+            reply_jobs.remaining()
+            if not model_available:
+                raise TouchUnavailable()
+            job.deadline = time.monotonic() + chat.reply_timeout()
+            job.publish("thinking")
+
+            def generate():
+                with reply_jobs.work(job, trace=trace):
+                    reply_jobs.remaining()
+                    return _generate(conversation_id, pending, job.deadline)
+
+            future = _generation.submit(generate)
+            future.add_done_callback(lambda _: pending.generated.set())
+            if not pending.generated.wait(reply_jobs.remaining()):
+                raise TimeoutError("Touch reaction timed out")
+            reply_jobs.remaining()
+            pack, _ = future.result()
+            reply = _save(conversation_id, pending.bursts, pack.assistant_reply_ENG,
+                          pack.assistant_reply_JPS, after_user_id=pending.after_user_id,
+                          deadline=job.deadline, retry_id=retry_id)
+            trace("saved", duration_s=f"{time.monotonic() - trace.started:.2f}")
+            job.publish("preparing_voice")
+            pending.result.set_result(reply)
+            return reply, True
+        except reply_jobs.Cancelled as exc:
+            with _flight_lock:
+                pending.accepting = False
+            pending.result.set_exception(exc)
+            raise
+        except Exception as exc:
+            if isinstance(exc, reply_jobs.Deadline):
+                exc = TimeoutError("Touch reaction timed out")
+            with _flight_lock:
+                pending.accepting = False
+            try:
+                if reply_jobs.fail(job) == "cancelled":
+                    exc = reply_jobs.Cancelled()
+            except Exception as outcome_error:
+                exc = outcome_error
+            pending.result.set_exception(exc)
+            raise exc
+        finally:
+            reply_jobs.finish(job)
+            if future is not None and not future.done() and job.state != "cancelled":
+                future.cancel()
+                future.add_done_callback(release)
+            else:
+                release()

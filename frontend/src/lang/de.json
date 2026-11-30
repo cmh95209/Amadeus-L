@@ -1,5 +1,16 @@
 {
  "page": {
+  "Response cancelled": "Antwort abgebrochen",
+  "Response failed": "Antwort fehlgeschlagen",
+  "Retry": "Erneut versuchen",
+  "Edit before retrying": "Vor erneutem Versuch bearbeiten",
+  "Save and send": "Speichern und senden",
+  "Touch reaction queued": "Berührungsreaktion in der Warteschlange",
+  "No answer yet. Asking again…": "Noch keine Antwort. Anfrage wird wiederholt…",
+  "Google is busy. Using the standard lane…": "Google ist ausgelastet. Die Standardkapazität wird genutzt…",
+  "Writing the English line…": "Die englische Zeile wird geschrieben…",
+  "Taking longer than usual…": "Dauert länger als üblich…",
+  "Could not cancel the response": "Die Antwort konnte nicht abgebrochen werden",
   "Not sent": "Nicht gesendet",
   "She didn't answer": "Sie hat nicht geantwortet",
   "Resend": "Erneut senden",

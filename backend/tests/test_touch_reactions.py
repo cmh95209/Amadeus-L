@@ -38,6 +38,101 @@ class TouchReactionTests(_Base):
         self.assertTrue(frame.startswith(b"data: "), frame)
         return json.loads(frame[6:])
 
+    def live_history(self):
+        return self.client.post("/getMemory", json={"conversation_id": self.tab_a}).json
+
+    def cancel(self, job_id):
+        return self.client.post(f"/conversations/{self.tab_a}/reply-jobs/{job_id}/cancel").json["state"]
+
+    def test_cancel_queued_touch_and_retry_the_saved_gesture(self):
+        dispatched, release = Event(), Event()
+        original_rows = self.rows()
+        pack = self.chat.AmadeusPack(assistant_reply_JPS="ちょっとね。", assistant_reply_ENG="Hey now.")
+        prompts = []
+
+        def generate(_conv, read_event, _deadline, _retries):
+            revision, event = read_event()
+            self.assertIsNone(read_event(revision))
+            prompts.append(event)
+            if not dispatched.is_set():
+                dispatched.set()
+                self.assertTrue(release.wait(5))
+            return pack, event
+
+        with (
+            patch.object(self.chat, "generate_touch_pack", side_effect=generate),
+            patch("builtins.print") as printed,
+            closing(self.post(stream=True, live_reply=True, spot="neck")) as first,
+        ):
+            try:
+                self.assertTrue(dispatched.wait(3))
+                with closing(self.post(stream=True, live_reply=True, spot="belly", interrupted=True)) as queued:
+                    frames = iter(queued.response)
+                    accepted = self.stream_event(frames)
+                    self.assertFalse(accepted["joined"])
+                    self.assertEqual(self.stream_event(frames)["step"], "queued")
+                    self.assertEqual(self.cancel(accepted["job_id"]), "cancelled")
+                    self.assertEqual(self.stream_event(frames)["phase"], "cancelled")
+                    self.assertEqual(len(prompts), 1)
+                    self.assertEqual(self.rows(), original_rows)
+                    marker, = self.live_history()["touch_outcomes"]
+                    self.assertEqual((marker["id"], marker["outcome"]), (accepted["job_id"], "cancelled"))
+                    self.assertEqual(marker["detail"][0]["spot"], "belly")
+                    history = self.memory.build_prompt_messages(conversation_id=self.tab_a)
+                    self.assertNotIn("belly", str(history))
+                release.set()
+                self.assertIn(b'"phase": "reply"', first.get_data())
+                retry = self.client.post(f"/conversations/{self.tab_a}/touch-outcomes/{marker['id']}")
+                self.assertIn(b'"phase": "reply"', retry.get_data())
+                self.assertEqual(self.live_history()["touch_outcomes"], [])
+                self.assertEqual(len(prompts), 2)
+                self.assertIn("rubbed your belly", prompts[-1])
+            finally:
+                release.set()
+
+        lines = [str(call.args[0]) for call in printed.call_args_list
+                 if call.args and str(call.args[0]).startswith("[Touch]")]
+        received = next(line for line in lines if "spot=belly" in line)
+        group = received.split()[1]
+        self.assertIn("joined=False queued=True interrupted=True", received)
+        self.assertTrue(any(f"{group} queue wait ended wait_s=" in line for line in lines))
+        self.assertIn(f"[Touch] {group} cancelled", lines)
+        self.assertTrue(any("saved duration_s=" in line for line in lines))
+        self.assertNotIn(pack.assistant_reply_ENG, "\n".join(lines))
+
+    def test_disconnected_touch_finishes_and_logs_the_disconnect(self):
+        dispatched, release = Event(), Event()
+        pack = self.chat.AmadeusPack(assistant_reply_JPS="ちょっとね。", assistant_reply_ENG="Hey now.")
+
+        def generate(*_args):
+            dispatched.set()
+            self.assertTrue(release.wait(5))
+            return pack, "event"
+
+        finished = Event()
+        terminal = self.api._touch_terminal_event
+
+        def track_finish(*args, **kwargs):
+            try:
+                return terminal(*args, **kwargs)
+            finally:
+                finished.set()
+
+        with (
+            patch.object(self.touch, "_generate", side_effect=generate),
+            patch.object(self.api, "_touch_terminal_event", side_effect=track_finish),
+            patch("builtins.print") as printed,
+        ):
+            try:
+                with closing(self.post(stream=True, live_reply=True)) as response:
+                    self.assertEqual(self.stream_event(iter(response.response))["phase"], "accepted")
+                    self.assertTrue(dispatched.wait(3))
+            finally:
+                release.set()
+                self.assertTrue(finished.wait(3))
+            lines = [str(call.args[0]) for call in printed.call_args_list if call.args]
+            self.assertTrue(any("client disconnected" in line and line.startswith("[Touch] #") for line in lines))
+
     def test_natural_interruption_uses_only_a_literal_true_and_preserves_the_legacy_event(self):
         line = "This touch interrupted you while you were still speaking."
         with patch.object(self.touch, "datetime") as clock:
@@ -171,12 +266,20 @@ class TouchReactionTests(_Base):
             (ValueError(), 502, "Touch reaction failed"),
             (TimeoutError(), 504, "Touch reaction timed out"),
         ]:
-            with self.subTest(status_code=status_code), patch.object(self.touch, "_generate", side_effect=error):
+            with (
+                self.subTest(status_code=status_code),
+                patch.object(self.touch, "_generate", side_effect=error),
+                patch("builtins.print") as printed,
+            ):
                 with closing(self.post(stream=True)) as response:
                     frames = iter(response.response)
                     self.assertEqual(self.stream_event(frames)["phase"], "accepted")
                     self.assertEqual(self.stream_event(frames),
                                      {"phase": "error", "status_code": status_code, "message": message})
+                label = "timed out" if status_code == 504 else "failed error_type=ValueError"
+                self.assertTrue(any(call.args and str(call.args[0]).endswith(label)
+                                    and str(call.args[0]).startswith("[Touch] #")
+                                    for call in printed.call_args_list))
         self.assertEqual(self.rows(), before)
         with closing(self.post(stream=True, count=0)) as response:
             self.assertEqual(self.stream_event(iter(response.response)),
@@ -842,7 +945,7 @@ class SingleCallClientTests(TestCase):
 
 
 class TouchBlockRetryTests(TestCase):
-    """A provider block is logged with its reason and asked once more."""
+    """Provider blocks log numbered attempts and the actual retry decision."""
 
     def _run(self, outcomes, retries):
         import time as _time
@@ -850,6 +953,8 @@ class TouchBlockRetryTests(TestCase):
         from unittest.mock import patch
         import chat
         import llm
+        import reply_jobs
+        from touch_reactions import TouchLog
 
         class Context(list):
             reply_recall = None
@@ -877,14 +982,18 @@ class TouchBlockRetryTests(TestCase):
                 patch.object(chat, "_conversation_reply_prompt", return_value=[]), \
                 patch.object(chat, "_display_is_japanese", return_value=False), \
                 patch.object(chat, "_invoke_prompt", side_effect=invoke), \
-                patch("builtins.print") as printed:
+                patch("builtins.print") as printed, \
+                reply_jobs.work(reply_jobs.Job(1, None, None), trace=TouchLog()):
             try:
                 result = chat.generate_touch_pack(
                     1, lambda revision=None: (1, "[Touch event - the user patted your head.]"),
                     _time.monotonic() + 30, retries)
             except llm.TouchBlocked:
                 result = None
-        logged = [c.args[0] for c in printed.call_args_list if c.args and "[Touch] Reply blocked" in str(c.args[0])]
+        lines = [str(c.args[0]) for c in printed.call_args_list if c.args]
+        logged = [line for line in lines if " blocked attempt=" in line]
+        self.assertEqual(sum(" model call started attempt=" in line for line in lines), len(calls))
+        self.assertNotIn("promptFeedback", "\n".join(lines))
         return result, len(calls), logged
 
     def test_one_block_is_retried_and_logged(self):
@@ -892,7 +1001,7 @@ class TouchBlockRetryTests(TestCase):
         self.assertIsNotNone(result)
         self.assertEqual(calls, 2)
         self.assertEqual(len(logged), 1)
-        self.assertIn("content_filter", logged[0])
+        self.assertRegex(logged[0], r"^\[Touch\] #\d+ blocked attempt=1 retry=True$")
 
     def test_safety_finish_reason_counts_as_a_block(self):
         result, calls, logged = self._run(["safety", "ok"], retries=1)

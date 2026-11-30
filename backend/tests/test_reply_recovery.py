@@ -43,6 +43,129 @@ class ReplyRecoveryTests(_FreshAppTests):
         return self.client.get(f"/conversations/{self.conv}/reply-status",
                                query_string=query).get_json()
 
+    def cancel(self, job_id):
+        return self.client.post(f"/conversations/{self.conv}/reply-jobs/{job_id}/cancel").json["state"]
+
+    def live_history(self):
+        return self.client.post("/getMemory", json={"conversation_id": self.conv}).json["messages"]
+
+    def test_cancel_during_the_model_call_survives_reload_and_retry(self):
+        started, release, late_finished = threading.Event(), threading.Event(), threading.Event()
+        save = self.api.getOutputPacked
+        original = self.chat.AmadeusPack(assistant_reply_ENG="Discard this.", assistant_reply_JPS="遅い。")
+
+        def generate(*args, **kwargs):
+            if not started.is_set():
+                started.set()
+                self.assertTrue(release.wait(5))
+                return original
+            return self.pack
+
+        def track_pipeline(text, *args, **kwargs):
+            try:
+                return save(text, *args, **kwargs)
+            finally:
+                if text == self.body["user_input"]:
+                    late_finished.set()
+
+        model = self.patch(self.chat, "getResponsePacked", side_effect=generate)
+        self.patch(self.api, "getOutputPacked", side_effect=track_pipeline)
+        response = self.client.post("/", json={**self.body, "live_reply": True}, buffered=False)
+        try:
+            self.assertTrue(started.wait(3))
+            job_id = self.status(self.body["request_id"])["job_id"]
+            self.assertEqual(self.cancel(job_id), "cancelled")
+            self.assertEqual(events(response)[-1], {"phase": "cancelled"})
+            self.assertEqual(self.status(self.body["request_id"])["state"], "cancelled")
+            row, = self.live_history()
+            self.assertEqual((row["role"], row["reply_outcome"]), ("user", "cancelled"))
+            self.assertNotIn("reply_outcome", self.memory.load_memory_raw(self.conv, for_learning=True)[0])
+            self.mirror.assert_not_called()
+            self.assertFalse(self.api._speech_requests)
+            self.assertEqual(self.client.patch(f"/memory/{row['id']}", json={"content": "Edited"}).status_code, 200)
+            self.assertEqual(self.live_history()[0]["reply_outcome"], "cancelled")
+            retry = self.client.post(self.ask_again_url(row["id"]), json={"live_reply": True})
+            self.assertEqual(events(retry)[-1]["phase"], "reply")
+            self.assertEqual(model.call_args.args[0][-1]["content"], "Edited")
+            self.assertNotIn("cancelled", str(model.call_args.args[0]))
+        finally:
+            release.set()
+            self.assertTrue(late_finished.wait(3))
+            response.close()
+        user, reply = self.live_history()
+        self.assertNotIn("reply_outcome", user)
+        self.assertEqual((reply["content"], reply["reply_to"]), ("Hi.", user["id"]))
+        self.assertEqual([call.args[1:] for call in self.mirror.call_args_list],
+                         [("user", "Edited"), ("assistant", "こんにちは。")])
+
+    def test_cancel_after_sqlite_commit_leaves_the_reply_and_voice(self):
+        committed, release = threading.Event(), threading.Event()
+        sources = self.memory.set_message_sources
+
+        def pause_after_save(*args):
+            committed.set()
+            self.assertTrue(release.wait(5))
+            return sources(*args)
+
+        self.patch(self.chat, "getResponsePacked", return_value=self.pack)
+        self.patch(self.memory, "set_message_sources", side_effect=pause_after_save)
+        response = self.client.post("/", json={**self.body, "live_reply": True}, buffered=False)
+        try:
+            self.assertTrue(committed.wait(3))
+            job_id = self.jobs.current(self.conv).id
+            self.assertEqual(self.cancel(job_id), "done")
+        finally:
+            release.set()
+            event = events(response)[-1]
+            response.close()
+        self.assertEqual(event["phase"], "reply")
+        self.assertTrue(event["speech_id"])
+        self.assertEqual([row["role"] for row in self.live_history()], ["user", "assistant"])
+        self.assertNotIn("reply_outcome", self.live_history()[0])
+
+    def test_web_off_stream_reports_actual_steps_before_and_after_voice(self):
+        self.patch(self.memory, "load_web_access", return_value=False)
+        self.patch(self.chat, "_translation_llm", return_value=object())
+        self.patch(self.chat.voice_gate, "on_processor", return_value=False)
+        self.patch(self.chat, "_translate_reply_en", return_value="Hi.")
+
+        def generate(*args, **kwargs):
+            self.jobs.report("asking_again")
+            self.jobs.report("standard_lane")
+            return self.pack
+
+        self.patch(self.chat, "getResponsePackedVoiceFirst", side_effect=generate)
+        frames = events(self.client.post("/", json={**self.body, "live_reply": True}))
+        self.assertEqual([event["phase"] for event in frames if event["phase"] != "status"],
+                         ["ready", "voice", "text"])
+        self.assertEqual([event["step"] for event in frames if event["phase"] == "status"],
+                         ["thinking", "asking_again", "standard_lane", "preparing_voice", "writing_english"])
+
+    def test_retry_of_older_failed_reply_keeps_newer_answer_visible(self):
+        model = self.patch(self.chat, "getResponsePacked", side_effect=[RuntimeError("offline"), self.pack, self.pack])
+        original = events(self.client.post("/", json={**self.body, "live_reply": True}))[-1]
+        self.assertEqual(original["phase"], "error")
+        failed, = self.live_history()
+        self.assertEqual(failed["reply_outcome"], "failed")
+        newer = {**self.body, "live_reply": True, "request_id": str(uuid4()), "user_input": "Next"}
+        answer = events(self.client.post("/", json=newer))[-1]
+        retried = events(self.client.post(self.ask_again_url(failed["id"]), json={"live_reply": True}))[-1]
+        rows = self.live_history()
+        self.assertEqual([row["id"] for row in rows if row["role"] == "assistant"],
+                         [answer["assistant_id"], retried["assistant_id"]])
+        self.assertEqual(model.call_args.args[0][-1]["content"], self.body["user_input"])
+
+    def test_delete_dismisses_only_the_failed_reply(self):
+        self.patch(self.chat, "getResponsePacked", side_effect=RuntimeError("offline"))
+        events(self.client.post("/", json={**self.body, "live_reply": True}))
+        failed, = self.live_history()
+        response = self.client.delete(
+            f"/conversations/{self.conv}/messages/{failed['id']}/reply-outcome")
+        self.assertEqual(response.status_code, 200)
+        user, = self.live_history()
+        self.assertEqual((user["id"], user["content"], user["reply_outcome"]),
+                         (failed["id"], self.body["user_input"], "dismissed"))
+
     def test_saved_reply_replays_after_restart_and_tab_switch(self):
         model = self.patch(self.chat, "getResponsePacked", return_value=self.pack)
         first = events(self.client.post("/", json=self.body))[-1]

@@ -1,5 +1,5 @@
 import { getReplyStatus } from "./api";
-import type { MemoryMessage } from "./api";
+import type { MemoryMessage, ReplyStatus } from "./api";
 import { currentDevice } from "./clientContext";
 import type { ClientDevice } from "./clientContext";
 import type { ComposerBoxHandle } from "./components/ComposerBox";
@@ -95,11 +95,17 @@ export function reconcilePendingTurns(conversation: number, history: MemoryMessa
 }
 
 export function unansweredUserMessageId(history: MemoryMessage[]): number | undefined {
+  const answers = new Set<number>();
   for (let i = history.length - 1; i >= 0; i--) {
     const message = history[i];
     if (message.id == null || message.is_touch) continue;
-    if (message.role === "user") return message.id;
-    if (message.role === "assistant" && !message.is_aside && !message.is_greeting) return undefined;
+    if (message.role === "user") {
+      return message.reply_outcome === "dismissed" || answers.has(message.id) ? undefined : message.id;
+    }
+    if (message.role === "assistant" && !message.is_aside && !message.is_greeting) {
+      if (message.reply_to === undefined) return undefined;
+      answers.add(message.reply_to);
+    }
   }
 }
 
@@ -144,11 +150,11 @@ export function rememberDisplayedConversation(id: number) {
 }
 
 export async function waitForReply(
-  conversation: number, pending: PendingTurn | null, onBusy: () => void, signal?: AbortSignal,
+  conversation: number, pending: PendingTurn | null, onBusy: (status: ReplyStatus) => void, signal?: AbortSignal,
 ) {
   let status = await getReplyStatus(conversation, pending?.id, signal);
   while (status.busy) {
-    onBusy();
+    onBusy(status);
     await new Promise<void>((resolve) => setTimeout(resolve, POLL_MS));
     status = await getReplyStatus(conversation, pending?.id, signal);
   }

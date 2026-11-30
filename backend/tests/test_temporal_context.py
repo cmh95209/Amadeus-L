@@ -55,9 +55,10 @@ class TemporalContextTests(unittest.TestCase):
 
     def test_capture_precedes_insert_and_does_not_enter_memory(self):
         # Run the real orchestration function against a temporary SQLite store.
-        tree = ast.parse((ROOT / 'chat.py').read_text())
+        tree = ast.parse((ROOT / 'chat.py').read_text(encoding='utf-8'))
         functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-                     and n.name in {'getOutputPacked', '_invoke_prompt'}]
+                     and n.name in {'getOutputPacked', '_save_user_for_reply', '_pictures_for_reply',
+                                    '_recoverable_reply', '_invoke_prompt', '_invoke_reply_model'}]
         now = datetime(2026, 9, 6, 18, 42).astimezone()
         captures = []
         reply = SimpleNamespace(assistant_reply_ENG='Welcome back.',

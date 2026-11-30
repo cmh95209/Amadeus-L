@@ -540,18 +540,100 @@ def _sse_response(events):
     return response
 
 
+_LIVE_TERMINAL = {"reply", "text", "error", "cancelled", "superseded"}
+
+
+def _live_events(events, *, on_disconnect=None, show_slow=True):
+    slow_at = time.monotonic() + reply_jobs.SLOW_REPLY_S if show_slow else None
+    finished = False
+    try:
+        while True:
+            if slow_at is not None and time.monotonic() >= slow_at:
+                yield _sse({"phase": "status", "step": "slow", "text": ""})
+                slow_at = None
+            timeout = SSE_KEEPALIVE if slow_at is None else min(
+                SSE_KEEPALIVE, max(0.0, slow_at - time.monotonic()))
+            try:
+                event = events.get(timeout=timeout)
+            except queue.Empty:
+                if slow_at is None or time.monotonic() < slow_at:
+                    yield ": keep-alive\n\n"
+                continue
+            finished = event["phase"] in _LIVE_TERMINAL
+            yield _sse(event)
+            if finished:
+                return
+    except GeneratorExit:
+        if on_disconnect is not None and not finished:
+            on_disconnect()
+        raise
+
+
+def _status_event(step, text):
+    return {"phase": "status", "step": step, "text": text}
+
+
+def _live_reply_stream(job, run):
+    events = queue.Queue()
+    job.on_cancel = lambda: events.put({"phase": "cancelled"})
+    job.listen(lambda step, text: events.put(
+        {"phase": "ready", "job_id": job.id, "user_id": job.anchor_id}
+        if step == "ready" else _status_event(step, text)))
+
+    def runner():
+        terminal = None
+        timing.start_reports()
+        try:
+            with reply_jobs.work(job):
+                for event in run(events.put):
+                    if event["phase"] in _LIVE_TERMINAL:
+                        terminal = event
+                    else:
+                        events.put(event)
+        except reply_jobs.Cancelled:
+            if job.state != "cancelled":
+                terminal = {"phase": "cancelled"}
+        except Exception as exc:
+            try:
+                state = reply_jobs.fail(job)
+            except Exception as outcome_error:
+                state, exc = "failed", outcome_error
+            if state != "cancelled":
+                print("[Flask] LLM failure during live reply:", type(exc).__name__)
+                terminal = {"phase": "error", **_error_json(exc)}
+        finally:
+            if terminal is None or not terminal.get("incomplete"):
+                reply_jobs.finish(job)
+        if terminal is not None:
+            events.put(terminal)
+
+    threading.Thread(target=runner, daemon=True).start()
+    return _sse_response(_live_events(events))
+
+
+def _emit_aside(emit, assistant_id, pack):
+    speech_id = uuid.uuid4().hex
+
+    def register():
+        _register_speech(speech_id, pack.assistant_reply_JPS, assistant_id)
+        return speech_id
+
+    def revoke(key):
+        with _speech_requests_lock:
+            _speech_requests.pop(key, None)
+
+    reply_jobs.effect(register, revoke)
+    emit({"phase": "aside", "assistant_id": assistant_id, "response": pack.assistant_reply_ENG,
+          "japanese": pack.assistant_reply_JPS, "speech_id": speech_id})
+
+
 def _web_stream(work, finish, with_aside: bool, job=None):
     """Run `work()` (one reply, in a worker thread) and stream its progress;
     `finish(result)` builds the final "reply" event."""
     events = queue.Queue()
 
     def on_aside(assistant_id, pack):
-        speech_id = uuid.uuid4().hex
-        _register_speech(speech_id, pack.assistant_reply_JPS, assistant_id)
-        events.put(("aside", {"phase": "aside", "assistant_id": assistant_id,
-                              "response": pack.assistant_reply_ENG,
-                              "japanese": pack.assistant_reply_JPS,
-                              "speech_id": speech_id}))
+        _emit_aside(lambda event: events.put(("aside", event)), assistant_id, pack)
 
     def runner():
         chat._turn.progress = lambda step, text: events.put(
@@ -1099,15 +1181,37 @@ def _reply_payload(conv, user_id, assistant_id, display, spoken):
 def reply_status(conversation_id):
     if not memory.conversation_exists(conversation_id):
         abort(404)
-    busy = reply_jobs.current(conversation_id) is not None
+    job = reply_jobs.current(conversation_id)
+    busy = job is not None
     request_id = client_context.request_uuid(request.args.get("request_id"))
     user_id, reply = (None, None) if busy else memory.load_request_turn(conversation_id, request_id)
     busy = busy or reply_jobs.current(conversation_id) is not None
-    state = "busy" if busy else "done" if reply else "interrupted" if user_id else "unknown"
+    outcome = memory.load_reply_outcome(conversation_id, user_id) if user_id is not None and not reply else None
+    state = ("busy" if busy else "done" if reply else outcome if outcome in ("cancelled", "failed")
+             else "interrupted" if user_id else "unknown")
     response = jsonify({"busy": busy, "state": state, "conversation_id": conversation_id,
-                        "user_id": user_id, "assistant_id": reply[0] if reply else None})
+                        "user_id": user_id, "assistant_id": reply[0] if reply else None,
+                        **reply_jobs.progress_fields(job)})
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@application.route("/conversations/<int:conv>/reply-jobs/<uuid:job_id>/cancel", methods=["POST"])
+def cancel_reply(conv, job_id):
+    return jsonify({"state": reply_jobs.cancel(conv, str(job_id))})
+
+
+@application.route("/conversations/<int:conv>/messages/<int:message_id>/reply-outcome", methods=["DELETE"])
+def dismiss_reply_outcome(conv, message_id):
+    job = reply_jobs.claim(conv)
+    if job is None:
+        return _busy_reply(conv)
+    try:
+        if not memory.dismiss_reply_outcome(conv, message_id):
+            abort(404)
+        return jsonify({"status": "ok"})
+    finally:
+        reply_jobs.finish(job)
 
 
 @application.route("/", methods=["POST"])
@@ -1131,7 +1235,8 @@ def ask_again(conv, message_id):
 
 
 def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
-    job = reply_jobs.claim(conv, request_id)
+    live = content.get("live_reply") is True
+    job = reply_jobs.claim(conv, request_id, recovery=live)
     if job is None:
         return _busy_reply(conv)
     handed_off = False
@@ -1173,8 +1278,30 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
                 return _reply_payload(conv_id, user_id, assistant_id,
                                       pack.assistant_reply_ENG, pack.assistant_reply_JPS)
 
-            response = _web_stream(lambda: getOutputPacked(user_input, attachment_ids, **options),
-                                   finish, with_aside=existing_user_id is None, job=job)
+            def work():
+                return getOutputPacked(user_input, attachment_ids, **options)
+
+            def live_web(emit):
+                chat._turn.aside_emit = (lambda mid, pack: _emit_aside(emit, mid, pack)
+                                         ) if existing_user_id is None else None
+                try:
+                    result = work()
+                    reply_jobs.report("preparing_voice")
+                    yield finish(result)
+                finally:
+                    chat._turn.aside_emit = None
+
+            response = (_live_reply_stream(job, live_web) if live else
+                        _web_stream(work, finish, with_aside=existing_user_id is None, job=job))
+            handed_off = True
+            return response
+
+        if live:
+            def live_voice(_emit):
+                turn = chat.getOutputPackedVoiceFirst(user_input, attachment_ids, job=job, **options)
+                yield from _voice_first_events(turn, content, started)
+
+            response = _live_reply_stream(job, live_voice)
             handed_off = True
             return response
 
@@ -1191,6 +1318,10 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
 
 
 def _voice_first_response(turn, content, started):
+    return _sse_response(_sse(event) for event in _voice_first_events(turn, content, started))
+
+
+def _voice_first_events(turn, content, started):
     timing.line_ready(turn.assistant_id, started)
     print("\n[Flask]: JPS (voice-first call 1):", turn.pack.assistant_reply_JPS)
 
@@ -1203,51 +1334,33 @@ def _voice_first_response(turn, content, started):
     if voice_ready is not None:
         voice_ready(speech_id, hold_english=bool(content.get("voice_early")))
 
-    def generate():
-        yield "data: " + json.dumps(
-            {"phase": "voice", "speech_id": speech_id, "user_id": turn.user_id,
+    yield {"phase": "voice", "speech_id": speech_id, "user_id": turn.user_id,
              "assistant_id": turn.assistant_id, "conversation_id": turn.conv_id,
              "japanese": turn.pack.assistant_reply_JPS,
-             "doc_reads": memory.load_message_doc_reads(turn.assistant_id)},
-            ensure_ascii=False) + "\n\n"
-        # Wait (bounded) for the background English backfill; her voice is
-        # already playing by the time this line runs. Longer than the voice
-        # gate's cap (90 s): in "early" mode on a processor voice the English
-        # line is written only after she finished speaking.
-        # 2026-11-19: a rate-limited English line waits and retries in the
-        # background; the page is told at once ("text_pending" -> it shows
-        # "Translation loading..." with her Japanese line). Bounded by the
-        # voice wait + the retry wait.
-        pending = getattr(turn, "en_pending", None)
-        deadline = time.monotonic() + 300.0
-        english = None
-        if pending is not None:
-            told = False
-            while time.monotonic() < deadline:
-                if getattr(turn, "_en_event").wait(1.0):
-                    break
-                if not told and pending.is_set():
-                    told = True
-                    yield "data: " + json.dumps(
-                        {"phase": "text_pending", "assistant_id": turn.assistant_id},
-                        ensure_ascii=False) + "\n\n"
-            english = turn.wait_en(timeout=0.1)
-        else:
-            english = turn.wait_en(timeout=180.0)
-        failed = bool(getattr(turn, "en_failed", False))
-        incomplete = pending is not None and not turn._en_event.is_set()
-        error = getattr(turn, "en_error", "")
-        yield "data: " + json.dumps(
-            {"phase": "text", "assistant_id": turn.assistant_id, "response": english,
+             "doc_reads": memory.load_message_doc_reads(turn.assistant_id)}
+    # In early-voice mode on a processor, English waits until speech finishes.
+    # A rate limit can also put translation into its own background retry.
+    pending = getattr(turn, "en_pending", None)
+    deadline = time.monotonic() + 300.0
+    if pending is not None:
+        told = False
+        while time.monotonic() < deadline:
+            if turn._en_event.wait(1.0):
+                break
+            if not told and pending.is_set():
+                told = True
+                yield {"phase": "text_pending", "assistant_id": turn.assistant_id}
+        english = turn.wait_en(timeout=0.1)
+    else:
+        english = turn.wait_en(timeout=180.0)
+    failed = bool(getattr(turn, "en_failed", False))
+    incomplete = pending is not None and not turn._en_event.is_set()
+    error = getattr(turn, "en_error", "")
+    yield {"phase": "text", "assistant_id": turn.assistant_id, "response": english,
              # True: no English line - "response" is her Japanese line (old
              # clients show it); the page shows "Translate again" instead.
              "translation_failed": failed, "incomplete": incomplete,
-             **({"message": error} if error else {})},
-            ensure_ascii=False) + "\n\n"
-
-    response = Response(generate(), mimetype="text/event-stream")
-    response.headers["Cache-Control"] = "no-store"
-    return response
+             **({"message": error} if error else {})}
 
 @application.route("/speech/<speech_id>", methods=["GET"])
 def speech(speech_id):
@@ -1390,7 +1503,9 @@ def getCurrLLMModel():
 def getMemory():
     print("[Flask] /getMemory triggered")
     conv = _conversation_from(request.get_json(silent=True) or {})
-    response = jsonify({"status": "ok", "messages": memory.load_memory_raw(conv),
+    touch_outcomes = []
+    response = jsonify({"status": "ok", "messages": memory.load_memory_raw(conv, touch_outcomes=touch_outcomes),
+                        "touch_outcomes": touch_outcomes,
                         "conversation_id": conv})
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -1462,17 +1577,26 @@ def _recorded_touch_payload(reply):
 
 @application.route("/doSpecialInteraction", methods=["POST"])
 def doSpecialInteraction():
+    trace = touch_reactions.TouchLog()
     data = request.get_json(silent=True)
     interaction_value = data.get("interaction_value") if isinstance(data, dict) else None
     if type(interaction_value) is not int:
+        trace("failed", error_type="InvalidInteraction")
         return jsonify({"message": "Interaction must be an integer"}), 400
     spot = touch_reactions.legacy_spot(interaction_value)
     if spot is None:
+        trace("failed", error_type="UnknownInteraction")
         return jsonify({"message": "Unknown interaction"}), 400
+    trace.received((touch_reactions.Burst(spot, 1, 0, None),))
     try:
         reply = touch_reactions.recorded_reaction(memory.load_active_conversation(), spot)
-    except touch_reactions.Superseded:
+    except touch_reactions.Superseded as exc:
+        trace("superseded", why=str(exc) or "conversation changed")
         return jsonify({"message": "Conversation not found"}), 404
+    except Exception as exc:
+        trace("failed", error_type=type(exc).__name__)
+        raise
+    trace("saved", duration_s=f"{time.monotonic() - trace.started:.2f}")
     reply.pop("touch_detail", None)
     return jsonify(_recorded_touch_payload(reply))
 
@@ -1489,64 +1613,70 @@ def touch_reaction_setting():
     return jsonify({"value": value})
 
 
-def _touch_result(conversation_id, burst, mode, *, on_accepted=None):
+def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=None,
+                  trace=None, retry_id=None):
+    trace = trace or touch_reactions.TouchLog()
     try:
         if mode == touch_reactions.PRE_RECORDED:
+            trace.received(burst.bursts, interrupted=burst.interrupted)
             if not touch_reactions.has_recording(burst.bursts[0].spot):
+                trace("failed", error_type="NoRecording")
                 return {"message": "No recorded line for this spot"}, 400
-            return _recorded_touch_payload(touch_reactions.recorded_reaction(
+            payload = _recorded_touch_payload(touch_reactions.recorded_reaction(
                 conversation_id, burst.bursts[0].spot, after_user_id=burst.after_user_id,
                 burst=burst.bursts[0],
-            )), 200
-        if memory.load_ceremony_state() != memory.CEREMONY_DONE or not has_api_key():
-            return {"message": "Touch reaction failed"}, 503
+            ))
+            trace("saved", duration_s=f"{time.monotonic() - trace.started:.2f}")
+            return payload, 200
+        available = memory.load_ceremony_state() == memory.CEREMONY_DONE and has_api_key()
         reply, owns_speech = touch_reactions.natural_reaction(
-            conversation_id, burst, on_accepted=on_accepted,
+            conversation_id, burst, on_accepted=on_accepted, on_status=on_status, trace=trace,
+            retry_id=retry_id, model_available=available,
         )
         if owns_speech:
             reply = {**reply, "speech_id": _mint_speech_id_text(reply["japanese"], reply["response_id"])}
         return {"status": "ok", **reply}, 200
-    except touch_reactions.Superseded:
+    except touch_reactions.Superseded as exc:
+        trace("superseded", why=str(exc) or "conversation changed")
         return {"superseded": True}, 409
+    except reply_jobs.Cancelled:
+        trace("cancelled")
+        return {"cancelled": True}, 409
     except TimeoutError:
+        trace("timed out")
         return {"message": "Touch reaction timed out"}, 504
     except Exception as exc:
-        print("[Touch] Reaction failed:", type(exc).__name__)
-        return {"message": "Touch reaction failed"}, 502
+        trace("failed", error_type=type(exc).__name__)
+        return {"message": "Touch reaction failed"}, 503 if isinstance(exc, touch_reactions.TouchUnavailable) else 502
 
 
 def _touch_terminal_event(payload, status_code):
     if status_code == 200:
         return {"phase": "reply", **payload}
-    phase = "superseded" if status_code == 409 else "error"
+    phase = "cancelled" if payload.get("cancelled") else "superseded" if status_code == 409 else "error"
     return {"phase": phase, "status_code": status_code, **payload}
 
 
-def _touch_stream(conversation_id, burst, mode):
+def _touch_stream(conversation_id, burst, mode, *, live=False, retry_id=None):
     events = queue.Queue()
+    trace = touch_reactions.TouchLog()
 
-    def accepted(detail, joined):
-        events.put({"phase": "accepted", "touch_detail": detail, "joined": joined})
+    def accepted(detail, joined, job_id):
+        events.put({"phase": "accepted", "touch_detail": detail, "joined": joined,
+                    **({"job_id": job_id} if live else {})})
 
     def runner():
-        payload, status_code = _touch_result(conversation_id, burst, mode, on_accepted=accepted)
+        payload, status_code = _touch_result(
+            conversation_id, burst, mode, on_accepted=accepted, trace=trace, retry_id=retry_id,
+            on_status=(lambda step, text: events.put(_status_event(step, text))) if live else None,
+        )
         events.put(_touch_terminal_event(payload, status_code))
 
     # The request can finish saving the pair even if the page closes its stream.
     threading.Thread(target=runner, daemon=True).start()
 
-    def generate():
-        while True:
-            try:
-                event = events.get(timeout=SSE_KEEPALIVE)
-            except queue.Empty:
-                yield ": keep-alive\n\n"
-                continue
-            yield _sse(event)
-            if event["phase"] != "accepted":
-                return
-
-    return _sse_response(generate())
+    return _sse_response(_live_events(events, on_disconnect=lambda: trace("client disconnected"),
+                                      show_slow=live))
 
 
 @application.route("/conversations/<int:conversation_id>/touch", methods=["POST"])
@@ -1563,14 +1693,32 @@ def touch_conversation(conversation_id):
     try:
         burst = touch_reactions.validate_burst(data)
     except ValueError as exc:
+        touch_reactions.TouchLog()("failed", error_type=type(exc).__name__)
         return reject({"message": str(exc)}, 400)
     mode = touch_reactions.load_mode()
     if data.get("mode") != mode:
+        trace = touch_reactions.TouchLog()
+        trace.received(burst.bursts, interrupted=burst.interrupted)
+        trace("superseded", why="touch mode changed")
         return reject({"mode": mode, "superseded": True}, 409)
     if stream:
-        return _touch_stream(conversation_id, burst, mode)
+        return _touch_stream(conversation_id, burst, mode, live=data.get("live_reply") is True)
     payload, status_code = _touch_result(conversation_id, burst, mode)
     return jsonify(payload), status_code
+
+
+@application.route("/conversations/<int:conv>/touch-outcomes/<uuid:outcome_id>", methods=["DELETE", "POST"])
+def touch_outcome(conv, outcome_id):
+    key = str(outcome_id)
+    if request.method == "DELETE":
+        return (jsonify({"status": "ok"}) if touch_reactions.delete_outcome(conv, key)
+                else (jsonify({"message": "Touch response is unavailable"}), 409))
+    saved = memory.load_touch_retry(conv, key)
+    if saved is None:
+        abort(404)
+    # A retry is a new reaction to the same gesture in the current chat.
+    burst = touch_reactions.validate_burst({**saved, "after_user_id": memory.latest_user_message_id(conv)})
+    return _touch_stream(conv, burst, touch_reactions.NATURAL, live=True, retry_id=key)
 
 
 @application.route("/getWebAccess", methods=["GET"])

@@ -423,6 +423,7 @@ class ChatGPTClient(ChatOpenAI):
                                        timeout=(min(5.0, timeout), timeout)) as response:
                         result = _chat_result(_read_response(response), token)
                 except (_RejectedToken, _WithdrawnScope) as exc:
+                    reply_jobs.check_cancelled()
                     if refreshed or isinstance(exc, _WithdrawnScope):
                         chatgpt_auth.discard_session(token, generation)
                         raise
@@ -432,6 +433,7 @@ class ChatGPTClient(ChatOpenAI):
                     _check_background()
                     token = chatgpt_auth.access_token(token, generation=generation)
                 except requests.RequestException as exc:
+                    reply_jobs.check_cancelled()
                     # Only the error's type is logged: never the request or the token.
                     kind = type(exc).__name__
                     if self.single_call or network_retries >= NETWORK_RETRIES or isinstance(exc, requests.ReadTimeout):

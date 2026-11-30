@@ -3,7 +3,7 @@ import type { InteractionName } from "./interactions";
 // Keep payload bounds in sync with backend/touch_reactions.py.
 export const TOUCH_TUNABLES = {
   windowMs: 1_500,
-  // Press-and-hold on hands/waist: shorter presses are taps; holds count up to the cap.
+  // Shorter presses are taps. Holds count up to the cap.
   holdMinMs: 400,
   holdCapMs: 3_000,
   motionCooldownMs: 4_000,
@@ -78,15 +78,19 @@ export class TouchHold {
 
 type Pending = {
   first: number;
-  spots: Map<InteractionName, { first: number; burst: TouchBurst }>;
+  spots: Map<InteractionName | typeof CHEST_GROUP, { first: number; burst: TouchBurst }>;
   timer: Timer;
-  deliver: (bursts: TouchBurst[]) => void;
+  deliver: Deliver;
 };
+
+type Deliver = (bursts: TouchBurst[], chestBurst?: TouchBurst) => void;
+const CHEST_GROUP = Symbol("chest group");
+const CHEST_SPOTS = new Set<InteractionName>(["chest", "left_breast", "right_breast"]);
 
 /** A fixed window groups taps on any spot, with separate counts and pacing. */
 export class TouchBursts {
   private pending?: Pending;
-  private readonly lastTap = new Map<InteractionName, number>();
+  private readonly lastTap = new Map<InteractionName | typeof CHEST_GROUP, number>();
   private readonly lastMotion = new Map<InteractionName, number>();
   private busyTaps = 0;
 
@@ -96,13 +100,22 @@ export class TouchBursts {
     if (this.pending !== pending) return;
     this.time.clear(pending.timer);
     this.pending = undefined;
-    pending.deliver(Array.from(pending.spots.values(), (spot) => spot.burst));
+    const chest = pending.spots.get(CHEST_GROUP)?.burst;
+    pending.spots.delete(CHEST_GROUP);
+    pending.deliver(Array.from(pending.spots.values(), (spot) => spot.burst), chest);
   }
 
-  tap(spot: InteractionName, deliver?: (bursts: TouchBurst[]) => void) {
-    const now = this.time.now();
+  private remember(spot: InteractionName | typeof CHEST_GROUP, now: number) {
     const previous = this.lastTap.get(spot);
     this.lastTap.set(spot, now);
+    return previous === undefined ? null : Math.min(TOUCH_TUNABLES.maxSinceMs, Math.round(now - previous));
+  }
+
+  private add(spot: InteractionName, deliver: Deliver | undefined, holdMs?: number) {
+    const now = this.time.now();
+    const since = this.remember(spot, now);
+    const chest = CHEST_SPOTS.has(spot);
+    const chestSince = chest ? this.remember(CHEST_GROUP, now) : null;
     if (!deliver) {
       this.busyTaps += 1;
       return;
@@ -110,54 +123,45 @@ export class TouchBursts {
     if (this.pending && now - this.pending.first >= TOUCH_TUNABLES.windowMs) {
       this.finish(this.pending);
     }
-    const activeSpot = this.pending?.spots.get(spot);
+    if (!this.pending) {
+      const pending: Pending = {
+        first: now, spots: new Map(), deliver,
+        timer: this.time.set(() => this.finish(pending), TOUCH_TUNABLES.windowMs),
+      };
+      this.pending = pending;
+    }
+    this.addToSpot(this.pending, spot, now, since, holdMs);
+    // The server may use the same timing as if all three spots had been chest.
+    if (chest) this.addToSpot(this.pending, CHEST_GROUP, now, chestSince, holdMs);
+  }
+
+  private addToSpot(pending: Pending, spot: InteractionName | typeof CHEST_GROUP, now: number,
+                    since: number | null, holdMs?: number) {
+    const activeSpot = pending.spots.get(spot);
     if (activeSpot) {
-      if (activeSpot.burst.count < TOUCH_TUNABLES.maxTaps) {
+      if (holdMs !== undefined) {
+        activeSpot.burst.hold_ms = Math.max(activeSpot.burst.hold_ms ?? 0, holdMs);
+      } else if (activeSpot.burst.count < TOUCH_TUNABLES.maxTaps) {
         activeSpot.burst.count += 1;
         activeSpot.burst.elapsed_ms = Math.round(now - activeSpot.first);
       }
       return;
     }
     const burst: TouchBurst = {
-      spot, count: 1, elapsed_ms: 0,
-      since_ms: previous === undefined ? null : Math.min(TOUCH_TUNABLES.maxSinceMs, Math.round(now - previous)),
+      spot: spot === CHEST_GROUP ? "chest" : spot, count: 1, elapsed_ms: 0, since_ms: since,
     };
-    if (!this.pending) {
-      const pending: Pending = {
-        first: now, spots: new Map(), deliver,
-        timer: this.time.set(() => this.finish(pending), TOUCH_TUNABLES.windowMs),
-      };
-      this.pending = pending;
-    }
-    this.pending.spots.set(spot, { first: now, burst });
+    if (holdMs !== undefined) burst.hold_ms = holdMs;
+    pending.spots.set(spot, { first: now, burst });
+  }
+
+  tap(spot: InteractionName, deliver?: Deliver) {
+    this.add(spot, deliver);
   }
 
   /** A finished hold (ms, capped) joins the current window like a tap would. */
-  hold(spot: InteractionName, ms: number, deliver: (bursts: TouchBurst[]) => void) {
+  hold(spot: InteractionName, ms: number, deliver: Deliver) {
     const holdMs = Math.max(1, Math.min(TOUCH_TUNABLES.holdCapMs, Math.round(ms)));
-    const now = this.time.now();
-    const previous = this.lastTap.get(spot);
-    this.lastTap.set(spot, now);
-    if (this.pending && now - this.pending.first >= TOUCH_TUNABLES.windowMs) {
-      this.finish(this.pending);
-    }
-    const activeSpot = this.pending?.spots.get(spot);
-    if (activeSpot) {
-      activeSpot.burst.hold_ms = Math.max(activeSpot.burst.hold_ms ?? 0, holdMs);
-      return;
-    }
-    const burst: TouchBurst = {
-      spot, count: 1, elapsed_ms: 0, hold_ms: holdMs,
-      since_ms: previous === undefined ? null : Math.min(TOUCH_TUNABLES.maxSinceMs, Math.round(now - previous)),
-    };
-    if (!this.pending) {
-      const pending: Pending = {
-        first: now, spots: new Map(), deliver,
-        timer: this.time.set(() => this.finish(pending), TOUCH_TUNABLES.windowMs),
-      };
-      this.pending = pending;
-    }
-    this.pending.spots.set(spot, { first: now, burst });
+    this.add(spot, deliver, holdMs);
   }
 
   previousBusyTaps() {

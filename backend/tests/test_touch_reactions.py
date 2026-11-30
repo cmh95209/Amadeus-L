@@ -230,6 +230,7 @@ class TouchReactionTests(_Base):
             {"elapsed_ms": 1501}, {"count": 1}, {"since_ms": -1},
             {"busy_taps": 65}, {"after_user_id": None},
             {"bursts": []}, {"bursts": [{}] * (self.touch.MAX_BURSTS_PER_REACTION + 1)},
+            {"chest_burst": {"spot": "chest", "count": 1, "elapsed_ms": 0}},
         )
         with patch.object(self.chat, "get_llm") as llm:
             for changes in invalid:
@@ -243,8 +244,9 @@ class TouchReactionTests(_Base):
             ({"spot": "right_hand", "count": 1, "elapsed_ms": 0, "hold_ms": 2340},
              "held your right hand for 2.3 seconds."),
             ({"spot": "left_waist", "count": 1, "elapsed_ms": 0, "hold_ms": 3000},
-             "held your waist for 3 seconds."),
-            ({"spot": "right_waist", "count": 2, "elapsed_ms": 500}, "touched your waist (2 taps over 500 ms)."),
+             "held the left side of your waist for 3 seconds."),
+            ({"spot": "right_waist", "count": 2, "elapsed_ms": 500},
+             "touched the right side of your waist (2 taps over 500 ms)."),
         )
         for changes, fact in cases:
             with self.subTest(changes=changes):
@@ -257,25 +259,181 @@ class TouchReactionTests(_Base):
                     "spot": changes["spot"], "count": changes["count"], "hold_ms": changes.get("hold_ms"),
                 }])
 
-    def test_holds_are_capped_and_only_for_hands_and_waist(self):
+    def test_lips_and_paired_spot_tap_wording(self):
+        self.touch.stats.set_stat("trust", 110)
+        cases = {
+            "left_breast": "brushed their hand against your left breast",
+            "right_breast": "brushed their hand against your right breast",
+            "lips": "touched your lips gently",
+            "left_cheek": "poked your left cheek",
+            "right_cheek": "poked your right cheek",
+            "left_arm": "poked your left arm",
+            "right_arm": "poked your right arm",
+            "left_shoulder": "poked your left shoulder",
+            "right_shoulder": "poked your right shoulder",
+            "left_hand": "touched your left hand",
+            "right_hand": "touched your right hand",
+            "left_waist": "touched the left side of your waist",
+            "right_waist": "touched the right side of your waist",
+        }
+        for spot, action in cases.items():
+            with self.subTest(spot=spot):
+                fake = _FakeLLM()
+                with self.patched(fake):
+                    response = self.post(spot=spot, count=1, elapsed_ms=0, busy_taps=0)
+                self.assertEqual(response.status_code, 200, response.json)
+                self.assertIn(f"The user {action}.", self.prompt_text(fake))
+                self.assertEqual(response.json["touch_detail"], [
+                    {"spot": spot, "count": 1, "hold_ms": None},
+                ])
+
+    def test_hold_wording_and_bounds_for_each_hold_spot(self):
+        self.touch.stats.set_stat("trust", 110)
+        cases = {
+            "chest": "held their hand over your chest",
+            "left_breast": "touched your left breast",
+            "right_breast": "touched your right breast",
+            "lips": "gently brushed their finger across your lips",
+            "left_cheek": "caressed your left cheek",
+            "right_cheek": "caressed your right cheek",
+            "head": "stroked your head",
+            "left_arm": "held your left arm",
+            "right_arm": "held your right arm",
+            "neck": "caressed your neck",
+            "belly": "rubbed your belly",
+            "left_shoulder": "massaged your left shoulder",
+            "right_shoulder": "massaged your right shoulder",
+            "left_hand": "held your left hand",
+            "right_hand": "held your right hand",
+            "left_waist": "held the left side of your waist",
+            "right_waist": "held the right side of your waist",
+        }
+        for spot, action in cases.items():
+            with self.subTest(spot=spot):
+                changes = {"spot": spot, "count": 1, "elapsed_ms": 0}
+                for ms in (1, self.touch.MAX_HOLD_MS):
+                    request = self.touch.validate_burst(self.burst(hold_ms=ms, **changes))
+                    self.assertEqual(request.bursts[0].hold_ms, ms)
+                for ms in (0, self.touch.MAX_HOLD_MS + 1, True, 400.5):
+                    with self.assertRaisesRegex(ValueError, "Invalid touch burst"):
+                        self.touch.validate_burst(self.burst(hold_ms=ms, **changes))
+                fake = _FakeLLM()
+                with self.patched(fake):
+                    response = self.post(hold_ms=2340, busy_taps=0, **changes)
+                self.assertEqual(response.status_code, 200, response.json)
+                self.assertIn(f"The user {action} for 2.3 seconds.", self.prompt_text(fake))
+                self.assertEqual(response.json["touch_detail"], [
+                    {"spot": spot, "count": 1, "hold_ms": 2340},
+                ])
+
+    def test_legacy_arm_rejects_holds(self):
         with patch.object(self.chat, "get_llm") as llm:
-            for changes in ({"spot": "left_hand", "count": 1, "elapsed_ms": 0, "hold_ms": 3001},
-                            {"spot": "left_hand", "count": 1, "elapsed_ms": 0, "hold_ms": 0},
-                            {"spot": "head", "count": 1, "elapsed_ms": 0, "hold_ms": 1000}):
-                with self.subTest(changes=changes):
-                    self.assertEqual(self.post(**changes).status_code, 400)
+            self.assertEqual(self.post(spot="arm", count=1, elapsed_ms=0, hold_ms=1000).status_code, 400)
         llm.assert_not_called()
 
-    def test_pre_recorded_has_no_line_for_hands_or_waist(self):
+    def test_below_110_breasts_use_chest_wording_and_lips_hold_becomes_tap(self):
+        stats = self.touch.stats
+        stats.set_stat("trust", 109.99)
+        cases = (
+            ("left_breast", None, "chest", None, "touched your chest"),
+            ("right_breast", 2340, "chest", 2340, "held their hand over your chest for 2.3 seconds"),
+            ("lips", 2340, "lips", None, "touched your lips gently"),
+            ("lips", None, "lips", None, "touched your lips gently"),
+        )
+        for spot, hold_ms, saved_spot, saved_hold, action in cases:
+            with self.subTest(spot=spot, hold_ms=hold_ms):
+                fake = _FakeLLM()
+                with self.patched(fake):
+                    response = self.post(spot=spot, count=1, elapsed_ms=0, hold_ms=hold_ms, busy_taps=0)
+                self.assertEqual(response.status_code, 200, response.json)
+                self.assertIn(f"The user {action}.", self.prompt_text(fake))
+                expected = [{"spot": saved_spot, "count": 1, "hold_ms": saved_hold}]
+                self.assertEqual(response.json["touch_detail"], expected)
+                self.assertEqual(self.memory.load_memory_raw(self.tab_a)[-2]["touch_detail"], expected)
+        self.assertAlmostEqual(stats.load_stat("trust"), 109.99)
+
+    def test_breast_taps_merge_with_chest_only_below_110(self):
+        bursts = [
+            {"spot": spot, "count": 1, "elapsed_ms": 0, "since_ms": None}
+            for spot in ("left_breast", "chest", "right_breast")
+        ]
+        chest = {"spot": "chest", "count": 3, "elapsed_ms": 510, "since_ms": 2200}
+        self.touch.stats.set_stat("trust", 109.99)
+        raw = self.touch.validate_burst(self.burst(bursts=bursts))
+        self.assertEqual(self.touch._natural_bursts(raw), (self.touch.Burst("chest", 3, 0, None),))
+        for trust in (109.99, 110):
+            with self.subTest(trust=trust):
+                self.touch.stats.set_stat("trust", trust)
+                fake = _FakeLLM()
+                with self.patched(fake):
+                    response = self.post(bursts=bursts, chest_burst=chest, busy_taps=0)
+                self.assertEqual(response.status_code, 200, response.json)
+                if trust == 110:
+                    expected = [{"spot": b["spot"], "count": 1, "hold_ms": None} for b in bursts]
+                    event = fake.messages[-1]["content"]
+                    self.assertIn("brushed their hand against your left breast", event)
+                    self.assertIn("brushed their hand against your right breast", event)
+                else:
+                    expected = [{"spot": "chest", "count": 3, "hold_ms": None}]
+                    event = fake.messages[-1]["content"]
+                    self.assertIn("The user touched your chest (3 taps over 510 ms). "
+                                  "Time since previous touch on this spot: 2.2 seconds.", event)
+                    self.assertNotIn("breast", event)
+                self.assertEqual(response.json["touch_detail"], expected)
+                self.assertEqual(self.memory.load_memory_raw(self.tab_a)[-2]["touch_detail"], expected)
+
+    def test_two_head_holds_in_one_reaction_award_trust_once(self):
+        stats = self.touch.stats
+        stats.set_stat("trust", 10)
+        head_hold = {"spot": "head", "count": 1, "elapsed_ms": 0, "hold_ms": 1300}
+        fake = _FakeLLM()
+        with self.patched(fake):
+            response = self.post(bursts=[head_hold, {**head_hold, "hold_ms": 1900}])
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertIn("The user stroked your head for 1.3 seconds.", self.prompt_text(fake))
+        self.assertAlmostEqual(stats.load_stat("trust"), 10 + self.touch.HEAD_TRUST_DELTA)
+
+    def test_pre_recorded_has_no_line_for_face_hands_or_waist(self):
         self.client.post("/touchReactionSetting", json={"value": "pre-recorded"})
         before = self.rows()
         with patch.object(self.chat, "get_llm") as llm:
-            for spot in ("left_hand", "right_waist"):
+            for spot in ("lips", "left_cheek", "right_cheek", "left_hand", "right_waist"):
                 with self.subTest(spot=spot):
-                    response = self.post(spot=spot, mode="pre-recorded", count=1, elapsed_ms=0)
-                    self.assertEqual(response.status_code, 400)
+                    for hold_ms in (None, 1000):
+                        response = self.post(spot=spot, mode="pre-recorded", count=1,
+                                             elapsed_ms=0, hold_ms=hold_ms)
+                        self.assertEqual(response.status_code, 400)
+                        self.assertEqual(response.json["message"], "No recorded line for this spot")
         llm.assert_not_called()
         self.assertEqual(self.rows(), before)
+
+    def test_pre_recorded_holds_use_tap_lines_and_breasts_use_chest_lines(self):
+        self.touch.stats.set_stat("trust", 10)
+        self.touch.save_mode("pre-recorded")
+        clips = Path(self.directory.name) / "touch_clips"
+        clips.mkdir()
+        filenames = {
+            "chest": "special", "left_breast": "special", "right_breast": "special",
+            "head": "head", "neck": "neck", "belly": "belly", "left_arm": "arm",
+            "right_arm": "arm", "left_shoulder": "arm", "right_shoulder": "arm",
+        }
+        for name in set(filenames.values()):
+            (clips / f"kurisu_{name}_1.wav").touch()
+        with patch.object(self.chat, "get_llm") as llm, \
+                patch.object(self.touch.random, "choice", side_effect=lambda variants: variants[0]), \
+                patch.object(self.api.voice_lang, "REACTION_AUDIO_DIR", clips), \
+                patch.object(self.api.voice_lang, "get", return_value="ja"):
+            for spot, name in filenames.items():
+                with self.subTest(spot=spot):
+                    changes = {"spot": spot, "mode": "pre-recorded", "count": 1, "elapsed_ms": 0}
+                    tap = self.post(**changes)
+                    hold = self.post(hold_ms=1500, **changes)
+                    self.assertEqual((tap.status_code, hold.status_code), (200, 200))
+                    self.assertEqual(tap.json["audio_url"], f"/reaction_audio/kurisu_{name}_1.wav")
+                    self.assertEqual(hold.json["audio_url"], tap.json["audio_url"])
+                    self.assertEqual(hold.json["japanese"], tap.json["japanese"])
+                    self.assertEqual(hold.json["touch_detail"], [{"spot": spot, "count": 1, "hold_ms": 1500}])
+        llm.assert_not_called()
 
     def test_legacy_arm_alias_and_recorded_shoulders(self):
         clips = Path(self.directory.name) / "touch_clips"
@@ -508,3 +666,72 @@ class SingleCallClientTests(TestCase):
                     with self.assertRaisesRegex(ValueError, "Touch reaction returned no message"):
                         client.invoke("test")
                 respond.assert_called_once()
+
+
+class TouchBlockRetryTests(TestCase):
+    """A provider block is logged with its reason and asked once more."""
+
+    def _run(self, outcomes, retries):
+        import time as _time
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import chat
+        import llm
+
+        class Context(list):
+            reply_recall = None
+
+        good = SimpleNamespace(response_metadata={"finish_reason": "tool_calls"}, tool_calls=[{
+            "name": "AmadeusPack",
+            "args": {"assistant_reply_JPS": "ちょっと、何してるの。", "assistant_reply_ENG": "Hey, what are you doing?"},
+        }])
+        calls = []
+
+        def invoke(*_a, **_k):
+            calls.append(1)
+            outcome = outcomes[len(calls) - 1]
+            if outcome == "blocked":
+                raise llm.TouchBlocked(["content_filter"], {"promptFeedback": "x"})
+            if outcome == "safety":
+                return SimpleNamespace(response_metadata={"finish_reason": "SAFETY"}, tool_calls=[])
+            return good
+
+        fake_client = SimpleNamespace(bind_tools=lambda *a, **k: object())
+        with patch.object(chat.store, "load_internal_context", return_value=""), \
+                patch.object(chat.store, "build_prompt_messages", return_value=Context([{"role": "user", "content": ""}])), \
+                patch.object(chat, "_reply_memory_block", return_value=""), \
+                patch.object(chat, "_reply_llm", return_value=fake_client), \
+                patch.object(chat, "_conversation_reply_prompt", return_value=[]), \
+                patch.object(chat, "_display_is_japanese", return_value=False), \
+                patch.object(chat, "_invoke_prompt", side_effect=invoke), \
+                patch("builtins.print") as printed:
+            try:
+                result = chat.generate_touch_pack(
+                    1, lambda revision=None: (1, "[Touch event - the user patted your head.]"),
+                    _time.monotonic() + 30, retries)
+            except llm.TouchBlocked:
+                result = None
+        logged = [c.args[0] for c in printed.call_args_list if c.args and "[Touch] Reply blocked" in str(c.args[0])]
+        return result, len(calls), logged
+
+    def test_one_block_is_retried_and_logged(self):
+        result, calls, logged = self._run(["blocked", "ok"], retries=1)
+        self.assertIsNotNone(result)
+        self.assertEqual(calls, 2)
+        self.assertEqual(len(logged), 1)
+        self.assertIn("content_filter", logged[0])
+
+    def test_safety_finish_reason_counts_as_a_block(self):
+        result, calls, logged = self._run(["safety", "ok"], retries=1)
+        self.assertIsNotNone(result)
+        self.assertEqual((calls, len(logged)), (2, 1))
+
+    def test_second_block_gives_up(self):
+        result, calls, logged = self._run(["blocked", "blocked", "ok"], retries=1)
+        self.assertIsNone(result)
+        self.assertEqual((calls, len(logged)), (2, 2))
+
+    def test_no_retry_when_disabled(self):
+        result, calls, _ = self._run(["blocked", "ok"], retries=0)
+        self.assertIsNone(result)
+        self.assertEqual(calls, 1)

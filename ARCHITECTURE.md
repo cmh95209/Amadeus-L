@@ -64,7 +64,7 @@ greetings READ the sidecar but never WRITE to it), `regenerateReply`,
 `regenerate_greeting`, the picture reaction, and `generate_touch_pack`.
 The first-run ceremony is `ceremony.py`.
 
-Live2D taps share a 1.5-second window across spots in `touchBursts.ts` and
+Natural Live2D taps and holds share a 1.5-second window across spots in `touchBursts.ts` and
 go to the conversation-scoped touch route. `touch_reactions.py` chooses a
 recording or treats the facts as a pending user turn in the normal chat prompt.
 Natural uses chat history planning, sidecar and cross-tab recall, reasoning,
@@ -72,13 +72,18 @@ and provider limits. Additional bursts join until dispatch and queue behind
 the running call after dispatch. Each reaction saves the event and reply
 together, and deleting either removes the pair. The event appears as an
 italic user bubble in the page language, using saved spots, counts and hold
-durations. The latest real user message anchors consecutive reactions.
+durations. The backend uses trust to resolve intimate Natural touches before
+building the prompt and saved event. The page sends combined chest timing so
+chest and breast touches can share one burst when resolved to chest. The
+latest real user message anchors consecutive reactions.
 Neither touch row is exported to summaries, sidecar learning or transcript
 embeddings. Only the current reaction prompt receives the full touch timing.
 The legacy `/doSpecialInteraction` route always uses recordings.
-Pre-recorded taps and replay use the current voice language, falling back to
-the original Japanese WAV when a localized file is missing. Saved reaction
-rows keep the original line's path so they can follow later language changes.
+Pre-recorded taps and holds use the same clips. Breast spots use chest clips,
+and spots without recordings play only their motion. Playback uses the current
+voice language, falling back to the original Japanese WAV when a localized
+file is missing. Saved reaction rows keep the original line's path so they
+can follow later language changes.
 Japanese WAVs keep their original names. The other recordings add the voice
 code before `.wav` in `backend/assets/reaction_audio/`.
 
@@ -171,7 +176,7 @@ memory data in an issue, log paste or test fixture.
 | `ceremony.py` | the first-launch ceremony and its saved state |
 | `greeting_cooldown.py` | no second greeting right after a reopen |
 | `chat_interactions.py` | touch/pat/tap events, display keys and spoken scripts for the recordings |
-| `touch_reactions.py` | touch mode preference, recorded and generated reactions, burst validation and deadlines |
+| `touch_reactions.py` | touch mode preference, recorded and generated reactions, burst validation, trust rules and deadlines |
 | `ja_voice.py` | her editable voice rules and the closeness-tier context |
 | `stats.py` | key-value stats (trust and others) in `stats.db` |
 | `feelings.py` | short-term feelings that fade by half-life |

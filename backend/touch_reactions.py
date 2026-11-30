@@ -2,7 +2,7 @@
 
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, TimeoutError as FutureTimeout
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 import os
 from pathlib import Path
@@ -22,10 +22,12 @@ import stats
 MAX_BURST_TAPS = 32
 MAX_BURST_MS = 1500
 MAX_BUSY_TAPS = 64
-MAX_BURSTS_PER_REACTION = 9
-MAX_HOLD_MS = 3000          # a held hand/waist counts up to this long
+MAX_BURSTS_PER_REACTION = 17  # one browser window can include every page spot
+MAX_HOLD_MS = 3000
 MAX_SINCE_MS = 24 * 60 * 60 * 1000
 HEAD_TRUST_DELTA = 0.025
+INTIMATE_TRUST_MIN = 110
+BLOCK_RETRIES = 1          # ask once more when the provider blocks a reply (safety filter)
 GENERATION_WORKERS = 4
 # ---------------------------------------------------------------------------
 
@@ -37,6 +39,11 @@ _MAX_PAGE_ID = (1 << 53) - 1
 
 _SPOT_ACTIONS = {
     "chest": "touched your chest",
+    "left_breast": "brushed their hand against your left breast",
+    "right_breast": "brushed their hand against your right breast",
+    "lips": "touched your lips gently",
+    "left_cheek": "poked your left cheek",
+    "right_cheek": "poked your right cheek",
     "head": "patted your head",
     "neck": "tickled your neck",
     "belly": "rubbed your belly",
@@ -47,15 +54,31 @@ _SPOT_ACTIONS = {
     "right_shoulder": "poked your right shoulder",
     "left_hand": "touched your left hand",
     "right_hand": "touched your right hand",
-    "left_waist": "touched your waist",
-    "right_waist": "touched your waist",
+    "left_waist": "touched the left side of your waist",
+    "right_waist": "touched the right side of your waist",
 }
 
-# Spots that can be held down (Natural mode): what she is told she was held by.
-_HOLD_PARTS = {
-    "left_hand": "your left hand", "right_hand": "your right hand",
-    "left_waist": "your waist", "right_waist": "your waist",
+_HOLD_ACTIONS = {
+    "chest": "held their hand over your chest",
+    "left_breast": "touched your left breast",
+    "right_breast": "touched your right breast",
+    "lips": "gently brushed their finger across your lips",
+    "left_cheek": "caressed your left cheek",
+    "right_cheek": "caressed your right cheek",
+    "head": "stroked your head",
+    "left_arm": "held your left arm",
+    "right_arm": "held your right arm",
+    "neck": "caressed your neck",
+    "belly": "rubbed your belly",
+    "left_shoulder": "massaged your left shoulder",
+    "right_shoulder": "massaged your right shoulder",
+    "left_hand": "held your left hand",
+    "right_hand": "held your right hand",
+    "left_waist": "held the left side of your waist",
+    "right_waist": "held the right side of your waist",
 }
+_BREAST_SPOTS = {"left_breast", "right_breast"}
+_CHEST_SPOTS = _BREAST_SPOTS | {"chest"}
 
 _generation = ThreadPoolExecutor(GENERATION_WORKERS, thread_name_prefix="touch")
 _flight_lock = Lock()
@@ -109,6 +132,7 @@ class TouchRequest:
     bursts: tuple[Burst, ...]
     busy_taps: int
     after_user_id: int
+    chest_burst: Burst | None = None
 
 
 @dataclass
@@ -140,7 +164,7 @@ def _validate_spot_burst(data):
     since = data.get("since_ms")
     hold = data.get("hold_ms")
     if hold is not None:
-        if spot not in _HOLD_PARTS:
+        if spot not in _HOLD_ACTIONS:
             raise ValueError("This spot cannot be held")
         hold = _bounded_int(hold, 1, MAX_HOLD_MS)
     return Burst(spot, count, elapsed, None if since is None else _bounded_int(since, 0, MAX_SINCE_MS), hold)
@@ -152,11 +176,47 @@ def validate_burst(data):
     bursts = data.get("bursts", [data])
     if not isinstance(bursts, list) or not 1 <= len(bursts) <= MAX_BURSTS_PER_REACTION:
         raise ValueError("Invalid touch burst count")
+    validated = tuple(_validate_spot_burst(burst) for burst in bursts)
+    chest = data.get("chest_burst")
+    if chest is not None:
+        chest = _validate_spot_burst(chest)
+        if chest.spot != "chest" or not any(b.spot in _CHEST_SPOTS for b in validated):
+            raise ValueError("Invalid chest burst")
     return TouchRequest(
-        tuple(_validate_spot_burst(burst) for burst in bursts),
+        validated,
         _bounded_int(data.get("busy_taps", 0), 0, MAX_BUSY_TAPS),
         _bounded_int(data.get("after_user_id"), 0, _MAX_PAGE_ID),
+        chest,
     )
+
+
+def _natural_bursts(request):
+    bursts = request.bursts
+    needs_trust = request.chest_burst is not None or any(
+        b.spot in _BREAST_SPOTS or (b.spot == "lips" and b.hold_ms is not None) for b in bursts
+    )
+    if not needs_trust or stats.load_stat("trust") >= INTIMATE_TRUST_MIN:
+        return bursts
+
+    chest = request.chest_burst
+    chest_spots = [b for b in bursts if b.spot in _CHEST_SPOTS]
+    if chest is None and chest_spots:
+        # Per-spot data alone gives spans, but no offsets between them.
+        first, *rest = chest_spots
+        count = first.count + sum(b.count - (b.hold_ms is not None) for b in rest)
+        chest = replace(first, spot="chest", count=min(MAX_BURST_TAPS, count),
+                        elapsed_ms=max(b.elapsed_ms for b in chest_spots),
+                        hold_ms=max(b.hold_ms or 0 for b in chest_spots) or None)
+
+    normalized = []
+    for burst in bursts:
+        if burst.spot in _CHEST_SPOTS:
+            if chest is not None:
+                normalized.append(chest)
+                chest = None
+        else:
+            normalized.append(replace(burst, hold_ms=None) if burst.spot == "lips" else burst)
+    return tuple(normalized)
 
 
 def legacy_spot(interaction_id):
@@ -181,7 +241,7 @@ def _event(bursts, busy_taps):
 
 def _action(burst):
     if burst.hold_ms:
-        return f"held {_HOLD_PARTS[burst.spot]} for {round(burst.hold_ms / 1000, 1):g} seconds"
+        return f"{_HOLD_ACTIONS[burst.spot]} for {round(burst.hold_ms / 1000, 1):g} seconds"
     return _SPOT_ACTIONS[burst.spot]
 
 
@@ -246,23 +306,24 @@ def _generate(conversation_id, pending, deadline):
             bursts, busy = tuple(pending.bursts), pending.busy_taps
         return revision, _event(bursts, busy)
 
-    return chat.generate_touch_pack(conversation_id, read_event, deadline)
+    return chat.generate_touch_pack(conversation_id, read_event, deadline, BLOCK_RETRIES)
 
 
 def natural_reaction(conversation_id, request):
+    bursts = _natural_bursts(request)
     with _flight_lock:
         queue = _queues.setdefault(conversation_id, deque())
         current = queue[-1] if queue else None
         joined = (current is not None and current.accepting
                   and current.after_user_id == request.after_user_id
-                  and len(current.bursts) + len(request.bursts) <= MAX_BURSTS_PER_REACTION
+                  and len(current.bursts) + len(bursts) <= MAX_BURSTS_PER_REACTION
                   and current.busy_taps + request.busy_taps <= MAX_BUSY_TAPS)
         if joined:
-            current.bursts.extend(request.bursts)
+            current.bursts.extend(bursts)
             current.busy_taps += request.busy_taps
             pending = current
         else:
-            pending = _PendingReaction(list(request.bursts), request.busy_taps, request.after_user_id)
+            pending = _PendingReaction(list(bursts), request.busy_taps, request.after_user_id)
             queue.append(pending)
             if len(queue) == 1:
                 pending.ready.set()

@@ -187,7 +187,7 @@ const eyeOffIcon = (
   </svg>
 );
 
-import { interactions, canHold, HOLD_MOTION } from "./interactions";
+import { interactions, canHold, hasRecording, HOLD_MOTION } from "./interactions";
 import type { InteractionName } from "./interactions";
 import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "./touchBursts";
 import type { TouchBurst, TouchMode } from "./touchBursts";
@@ -2559,11 +2559,11 @@ export default function App() {
     return loadingRef.current || (characterRef.current?.isSpeechBusy() ?? false);
   }
 
-  // Press-and-hold on hands/waist (Natural): a press shorter than holdMinMs stays a tap
-  // (the click handles it); a longer one becomes "held for X s", capped at holdCapMs.
+  // A press shorter than holdMinMs stays a tap. Longer presses commit on release.
   function startTouchHold(spot: InteractionName) {
-    if (!canHold(spot) || touchMode !== "natural") return;
+    if (!canHold(spot) || touchMode === null) return;
     touchHold.start(spot, () => {
+      if (touchMode === "pre-recorded" && hasRecording(spot) && loadingRef.current) return;
       if (!touchBursts.canStartMotion(spot)) return;
       if (characterRef.current?.playMotion(HOLD_MOTION) === "started") touchBursts.motionStarted(spot);
     });
@@ -2571,7 +2571,7 @@ export default function App() {
 
   function endTouchHold(spot: InteractionName) {
     const held = touchHold.release(spot);
-    if (held !== undefined) handleInteraction(spot, held);
+    if (held !== undefined) handleInteraction(spot, Math.round(held));
   }
 
   function clickTouch(spot: InteractionName) {
@@ -2585,20 +2585,18 @@ export default function App() {
     if (mode === "natural" && ceremonyPendingRef.current) return;
     setTouchNotice(false);
 
-    // Hands and waist have no recorded lines yet: Pre-recorded plays the motion only.
-    if (mode === "pre-recorded" && canHold(spot)) {
-      characterRef.current?.playMotion(interactions[spot].motion);
-      return;
-    }
+    const recorded = mode === "pre-recorded";
+    const motionOnly = recorded && !hasRecording(spot);
+    if (recorded && !motionOnly && loadingRef.current) return;
     const motion = holdMs ? HOLD_MOTION
-      : mode === "pre-recorded" && spot.endsWith("_shoulder")
+      : recorded && spot.endsWith("_shoulder")
       ? "PokeReaction" : interactions[spot].motion;
-    if (mode === "pre-recorded" && loadingRef.current) return;
-    if (mode === "pre-recorded" || touchBursts.canStartMotion(spot)) {
+    if ((recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
       const result = characterRef.current?.playMotion(motion) ?? "not-ready";
       if (result === "started") touchBursts.motionStarted(spot);
-      else if (mode === "pre-recorded") return;
+      else if (recorded && !motionOnly && !holdMs) return;
     }
+    if (motionOnly) return;
     if (mode === "natural" && touchChatBusy()) {
       touchBursts.tap(spot);
       return;
@@ -2610,18 +2608,18 @@ export default function App() {
     const afterUserId = latestRealUserId(messages);
     // Unlock Web Audio during a real gesture, before the timer or request.
     const speechReady = prepareReplyAudio();
-    const deliver = (bursts: TouchBurst[]) => void deliverTouch(
-      convId, mode, scope, spokeBefore, playbackBefore, afterUserId, speechReady, bursts,
+    const deliver = (bursts: TouchBurst[], chestBurst?: TouchBurst) => void deliverTouch(
+      convId, mode, scope, spokeBefore, playbackBefore, afterUserId, speechReady, bursts, chestBurst,
     );
     if (mode === "natural" && holdMs) touchBursts.hold(spot, holdMs, deliver);
     else if (mode === "natural") touchBursts.tap(spot, deliver);
-    else deliver([{ spot, count: 1, elapsed_ms: 0, since_ms: null }]);
+    else deliver([{ spot, count: 1, elapsed_ms: 0, since_ms: null, hold_ms: holdMs }]);
   }
 
   async function deliverTouch(convId: number, mode: TouchMode, scope: number, spokeBefore: number,
                               playbackBefore: number | undefined, afterUserId: number,
                               speechReady: Promise<boolean> | undefined,
-                              bursts: TouchBurst[]) {
+                              bursts: TouchBurst[], chestBurst?: TouchBurst) {
     const tabStillShown = () => displayedConvIdRef.current === convId && !sessionsBusyRef.current;
     const stillCurrent = () => tabStillShown() && touchScope.current === scope;
     const canReact = () => stillCurrent() && userSpokeSeq.current === spokeBefore && !loadingRef.current;
@@ -2637,7 +2635,7 @@ export default function App() {
     touchBursts.acknowledgeBusyTaps(busyTaps);
     let saved = false;
     try {
-      const result = await sendTouchReaction(convId, mode, bursts, afterUserId, busyTaps);
+      const result = await sendTouchReaction(convId, mode, bursts, afterUserId, busyTaps, chestBurst);
       if ("superseded" in result) {
         if (stillCurrent() && result.mode) setTouchMode(result.mode);
         return;

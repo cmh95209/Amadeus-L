@@ -1,6 +1,7 @@
 """Run Windows installer helpers without installing anything or using the network."""
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -985,3 +986,14 @@ $log = @("The package located at $mine appears to be corrupted",
         self.assertEqual(scratch.parent, self.tmp / "Chosen folder" / "downloads")
         self.assertRegex(scratch.name, r"^\.am[0-9a-f]{6}$")
         self.assertEqual(found["Match"], [str(scratch / "cache" / "conda-pkgs" / "pip-test")])
+
+
+def test_mingit_download_address_matches_the_published_release_tag():
+    # Git for Windows publishes MinGit 2.56.0.2 under the tag v2.56.0.windows.2 (a typo here = HTTP 404 for everyone).
+    script = (Path(__file__).resolve().parents[2] / "scripts" / "install_windows.ps1").read_text(encoding="utf-8")
+    urls = re.findall(r"https://github\.com/git-for-windows/git/releases/download/([^/\"]+)/(MinGit-[^\"]+\.zip)", script)
+    assert urls, "the MinGit download address was not found"
+    for tag, name in urls:
+        version = re.fullmatch(r"MinGit-(\d+\.\d+\.\d+)(?:\.(\d+))?-64-bit\.zip", name)
+        assert version, name
+        assert tag == f"v{version[1]}.windows.{version[2] or 1}", (tag, name)

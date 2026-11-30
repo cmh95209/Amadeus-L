@@ -3170,7 +3170,7 @@ function Initialize-ProjectGit($checkoutPaths = @()){
         Log "  Git already present." "Green"
     } else {
         if (-not (Test-Path (Join-Path $GitDir "cmd\git.exe"))) {
-            Install-PortableZip "Git 2.56.0.2 (MinGit)" "https://github.com/git-for-windows/git/releases/download/v2.56.0.2.windows.2/MinGit-2.56.0.2-64-bit.zip" 39806486 "da35e72aa21c005a5a0d298cfbae110bc1609a815730ea0dde84b01a1b3cd3be" "" $GitDir
+            Install-PortableZip "Git 2.56.0.2 (MinGit)" "https://github.com/git-for-windows/git/releases/download/v2.56.0.windows.2/MinGit-2.56.0.2-64-bit.zip" 39806486 "da35e72aa21c005a5a0d298cfbae110bc1609a815730ea0dde84b01a1b3cd3be" "" $GitDir
         }
         Refresh-Path @() $checkoutPaths
         if (-not (Get-Command git -CommandType Application -ErrorAction SilentlyContinue)) {

@@ -2757,9 +2757,8 @@ move_part() {
         return 0
     fi
     recover_move || die "Could not restore $role after its move failed." "See $MOVE_JOURNAL and $INSTALL_LOG."
-    if [ "${UPDATE_TRANSACTION:-0}" = 1 ]; then
-        die "The move of $role failed its checks. Restoring the previous install."
-    fi
+    # The copy was discarded and the original is untouched. An old toolbox that fails its checks (for example a
+    # half-built one from a stopped install) is rebuilt by the caller; cleanup retires the old one later.
     log "  The move of $role failed its checks. Its original files were kept."
     return 1
 }
@@ -3772,8 +3771,11 @@ step 5 "Setting up Amadeus's Python toolboxes"
 app_moved=0
 app_ok=1
 if [ -n "$OLD_APP_PREFIX" ] && [ "$OLD_APP_PREFIX" != "$APP_PREFIX" ]; then
-    move_part app "$OLD_APP_PREFIX" "$APP_PREFIX" || die "Could not move the app toolbox." "See $INSTALL_LOG."
-    app_moved=1
+    if move_part app "$OLD_APP_PREFIX" "$APP_PREFIX"; then
+        app_moved=1
+    else
+        log "  The old app toolbox could not be moved - setting up a new one."
+    fi
 fi
 repair_existing_part app "$(relocated_prefix app "$APP_PREFIX")" "$APP_PREFIX" || \
     die "Could not repair the app toolbox paths."
@@ -3796,7 +3798,8 @@ case "$MEMORY_VENV" in
     "$CM_DIR/venv") [ ! -L "$CM_DIR" ] && [ ! -L "$MEMORY_VENV" ] ||
         die "The memory toolbox is linked to another folder." ;;
 esac
-move_part cm "$OLD_CM_PREFIX" "$CM_PREFIX" || die "Could not move the memory base toolbox." "See $INSTALL_LOG."
+move_part cm "$OLD_CM_PREFIX" "$CM_PREFIX" ||
+    log "  The old memory base toolbox could not be moved - setting up a new one."
 ensure_env amadeus-cm 3.13
 cm_py="$(env_python amadeus-cm)"
 repair_existing_part cm "$(relocated_prefix cm "$CM_PREFIX")" "$CM_PREFIX" || \
@@ -3819,8 +3822,11 @@ step 6 "Setting up the voice engine's toolbox (big download, be patient)"
 
 voice_moved=0
 if [ -n "$OLD_VOICE_PREFIX" ] && [ "$OLD_VOICE_PREFIX" != "$VOICE_PREFIX" ]; then
-    move_part voice "$OLD_VOICE_PREFIX" "$VOICE_PREFIX" || die "Could not move the voice toolbox." "See $INSTALL_LOG."
-    voice_moved=1
+    if move_part voice "$OLD_VOICE_PREFIX" "$VOICE_PREFIX"; then
+        voice_moved=1
+    else
+        log "  The old voice toolbox could not be moved - setting up a new one."
+    fi
 fi
 repair_existing_part voice "$(relocated_prefix voice "$VOICE_PREFIX")" "$VOICE_PREFIX" || \
     die "Could not repair the voice toolbox paths."

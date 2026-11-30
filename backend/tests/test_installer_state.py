@@ -240,3 +240,27 @@ class InstallerStateTests(unittest.TestCase):
         self.assertEqual(state.identity(target), original)
         self.assertEqual((target / "data").read_text(), "old component")
         self.assertFalse(stage.exists())
+
+
+class RecoveryGitTests(unittest.TestCase):
+    def test_recovery_git_finds_the_saved_tools_and_skips_lfs_hooks(self):
+        # A recovery started by the launcher has a plain PATH; Git LFS's hook used to make every checkout fail.
+        saved = state.TOOL_PATH[:]
+        self.addCleanup(lambda: state.TOOL_PATH.__setitem__(slice(None), saved))
+        state.TOOL_PATH[:] = [os.path.join("home", ".amadeus-tools", "bin")]
+        calls = []
+
+        def run(command, env, **kwargs):
+            calls.append((command, env))
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+
+        with patch.object(state.subprocess, "run", run):
+            state.git("git", Path("project"), "checkout", "--detach", "--force", "abc")
+            state.git("git", Path("project"), "rev-parse", "HEAD")
+        checkout, env = calls[0]
+        self.assertTrue(env["PATH"].startswith(state.TOOL_PATH[0] + os.pathsep))
+        self.assertEqual(checkout[3], "-c")
+        self.assertTrue(checkout[4].startswith("core.hooksPath="))
+        self.assertEqual(checkout[5:], ["checkout", "--detach", "--force", "abc"])
+        self.assertNotIn("-c", calls[1][0])
+        self.assertFalse(Path(checkout[4].split("=", 1)[1]).exists())

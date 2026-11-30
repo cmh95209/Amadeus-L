@@ -121,12 +121,38 @@ def recovery_lock(install):
         yield
 
 
+# Folders holding the Git and Git LFS the installer used (saved in the journal). A recovery started by the
+# launcher has a plain PATH; without them a Git LFS hook in the checkout makes every checkout fail.
+TOOL_PATH = []
+
+
+def tool_path(executable):
+    folders = [str(Path(executable).parent)] if executable and Path(executable).is_absolute() else []
+    lfs = shutil.which("git-lfs")
+    if lfs:
+        folders.append(str(Path(lfs).parent))
+    return list(dict.fromkeys(folders))
+
+
 def git(executable, project, *options, optional=False):
     environment = dict(os.environ, GIT_LFS_SKIP_SMUDGE="1", GIT_TERMINAL_PROMPT="0")
-    run = subprocess.run([executable, "-C", str(project), *options], env=environment,
-                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS)
+    environment["PATH"] = os.pathsep.join([*TOOL_PATH, environment.get("PATH", "")])
+    if options and options[0] == "checkout":
+        # Git LFS's hooks only track file locks; `git lfs checkout` below fills in the files. Skipping them keeps
+        # a rollback working even when no git-lfs can be found at all.
+        empty = Path(tempfile.mkdtemp(prefix="amadeus-no-hooks-"))
+        options = ("-c", f"core.hooksPath={empty}", *options)
+    else:
+        empty = None
+    try:
+        run = subprocess.run([executable, "-C", str(project), *options], env=environment,
+                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS)
+    finally:
+        if empty is not None:
+            shutil.rmtree(empty, ignore_errors=True)
     if run.returncode and not optional:
-        raise ValueError(f"Git could not {options[0]} in {project}")
+        name = options[2] if options[0] == "-c" else options[0]
+        raise ValueError(f"Git could not {name} in {project}")
     return run.stdout.decode("utf-8", errors="replace").strip() if run.returncode == 0 else ""
 
 
@@ -186,8 +212,9 @@ def begin(install, owner, executable):
     folder = install / JOURNAL
     ordinary(folder)
     folder.mkdir(parents=True)
+    TOOL_PATH[:] = tool_path(executable)
     state = {"install": str(install), "owner": owner, "phase": "preparing",
-             "git": executable, "checkouts": [], "snapshots": [], "moves": []}
+             "git": executable, "tool_path": TOOL_PATH[:], "checkouts": [], "snapshots": [], "moves": []}
     save(folder, state)
     for rel in PROJECTS:
         saved = checkout_state(executable, install / rel)
@@ -440,6 +467,8 @@ def recover(install, owner=None):
         raise ValueError("this unfinished update belongs to a different folder")
     if state and state["owner"] != owner and alive(state["owner"]):
         raise ValueError("an installer is still updating this folder")
+    if state:
+        TOOL_PATH[:] = [*state.get("tool_path", ()), *tool_path(state.get("git"))]
     if state and state["phase"] == "active":
         undo_moves(install, folder, state)
         restore_snapshots(install, folder, state)

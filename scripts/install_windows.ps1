@@ -743,7 +743,7 @@ function Refresh-Path($legacyTools = @(), $checkoutPaths = @()){
     $env:Path = "$m;$u;$InitialPath"
     # Amadeus' own portable programs (v4.13) are on no saved PATH: add them.
     $toolPaths = @()
-    foreach ($base in (@($ToolsDir) + @($legacyTools) | Where-Object { $_ } | Select-Object -Unique)) {
+    foreach ($base in (@($ToolsDir) + @($script:KeptToolRoots) + @($legacyTools) | Where-Object { $_ } | Select-Object -Unique)) {
         foreach ($sub in @("node", "git\cmd", "git-lfs", "ffmpeg\bin")) {
             $dir = Join-Path $base $sub
             if (Test-Path -LiteralPath $dir) { $toolPaths += $dir }
@@ -1327,12 +1327,12 @@ function Find-EnvPathIn($lines, $name){
     return $null
 }
 function Get-EnvPath($name){
-    $target = Join-Path $Layout.Envs $name
+    $target = Get-EnvPrefix $name
     if (Test-Path -LiteralPath $target) { return $target }
 }
 
 function Get-EnvSelector($name){
-    return @("-p", (Join-Path $Layout.Envs $name))
+    return @("-p", (Get-EnvPrefix $name))
 }
 
 function Read-RuntimePath($proj, $file){
@@ -2563,6 +2563,7 @@ function Wait-Background($name, $files, $activity){
 $EmbedModel = "Qwen/Qwen3-Embedding-0.6B"
 $EmbedCacheFolder = "hub\models--Qwen--Qwen3-Embedding-0.6B"
 function Get-HfHome {
+    if ($script:OutsideHfHome) { return $script:OutsideHfHome }
     return $Layout.HfHome
 }
 function Test-EmbedModelCached($homeDir = (Get-HfHome)){
@@ -2810,9 +2811,103 @@ function New-RuntimeMove($part, $from, $to, $mode){
         To = [IO.Path]::GetFullPath($to).TrimEnd('\'); Mode = $mode; Phase = "prepare" }
 }
 
-function Test-SharedAmadeusTools {
-    return ($env:AMADEUS_SHARED_TOOLS -eq "1" -or
-        (Test-Path -LiteralPath (Join-Path $Layout.LegacyTools ".shared") -PathType Leaf))
+# An update that finds her tools outside her folder asks whether to move them in (MH 2026-12-01). "N" keeps
+# every old part where it is and updates her in place (Use-OutsideTools); a part that is missing or broken is
+# then set up inside her folder, never outside. The answer is remembered for in-app updates, which cannot ask.
+$MigrateAnswerFile = "migrate_tools.txt"
+$script:KeepOutside = $false
+$script:OutsideEnvs = @{}
+$script:OutsideToolDirs = @{}
+$script:KeptToolRoots = @()
+$script:OutsideHfHome = $null
+
+function Get-SavedMigrateAnswer {
+    $file = Join-Path $proj (".runtime\" + $MigrateAnswerFile)
+    try {
+        Assert-OrdinaryPath $file
+        if ([IO.File]::Exists($file)) { return ([IO.File]::ReadAllText($file)).Trim().ToLower() }
+    } catch {}
+    return ""
+}
+
+function Save-MigrateAnswer($answer){
+    $file = Join-Path $proj (".runtime\" + $MigrateAnswerFile)
+    try {
+        Assert-OrdinaryPath $file
+        New-Item -ItemType Directory -Force -Path (Split-Path $file -Parent) -ErrorAction Stop | Out-Null
+        Set-AtomicBytes $file ($Utf8NoBom.GetBytes($answer))
+    } catch { Write-LogOnly ("  could not save the move answer: " + $_) }
+}
+
+# Her environments that an earlier version left outside her folder and that still work.
+function Get-OutsideEnv($part){
+    $records = @{ app = "app_python.txt"; cm = "cm_python.txt"; voice = "voice_python.txt" }
+    $name = $EnvNames[$part]
+    $paths = @()
+    $recorded = Read-RuntimePath $proj $records[$part]
+    if ($recorded -and (Split-Path $recorded -Leaf) -eq "python.exe") { $paths += Split-Path $recorded -Parent }
+    foreach ($exe in @($candidates)) {
+        $paths += Join-Path (Join-Path (Split-Path (Split-Path $exe -Parent) -Parent) "envs") $name
+    }
+    $paths += Join-Path $env:USERPROFILE (".conda\envs\" + $name)
+    foreach ($path in $paths) {
+        if (-not $path -or (Test-PathUnder $path $Layout.Runtime) -or (Split-Path $path -Leaf) -ne $name) { continue }
+        try { Assert-OrdinaryPath $path } catch { continue }
+        if (Test-EnvWorks $path) { return [IO.Path]::GetFullPath($path).TrimEnd('\') }
+    }
+}
+
+function Get-OutsideParts($moves){
+    $parts = @($moves | ForEach-Object { $_.Part })
+    foreach ($part in @("app", "cm", "voice")) { if ((Get-OutsideEnv $part) -and $part -notin $parts) { $parts += $part } }
+    return @($parts | Select-Object -Unique)
+}
+
+function Confirm-MoveToolsIn($parts){
+    $saved = Get-SavedMigrateAnswer
+    if ($FromLauncher) {
+        # An in-app update cannot ask: it keeps the last answer; without one nothing is moved.
+        $answer = if ($saved -eq "yes") { "Y" } else { "N" }
+        Log ("  Her tools outside her folder: using your last answer (" + $answer + ").") "Cyan"
+    } else {
+        $default = if ($saved -eq "no") { "N" } else { "Y" }
+        Log ""
+        Log ("  Amadeus found her tools from an earlier version outside her folder (" + ($parts -join ", ") + ").") "Yellow"
+        Log "  Y = move them into the Amadeus folder and remove the old programs Amadeus put on this PC." "Yellow"
+        Log "  N = leave everything where it is (nothing is moved or removed); she is updated in place." "Yellow"
+        $answer = Read-Answer ("Move her tools into the Amadeus folder? (Y/N, Enter = " + $default + ")") @("Y", "N", "")
+        if (-not $answer) { $answer = $default }
+    }
+    Save-MigrateAnswer $(if ($answer -eq "Y") { "yes" } else { "no" })
+    return ($answer -eq "Y")
+}
+
+# "N": every old part that works is used where it is; nothing is moved.
+function Use-OutsideTools($moves){
+    $script:KeepOutside = $true
+    foreach ($part in @("app", "cm", "voice")) {
+        $path = Get-OutsideEnv $part
+        if ($path) { $script:OutsideEnvs[$EnvNames[$part]] = $path; Log ("  Keeping " + $EnvNames[$part] + " at " + $path + ".") }
+    }
+    foreach ($move in $moves) {
+        if ($ToolMarkers.Contains($move.Part) -and (Test-ToolPart (Split-Path $move.From -Parent) $move.Part)) {
+            $script:OutsideToolDirs[$move.Part] = $move.From
+            $script:KeptToolRoots += Split-Path $move.From -Parent
+        } elseif ($move.Part -eq "embed") {
+            $script:OutsideHfHome = Split-Path (Split-Path $move.From -Parent) -Parent
+        }
+    }
+    $script:KeptToolRoots = @($script:KeptToolRoots | Select-Object -Unique)
+}
+
+function Get-EnvPrefix($name){
+    if ($script:OutsideEnvs.ContainsKey($name)) { return $script:OutsideEnvs[$name] }
+    return (Join-Path $Layout.Envs $name)
+}
+
+function Get-ToolDir($part){
+    if ($script:OutsideToolDirs.ContainsKey($part)) { return $script:OutsideToolDirs[$part] }
+    return (Join-Path $ToolsDir $part)
 }
 
 function Save-MoveJournal($move, $phase){
@@ -3004,8 +3099,6 @@ function Repair-MoveJournal {
         # Older journals may describe a shared source selected by name.
         $preserveSource = $script:UpdateTransaction -or ($move.Mode -eq 'copy' -and (
             -not $move.Validated -or
-            ((Test-PathUnder $move.From $Layout.LegacyTools) -and (Test-SharedAmadeusTools) -and
-                -not (Test-RecordedRuntimeLink $move.From $move.To)) -or
             ($move.Part -eq 'conda' -and -not (Test-SamePath $move.From $LegacyCondaDir))))
         Complete-RuntimeMove $move $preserveSource
     } else {
@@ -3051,7 +3144,7 @@ function Invoke-RuntimeMove($move){
             $move | Add-Member -NotePropertyName UpdateCopy -NotePropertyValue $true -Force
         }
         if ($move.Part -eq 'conda' -and $move.Mode -ne 'repair' -and
-            (-not (Test-SamePath $move.From $LegacyCondaDir) -or (Test-SharedAmadeusTools) -or
+            (-not (Test-SamePath $move.From $LegacyCondaDir) -or
                 -not (Test-CondaEnvsEmpty $move.From))) {
             throw 'The old Conda base is in use.'
         }
@@ -3256,7 +3349,6 @@ function Get-EnvMoves($candidates){
 }
 
 function Get-ToolMoves($recordedTools){
-    $sharedTools = Test-SharedAmadeusTools
     foreach ($part in $ToolMarkers.Keys) {
         if (Test-ToolPart $Layout.Tools $part) { continue }
         foreach ($base in (@($recordedTools, $Layout.LegacyTools) | Where-Object { $_ } | Select-Object -Unique)) {
@@ -3265,7 +3357,7 @@ function Get-ToolMoves($recordedTools){
             # A linked tool may belong to a different install. Its old path can still be used.
             try { Assert-OrdinaryPath $source } catch { continue }
             if (-not (Test-SamePath $base $Layout.Tools) -and (Test-ToolPart $base $part)) {
-                $mode = if ($sharedTools -or -not (Test-SamePath $base $Layout.LegacyTools)) { "shared" }
+                $mode = if (-not (Test-SamePath $base $Layout.LegacyTools)) { "shared" }
                 New-RuntimeMove $part $source (Join-Path $ToolsDir $part) $mode
                 break
             }
@@ -3333,7 +3425,7 @@ function Get-CondaMove {
     if ($old -and (Test-Path -LiteralPath $existingExe) -and -not (Test-SamePath $old $Layout.Conda)) {
         return (New-RuntimeMove "conda" $old $Layout.Conda "repair")
     }
-    if ((Test-SharedAmadeusTools) -or (Get-CondaVersion $existingExe) -or
+    if ((Get-CondaVersion $existingExe) -or
         $LegacyCondaDir -notin $legacyEvidence.CondaRoots) { return }
     if ((Test-Path -LiteralPath (Join-Path $LegacyCondaDir "Scripts\conda.exe") -PathType Leaf) -and
         (Test-CondaEnvsEmpty $LegacyCondaDir)) {
@@ -3455,7 +3547,7 @@ function Get-InstallSpace($proj, $choice, $hw, $build, $moves){
     $baseSpace = 0
     if (-not $conda) { $baseSpace = $InstallGb.Miniconda }
     # Same condition as the move itself (Get-CondaMove): Amadeus' own old Miniconda, not a shared one.
-    if ($migratePreviousInstall -and -not (Test-SharedAmadeusTools) -and $LegacyCondaDir -in $legacyEvidence.CondaRoots -and
+    if ($migratePreviousInstall -and $LegacyCondaDir -in $legacyEvidence.CondaRoots -and
         (Get-InstallDrive $LegacyCondaDir) -ne (Get-InstallDrive $Layout.Conda) -and
         (Test-Path -LiteralPath (Join-Path $LegacyCondaDir "Scripts\\conda.exe") -PathType Leaf)) {
         $baseSpace = [math]::Max($baseSpace, (Measure-TreeGb $LegacyCondaDir @("envs")))
@@ -3675,17 +3767,21 @@ function Invoke-OutsideCleanup {
     try {
         Assert-OrdinaryPath $helper
         Assert-OrdinaryPath $amPy
-        if (-not (Test-PathUnder $amPy $Layout.Envs)) { return }
+        if (-not (Test-PathUnder $amPy $Layout.Envs) -and -not $script:KeepOutside) { return }
         $arguments = @('--install', $InstallDir, '--home', $env:USERPROFILE, '--hf-home', (Get-HfHome), '--active-conda', $conda)
         if ($env:LOCALAPPDATA) { $arguments += '--user-packages', (Join-Path $env:LOCALAPPDATA 'Microsoft\WinGet\Packages') }
         if ($OriginalInstallTemp) { $arguments += '--legacy-temp', $OriginalInstallTemp }
         foreach ($root in $legacyCondaCandidates) { $arguments += '--legacy-conda-root', $root }
         if ($env:ProgramFiles) { $arguments += '--machine-packages', (Join-Path $env:ProgramFiles 'WinGet\Packages') }
-        if (-not $existingInstall) {
-            & $amPy -I -B $helper --has-legacy-log $InstallDir 2>$null | Out-Null
+        if ($script:KeepOutside) {
+            # "N": her old tools stay where they are; only junk and caches go.
+            $arguments += '--keep-outside'
+        } elseif (-not $existingInstall) {
+            # A fresh install cleans only what an earlier, deleted Amadeus left (its log, or her own named leftovers).
+            & $amPy -I -B $helper --has-old-amadeus-items $InstallDir $env:USERPROFILE 2>$null | Out-Null
             if ($LASTEXITCODE -ne 0) { $arguments += '--receipts-only' }
         }
-        if ('--receipts-only' -notin $arguments -and (Test-CleanupStartup)) {
+        if ('--receipts-only' -notin $arguments -and -not $script:KeepOutside -and (Test-CleanupStartup)) {
             $arguments += '--apply', '--own-ffmpeg-ready'
             if (Test-PrivateDevTools) { $arguments += '--own-dev-tools-ready' }
         }
@@ -3718,7 +3814,7 @@ function Show-InstallSummary($proj, $appPy, $voicePy, $cmPy, $checkLegacyConda, 
     $trees = @($Layout.Conda)
     if ($condaHome) { $trees += $condaHome }
     $trees += $legacyConda + $legacyFfmpeg
-    if (Test-SharedAmadeusTools) { $trees += $Layout.LegacyTools }
+    $trees += @($script:KeptToolRoots)
     $trees += @($appPy, $voicePy, $cmPy | Where-Object { $_ } | ForEach-Object { Split-Path $_ -Parent })
     $trees += @((Join-Path (Get-HfHome) $EmbedCacheFolder), $ToolsDir, (Join-Path $ModelsDir "llama.cpp"))
     $trees = @($trees | Select-Object -Unique)
@@ -3759,6 +3855,9 @@ function Show-InstallSummary($proj, $appPy, $voicePy, $cmPy, $checkLegacyConda, 
     Log ("  " + ($insideText -f ("{0:N1}" -f $insideGb), $InstallDir)) "Cyan"
     if ($outsidePlaces.Count) {
         Log ("  " + ($outsideText -f ("{0:N1}" -f $outsideGb), ($outsidePlaces -join ", "))) "Cyan"
+        if ($script:KeepOutside) {
+            Log ("  Your tools stay in your user folder. To move them into Amadeus's folder and free {0:N1} GB, run Update Amadeus.bat and answer Y." -f $outsideGb) "Yellow"
+        }
     }
     if ($legacyEmbed -and -not (Test-SamePath $legacyEmbed (Join-Path $env:USERPROFILE '.cache\huggingface\hub\models--Qwen--Qwen3-Embedding-0.6B'))) {
         Show-SavedCache "Older copy of her memory model" $legacyEmbed
@@ -3917,7 +4016,7 @@ try {
         $legacyEvidence.CondaRoots = @()
         $moves += @(Get-EnvMoves $candidates)
     }
-    if ($migratePreviousInstall -or (Test-SharedAmadeusTools)) {
+    if ($migratePreviousInstall) {
         $moves += @(Get-ToolMoves $recordedTools)
     }
     if ($migratePreviousInstall) {
@@ -3934,11 +4033,23 @@ try {
         }
     }
 
+    if ($migratePreviousInstall) {
+        $outsideParts = @(Get-OutsideParts $moves)
+        $keep = if ($outsideParts.Count) { -not (Confirm-MoveToolsIn $outsideParts) } else { (Get-SavedMigrateAnswer) -eq "no" }
+        if ($keep) {
+            Use-OutsideTools $moves
+            $moves = @()
+            $cmTarget = Get-EnvPrefix $EnvCm     # her memory toolbox stays bound to the kept cm env
+            $ExcludedToolRoots = @()
+            $SpeechDir = Get-ToolDir $SpeechSubdir
+            Refresh-Path
+        }
+    }
     Log ""
     if (-not $FromLauncher) { Read-Host "Press Enter to begin" | Out-Null }
-    $preferOwnConda = $migratePreviousInstall
-    $preferOwnFfmpeg = $migratePreviousInstall
-    $preferOwnDevTools = $migratePreviousInstall
+    $preferOwnConda = $migratePreviousInstall -and -not $script:KeepOutside
+    $preferOwnFfmpeg = $migratePreviousInstall -and -not $script:KeepOutside
+    $preferOwnDevTools = $migratePreviousInstall -and -not $script:KeepOutside
     $conda = Find-UsableConda @(Get-InstallCondaCandidates)
     $sysNode = Get-Command node -ErrorAction SilentlyContinue
     $NodeNeedsSetup = -not $sysNode -or [bool](Get-NodeProblem $sysNode.Source) -or
@@ -3980,10 +4091,10 @@ try {
         Remove-Item -LiteralPath $unpack -Recurse -Force -ErrorAction SilentlyContinue
         Remove-Item -LiteralPath $zip, ($zip + ".verified") -Force -ErrorAction SilentlyContinue
     }
-    $NodeDir   = Join-Path $ToolsDir "node"
-    $GitDir    = Join-Path $ToolsDir "git"
-    $LfsDir    = Join-Path $ToolsDir "git-lfs"
-    $FfmpegDir = Join-Path $ToolsDir "ffmpeg"
+    $NodeDir   = Get-ToolDir "node"
+    $GitDir    = Get-ToolDir "git"
+    $LfsDir    = Get-ToolDir "git-lfs"
+    $FfmpegDir = Get-ToolDir "ffmpeg"
 
     $checkoutPaths = @(Get-CheckoutToolPaths $moves)
     Initialize-ProjectGit $checkoutPaths
@@ -4046,7 +4157,7 @@ try {
         New-Item -ItemType Directory -Force -Path (Split-Path $suffixFile -Parent) | Out-Null
         Set-Content -Path $suffixFile -Value $sfx -NoNewline -Encoding ascii
     }
-    if ($migratePreviousInstall) {
+    if ($migratePreviousInstall -and -not $script:KeepOutside) {
         $cleanupHelper = Join-Path $proj 'scripts\installer_cleanup.py'
         Assert-OrdinaryPath $cleanupHelper
         $datePython = @(
@@ -4076,17 +4187,12 @@ try {
         $legacyCondaRoots = @(Get-LegacyCondaRoots $moves $legacyEvidence)
     }
     # A rejected checkout leaves the legacy runtime in place.
-    $copiedSharedTools = $false
     $embedMove = $null
     foreach ($move in $moves) {
         if ($move.Part -eq "embed") { $embedMove = $move; continue }
-        if (Invoke-RuntimeMove $move) {
-            $moved[$move.Part] = $true
-            if ($move.Mode -eq "shared" -and $ToolMarkers.Contains($move.Part)) { $copiedSharedTools = $true }
-        } else { $failedMoves[$move.Part] = $move }
+        if (Invoke-RuntimeMove $move) { $moved[$move.Part] = $true } else { $failedMoves[$move.Part] = $move }
     }
-    if ($copiedSharedTools) { Log "Shared Amadeus tools found - copied, the originals stay." }
-    if ($migratePreviousInstall) {
+    if ($migratePreviousInstall -and -not $script:KeepOutside) {
         $condaMove = Get-CondaMove
         if ($condaMove -and -not (Invoke-RuntimeMove $condaMove)) { $failedMoves.conda = $condaMove }
     }
@@ -4546,7 +4652,8 @@ try {
     New-Item -ItemType Directory -Force -Path $ToolsDir, (Get-HfHome) -ErrorAction Stop | Out-Null
     # Older records may point to another installation that predates this one.
     $arrivalHelper = Join-Path $proj 'scripts\installer_cleanup.py'
-    if ($amPy -and (Test-PathUnder $amPy $Layout.Envs) -and (Test-Path -LiteralPath $arrivalHelper -PathType Leaf)) {
+    if ($amPy -and ((Test-PathUnder $amPy $Layout.Envs) -or $script:KeepOutside) -and
+        (Test-Path -LiteralPath $arrivalHelper -PathType Leaf)) {
         try {
             Assert-OrdinaryPath $amPy
             Assert-OrdinaryPath $arrivalHelper
@@ -4554,7 +4661,8 @@ try {
                 ForEach-Object { Write-LogOnly $_ }
         } catch { Write-LogOnly "Could not save Amadeus's first installation date." }
     }
-    Save-RuntimePaths $proj $amPy $conda $voicePy $cmPy $ToolsDir (Get-HfHome)
+    $recordedToolsDir = if ($script:KeptToolRoots.Count) { $script:KeptToolRoots[0] } else { $ToolsDir }
+    Save-RuntimePaths $proj $amPy $conda $voicePy $cmPy $recordedToolsDir (Get-HfHome)
     if ($MemoryMovePending) {
         Restore-MemoryVenv $memoryRebuildPaths $true
         $MemoryMovePending = $false

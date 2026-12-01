@@ -56,6 +56,9 @@ def pc(tmp_path, monkeypatch):
     event_time = datetime.now().replace(microsecond=0) + timedelta(seconds=30)
     monkeypatch.setattr(cleanup, "installation_time", lambda path: history_birth(path, event_time))
     monkeypatch.setattr(cleanup, "VENDOR_SETTLE_SECONDS", 0)
+    # Fixture items are made "now": keep every kind installable by Amadeus unless a test sets the real end dates.
+    monkeypatch.setattr(cleanup, "LAST_INSTALLED_BY_AMADEUS",
+                        dict.fromkeys(cleanup.LAST_INSTALLED_BY_AMADEUS, "2099-01-01T00:00:00+00:00"))
     monkeypatch.setattr(cleanup, "windows_registrations", lambda: [])
     monkeypatch.setattr(cleanup, "windows_nsis_effects",
                         lambda path, entry: [f"HKCU\\Uninstall\\{entry.key}"] if entry else [])
@@ -772,6 +775,13 @@ def test_legacy_package_caches_are_cleared_and_listed_after_startup(pc, monkeypa
         (path / "urls.txt").touch()
         (path / "unused/info").mkdir(parents=True)
         (path / "unused/info/index.json").touch()
+    # The shared caches are cleared once, on the first update that finds old Amadeus items (MH 2026-12-01).
+    old_part = pc.home / ".amadeus-tools/node"
+    old_part.mkdir(parents=True)
+    own_npm, model = pc.install / "runtime/cache/npm", pc.install / "runtime/cache/huggingface/hub" / cleanup.MODEL
+    for path in (own_npm, model):
+        path.mkdir(parents=True)
+        (path / "file").write_text("bytes", encoding="utf-8")
     pc.apply = False
     cleanup.cleanup(pc)
     assert pip.is_dir() and npm.is_dir() and all((path / "cache").is_dir() for path in caches)
@@ -784,6 +794,32 @@ def test_legacy_package_caches_are_cleared_and_listed_after_startup(pc, monkeypa
     assert not pip.exists() and not npm.exists()
     assert private.is_dir() and user_env.is_dir()
     assert all({file.name for file in path.iterdir()} == {"urls.txt"} for path in caches)
+    assert (pc.install / "Amadeus-Project/.runtime" / cleanup.SHARED_CACHES_DONE).is_file()
+    # Her own caches go after every run; her memory model never.
+    assert not own_npm.exists() and (model / "file").is_file()
+    # The next update leaves the user's own (new) downloads alone, but still clears her own cache.
+    for path in (pip, own_npm):
+        path.mkdir(parents=True)
+        (path / "important").write_text("bytes", encoding="utf-8")
+    cleanup.cleanup(pc)
+    assert (pip / "important").is_file() and not own_npm.exists() and (model / "file").is_file()
+
+
+def test_shared_caches_stay_when_no_old_amadeus_item_is_found(pc, monkeypatch):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    monkeypatch.setattr(cleanup, "MACOS", False)
+    pip = pc.home / ".cache/pip"
+    xet = pc.home / ".cache/huggingface/xet"
+    for path in (pip, xet):
+        path.mkdir(parents=True)
+        (path / "important").write_text("bytes", encoding="utf-8")
+    cleanup.cleanup(pc)
+    assert (pip / "important").is_file() and (xet / "important").is_file()
+    assert not (pc.install / "Amadeus-Project/.runtime" / cleanup.SHARED_CACHES_DONE).exists()
+    # With an old Amadeus item, the Hugging Face download cache goes with the others.
+    (pc.home / ".amadeus-tools/node").mkdir(parents=True)
+    cleanup.cleanup(pc)
+    assert not pip.exists() and not xet.exists()
 
 
 def make_ffmpeg(pc):
@@ -1133,8 +1169,11 @@ def make_model(home):
     return model
 
 
-@pytest.mark.parametrize("evidence, removed", [("download", True), ("already-cached", True), ("different-copy", False)])
+@pytest.mark.parametrize("evidence, removed", [("download", True), ("already-cached", True), ("different-copy", True),
+                                               ("older-revision", True), ("half-finished", True),
+                                               ("her-copy-incomplete", False)])
 def test_model_requires_matching_private_copy_even_when_log_was_overwritten(pc, evidence, removed):
+    # An old copy that differs from hers (older revision, half-finished download) still goes once hers is complete.
     source_hf = pc.home / ".cache" / "huggingface"
     old = make_model(source_hf)
     current = make_model(pc.hf_home)
@@ -1145,6 +1184,14 @@ def test_model_requires_matching_private_copy_even_when_log_was_overwritten(pc, 
         lines.append("Her memory model was already cached.")
     if evidence == "different-copy":
         (current / "snapshots/abcdef0/config.json").write_text("another model", encoding="utf-8")
+    if evidence == "older-revision":
+        (old / "snapshots/abcdef0").rename(old / "snapshots/0123456")
+        (old / "refs/main").write_text("0123456", encoding="utf-8")
+    if evidence == "half-finished":
+        (old / "blobs").mkdir()
+        (old / "blobs" / ("0123abcd" * 8 + ".incomplete")).write_bytes(b"partial")
+    if evidence == "her-copy-incomplete":
+        (current / "snapshots/abcdef0/model.safetensors").unlink()
     write_log(pc, *lines)
     cleanup.cleanup(pc)
     assert old.exists() is not removed
@@ -1245,7 +1292,9 @@ def test_shared_blob_validation_rejects_unverified_layouts_for_copy_and_cleanup(
         cleanup.copy_embedder(old, stage)
     assert not stage.exists()
     cleanup.cleanup(pc)
-    assert old.is_dir() and target.exists()
+    # The old copy may go (finding H: her own copy is complete), but its links are only unlinked: the shared
+    # data they point at stays (an EMPTY folder in its place goes with the then-empty cache shell).
+    assert target.exists() or change == "dir"
 
 
 @pytest.mark.parametrize("new_reference", [False, True])
@@ -1325,7 +1374,9 @@ def test_hugging_face_snapshot_links_only_use_regular_blobs_in_the_same_cache(pc
     write_log(pc, f"Downloading the memory model into {source_hf}...", "Her memory's search model is in place.")
 
     cleanup.cleanup(pc)
-    removed = mode in {"relative", "nested-relative", "absolute", "flattened-runtime"}
+    # Links that point elsewhere are only unlinked, never followed (finding H): the old copy still goes then.
+    removed = mode in {"relative", "nested-relative", "absolute", "flattened-runtime", "outside-target",
+                       "outside-through-blob"} or (mode == "directory-target" and os.name != "nt")
     assert old.exists() is not removed
     assert runtime_file.read_bytes() == original
     assert outside.read_bytes() == original
@@ -1364,7 +1415,8 @@ def test_model_with_user_files_in_snapshot_is_kept(pc):
     assert (old / "snapshots/abcdef0/my-experiment.txt").is_file()
 
 
-@pytest.mark.parametrize("marker, removed", [(b"", True), (b"not empty", False)])
+# A non-empty marker is no longer a reason to keep the old copy (finding H): her own copy is complete.
+@pytest.mark.parametrize("marker, removed", [(b"", True), (b"not empty", True)])
 def test_model_with_hugging_face_missing_file_markers_is_removed(pc, marker, removed):
     source_hf = pc.home / ".cache" / "huggingface"
     old = make_model(source_hf)
@@ -1415,12 +1467,18 @@ def test_interrupted_tree_removal_resumes_only_after_startup(pc, monkeypatch, ca
 
 
 @pytest.mark.parametrize("kind", ["win-git", "win-node", "win-lfs"])
-@pytest.mark.parametrize("case", ["owned", "delayed", "updated-again", "predating", "within-window", "incomplete", "no-runtime", "refused", "resume"])
+@pytest.mark.parametrize("case", ["owned", "delayed", "updated-again", "predating", "within-window", "incomplete", "no-runtime",
+                                  "refused", "refused-both", "resume"])
 def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc, monkeypatch, capsys, kind, case):
     monkeypatch.setattr(cleanup, "WINDOWS", True)
     machine = pc.home / "Program Files"
     monkeypatch.setenv("ProgramFiles", str(machine))
     monkeypatch.delenv("ProgramW6432", raising=False)
+    # Node.js's own uninstaller (msiexec) is the fallback after WinGet: give the fake PC one (also on Linux).
+    system_root = pc.home / "Windows"
+    (system_root / "System32").mkdir(parents=True)
+    (system_root / "System32/msiexec.exe").touch()
+    monkeypatch.setenv("SystemRoot", str(system_root))
     root = machine / cleanup.WINDOWS_TOOL_FOLDERS[kind]
     markers = list({"win-lfs": ("git-lfs.exe",), "win-git": ("cmd/git.exe",), "win-node": ("node.exe", "npm.cmd")}[kind])
     if kind == "win-node":
@@ -1429,7 +1487,8 @@ def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc,
         markers.append("node_modules/npm/bin/npm-cli.js")
     else:
         key = "Git_is1" if kind == "win-git" else "{286391DE-F778-44EA-9375-1B21AAA04FF0}_is1"
-        name = "Git version 2.56.0" if kind == "win-git" else "Git LFS"
+        # Git LFS's Inno installer names itself "Git LFS version X" (finding K); older entries say "Git LFS".
+        name = "Git version 2.56.0" if kind == "win-git" else ("Git LFS" if case == "predating" else "Git LFS version 3.7.1")
         command, publisher = f'"{root / "unins000.exe"}"', ""
         markers.extend(("unins000.exe", "unins000.dat"))
     for marker in markers[:-1] if case == "incomplete" else markers:
@@ -1461,9 +1520,15 @@ def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc,
     (pc.install / "install_log.txt").write_text("\n".join(lines), encoding="utf-8")
 
     def remove(argv, **kwargs):
-        assert argv == ["winget.exe", "uninstall", "--id", cleanup.WINDOWS_TOOL_IDS[kind], "--exact", "--scope",
-                        "machine", "--source", "winget", "--silent", "--disable-interactivity"]
-        if case in {"refused", "resume"} and not started:
+        if argv[0] == "winget.exe":
+            assert argv == ["winget.exe", "uninstall", "--id", cleanup.WINDOWS_TOOL_IDS[kind], "--exact", "--scope",
+                            "machine", "--source", "winget", "--silent", "--disable-interactivity",
+                            "--accept-source-agreements"]
+        else:   # WinGet failed: the tool's own uninstaller runs next in the same update (finding J)
+            assert argv[1:] == (["/x", key, "/qn", "/norestart"] if kind == "win-node" else
+                                ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        if case in {"refused", "refused-both", "resume"} and (argv[0] == "winget.exe" or case != "refused") and (
+                case == "refused-both" or len(started) < 2):
             started.append(True)
             raise subprocess.CalledProcessError(1, argv)
         if case == "delayed":
@@ -1485,9 +1550,9 @@ def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc,
         if case == "resume":
             assert root.is_dir()
             cleanup.cleanup(pc)
-        expected_calls = 2 if case == "resume" else int(case not in {"predating", "no-runtime"})
+        expected_calls = {"resume": 3, "refused": 2, "refused-both": 2}.get(case, int(case not in {"predating", "no-runtime"}))
         assert command.call_count == expected_calls
-    assert root.exists() == (case in {"predating", "no-runtime", "refused"})
+    assert root.exists() == (case in {"predating", "no-runtime", "refused-both"})
     if root.exists() and case != "predating":
         assert f"winget uninstall --id {cleanup.WINDOWS_TOOL_IDS[kind]}" in capsys.readouterr().out
 
@@ -1499,7 +1564,7 @@ def write_mac_tools_log(pc, *lines):
     os.utime(log, (end.timestamp(), end.timestamp()))
 
 
-@pytest.mark.parametrize("formula", ["node", "git-lfs"])
+@pytest.mark.parametrize("formula", ["node", "git-lfs", "ffmpeg"])
 @pytest.mark.parametrize("case", ["owned", "preclone", "dependency", "predating", "new-receipt", "failed-brew", "missing-marker"])
 def test_legacy_mac_formula_cleanup_uses_receipt_date_and_preserves_dependents(pc, monkeypatch, formula, case):
     monkeypatch.setattr(cleanup, "WINDOWS", False)
@@ -1694,7 +1759,9 @@ def test_migration_dates_same_named_envs_and_tools_and_cleans_only_later_envs_in
                                                                                              windows):
     monkeypatch.setattr(cleanup, "WINDOWS", windows)
     prefix = make_conda(pc, "anaconda3")
-    old = pc.event_time - timedelta(hours=7)
+    # Her own env outside ("amadeus", 5 h ago) and her old tools folder date her arrival (own_outside_marks):
+    # only what is more than 6 h older than that is the user's.
+    old = pc.event_time - timedelta(hours=12)
     recent = pc.event_time - timedelta(hours=5)
     (prefix / "conda-meta/history").write_text(f"==> {old} <==\n", encoding="utf-8")
     if windows:
@@ -1714,14 +1781,15 @@ def test_migration_dates_same_named_envs_and_tools_and_cleans_only_later_envs_in
     archive.mkdir()
     (node / "important").touch()
     monkeypatch.setattr(cleanup, "installation_time",
-                        lambda path: old if path == node else history_birth(path, pc.event_time))
-    assert set(cleanup.migration_paths(pc.install, pc.home)) == {("env", later), ("keep-tool", node)}
+                        lambda path: recent if path == node else history_birth(path, pc.event_time))
+    assert cleanup.first_arrival(pc.install, pc.home) == recent
+    assert set(cleanup.migration_paths(pc.install, pc.home)) == {("env", later)}
     cleanup.cleanup(pc)
-    assert prefix.is_dir() and older.is_dir() and (node / "important").is_file()
+    assert prefix.is_dir() and older.is_dir() and not node.exists()
     assert replacement.is_file() and not later.exists() and not archive.exists()
     output = capsys.readouterr().out
     assert f"Kept: Amadeus Conda environment ({older})" in output
-    assert f"Kept: legacy Amadeus tool ({node})" in output
+    assert f"Removed: legacy Amadeus tool (0.00 GB, {node})" in output
     assert f"Removed: legacy Amadeus tool (0.00 GB, {archive})" in output
 
 
@@ -1782,7 +1850,7 @@ def test_late_cleanup_is_wired_after_move_commits_and_startup_checks():
     assert windows.index("Save-RuntimePaths $proj $amPy") < windows.index("\n    Invoke-OutsideCleanup\n")
     invocation = windows.split("function Invoke-OutsideCleanup", 1)[1].split("function Show-InstallSummary", 1)[0]
     assert "'--legacy-temp', $OriginalInstallTemp" in invocation
-    assert invocation.index("--has-legacy-log") < invocation.index("'--receipts-only'") < invocation.index("Test-CleanupStartup")
+    assert invocation.index("--has-old-amadeus-items") < invocation.index("'--receipts-only'") < invocation.index("Test-CleanupStartup")
     assert invocation.index("Test-CleanupStartup") < invocation.index("'--apply'") < invocation.index("& $amPy -I -B $helper @arguments")
     assert "Test-PrivateDevTools" in invocation
     private_tools = windows.split("function Test-PrivateDevTools", 1)[1].split("function Invoke-OutsideCleanup", 1)[0]
@@ -1800,7 +1868,7 @@ def test_late_cleanup_is_wired_after_move_commits_and_startup_checks():
         invocation = unix.split("retire_outside_installs() {", 1)[1].split("\n}\n", 1)[0]
         assert '--legacy-temp "$ORIGINAL_INSTALL_TEMP"' in invocation
         assert invocation.index("cleanup_startup_check") < invocation.index("--apply") < invocation.index('"$helper" \\')
-        assert invocation.index("--has-legacy-log") < invocation.index("--receipts-only") < invocation.index("cleanup_startup_check")
+        assert invocation.index("--has-old-amadeus-items") < invocation.index("--receipts-only") < invocation.index("cleanup_startup_check")
         assert "private_dev_tools_ready" in invocation
         assert '2>>"$INSTALL_LOG"' in invocation
 

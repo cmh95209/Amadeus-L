@@ -44,9 +44,9 @@ DIRECTORY_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 LABELS = {"ffmpeg": "FFmpeg", "conda": "Conda", "embedder": "older copy of her memory model",
           "tools": "old Amadeus tool links", "win-git": "Git", "win-lfs": "Git LFS", "win-node": "Node.js",
-          "brew-node": "Homebrew Node.js", "brew-git-lfs": "Homebrew Git LFS", "clt": "Apple Command Line Tools",
+          "brew-node": "Homebrew Node.js", "brew-git-lfs": "Homebrew Git LFS", "brew-ffmpeg": "Homebrew FFmpeg", "clt": "Apple Command Line Tools",
           "conda-env": "Amadeus Conda environment", "pip-cache": "pip cache", "npm-cache": "npm cache",
-          "conda-cache": "Conda package cache", "voice-temp": "old GPT-SoVITS voice-model clone",
+          "conda-cache": "Conda package cache", "hf-xet-cache": "Hugging Face download cache", "voice-temp": "old GPT-SoVITS voice-model clone",
           "temp": "old installer temporary files", "tool-part": "legacy Amadeus tool", "settings": "legacy installer settings"}
 WINDOWS_LOG_HEADER = re.compile(r"Amadeus install \(installer (v\d+(?:\.\d+){0,2}(?:-pinned)?)\) started (.+)")
 DATED_INSTALL_LOG = re.compile(r"install_log_\d{4}-\d{2}-\d{2}_\d{6}\.txt")
@@ -68,7 +68,8 @@ WINDOWS_TOOL_FOLDERS = {"win-lfs": "Git LFS", "win-git": "Git", "win-node": "nod
 MAC_BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"))
 MAC_CLT = Path("/Library/Developer/CommandLineTools")
 MAC_CLT_PKG = "com.apple.pkg.CLTools_Executables"
-MAC_BREW_FORMULAE = {"brew-node": "node", "brew-git-lfs": "git-lfs"}
+# Homebrew formulae old macOS installers ran `brew install` for (FFmpeg: installer v1.0-v1.1 only).
+MAC_BREW_FORMULAE = {"brew-node": "node", "brew-git-lfs": "git-lfs", "brew-ffmpeg": "ffmpeg"}
 MAC_LFS_VERSION = "3.8.0"
 MAC_LFS_FOLDER = f"git-lfs-{MAC_LFS_VERSION}"
 UNIX_LOG_BANNER = re.compile(r"AMADEUS INSTALLER for (?:LINUX|MAC OS)\s+(v\d+(?:\.\d+){1,2}(?:-pinned)?)")
@@ -826,6 +827,41 @@ RUNTIME_PATH_RECORDS = ("app_python.txt", "cm_python.txt", "voice_python.txt", "
                         "tools_dir.txt", "hf_home.txt", "cm_venv.txt")
 
 
+def console_encoding():
+    """Windows saves .runtime/app_python.txt in the console code page (start_windows.bat reads it with set /p)."""
+    page = 0
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Nls\CodePage") as key:
+            page = int(winreg.QueryValueEx(key, "OEMCP")[0])
+    except (ImportError, OSError, ValueError):
+        pass
+    if page <= 0:
+        try:
+            import ctypes
+            page = ctypes.windll.kernel32.GetOEMCP()
+        except (ImportError, AttributeError, OSError):
+            return "utf-8"
+    return "utf-8" if page == 65001 else f"cp{page}"
+
+
+def runtime_record_path(record):
+    """Read one .runtime/*.txt path record; app_python.txt may be in the console code page (or UTF-8 from older
+    repairs): prefer the reading that names an existing path."""
+    data = record.read_bytes()
+    if not WINDOWS or record.name != "app_python.txt":
+        return Path(data.decode("utf-8-sig").strip())
+    readings = []
+    for encoding in dict.fromkeys((console_encoding(), "utf-8")):
+        try:
+            readings.append(Path(data.decode(encoding).lstrip("﻿").strip()))
+        except (LookupError, UnicodeDecodeError):
+            continue
+    if not readings:
+        raise ValueError(f"unreadable runtime record: {record}")
+    return next((path for path in readings if path.exists()), readings[0])
+
+
 def known_checkout(path):
     for ancestor in (path, *path.parents):
         if ancestor.name == "Amadeus-Project":
@@ -857,7 +893,7 @@ def arrival_paths(install, home, conda_roots):
         try:
             ordinary(record)
             if record.is_file():
-                yield Path(record.read_text(encoding="utf-8-sig").strip())
+                yield runtime_record_path(record)
         except (OSError, ValueError):
             continue
     try:
@@ -928,6 +964,12 @@ def oldest_date(*dates):
     return min((date for date in dates if date is not None), default=None)
 
 
+# Amadeus-specific names every installer (v1.0 on) creates directly in the install folder; their birth times date
+# Amadeus's arrival. Generic names (runtime, downloads, models) are left out: the user may have had them before.
+AMADEUS_INSTALL_ENTRIES = ("Amadeus-Project", "Amadeus-Project/.git", "install_log.txt", "install_linux.log",
+                           "voice_pip.log", "ffmpeg-err.log")
+
+
 def first_arrival(install, home, *, installs=None):
     """Find the oldest known Amadeus installation across this user's PC."""
     if installs is None:
@@ -950,7 +992,13 @@ def first_arrival(install, home, *, installs=None):
             pass
         try:
             ordinary(root)
-            birth = installation_time(root) if root.is_dir() else None
+            # Never the chosen folder itself: it may have existed for years (e.g. D:\Programs) before Amadeus.
+            birth = None
+            for name in AMADEUS_INSTALL_ENTRIES:
+                entry = root / name
+                ordinary(entry)
+                if (info := metadata(entry)) and not linked(info):
+                    birth = oldest_date(birth, installation_time(entry))
             if birth is None:
                 for path in (git_dir / "description", git_dir / "config"):
                     ordinary(path)
@@ -959,26 +1007,98 @@ def first_arrival(install, home, *, installs=None):
             arrived = oldest_date(arrived, birth)
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
+    for date in own_outside_marks(install, home):
+        arrived = oldest_date(arrived, date)
     return arrived
+
+
+def own_outside_marks(install, home):
+    """Dates of Amadeus-named things outside her folder that belong to THIS install: its own envs (its recorded
+    env suffix only, so another copy's envs never move the date) and, for the default suffix, the old tools folder.
+    They still date Amadeus's arrival after the folder was copied by hand or deleted and installed again."""
+    try:
+        suffix = recorded_env_suffix(install / "runtime").lower()
+    except (OSError, ValueError):
+        return
+    # Not GPTSoVits: GPT-SoVITS's own setup guide names its env that way, so a user may have one of their own.
+    names = {name + suffix for name in CONDA_ENV_NAMES if name.startswith("amadeus")}
+    roots = [path for kind, path, _ in candidates(home, None, None) if kind == "conda"]
+    try:
+        envs = list(legacy_named_envs(install, home, roots, names))
+    except (OSError, ValueError):
+        envs = []
+    for env in envs:
+        try:
+            if not linked(env.lstat()):
+                yield conda_install_date(env)
+        except (OSError, ValueError):
+            continue
+    if suffix:
+        return
+    tools = home / ".amadeus-tools"
+    try:
+        ordinary(tools)
+        parts = [part for part in tools.iterdir() if legacy_tool_name(part.name)] if tools.is_dir() else []
+    except (OSError, ValueError):
+        return
+    for part in parts:
+        try:
+            ordinary(part, leaf_link=True)
+            if not linked(part.lstat()):
+                yield made_on_this_pc(part)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
+
+
+def has_old_amadeus_items(install, home):
+    """A fresh install cleans what an earlier Amadeus left: its log in this folder, or Amadeus-named leftovers of
+    this copy's own (its env suffix) when no other Amadeus copy is found (a deleted copy, installed again)."""
+    if has_legacy_install_log(install):
+        return True
+    roots = [path for kind, path, _ in candidates(home, None, None) if kind == "conda"]
+    default = home / "Amadeus"
+    if amadeus_installs(install, home, roots) != {install} or (
+            default != install and (default / "Amadeus-Project" / ".git").exists()):
+        return False
+    return any(date is not None for date in own_outside_marks(install, home))
 
 
 def remember_first_arrival(install, home):
     arrived = first_arrival(install, home)
     if arrived:
-        save_json(install / "Amadeus-Project" / ".runtime" / "first_arrival.json", arrived.isoformat())
+        # With its UTC offset: a later time zone change (travel, a VM) must not shift it against file dates.
+        save_json(install / "Amadeus-Project" / ".runtime" / "first_arrival.json", arrived.astimezone().isoformat())
+
+
+def bounded_by_change_time(birth, changed):
+    """Unpacking an archive (tar, unzip, Homebrew bottles) sets modification times back to the archive's date, and
+    on macOS that moves the birth time back with it. A change time is always set by this PC, so the date is never
+    taken older than it: without a birth time it is the change time, on macOS the later of the two."""
+    if birth is None or (MACOS and changed is not None and changed > birth):
+        return changed
+    return birth
 
 
 def folder_install_date(path):
     if not path.is_dir():
         return None
     birth = installation_time(path)
-    if birth is not None or WINDOWS:
+    if WINDOWS or (birth is not None and not MACOS):
         return birth
-    # No birth time: use change times. Unpacking an archive restores old modification times, but a change time
-    # is always set by this PC, so it can never make a copy look older than it is.
-    return oldest_date(timestamp_date(path.stat().st_ctime), *(
+    return bounded_by_change_time(birth, oldest_date(timestamp_date(path.stat().st_ctime), *(
         timestamp_date(info.st_ctime) for _, info in tree_files(path, allow_links=True, include_dirs=True)
-        if not linked(info)))
+        if not linked(info))))
+
+
+def file_install_date(path):
+    birth = installation_time(path)
+    if WINDOWS or (birth is not None and not MACOS):
+        return birth
+    return bounded_by_change_time(birth, timestamp_date(path.stat().st_ctime))
+
+
+def made_on_this_pc(path):
+    return folder_install_date(path) if path.is_dir() else file_install_date(path)
 
 
 def windows_install_date(registration):
@@ -1066,13 +1186,44 @@ def item_install_date(kind, path, registration):
     except (OSError, ValueError, subprocess.SubprocessError):
         birth = None
     known = oldest_date(registered, dated, birth)
-    if known is not None or kind in {"conda", "clt", *MAC_BREW_FORMULAE}:
+    # A conda with no dated transaction on a file system without birth times still gets its change-time date.
+    if known is not None or kind in {"clt", *MAC_BREW_FORMULAE}:
         return known
     return folder_install_date(path)
 
 
 def owned_before_arrival(installed, arrived):
     return bool(installed and arrived and installed < arrived - timedelta(hours=AMADEUS_ARRIVAL_WINDOW_HOURS))
+
+
+# MH 2026-12-01: an item counts as Amadeus's only if an Amadeus installer that installs it was on the PC when it
+# appeared. Last moment a released installer could put each item there (installers always run the newest script
+# from the project; dates from its history). Items not listed are still installed by v3.3.0. A later run of an old
+# installer that its own log shows installing the item moves the date later.
+LAST_INSTALLED_BY_AMADEUS = {
+    "win-git": "2026-11-07T20:24:20+08:00",     # v3.0 replaced winget Git, Node.js and Git LFS
+    "win-node": "2026-11-07T20:24:20+08:00",
+    "win-lfs": "2026-11-07T20:24:20+08:00",
+    "brew-ffmpeg": "2026-10-09T20:53:03+08:00",  # macOS installer v1.2 stopped `brew install ffmpeg`
+}
+
+
+def last_amadeus_install(kind, events=()):
+    stamp = LAST_INSTALLED_BY_AMADEUS.get(kind)
+    if stamp is None:
+        return None
+    end = datetime.fromisoformat(stamp).astimezone().replace(tzinfo=None)
+    return max([end, *(event.time for event in events if event.kind == kind and event.time)])
+
+
+def installed_after_amadeus_stopped(kind, installed, events=()):
+    end = last_amadeus_install(kind, events)
+    return bool(end and installed and installed > end + timedelta(hours=AMADEUS_ARRIVAL_WINDOW_HOURS))
+
+
+def after_amadeus_reason(kind, installed, events=()):
+    return (f"you installed it on {installed:%Y-%m-%d %H:%M:%S}, after Amadeus stopped installing it "
+            f"({last_amadeus_install(kind, events):%Y-%m-%d})")
 
 
 def windows_tool_locations():
@@ -1191,7 +1342,7 @@ def legacy_named_envs(install, home, roots, names):
             record = records / file
             ordinary(record)
             if record.is_file():
-                exe = Path(record.read_text(encoding="utf-8-sig").strip())
+                exe = runtime_record_path(record)
                 path = exe.parent if WINDOWS else exe.parent.parent
                 if path.name.lower() in names:
                     paths.add(path)
@@ -1247,7 +1398,7 @@ def migration_paths(install, home, extra=()):
                     ordinary(part, leaf_link=True)
                     info = metadata(part)
                     if info and not linked(info):
-                        date = folder_install_date(part) if part.is_dir() else installation_time(part)
+                        date = made_on_this_pc(part)
                         if owned_before_arrival(date, arrived):
                             yield "keep-tool", part
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -1275,7 +1426,9 @@ def windows_tool_registration(entry, kind):
     if kind == "win-git":
         return key == "git_is1" and (name == "git" or name.startswith("git version "))
     if kind == "win-lfs":
-        return key == "{286391de-f778-44ea-9375-1b21aaa04ff0}_is1" and name == "git lfs"
+        # Inno Setup's default name is "Git LFS version 3.x.y".
+        return key == "{286391de-f778-44ea-9375-1b21aaa04ff0}_is1" and (name == "git lfs" or
+                                                                         name.startswith("git lfs version "))
     return (name == "node.js" and bool(re.fullmatch(r"\{[0-9a-f-]{36}\}", key))
             and "msiexec" in entry.uninstaller.casefold() and key in entry.uninstaller.casefold()
             and (bool(entry.package) or entry.publisher in {"Node.js Foundation", "OpenJS Foundation", "Node.js"}))
@@ -1411,6 +1564,37 @@ def embedder_proof(path, runtime_model):
                     lock_names.add(git_blob_digest(file) + ".lock")
     return {"locks": model_locks(locks, lock_names) if metadata(locks) else None, "model": verified,
             "shared_blobs": {file.relative_to(path.parent).as_posix(): data for file, data in shared.items()}}
+
+
+def hf_cache_shaped(relative):
+    """A file Hugging Face itself writes in a model's cache folder (any revision, finished or not)."""
+    parts = relative.parts
+    revision = r"[a-f0-9]{7,64}"
+    if len(parts) == 2 and parts[0] == "refs":
+        return True
+    if len(parts) == 2 and parts[0] == "blobs":
+        return bool(re.fullmatch(r"[a-f0-9]{40,64}(?:\.incomplete)?", parts[1]))
+    if len(parts) == 2 and parts[0] == "trees":
+        return bool(re.fullmatch(revision + r"\.json", parts[1]))
+    if len(parts) >= 3 and parts[0] in {"snapshots", ".no_exist"} and re.fullmatch(revision, parts[1]):
+        return parts[0] == ".no_exist" or Path(*parts[2:]) in MODEL_FILES
+    return False
+
+
+def partial_embedder_proof(path, runtime_model, reason):
+    """Proof for an old model copy that does not match hers file for file: only that her own copy is complete and
+    that no download holds the old copy's locks. Links in it are removed, never followed."""
+    resolved_model_files(runtime_model, copied_blobs=True)
+    for file, info in tree_files(path, allow_links=True):
+        if linked(info) and not file_link(info):
+            raise ValueError(f"{reason}; it also contains a folder link")
+        if not hf_cache_shaped(file.relative_to(path)):
+            raise ValueError(f"{reason}; it also holds other files ({file.relative_to(path).as_posix()})")
+    locks = path.parent / ".locks" / MODEL
+    ordinary(locks)
+    names = {item.name for item in locks.iterdir()} if locks.is_dir() else set()
+    return {"locks": model_locks(locks, names) if metadata(locks) else None, "model": {}, "shared_blobs": {},
+            "partial": reason}
 
 
 def model_locks(folder, allowed):
@@ -1568,7 +1752,7 @@ def cleanup_conda_edits(root, home, arrived, *, removing):
                             break
             if data != after:
                 # A .condarc left with nothing but Amadeus' settings in it is removed, also when the conda stays.
-                edits.append(edit_receipt(settings, data, data, after=after, remove_empty=not WINDOWS))
+                edits.append(edit_receipt(settings, data, data, after=after, remove_empty=True))
     if removing and not WINDOWS:
         for shell in ("bash", "zsh"):
             profile = home / f".{shell}rc"
@@ -1614,7 +1798,12 @@ def proof(kind, path, registration, runtime_model, links, size, *, conda_envs=()
         for old in result["links"]:
             result["tree"].pop(Path(old).relative_to(path).as_posix(), None)
     elif kind == "embedder":
-        result.update(embedder_proof(path, runtime_model))
+        try:
+            result.update(embedder_proof(path, runtime_model))
+        except ValueError as exc:
+            # An older revision or a half-finished download of the same model. The date rule already says it is
+            # Amadeus's; her own copy must still be complete before it goes.
+            result.update(partial_embedder_proof(path, runtime_model, str(exc)))
     if registration:
         result["registration"] = asdict(registration)
     return result
@@ -1871,6 +2060,7 @@ def remove_apple_tools(path, record, checkpoint):
 
 
 def vendor_removal(kind, path, scope, record, runtime, checkpoint):
+    commands = []
     saved = Registration(**record["registration"]) if "registration" in record else None
     if saved and matching_registration(windows_registrations(), kind, path, scope) != saved:
         raise ValueError("the uninstall registration changed")
@@ -1881,17 +2071,18 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
         if kind == "ffmpeg" and metadata(path):
             verify_portable_targets(path, saved, record["tree"])
         winget = winget_command()
-        if winget:
-            command = [winget, *winget_uninstall_args(kind, scope, saved)]
-        elif kind in {"win-git", "win-lfs"}:
+        commands = [[winget, *winget_uninstall_args(kind, scope, saved)]] if winget else []
+        # The tool's own uninstaller: without WinGet, or when WinGet fails (offline, catalog id changed).
+        if kind in {"win-git", "win-lfs"}:
             executable = inno_tool_uninstaller(saved)
             ordinary(executable)
-            command = [str(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
-        elif kind == "win-node":
-            command = [str(Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"),
-                       "/x", saved.key, "/qn", "/norestart"]
-        else:
+            commands.append([str(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        elif kind == "win-node" and os.environ.get("SystemRoot"):
+            commands.append([str(Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"),
+                             "/x", saved.key, "/qn", "/norestart"])
+        if not commands:
             raise ValueError("WinGet is unavailable")
+        command = commands[0]
         if metadata(path):
             assert_vendor_tree(path)
     elif record["method"] == "inno":
@@ -1951,13 +2142,18 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
             ordinary(bundled_git / "git.exe")
             environment["PATH"] = str(bundled_git) + os.pathsep + environment.get("PATH", "")
     checkpoint("removal-in-progress")
-    try:
-        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment,
-                       cwd=path.parent, timeout=UNINSTALL_TIMEOUT, check=True)
-    except subprocess.CalledProcessError as exc:
-        record["vendor_status"] = exc.returncode
-        checkpoint("vendor-exited")
-        raise
+    fallbacks = [attempt for attempt in commands[1:] if Path(attempt[0]).is_file()] if record["method"] == "winget" else []
+    for attempt in (command, *fallbacks):
+        try:
+            subprocess.run(attempt, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           env=environment, cwd=path.parent, timeout=UNINSTALL_TIMEOUT, check=True)
+            break
+        except subprocess.CalledProcessError as exc:
+            if attempt is not (fallbacks or [command])[-1]:
+                continue    # WinGet failed: the tool's own uninstaller runs next, in the same update
+            record["vendor_status"] = exc.returncode
+            checkpoint("vendor-exited")
+            raise
     record["vendor_status"] = 0
     checkpoint("vendor-exited")
 
@@ -2089,7 +2285,7 @@ def apply_config_edits(record, home):
         after = before.replace(fragment, edit.get("replacement", "").encode("utf-8"), 1)
         if fragment not in before or hashlib.sha256(after).hexdigest() != edit["after"]:
             raise ValueError(f"the verified Conda setting could not be located: {path}")
-        if not after.strip() and edit.get("remove_empty") and path.name == ".condarc" and not WINDOWS:
+        if not after.strip() and edit.get("remove_empty") and path.name == ".condarc":
             path.unlink()
             continue
         replace_config(path, before, after)
@@ -2272,7 +2468,7 @@ def winget_uninstall_args(kind, scope, registration):
     command = ["uninstall", "--id", package, "--exact", "--scope", scope]
     if kind == "ffmpeg" and registration.version:
         command += ["--version", registration.version]
-    command += ["--source", "winget", "--silent", "--disable-interactivity"]
+    command += ["--source", "winget", "--silent", "--disable-interactivity", "--accept-source-agreements"]
     if kind == "ffmpeg":
         command.append("--preserve")
     return command
@@ -2323,6 +2519,7 @@ def reinstall(kind):
         "pip-cache": "pip rebuilds this cache when downloading packages",
         "npm-cache": "npm rebuilds this cache when downloading packages",
         "conda-cache": "Conda rebuilds this cache when downloading packages",
+        "hf-xet-cache": "Hugging Face rebuilds this cache when downloading models",
         "voice-temp": "download lj1995/GPT-SoVITS from Hugging Face",
         "temp": "rerun the original installer",
         "tool-part": "update Amadeus or reinstall the tool from its publisher",
@@ -2330,9 +2527,18 @@ def reinstall(kind):
     }.get(kind, "reinstall it from its publisher")
 
 
+CACHE_KINDS = {"pip-cache", "npm-cache", "conda-cache", "hf-xet-cache"}
+# Kinds of old Amadeus items this run removed or still has to remove; the shared caches are cleared once, on the
+# first update that finds any (MH 2026-12-01).
+OLD_ITEMS_FOUND = []
+SHARED_CACHES_DONE = "shared_caches_cleared.txt"
+
+
 def show_result(kind, path, size, *, removed=False, reason="", registration=None, scope="user",
                 incomplete=False, remaining=(), waiting=False, record=None):
     amount = f"{size:.2f} GB" if size is not None else "size unavailable"
+    if (removed or incomplete) and kind not in CACHE_KINDS:
+        OLD_ITEMS_FOUND.append(kind)
     if removed:
         print(f"  Removed: {LABELS[kind]} ({amount}, {path}) - to get it back: {reinstall(kind)}")
     elif incomplete:
@@ -2654,6 +2860,42 @@ def clear_conda_cache(path, prefixes, journal, pending):
     return size
 
 
+def shared_caches_due(args):
+    """The shared caches are cleared once: on the first update that finds old Amadeus items (or uses her old tools
+    in place), until that clearing finished. After that they hold only the user's own downloads."""
+    marker = args.install / "Amadeus-Project" / ".runtime" / SHARED_CACHES_DONE
+    ordinary(marker)
+    return not metadata(marker) and bool(OLD_ITEMS_FOUND or getattr(args, "keep_outside", False))
+
+
+def clear_shared_caches_once(args, conda_roots, journal, pending):
+    args.clear_shared_caches = True
+    if clear_caches(args, conda_roots, journal, pending) and not getattr(args, "machine_cleanup", False):
+        marker = args.install / "Amadeus-Project" / ".runtime" / SHARED_CACHES_DONE
+        marker.write_text(datetime.now().astimezone().isoformat(), encoding="utf-8")
+
+
+def clear_own_caches(args, journal, pending):
+    """Her own download caches inside her folder, after every run. Never her memory model (cache/huggingface/hub),
+    her environments or tools: only npm's cache, Hugging Face's download cache and her Conda's package downloads."""
+    runtime = args.install / "runtime"
+    directories = [("npm-cache", runtime / "cache/npm"), ("hf-xet-cache", runtime / "cache/huggingface/xet")]
+    bases = [runtime / "miniconda3", runtime / "miniforge3"]
+    prefixes = {*bases, runtime / "envs"}
+    directories.extend(("conda-cache", base / "pkgs") for base in bases)
+    for kind, path in directories:
+        try:
+            ordinary(path)
+            if kind == "conda-cache":
+                size = clear_conda_cache(path, prefixes, journal, pending)
+                if size:
+                    show_result(kind, path, size, removed=True)
+            elif path.is_dir() or str(path) in pending:
+                show_result(kind, path, remove_tree_item(path, journal, pending), removed=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            show_result(kind, path, None, reason=str(exc), incomplete=True)
+
+
 def clear_caches(args, conda_roots, journal, pending):
     home, install = args.home, args.install
     local = Path(os.environ["LOCALAPPDATA"]) if WINDOWS and os.environ.get("LOCALAPPDATA") else None
@@ -2663,6 +2905,8 @@ def clear_caches(args, conda_roots, journal, pending):
         cache_home = home / "Library/Caches" if MACOS else Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache")
         directories = [("pip-cache", cache_home / "pip"), ("npm-cache", home / ".npm")]
     directories.append(("conda-cache", home / ".conda/pkgs"))
+    hf_cache = Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache") if not WINDOWS and not MACOS else home / ".cache"
+    directories.append(("hf-xet-cache", hf_cache / "huggingface/xet"))
     machine_only = getattr(args, "machine_cleanup", False)
     if machine_only:
         directories.clear()
@@ -2677,6 +2921,7 @@ def clear_caches(args, conda_roots, journal, pending):
     for root, scope in conda_roots:
         if root in kept and (scope == "machine") == machine_only:
             directories.append(("conda-cache", root / "pkgs"))
+    failed = False
     for kind, path in dict.fromkeys(directories):
         if path.is_relative_to(install) or install.is_relative_to(path):
             continue
@@ -2690,6 +2935,8 @@ def clear_caches(args, conda_roots, journal, pending):
                 show_result(kind, path, remove_tree_item(path, journal, pending), removed=True)
         except (OSError, ValueError, RuntimeError) as exc:
             show_result(kind, path, None, reason=str(exc), incomplete=True)
+            failed = True
+    return not failed
 
 
 def powershell_executable():
@@ -2711,6 +2958,8 @@ def run_elevated_cleanup(args, runtime):
         command.append("--own-ffmpeg-ready")
     if getattr(args, "own_dev_tools_ready", False):
         command.append("--own-dev-tools-ready")
+    if getattr(args, "clear_shared_caches", False):
+        command.append("--clear-shared-caches")
     executable = str(Path(sys.executable)).replace("'", "''")
     arguments = subprocess.list2cmdline(command).replace("'", "''")
     program = (
@@ -2793,7 +3042,7 @@ def retire_legacy_temp(args, arrived, journal, pending):
                     if clone and not voice_temp_clone(path):
                         show_result(kind, path, None, reason="no matching Hugging Face clone remote")
                         continue
-                    date = folder_install_date(path) if path.is_dir() else installation_time(path)
+                    date = made_on_this_pc(path)
                     if clone:
                         date = oldest_date(date, clone_time(path / ".git"))
                     if owned_before_arrival(date, arrived):
@@ -2837,7 +3086,7 @@ def retire_legacy_tool_parts(args, arrived, links, journal, pending, receipt, ch
                     continue
                 ordinary(path)
                 if str(path) not in pending:
-                    date = folder_install_date(path) if path.is_dir() else installation_time(path)
+                    date = made_on_this_pc(path)
                     if owned_before_arrival(date, arrived):
                         show_result("tool-part", path, None, reason=predating_reason(date, arrived))
                         continue
@@ -2853,7 +3102,7 @@ def retire_legacy_tool_parts(args, arrived, links, journal, pending, receipt, ch
         show_result("tools", root, None, reason=str(exc), incomplete=True)
 
 
-def user_has_git_lfs(install, home, arrived, registrations):
+def user_has_git_lfs(install, home, arrived, registrations, events=()):
     if not arrived:
         return False
     paths = []
@@ -2882,8 +3131,8 @@ def user_has_git_lfs(install, home, arrived, registrations):
             ordinary(path)
             date = item_install_date(kind, path, registration)
             if path.is_file():
-                date = installation_time(path) or (timestamp_date(path.stat().st_mtime) if not WINDOWS else None)
-            if owned_before_arrival(date, arrived):
+                date = file_install_date(path)
+            if owned_before_arrival(date, arrived) or installed_after_amadeus_stopped(kind, date, events):
                 return True
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             continue
@@ -3014,10 +3263,12 @@ def cleanup(args):
     links = read_links(runtime, install)
     machine_only = getattr(args, "machine_cleanup", False)
     if not machine_only:
+        OLD_ITEMS_FOUND.clear()
         record_outside_changes(receipt, changes, links, install, args.menu)
+        clear_own_caches(args, journal, pending)
         # Safe in every mode (it only drops lines for her own install, blank lines and dead lines in old Amadeus
         # places): a fresh install's Miniconda installer registers her base in ~/.conda, outside her folder.
-        if not args.apply:
+        if not args.apply and not getattr(args, "keep_outside", False):
             tidy_conda_env_registry(home, install)
     if args.receipts_only:
         return
@@ -3032,8 +3283,16 @@ def cleanup(args):
     installs = amadeus_installs(install, home, (path for path, _ in conda_roots))
     arrived = first_arrival(install, home, installs=installs)
     env_names = conda_env_names(installs)
+    if getattr(args, "keep_outside", False):
+        # The user answered N: nothing Amadeus put outside her folder is moved or removed (programs, envs, tools,
+        # settings). Only junk goes: old installer temp files and the download caches (shared ones once).
+        if not machine_only:
+            retire_legacy_temp(args, arrived, journal, pending)
+            if shared_caches_due(args):
+                clear_shared_caches_once(args, [], journal, pending)
+        return
     keep_lfs = (args.apply and not machine_only and metadata(home / ".gitconfig")
-                and user_has_git_lfs(install, home, arrived, registrations))
+                and user_has_git_lfs(install, home, arrived, registrations, events))
     # Reconcile portable packages that already lost their original folders.
     for name in pending:
         path = Path(name)
@@ -3066,6 +3325,10 @@ def cleanup(args):
             ordinary(path)
             if not record or record.get("phase") == "prepared":
                 installed = item_install_date(kind, path, registration)
+                if installed_after_amadeus_stopped(kind, installed, events):
+                    if not machine_only:
+                        show_result(kind, path, size, reason=after_amadeus_reason(kind, installed, events))
+                    continue
                 if owned_before_arrival(installed, arrived):
                     if not machine_only:
                         show_result(kind, path, size, reason=(
@@ -3078,10 +3341,10 @@ def cleanup(args):
                 size = size_of(path)
             if not args.apply:
                 raise ValueError("the final startup check did not pass")
-            if kind in {*WINDOWS_TOOL_IDS, *MAC_BREW_FORMULAE, "clt"} and not getattr(
+            if kind in {*WINDOWS_TOOL_IDS, *MAC_BREW_FORMULAE, "clt"} - {"brew-ffmpeg"} and not getattr(
                     args, "own_dev_tools_ready", False):
                 raise ValueError("Amadeus's own Git, Git LFS and Node.js have not passed their checks")
-            if kind == "ffmpeg" and not args.own_ffmpeg_ready:
+            if kind in {"ffmpeg", "brew-ffmpeg"} and not args.own_ffmpeg_ready:
                 raise ValueError("Amadeus's own FFmpeg has not passed its check")
             if kind == "conda":
                 if not args.active_conda.is_relative_to(runtime):
@@ -3119,7 +3382,7 @@ def cleanup(args):
                 stage = quarantine(path)
                 if metadata(stage) and instance(stage) != record["key"]:
                     raise ValueError("the cleanup staging folder changed")
-                if kind == "embedder":
+                if kind == "embedder" and not record.get("partial"):
                     files = resolved_model_files(runtime_model, copied_blobs=True)
                     expected = {name: checksum for name, checksum in record["model"].items() if not name.startswith("blobs/")}
                     if {name.as_posix(): digest(file) for name, file in files.items()} != expected:
@@ -3225,11 +3488,14 @@ def cleanup(args):
             retire_legacy_temp(args, arrived, journal, pending)
             retire_git_lfs_settings(home, keep_lfs)
         retire_conda_settings(home, [root for root, scope in cache_roots if (scope == "machine") == machine_only], arrived)
-        clear_caches(args, cache_roots, journal, pending)
+        # The elevated worker clears the all-users caches only when the user's run found them due.
+        shared_due = getattr(args, "clear_shared_caches", False) if machine_only else shared_caches_due(args)
+        if shared_due:
+            clear_shared_caches_once(args, cache_roots, journal, pending)
         if not machine_only:
             tidy_conda_env_registry(home, args.install, arrived)
             tidy_empty_hf_cache(home)
-        if WINDOWS and not machine_only:
+        if WINDOWS and not machine_only and shared_due:
             for root, scope in cache_roots:
                 cache = root / "pkgs"
                 if scope == "machine" and ("conda", root, scope) not in elevate:
@@ -3284,6 +3550,14 @@ def main():
         except (OSError, ValueError) as exc:
             print(f"  Could not check old install logs: {exc}", file=sys.stderr)
             return 1
+    if sys.argv[1:2] == ["--has-old-amadeus-items"]:
+        parser = argparse.ArgumentParser(description="Find leftovers of an earlier Amadeus for a fresh install.")
+        parser.add_argument("--has-old-amadeus-items", type=Path, nargs=2, required=True, metavar=("INSTALL", "HOME"))
+        try:
+            return 0 if has_old_amadeus_items(*parser.parse_args().has_old_amadeus_items) else 1
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"  Could not check for an earlier Amadeus: {exc}", file=sys.stderr)
+            return 1
     if sys.argv[1:2] == ["--legacy-conda-roots"]:
         parser = argparse.ArgumentParser(description="Find Conda prefixes eligible for legacy migration.")
         parser.add_argument("--legacy-conda-roots", type=Path, nargs=2, required=True, metavar=("INSTALL", "HOME"))
@@ -3315,6 +3589,9 @@ def main():
     parser.add_argument("--own-dev-tools-ready", action="store_true")
     parser.add_argument("--receipts-only", action="store_true")
     parser.add_argument("--machine-cleanup", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--clear-shared-caches", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--keep-outside", action="store_true",
+                        help="the user chose to keep her old tools where they are: remove only junk and caches")
     parser.add_argument("--elevated-report", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:

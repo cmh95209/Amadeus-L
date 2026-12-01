@@ -30,7 +30,8 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Get-InstallHistoryDirectory', 'Start-InstallHistory', 'Complete-InstallHistory', 'Mark-RepairHistory',
     'Test-MovedPart', 'Test-AppSmoke', 'Test-MemorySmoke', 'Test-VoiceSmoke',
     'Test-UnsharedLegacyEnv', 'Get-InstallCondaCandidates',
-    'Test-SharedAmadeusTools', 'Get-ToolMoves', 'Get-CondaMove', 'Show-InstallSummary', 'Measure-TreeGb',
+    'Get-EnvPrefix', 'Get-ToolDir', 'Get-HfHome', 'Get-SavedMigrateAnswer', 'Save-MigrateAnswer', 'Get-OutsideEnv',
+    'Get-OutsideParts', 'Confirm-MoveToolsIn', 'Use-OutsideTools', 'Read-Answer', 'Get-ToolMoves', 'Get-CondaMove', 'Show-InstallSummary', 'Measure-TreeGb',
     'Test-ExternalCleanupPath', 'Get-LegacyInstallEvidence', 'Get-LegacyCondaRoots', 'Get-LegacyWingetFfmpeg',
     'Show-SavedCache', 'Test-EmbedModelFolder', 'Test-CondaEnvsEmpty', 'Get-ProjectRevision',
     'Get-ProjectUpdateDecision', 'Test-ProjectUpdateBeforeMigration', 'Test-RewrittenHistory',
@@ -69,6 +70,12 @@ $ToolsDir = $Layout.Tools
 $LegacyCondaDir = Join-Path $Layout.LegacyTools 'miniconda3'
 $DefaultCondaDir = Join-Path $Fixture 'miniconda3'
 $InstallDir = Join-Path $Fixture 'Chosen folder'
+$MigrateAnswerFile = 'migrate_tools.txt'
+$script:KeepOutside = $false
+$script:OutsideEnvs = @{}
+$script:OutsideToolDirs = @{}
+$script:KeptToolRoots = @()
+$script:OutsideHfHome = $null
 """
 
 
@@ -190,9 +197,9 @@ function Measure-TreeGb($path, $exclude) {
 $condaScripts = Join-Path $DefaultCondaDir 'Scripts'
 New-Item -ItemType Directory -Path $condaScripts, $Layout.LegacyTools -Force | Out-Null
 New-Item -ItemType File -Path (Join-Path $condaScripts 'conda.exe') | Out-Null
-$env:AMADEUS_SHARED_TOOLS = '0'
 $default = @(Show-InstallSummary $proj $null $null $null $false)
-New-Item -ItemType File -Path (Join-Path $Layout.LegacyTools '.shared') | Out-Null
+$script:KeepOutside = $true
+$script:KeptToolRoots = @($Layout.LegacyTools)
 $condaHome = $DefaultCondaDir
 $active = @(Show-InstallSummary $proj $null $null $null $true)
 $condaHome = $Layout.Conda
@@ -226,6 +233,9 @@ $cachesKept = @(@($pip, $embed, $locks, $pkgs) | Where-Object { Test-Path (Join-
                 self.assertRegex(outside, r"miniconda3 \(1[.,]0 GB\)")
                 self.assertEqual(outside.count("miniconda3"), 1)
                 self.assertRegex(outside, r"\.amadeus-tools \(2[.,]0 GB\)")
+                self.assertIn("Your tools stay in your user folder. To move them into Amadeus's folder and free 3",
+                              "\n".join(found[case]))
+                self.assertIn("run Update Amadeus.bat and answer Y.", "\n".join(found[case]))
         retained = "\n".join(found["Retained"])
         self.assertRegex(retained, r"Gyan\.FFmpeg_Test \(0[.,]7 GB\)")
         self.assertNotIn("winget uninstall --id Gyan.FFmpeg", retained)
@@ -280,7 +290,7 @@ $otherPrefix = Get-LegacyInstallEvidence $proj
         self.assertIn("$migratePreviousInstall = $existingInstall -or $legacyEvidence.PreviousRun", run)
         self.assertIn("$moves += @(Get-EnvMoves $candidates)", run)
         self.assertIn("--legacy-conda-roots $InstallDir $env:USERPROFILE", run)
-        self.assertIn("if ($migratePreviousInstall -or (Test-SharedAmadeusTools))", run)
+        self.assertIn("if ($migratePreviousInstall) {\n        $moves += @(Get-ToolMoves $recordedTools)", run)
         self.assertLess(run.index("Assert-InstallSpace @($InstallDir)"), run.index("Initialize-ProjectGit $checkoutPaths"))
         self.assertLess(run.index("Initialize-ProjectGit $checkoutPaths"), run.index("Ensure-Clone $ForkUrl $proj"))
         self.assertLess(run.index("Ensure-Clone $ForkUrl $proj"), run.index("if (Invoke-RuntimeMove $move)"))
@@ -639,11 +649,6 @@ $space = Get-MoveSpace $move
 $ok = Invoke-RuntimeMove $move
 $legacyEvidence.CondaRoots = @($LegacyCondaDir)
 $condaMove = Get-CondaMove
-if ($scenario -eq 'marker') {
-    [IO.Directory]::Move($source, ($source + '.amadeus-moved'))
-    Save-MoveJournal (New-RuntimeMove 'node' $source $move.To 'copy') 'committed'
-    Repair-MoveJournal
-}
 @{ Mode = $move.Mode; Ok = $ok; Old = (Test-Path -LiteralPath $source);
    Linked = (Test-RecordedRuntimeLink $source $move.To);
    New = [IO.File]::ReadAllText((Join-Path $move.To 'node.exe'));
@@ -667,11 +672,12 @@ if ($scenario -eq 'marker') {
         self.assertEqual(found["Again"], 0)
         self.assertFalse(found["Journal"])
 
-    def test_shared_marker_copies_legacy_tools_and_keeps_the_base(self):
-        self.check_legacy_tools("marker", shared=True)
+    def test_old_shared_marker_no_longer_changes_the_move(self):
+        # The developer switch is gone (MH 2026-12-01): the Y/N question decides, for every copy alike.
+        self.check_legacy_tools("marker", shared=False)
 
-    def test_shared_env_var_copies_legacy_tools_and_keeps_the_base(self):
-        self.check_legacy_tools("env", shared=True)
+    def test_old_shared_env_var_no_longer_changes_the_move(self):
+        self.check_legacy_tools("env", shared=False)
 
     def test_without_shared_switch_legacy_tools_are_moved(self):
         self.check_legacy_tools("none", shared=False)
@@ -1100,3 +1106,83 @@ def test_conda_never_lists_her_envs_outside_the_install():
     text = _INSTALLER.read_text(encoding="utf-8")
     assert '\n    $env:CONDA_REGISTER_ENVS = "false"\n' in text
     assert 'if ($script:UpdateTransaction) { $env:CONDA_REGISTER_ENVS' not in text
+
+
+@unittest.skipUnless(_POWERSHELL, "Windows PowerShell not available")
+class WindowsMoveToolsQuestionTests(unittest.TestCase):
+    """MH 2026-12-01: an update that finds her tools outside asks Y/N; N updates her in place, nothing moved."""
+    setUp = WindowsInstallLayoutTests.setUp
+    run_helpers = WindowsInstallLayoutTests.run_helpers
+
+    def ask(self, saved, typed, from_launcher):
+        return self.run_helpers("$saved = '" + saved + "'; $typed = '" + typed + "'; $FromLauncher = $"
+                                + ("true" if from_launcher else "false") + "\n" + r"""
+New-Item -ItemType Directory -Force -Path (Join-Path $proj '.runtime') | Out-Null
+if ($saved) { [IO.File]::WriteAllText((Join-Path $proj '.runtime\migrate_tools.txt'), $saved) }
+function Read-Host($prompt) { $script:asked = $prompt; return $typed }
+$script:asked = $null
+$yes = Confirm-MoveToolsIn @('app', 'node')
+@{ Yes = $yes; Asked = $script:asked; Saved = [IO.File]::ReadAllText((Join-Path $proj '.runtime\migrate_tools.txt')) } |
+    ConvertTo-Json -Compress
+""")
+
+    def test_the_question_its_default_and_the_remembered_answer(self):
+        first = self.ask("", "", False)
+        self.assertEqual(first["Asked"], "Move her tools into the Amadeus folder? (Y/N, Enter = Y)")
+        self.assertTrue(first["Yes"])
+        self.assertEqual(first["Saved"], "yes")
+        no = self.ask("", "n", False)
+        self.assertFalse(no["Yes"])
+        self.assertEqual(no["Saved"], "no")
+        again = self.ask("no", "", False)
+        self.assertEqual(again["Asked"], "Move her tools into the Amadeus folder? (Y/N, Enter = N)")
+        self.assertFalse(again["Yes"])
+
+    def test_an_in_app_update_never_asks_and_defaults_to_no(self):
+        for saved, expected in (("", False), ("no", False), ("yes", True)):
+            with self.subTest(saved=saved):
+                found = self.ask(saved, "Y", True)
+                self.assertIsNone(found["Asked"])
+                self.assertEqual(found["Yes"], expected)
+
+    def test_no_keeps_working_parts_outside_and_puts_broken_ones_inside(self):
+        found = self.run_helpers(r"""
+$ToolMarkers = [ordered]@{ node = 'node.exe'; ffmpeg = 'bin\ffmpeg.exe' }
+function Test-ToolPart($base, $part) { return (Test-Path -LiteralPath (Join-Path (Join-Path $base $part) $ToolMarkers[$part])) }
+function Test-EnvWorks($path) { return (Test-Path -LiteralPath (Join-Path $path 'python.exe')) }
+$old = Join-Path $Fixture 'miniconda3'
+$candidates = @(Join-Path $old 'Scripts\conda.exe')
+foreach ($name in @($EnvApp, $EnvVoice)) { New-Item -ItemType Directory -Force -Path (Join-Path $old "envs\$name") | Out-Null }
+[IO.File]::WriteAllText((Join-Path $old "envs\$EnvApp\python.exe"), '')       # works
+# the voice env has no python.exe: broken, so it is set up inside her folder
+$node = Join-Path $Layout.LegacyTools 'node'
+New-Item -ItemType Directory -Force -Path $node | Out-Null
+[IO.File]::WriteAllText((Join-Path $node 'node.exe'), '')
+$hub = Join-Path $Fixture '.cache\huggingface\hub\models--Qwen--Qwen3-Embedding-0.6B'
+$moves = @((New-RuntimeMove 'node' $node (Join-Path $ToolsDir 'node')),
+           (New-RuntimeMove 'embed' $hub (Join-Path $Layout.HfHome 'hub\models--Qwen--Qwen3-Embedding-0.6B') 'shared'))
+$parts = Get-OutsideParts $moves
+Use-OutsideTools $moves
+@{ Parts = $parts; Keep = $script:KeepOutside; App = (Get-EnvPrefix $EnvApp); Voice = (Get-EnvPrefix $EnvVoice);
+   Selector = (Get-EnvSelector $EnvApp); Node = (Get-ToolDir 'node'); Ffmpeg = (Get-ToolDir 'ffmpeg');
+   Hf = (Get-HfHome); Roots = $script:KeptToolRoots; Runtime = $Layout.Runtime; Legacy = $Layout.LegacyTools } |
+    ConvertTo-Json -Compress
+""")
+        self.assertTrue(found["Keep"])
+        self.assertEqual(sorted(found["Parts"]), ["app", "embed", "node"])
+        self.assertEqual(found["App"], str(self.tmp / "miniconda3" / "envs" / "amadeus-test"))
+        self.assertEqual(found["Selector"], ["-p", found["App"]])
+        self.assertTrue(found["Voice"].startswith(found["Runtime"]))
+        self.assertEqual(found["Node"], str(Path(found["Legacy"]) / "node"))
+        self.assertTrue(found["Ffmpeg"].startswith(found["Runtime"]))
+        self.assertEqual(found["Hf"], str(self.tmp / ".cache" / "huggingface"))
+        self.assertEqual(found["Roots"] if isinstance(found["Roots"], list) else [found["Roots"]], [found["Legacy"]])
+
+    def test_no_runs_only_the_junk_and_cache_cleanup(self):
+        text = _INSTALLER.read_text(encoding="utf-8")
+        invocation = text[text.index("function Invoke-OutsideCleanup"):text.index("function Show-InstallSummary")]
+        self.assertIn("$arguments += '--keep-outside'", invocation)
+        self.assertIn("-not $script:KeepOutside -and (Test-CleanupStartup)", invocation)
+        main = text[text.index("    if ($migratePreviousInstall) {\n        $outsideParts"):]
+        self.assertLess(main.index("Use-OutsideTools $moves"), main.index('Read-Host "Press Enter to begin"'))
+        self.assertIn("if ($migratePreviousInstall -and -not $script:KeepOutside) {\n        $condaMove", text)

@@ -1946,8 +1946,95 @@ remember_legacy_conda_root() {
     LEGACY_CONDA_ROOTS+=("$root")
 }
 
-shared_amadeus_tools() {
-    [ "${AMADEUS_SHARED_TOOLS:-}" = 1 ] || [ -f "$HOME_ROOT/.amadeus-tools/.shared" ]
+# MH 2026-12-01: an update that finds her tools outside her folder asks whether to move them in. "N" keeps every
+# old part that works where it is and updates her in place (plan_keep_outside); a part that is missing or broken is
+# set up inside her folder, never outside. The answer is remembered for in-app updates, which cannot ask.
+KEEP_OUTSIDE=0
+KEPT_TOOLS_DIR=""
+
+# A working env of hers that an earlier version left outside her folder. $1 = role, then the env's names.
+outside_env() {
+    local role="$1" recorded name candidate
+    shift
+    recorded="$(runtime_value "${role}_python")"
+    for name in "$@"; do
+        for candidate in "${recorded%/bin/python}" ${LEGACY_RECORDED_CONDA:+"$LEGACY_RECORDED_CONDA/envs/$name"} \
+            "$HOME_ROOT/miniconda3/envs/$name" "$HOME_ROOT/miniforge3/envs/$name" "$HOME_ROOT/anaconda3/envs/$name" \
+            "$HOME_ROOT/.amadeus-tools/miniconda3/envs/$name" "$HOME_ROOT/.amadeus-tools/miniforge3/envs/$name" \
+            "$HOME_ROOT/.conda/envs/$name"; do
+            [ -n "$candidate" ] && [ "${candidate##*/}" = "$name" ] || continue
+            case "$candidate/" in "$RUNTIME_ROOT/"*) continue ;; esac
+            [ -d "$candidate" ] && [ ! -L "$candidate" ] && [ -x "$candidate/bin/python" ] &&
+                "$candidate/bin/python" -c 'import sys' >/dev/null 2>&1 || continue
+            printf '%s' "$candidate"
+            return 0
+        done
+    done
+    return 1
+}
+
+voice_env_names() {
+    case "$VOICE_ENV$ENV_SUFFIX" in
+        GPTSoVITS*) printf '%s\n%s\n' "$VOICE_ENV$ENV_SUFFIX" "GPTSoVits${ENV_SUFFIX}" ;;
+        *) printf '%s\n%s\n' "$VOICE_ENV$ENV_SUFFIX" "GPTSoVITS${ENV_SUFFIX}" ;;
+    esac
+}
+
+outside_tools_found() {
+    local part
+    outside_env app "amadeus$ENV_SUFFIX" >/dev/null || outside_env cm "amadeus-cm$ENV_SUFFIX" >/dev/null ||
+        outside_env voice $(voice_env_names) >/dev/null || [ -n "${LEGACY_EMBED_REPO:-}" ] && return 0
+    for part in node git git-lfs ffmpeg speech basics libs; do
+        [ -e "$OLD_TOOLS_DIR/$part" ] && return 0
+    done
+    return 1
+}
+
+# Sets KEEP_OUTSIDE=1 when the user keeps her tools where they are (Y is the first default; an in-app update cannot
+# ask and keeps the last answer, none = N).
+ask_move_tools_in() {
+    local saved default answer
+    saved="$(runtime_value migrate_tools)"
+    if [ "${FROM_LAUNCHER:-0}" = 1 ]; then
+        if [ "$saved" = yes ]; then answer=Y; else answer=N; fi
+        log "  Her tools outside her folder: using your last answer ($answer)."
+    else
+        if [ "$saved" = no ]; then default=N; else default=Y; fi
+        log ""
+        log "  Amadeus found her tools from an earlier version outside her folder."
+        log "  Y = move them into the Amadeus folder and remove the old programs Amadeus put on this computer."
+        log "  N = leave everything where it is (nothing is moved or removed); she is updated in place."
+        read_answer "Move her tools into the Amadeus folder? (Y/N, Enter = $default)" Y N ""
+        answer="${ANSWER:-$default}"
+    fi
+    mkdir -p "$PROJ/.runtime" && if [ "$answer" = Y ]; then printf yes; else printf no; fi >"$PROJ/.runtime/migrate_tools.txt" ||
+        log "  (could not save the answer)"
+    [ "$answer" = Y ] || plan_keep_outside
+}
+
+# "N": every old part that works is used where it is; nothing is moved.
+plan_keep_outside() {
+    local prefix root
+    KEEP_OUTSIDE=1
+    PREFER_PRIVATE_MAC_TOOLS=0
+    OLD_APP_PREFIX=""
+    OLD_CM_PREFIX=""
+    OLD_VOICE_PREFIX=""
+    OLD_EMBED_REPO=""
+    if prefix="$(outside_env app "amadeus$ENV_SUFFIX")"; then APP_PREFIX="$prefix"; fi
+    if prefix="$(outside_env cm "amadeus-cm$ENV_SUFFIX")"; then CM_PREFIX="$prefix"; fi
+    if prefix="$(outside_env voice $(voice_env_names))"; then VOICE_PREFIX="$prefix"; fi
+    for root in "${APP_PREFIX%/envs/*}" "${LEGACY_RECORDED_CONDA:-}"; do
+        case "$root/" in "$RUNTIME_ROOT/"*|/) continue ;; esac
+        if [ -n "$root" ] && [ -x "$root/bin/conda" ] && "$root/bin/conda" --version >/dev/null 2>&1; then
+            CONDA="$root/bin/conda"
+            CONDA_HOME="$root"
+            break
+        fi
+    done
+    if [ -d "$OLD_TOOLS_DIR" ] && [ "$OLD_TOOLS_DIR" != "$TOOLS_DIR" ]; then KEPT_TOOLS_DIR="$OLD_TOOLS_DIR"; fi
+    if [ -n "${LEGACY_EMBED_REPO:-}" ]; then EMBED_HOME="${LEGACY_EMBED_REPO%/"$EMBED_MODEL_DIR"}"; fi
+    log "  Keeping her tools where they are (app: $APP_PREFIX)."
 }
 
 migrate_previous_install() {
@@ -2421,17 +2508,16 @@ show_remaining_model_cache() {
 }
 
 show_install_storage() {
-    local python="${app_py:-}" shared_tools=""
+    local python="${app_py:-}"
     if [ ! -x "$python" ]; then python="$CONDA_HOME/bin/python"; fi
     if [ ! -x "$python" ]; then return 0; fi
-    if shared_amadeus_tools; then shared_tools="$HOME_ROOT/.amadeus-tools"; fi
-    "$python" -IS - "$INSTALL_DIR" "$BYTES_PER_KIB" "$BYTES_PER_GB" \
-        "$CONDA_HOME" "$shared_tools" <<'PY_STORAGE' | tee_to
+    "$python" -IS - "$INSTALL_DIR" "$BYTES_PER_KIB" "$BYTES_PER_GB" "${KEEP_OUTSIDE:-0}" \
+        "$CONDA_HOME" "${KEPT_TOOLS_DIR:-}" "${APP_PREFIX:+${APP_PREFIX%/*}}" "${EMBED_HOME:-}" <<'PY_STORAGE' | tee_to
 from pathlib import Path
 import subprocess
 import sys
 
-install, kib, gb, *external_paths = sys.argv[1:]
+install, kib, gb, keep, *external_paths = sys.argv[1:]
 root = Path(install).resolve()
 
 def size(path):
@@ -2462,6 +2548,9 @@ for path in sorted(paths):
         places.append(f"{path} ({amount:.1f} GB)")
 if places:
     print(f"  About {outside:.1f} GB is outside it: {', '.join(places)}.")
+    if keep == "1":
+        print(f"  Your tools stay in your user folder. To move them into Amadeus's folder and free {outside:.1f} GB, "
+              "run the Amadeus installer again and answer Y.")
 PY_STORAGE
 }
 
@@ -2656,10 +2745,8 @@ recover_move() {
         path_exists "$to" || return 1
         if [ "${UPDATE_TRANSACTION:-0}" = 1 ]; then leave_link=0; fi
         if [ "$mode" = transfer ]; then
-            if [ "${UPDATE_TRANSACTION:-0}" = 1 ] || [ ! -f "$MOVE_JOURNAL/validated" ] ||
-                { [[ "$from" = "$HOME_ROOT/.amadeus-tools/"* ]] && shared_amadeus_tools &&
-                    ! recorded_runtime_link "$from" "$to"; }; then
-                # Preserve a source from an older journal or a shared directory.
+            if [ "${UPDATE_TRANSACTION:-0}" = 1 ] || [ ! -f "$MOVE_JOURNAL/validated" ]; then
+                # Preserve a source from an older journal.
                 leave_link=0
                 if ! path_exists "$from" && path_exists "$retired"; then
                     mv "$retired" "$from" || return 1
@@ -2812,7 +2899,7 @@ check_rebuild_space() {
 tool_source() {
     local folder="$1" directory
     if path_exists "$TOOLS_DIR/$folder"; then printf '%s/%s' "$TOOLS_DIR" "$folder"; return; fi
-    migrate_previous_install || shared_amadeus_tools || return 0
+    migrate_previous_install || return 0
     [ "${LEGACY_MOVE_DATES_READY:-1}" = 1 ] || return 0
     for directory in "$OLD_TOOLS_DIR" "$HOME_ROOT/.amadeus-tools"; do
         # Legacy links remain useful for startup, but are not migration sources.
@@ -2826,7 +2913,7 @@ tool_source() {
 
 tool_move_mode() {
     case "${1%/*}" in
-        "$HOME_ROOT/.amadeus-tools") if shared_amadeus_tools; then printf copy; else printf move; fi ;;
+        "$HOME_ROOT/.amadeus-tools") printf move ;;
         "$TOOLS_DIR"|"") printf move ;;
         *) printf copy ;;
     esac
@@ -2923,6 +3010,7 @@ validate_part() {
 }
 
 remove_legacy_tools_from_path() {
+    [ "$KEEP_OUTSIDE" != 1 ] || return 0
     local entry entries=("") kept=("")
     local IFS=:
     read -r -a entries <<< "$PATH"
@@ -2937,7 +3025,12 @@ remove_legacy_tools_from_path() {
 }
 
 use_runtime_tools() {
-    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR/git-lfs:$TOOLS_DIR:$PATH"
+    local kept=""
+    if [ -n "$KEPT_TOOLS_DIR" ]; then
+        kept="$KEPT_TOOLS_DIR/node/bin:$KEPT_TOOLS_DIR/bin:$KEPT_TOOLS_DIR/git/bin:$KEPT_TOOLS_DIR/git-lfs/bin:"
+        kept="$kept$KEPT_TOOLS_DIR/git-lfs:$KEPT_TOOLS_DIR/ffmpeg/bin:$KEPT_TOOLS_DIR:"
+    fi
+    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR/git-lfs:$TOOLS_DIR:$kept$PATH"
     hash -r
 }
 
@@ -2978,18 +3071,14 @@ prepare_checkout_tools() {
 }
 
 move_tool_files() {
-    local folder from mode copied_shared=0
+    local folder from mode
+    if [ "$KEEP_OUTSIDE" = 1 ]; then use_runtime_tools; return 0; fi
     remove_legacy_tools_from_path
     for folder in node git git-lfs ffmpeg speech basics libs; do
         from="$(tool_source "$folder")"
         mode="$(tool_move_mode "$from")"
-        if move_part "$folder" "$from" "$TOOLS_DIR/$folder" "$mode" && [ "$mode" = copy ]; then
-            copied_shared=1
-        fi
+        move_part "$folder" "$from" "$TOOLS_DIR/$folder" "$mode" || true
     done
-    if [ "$copied_shared" = 1 ]; then
-        log "Shared Amadeus tools found (developer PC) - copied, the originals stay."
-    fi
     for folder in git curl git-lfs; do
         [ ! -x "$TOOLS_DIR/basics/bin/$folder" ] || write_tool_wrapper "$TOOLS_DIR/basics" "$TOOLS_DIR/bin" "$folder"
     done
@@ -3215,14 +3304,19 @@ retire_outside_installs() {
     local helper="$PROJ/scripts/installer_cleanup.py" args=() output
     [ -f "$helper" ] && [ ! -L "$helper" ] && [ -x "$app_py" ] || return 0
     [ "$app_py" = "$APP_PREFIX/bin/python" ] || return 0
-    if [ "${existing_install:-0}" != 1 ] &&
-        ! "$app_py" -I -B "$helper" --has-legacy-log "$INSTALL_DIR" 2>>"$INSTALL_LOG"; then
+    if [ "$KEEP_OUTSIDE" = 1 ]; then
+        # "N": her old tools stay where they are; only junk and caches go.
+        args+=(--keep-outside)
+    elif [ "${existing_install:-0}" != 1 ] &&
+        ! "$app_py" -I -B "$helper" --has-old-amadeus-items "$INSTALL_DIR" "$HOME_ROOT" 2>>"$INSTALL_LOG"; then
+        # A fresh install cleans only what an earlier, deleted Amadeus left (its log, or her own named leftovers).
         args+=(--receipts-only)
     elif cleanup_startup_check >>"$INSTALL_LOG" 2>&1; then
         args+=(--apply)
         if [ "$INSTALL_OS" = Darwin ] && private_dev_tools_ready >>"$INSTALL_LOG" 2>&1; then
             args+=(--own-dev-tools-ready)
         fi
+        if [ "$INSTALL_OS" = Darwin ] && ffmpeg_works "$FFMPEG_BIN"; then args+=(--own-ffmpeg-ready); fi
     fi
     if [ -n "${OUTSIDE_MENU_DIR:-}" ]; then args+=(--menu "$OUTSIDE_MENU_DIR"); fi
     if [ -n "${ORIGINAL_INSTALL_TEMP:-}" ]; then args+=(--legacy-temp "$ORIGINAL_INSTALL_TEMP"); fi
@@ -3253,7 +3347,7 @@ sys.exit(not all(Path(exe).resolve(strict=True).is_relative_to(root) for exe in 
 write_runtime() {
     local runtime="$PROJ/.runtime" i
     local files=(app_python conda_exe voice_python tools_dir hf_home cm_python version)
-    local values=("$app_py" "$CONDA" "$(env_python "$VOICE_ENV")" "$TOOLS_DIR" "$EMBED_HOME" "$cm_py" "${INSTALLER_VERSION%-pinned}")
+    local values=("$app_py" "$CONDA" "$(env_python "$VOICE_ENV")" "${KEPT_TOOLS_DIR:-$TOOLS_DIR}" "$EMBED_HOME" "$cm_py" "${INSTALLER_VERSION%-pinned}")
     mkdir -p "$runtime" || return 1
     RUNTIME_STAGE="$(mktemp -d "$runtime/.installer.XXXXXX")" || return 1
     for ((i=0; i<${#files[@]}; i++)); do
@@ -3363,6 +3457,11 @@ existing_install=0
 if [ -e "$PROJ/.git" ] || [ -f "$PROJ/backend/main.py" ]; then existing_install=1; fi
 stage_conda_evidence_helper
 plan_install_layout
+if migrate_previous_install && outside_tools_found; then
+    ask_move_tools_in
+elif migrate_previous_install && [ "$(runtime_value migrate_tools)" = no ]; then
+    plan_keep_outside
+fi
 choose_voice_build
 check_install_space
 
@@ -3613,7 +3712,7 @@ if [ "$resume_legacy_install" = 1 ]; then
         move_python has-legacy-log "$INSTALL_DIR" 2>>"$INSTALL_LOG" ||
         die "The old install log could not be verified after checkout."
 fi
-if migrate_previous_install; then
+if migrate_previous_install && [ "$KEEP_OUTSIDE" != 1 ]; then
     CONDA_EVIDENCE_HELPER="$PROJ/scripts/installer_cleanup.py"
     if refresh_legacy_migration_paths; then
         OLD_APP_PREFIX="$(existing_env "amadeus$ENV_SUFFIX" app)"
@@ -3706,6 +3805,11 @@ fi
 # Never fatal: the app fetches it itself when it is missing.
 SPEECH_REV="536b0662742c02347bc0e980a01041f333bce120"
 SPEECH_DIR="$TOOLS_DIR/speech/faster-whisper-small"
+# "N": a complete speech model in the old tools folder stays in use there (an incomplete one is set up inside).
+if [ -n "$KEPT_TOOLS_DIR" ] && [ ! -s "$SPEECH_DIR/model.bin" ] &&
+        [ "$(wc -c <"$KEPT_TOOLS_DIR/speech/faster-whisper-small/model.bin" 2>/dev/null || echo 0)" -eq 483546902 ]; then
+    SPEECH_DIR="$KEPT_TOOLS_DIR/speech/faster-whisper-small"
+fi
 speech_ok=1
 mkdir -p "$SPEECH_DIR"
 for spec in \
@@ -4040,12 +4144,20 @@ esac
 # ----------------------------------------------------------------------------
 step 9 "Preparing the web page"
 
+# The packages are set up again when an update changes them or the Node.js that runs them: the stamp holds
+# package.json, package-lock.json and the Node.js version they were last set up with (written after success).
+FRONTEND_STAMP="$PROJ/frontend/node_modules/.amadeus-deps"
+frontend_stamp() {
+    cat "$PROJ/frontend/package.json" "$PROJ/frontend/package-lock.json" 2>/dev/null
+    PATH="$NODE_BIN_DIR:$PATH" node --version 2>/dev/null
+}
 frontend_ok=1
-if [ -d "$PROJ/frontend/node_modules" ]; then
+if [ -d "$PROJ/frontend/node_modules" ] && [ -f "$FRONTEND_STAMP" ] && frontend_stamp | cmp -s - "$FRONTEND_STAMP"; then
     log "  Web page already prepared - skipping."
 else
     log "  Downloading the web page's packages..."
     if ( cd "$PROJ/frontend" && PATH="$NODE_BIN_DIR:$PATH" "$NPM" install --no-audit --no-fund ); then
+        frontend_stamp >"$FRONTEND_STAMP" 2>/dev/null || true
         log "  Web page ready."
     else
         frontend_ok=0

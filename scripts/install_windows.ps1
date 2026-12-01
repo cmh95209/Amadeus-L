@@ -313,6 +313,10 @@ $InstallGb = @{
     Tools = 0.9; Git = 0.05; Node = 0.12; Ffmpeg = 0.35; Speech = 0.5
     Miniconda = 0.9; Llama = 0.8; Headroom = 0.10
 }
+# TUNABLE: how deep her deepest file sits below the install folder: the voice toolbox's longest file (178
+# characters, measured 2026-12-01) + "\runtime\envs\GPTSoVits" + an update's ".amadeus-moving" staging name.
+# Windows stops at 260 characters for a full path, so a longer folder gets a warning (finding #7).
+$DeepestRuntimePath = 216
 $MinicondaDownloadAttempts = 3
 $MinicondaDownloadTimeoutSeconds = 3600
 $TempCleanupAttempts = 4
@@ -336,6 +340,18 @@ $env:CONDA_PLUGINS_AUTO_ACCEPT_TOS = "yes"
 # A bare word such as "Yes" typed after the command would otherwise become a
 # folder inside wherever the window happens to be - C:\Windows\System32 in
 # an Administrator window (2026-11 tester report).
+# A folder path long enough that her deepest files would pass Windows' 260-character limit: say so before
+# anything is installed or updated, and suggest a shorter folder (no full long-path rework, MH 2026-12-01).
+function Show-LongPathWarning($dir){
+    $length = ([string]$dir).TrimEnd('\').Length
+    if ($length + $DeepestRuntimePath + $EnvSuffix.Length -lt 260) { return $false }
+    Log ("  WARNING: this folder's path is long (" + $length + " characters). Windows stops at 260 characters for a " +
+        "file's full path, and some of her files sit about " + $DeepestRuntimePath + " characters deep inside it, so " +
+        "they may fail to install or update. A shorter folder is safer, e.g. run the installer again with " +
+        "-InstallDir C:\Amadeus.") "Yellow"
+    return $true
+}
+
 function Test-InstallDirOk($dir){
     return ([string]$dir -match '^[A-Za-z]:\\' -or [string]$dir -match '^\\\\[^\\]+\\[^\\]+')
 }
@@ -1042,6 +1058,13 @@ function Test-RewrittenHistory($proj, $target){
     return ($LASTEXITCODE -eq 0 -and -not ($authors | Where-Object { $_ -notin @("cmh95209", "Amadeus Local Build") }))
 }
 
+# A failed download (Git LFS "[404] Object does not exist on the server", no network) is not a local change.
+$DownloadFailedText = "A download failed: check your internet connection and run the update again (nothing was changed)."
+$script:ProjectGitErrors = ""
+function Test-DownloadFailure($text){
+    return ([string]$text -match '(?i)smudge error|error downloading|object does not exist on the server|\[[45]\d\d\]|could not resolve host|unable to access|failed to connect|connection (timed out|refused|reset)|operation timed out|network is unreachable|external filter .*failed|batch response|rpc failed|early eof|tls handshake')
+}
+
 function Move-ToRewrittenHistory($target, $personalRx){
     if (-not (Test-RewrittenHistory (Get-Location).ProviderPath $target)) { return $false }
     $saved = @{}
@@ -1049,7 +1072,7 @@ function Move-ToRewrittenHistory($target, $personalRx){
         $saved[$f] = [IO.File]::ReadAllBytes((Join-Path (Get-Location) $f))
         & git checkout -- $f 2>$null | Out-Null
     }
-    & git reset --keep $target 2>$null | Out-Null
+    $script:ProjectGitErrors += (& git reset --keep $target 2>&1 | Out-String)
     $ok = ($LASTEXITCODE -eq 0)
     foreach ($f in $saved.Keys) { [IO.File]::WriteAllBytes((Join-Path (Get-Location) $f), $saved[$f]) }
     return $ok
@@ -2882,6 +2905,25 @@ function Confirm-MoveToolsIn($parts){
     return ($answer -eq "Y")
 }
 
+# A fresh install that finds an earlier, deleted Amadeus's leftovers asks before removing them (MH 2026-12-01).
+# Enter = Y; no answer (closed input, an update from the app) = N: everything stays.
+function Confirm-RemoveOldLeftovers {
+    if ($FromLauncher) {
+        Log "  Old Amadeus tools from an earlier install were found in your user folder; they stay (nobody could be asked)."
+        return $false
+    }
+    Log ""
+    for ($i = 0; $i -lt 20; $i++) {
+        $a = Read-Host "Old Amadeus tools from an earlier install were found in your user folder. Remove them? (Y/N, Enter = Y)"
+        if ($null -eq $a) { Log "  (no answer: the old tools stay)"; return $false }
+        $a = $a.Trim().ToUpper()
+        if ($a -in @("", "Y")) { Log "  (answer: Y)"; return $true }
+        if ($a -eq "N") { Log "  (answer: N - the old tools stay)"; return $false }
+        Log "  Please type one of: Y, N" "Yellow"
+    }
+    return $false
+}
+
 # "N": every old part that works is used where it is; nothing is moved.
 function Use-OutsideTools($moves){
     $script:KeepOutside = $true
@@ -3776,10 +3818,10 @@ function Invoke-OutsideCleanup {
         if ($script:KeepOutside) {
             # "N": her old tools stay where they are; only junk and caches go.
             $arguments += '--keep-outside'
-        } elseif (-not $existingInstall) {
-            # A fresh install cleans only what an earlier, deleted Amadeus left (its log, or her own named leftovers).
+        } elseif (-not $migratePreviousInstall) {
+            # A fresh install removes an earlier, deleted Amadeus's leftovers only when the user says yes.
             & $amPy -I -B $helper --has-old-amadeus-items $InstallDir $env:USERPROFILE 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) { $arguments += '--receipts-only' }
+            if ($LASTEXITCODE -ne 0 -or -not (Confirm-RemoveOldLeftovers)) { $arguments += '--receipts-only' }
         }
         if ('--receipts-only' -notin $arguments -and -not $script:KeepOutside -and (Test-CleanupStartup)) {
             $arguments += '--apply', '--own-ffmpeg-ready'
@@ -3920,6 +3962,8 @@ try {
         if ($SimulateRamGB -ge 0) { Log ("  pretend normal memory: " + $SimulateRamGB + " GB") "Magenta" }
         if ($SkipLlmDownload)     { Log "  no local-model downloads (screens + settings file only)" "Magenta" }
     }
+    # Only when something is installed (not for -LlmScreensOnly, which shows the first screens only).
+    if (-not $LlmScreensOnly) { Show-LongPathWarning $InstallDir | Out-Null }
     if ($Source -and -not ($ForkUrl -and (Test-Path (Join-Path $ForkUrl ".git")))) {
         Die ("-Source must be a git project folder on this PC (with a .git folder inside): " + $Source)
     }
@@ -4115,14 +4159,16 @@ try {
                 $revision = $updateRevision
                 if (-not $revision -and $target) { $revision = Get-ProjectRevision $proj $target }
                 $decision = Get-ProjectUpdateDecision $proj $revision
+                $script:ProjectGitErrors = ""
                 if ($decision.Action -eq 'fast-forward') {
-                    & git merge --ff-only $revision 2>$null | Out-Null
-                    $updated = $LASTEXITCODE -eq 0 -or (Move-ToRewrittenHistory $revision $decision.Personal)
+                    $script:ProjectGitErrors = (& git merge --ff-only $revision 2>&1 | Out-String)
+                    $updated = $LASTEXITCODE -eq 0 -or (-not (Test-DownloadFailure $script:ProjectGitErrors) -and
+                        (Move-ToRewrittenHistory $revision $decision.Personal))
                 } elseif ($decision.Action -in @('rewritten-history', 'switch')) {
                     $updated = Move-ToRewrittenHistory $revision $decision.Personal
                 }
                 if ($updated -and $decision.Action -eq 'switch') {
-                    & git checkout -q -B $Branch 2>$null | Out-Null
+                    $script:ProjectGitErrors += (& git checkout -q -B $Branch 2>&1 | Out-String)
                     $updated = $LASTEXITCODE -eq 0
                     if ($updated) {
                         if ($target -ne 'FETCH_HEAD') { & git branch -q --set-upstream-to $target $Branch 2>$null | Out-Null }
@@ -4134,7 +4180,9 @@ try {
                     Log "  Updated to the latest version." "Green"
                     $applyUpdatedDefaults = [bool]$ReplaceDefaults
                 } else {
+                    if ($script:ProjectGitErrors.Trim()) { Write-LogOnly ("  git: " + $script:ProjectGitErrors.Trim()) }
                     if ($decision.Action -eq 'skip') { Log ("  " + $decision.Reason) "Yellow" }
+                    elseif (Test-DownloadFailure $script:ProjectGitErrors) { Log ("  " + $DownloadFailedText) "Yellow" }
                     else { Log "  The update did not apply to this project." "Yellow" }
                 }
             } finally { Pop-Location }

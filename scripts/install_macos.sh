@@ -1409,6 +1409,18 @@ project_update_failed() {
     defaults_not_replaced
     die "$1" "Run the installer again after the project can be updated."
 }
+
+# A failed download (Git LFS "[404] Object does not exist on the server", no network) is not a local change: the
+# update says so instead of "diverged". $1 = the file holding git's error output.
+DOWNLOAD_FAILED_TEXT="A download failed: check your internet connection and run the update again (nothing was changed)."
+download_failed() {
+    grep -qiE 'smudge error|error downloading|object does not exist on the server|\[[45][0-9][0-9]\]|could not resolve host|unable to access|failed to connect|connection (timed out|refused|reset)|operation timed out|network is unreachable|external filter .*failed|batch response|rpc failed|early eof|tls handshake' "$1" 2>/dev/null
+}
+
+project_download_failed() {
+    defaults_not_replaced
+    die "$DOWNLOAD_FAILED_TEXT" "The details are in $INSTALL_LOG."
+}
 # <<< PROJECT UPDATE FUNCTIONS
 runtime_value() {
     local path="$PROJ/.runtime/$1.txt"
@@ -1681,6 +1693,31 @@ ask_move_tools_in() {
     mkdir -p "$PROJ/.runtime" && if [ "$answer" = Y ]; then printf yes; else printf no; fi >"$PROJ/.runtime/migrate_tools.txt" ||
         log "  (could not save the answer)"
     [ "$answer" = Y ] || plan_keep_outside
+}
+
+# A fresh install that finds an earlier, deleted Amadeus's leftovers asks before removing them (MH 2026-12-01).
+# Enter = Y; no answer (closed input, an update from the app) = N: everything stays.
+ask_remove_old_leftovers() {
+    local a i
+    if [ "${FROM_LAUNCHER:-0}" = 1 ]; then
+        log "  Old Amadeus tools from an earlier install were found in your user folder; they stay (nobody could be asked)."
+        return 1
+    fi
+    log ""
+    for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        a=""
+        if ! read -r -p "Old Amadeus tools from an earlier install were found in your user folder. Remove them? (Y/N, Enter = Y): " a && [ -z "$a" ]; then
+            log "  (no answer: the old tools stay)"
+            return 1
+        fi
+        a="$(printf '%s' "$a" | tr -d '[:space:]' | tr '[:lower:]' '[:upper:]')"
+        case "$a" in
+            ""|Y) log "  (answer: Y)"; return 0 ;;
+            N) log "  (answer: N - the old tools stay)"; return 1 ;;
+        esac
+        log "  Please type one of: Y, N"
+    done
+    return 1
 }
 
 # "N": every old part that works is used where it is; nothing is moved.
@@ -3002,9 +3039,10 @@ retire_outside_installs() {
     if [ "$KEEP_OUTSIDE" = 1 ]; then
         # "N": her old tools stay where they are; only junk and caches go.
         args+=(--keep-outside)
-    elif [ "${existing_install:-0}" != 1 ] &&
-        ! "$app_py" -I -B "$helper" --has-old-amadeus-items "$INSTALL_DIR" "$HOME_ROOT" 2>>"$INSTALL_LOG"; then
-        # A fresh install cleans only what an earlier, deleted Amadeus left (its log, or her own named leftovers).
+    elif [ "${existing_install:-0}" != 1 ] && ! migrate_previous_install &&
+        { ! "$app_py" -I -B "$helper" --has-old-amadeus-items "$INSTALL_DIR" "$HOME_ROOT" 2>>"$INSTALL_LOG" ||
+            ! ask_remove_old_leftovers; }; then
+        # A fresh install removes an earlier, deleted Amadeus's leftovers only when the user says yes.
         args+=(--receipts-only)
     elif cleanup_startup_check >>"$INSTALL_LOG" 2>&1; then
         args+=(--apply)
@@ -3367,8 +3405,9 @@ if [ -e "$PROJ/.git" ]; then
         fi
         stashed=""
     }
+    update_git_errors="$(mktemp "${TMP:-/tmp}/project-update-git.XXXXXX" 2>/dev/null)" || update_git_errors=/dev/null
     if [ "$project_update_action" = switch ]; then
-        if git -C "$PROJ" checkout --quiet -B "$BRANCH" "$update_revision"; then
+        if git -C "$PROJ" checkout --quiet -B "$BRANCH" "$update_revision" 2>"$update_git_errors"; then
             if [ "$update_target" != FETCH_HEAD ]; then
                 git -C "$PROJ" branch --quiet --set-upstream-to "$update_target" "$BRANCH" >/dev/null 2>&1 || true
             fi
@@ -3378,14 +3417,20 @@ if [ -e "$PROJ/.git" ]; then
             log "  (switched this copy to the $BRANCH branch)"
         else
             restore_personal
+            cat "$update_git_errors" >>"${INSTALL_LOG:-/dev/null}" 2>/dev/null || true
+            if download_failed "$update_git_errors"; then project_download_failed; fi
             project_update_failed "Could not switch the project to the requested branch."
         fi
     else
-        if ! git -C "$PROJ" merge --ff-only --quiet "$update_revision" 2>/dev/null; then
-            if only_project_commits && git -C "$PROJ" reset --quiet --keep "$update_revision"; then
+        if ! git -C "$PROJ" merge --ff-only --quiet "$update_revision" 2>"$update_git_errors"; then
+            if ! download_failed "$update_git_errors" && only_project_commits &&
+                    git -C "$PROJ" reset --quiet --keep "$update_revision" 2>>"$update_git_errors"; then
                 log "  (the project's history was cleaned up - moved this copy onto it)"
             else
                 restore_personal
+                cat "$update_git_errors" >>"${INSTALL_LOG:-/dev/null}" 2>/dev/null || true
+                # "Diverged" only for real local changes, never for a failed download.
+                if download_failed "$update_git_errors"; then project_download_failed; fi
                 project_update_failed "Your existing Amadeus copy has diverged and cannot be updated automatically."
             fi
         fi

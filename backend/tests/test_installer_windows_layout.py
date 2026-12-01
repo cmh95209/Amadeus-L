@@ -600,6 +600,8 @@ function Show-Result {
 function Resolve-Exe($name) { 'git' }
 function Get-ProjectUpdateDecision { @{ Action = 'fast-forward' } }
 function Move-ToRewrittenHistory { return $false }
+function Test-DownloadFailure($text) { return $false }
+$DownloadFailedText = 'download failed'
 function git {
     $global:LASTEXITCODE = 0
     if ($args[0] -eq 'lfs') {

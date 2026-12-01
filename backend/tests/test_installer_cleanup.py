@@ -1,6 +1,6 @@
 """Fake-PC coverage for the installers' final outside cleanup pass."""
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.util
 import io
@@ -1944,6 +1944,26 @@ def tos_record(folder, accepted):
     record.write_text(json.dumps({"version": 1, "text": "", "support": "", "base_url": url, "tos_accepted": True,
                                   "acceptance_timestamp": accepted.isoformat()}), encoding="utf-8")
     return record
+
+
+def test_parse_date_converts_a_zoned_stamp_to_local_time():
+    utc = datetime(2026, 12, 1, 4, 34, 31, tzinfo=timezone.utc)
+    assert cleanup.parse_date("2026-12-01T04:34:31Z") == utc.astimezone().replace(tzinfo=None)
+    assert cleanup.parse_date("2026-12-01T12:34:31") == datetime(2026, 12, 1, 12, 34, 31)
+
+
+def test_fresh_install_drops_its_own_terms_records_written_in_utc(tmp_path, monkeypatch):
+    # rz9 (Sandbox, UTC+8): her Miniconda's terms step wrote acceptance_timestamp "...04:34:31Z" one minute after she
+    # arrived at 12:33 local; read as 04:34 LOCAL it looked 8 h older than her arrival and was kept.
+    home, install = tmp_path / "home", tmp_path / "Amadeus"
+    conda = home / ".conda"
+    arrived = datetime.now() - timedelta(minutes=1)
+    record = tos_record(conda, datetime.now(timezone.utc))
+    assert record.read_text(encoding="utf-8").count("+00:00") == 1
+    (conda / "environments.txt").write_text("", encoding="utf-8")
+    monkeypatch.setattr(cleanup, "installation_time", lambda path: datetime.now())
+    cleanup.tidy_conda_env_registry(home, install, arrived)
+    assert not conda.exists()
 
 
 def test_conda_usage_tokens_and_terms_records_go_unless_they_predate_amadeus(tmp_path, monkeypatch):

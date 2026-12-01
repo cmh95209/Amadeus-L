@@ -170,7 +170,12 @@ printf 'interrupted log\n' >>"$INSTALL_LOG"
 for run in {1..11}; do
     start_install_history
     if [ "$run" -eq 1 ]; then mark_repair_history; fi
-    printf 'Removed: pip cache (1 MB, path)\nLeft to remove: Git (needs approval)\nrun %s\n' "$run" >>"$INSTALL_LOG"
+    printf 'Removed: pip cache (1 MB, path)\nLeft to remove: Git (needs approval)\n' >>"$INSTALL_LOG"
+    if [ "$run" -eq 11 ]; then
+        printf 'Removed: legacy installer settings (a)\nRemoved: legacy installer settings (b)\n' >>"$INSTALL_LOG"
+        for item in c1 c2 c3 c4 c5 Git; do printf 'Removed: %s (x)\n' "$item" >>"$INSTALL_LOG"; done
+    fi
+    printf 'run %s\n' "$run" >>"$INSTALL_LOG"
     finish_install_history 0
 done
 "$2" -I -B - "$PROJ" "$INSTALL_LOG" <<'PY'
@@ -196,6 +201,11 @@ PY
                 for line, status in zip(found["entries"], ("fresh | failed", "update | interrupted", "repair | success")):
                     self.assertIn(f"v3.3.1 | {status} |", line)
                 self.assertIn("Removed: pip cache, Left to remove: Git", found["entries"][-1])
+                # Repeats are dropped BEFORE the 8-item cap (rz8: a repeated "settings" line pushed out "Removed: Git"),
+                # and what the cap leaves out is counted.
+                self.assertTrue(found["entries"][-1].endswith(
+                    "Removed: legacy installer settings, Removed: c1, Removed: c2, Removed: c3, Removed: c4, Removed: c5, "
+                    "and 1 more (see the log)"), found["entries"][-1])
                 self.assertEqual(len(found["archives"]), 10)
                 self.assertEqual(found["legacy"], ["previous platform log\n"])
                 for name in found["archives"]:

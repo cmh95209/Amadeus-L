@@ -2059,11 +2059,16 @@ finish_install_history() {
         match($0, /(Removed:|Left to remove:|Kept:) /) {
             item = substr($0, RSTART)
             sub(/ [(].*$/, "", item)
-            if (!seen[item]++ && count < max) {
-                printf "%s%s", (count ? ", " : ""), item
-                count++
+            if (!seen[item]++) {
+                if (count < max) {
+                    printf "%s%s", (count ? ", " : ""), item
+                    count++
+                } else {
+                    extra++
+                }
             }
-        }' "$INSTALL_LOG")"
+        }
+        END { if (extra) printf ", and %d more (see the log)", extra }' "$INSTALL_LOG")"
     line="${stamp:0:10} ${stamp:11:2}:${stamp:13:2}:${stamp:15:2} | $version | $kind |"
     grep -Fq -- "$line" "$destination" 2>/dev/null ||
         printf '%s %s | %s\n' "$line" "$result" "${summary:-no outside cleanup reported}" >>"$destination" || return 1

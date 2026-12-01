@@ -707,6 +707,13 @@ def conda_init_block(root, shell):
             '# <<< conda initialize <<<\n')
 
 
+def conda_tos_folder(base_url):
+    """Folder name conda-anaconda-tos gives a channel: sha256 of its location + name, joined with no slash
+    (https://repo.anaconda.com/pkgs/main -> sha256('repo.anaconda.com' + 'pkgs/main'); checked on real records)."""
+    location, _, name = base_url.removeprefix("https://").partition("/")
+    return hashlib.sha256((location + name).encode("utf-8")).hexdigest()
+
+
 def conda_tos_record(path, tos, arrived):
     relative = path.relative_to(tos)
     if (not arrived or len(relative.parts) != 2
@@ -720,7 +727,7 @@ def conda_tos_record(path, tos, arrived):
     timestamp = data.get("acceptance_timestamp")
     accepted = parse_date(timestamp) if isinstance(timestamp, str) else None
     return bool(channel in {"https://repo.anaconda.com/pkgs/main", "https://repo.anaconda.com/pkgs/r", "https://repo.anaconda.com/pkgs/msys2"}
-                and hashlib.sha256(channel.removeprefix("https://").encode()).hexdigest() == path.parent.name
+                and conda_tos_folder(channel) == path.parent.name
                 and data.get("tos_accepted") is True and accepted
                 and set(data) == {"version", "text", "support", "base_url", "tos_accepted", "acceptance_timestamp"}
                 and not owned_before_arrival(accepted, arrived))

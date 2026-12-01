@@ -713,7 +713,7 @@ def test_mixed_conda_keeps_user_envs_and_removes_amadeus_envs_links_and_settings
     config = pc.home / ".condarc"
     config.write_text("notify_outdated_conda: false\nchannel_priority: strict\n", encoding="utf-8")
     url = "https://repo.anaconda.com/pkgs/main"
-    tos = prefix / "conda-meta/tos" / hashlib.sha256(url.removeprefix("https://").encode()).hexdigest() / "1.json"
+    tos = prefix / "conda-meta/tos" / cleanup.conda_tos_folder(url) / "1.json"
     tos.parent.mkdir(parents=True)
     tos.write_text(json.dumps({"version": 1, "text": "", "support": "", "base_url": url,
                                "tos_accepted": True, "acceptance_timestamp": pc.event_time.isoformat()}), encoding="utf-8")
@@ -1829,7 +1829,7 @@ def test_retained_conda_drops_generated_settings_but_keeps_channels_and_tos_that
         old = pc.event_time - timedelta(days=1)
         monkeypatch.setattr(cleanup, "installation_time", lambda path: old if path == config else pc.event_time)
     url = "https://repo.anaconda.com/pkgs/main"
-    folder = pc.home / ".conda/tos" / hashlib.sha256(url.removeprefix("https://").encode()).hexdigest()
+    folder = pc.home / ".conda/tos" / cleanup.conda_tos_folder(url)
     folder.mkdir(parents=True)
     for version, delta in [(1, timedelta(days=1)), (2, timedelta())]:
         (folder / f"{version}.json").write_text(json.dumps({
@@ -2006,12 +2006,44 @@ def test_fresh_install_drops_her_base_from_the_conda_registry(pc):
 
 def tos_record(folder, accepted):
     url = "https://repo.anaconda.com/pkgs/main"
-    hashed = folder / "tos" / hashlib.sha256(url.removeprefix("https://").encode()).hexdigest()
+    hashed = folder / "tos" / cleanup.conda_tos_folder(url)
     hashed.mkdir(parents=True, exist_ok=True)
     record = hashed / "1752577200.0.json"
     record.write_text(json.dumps({"version": 1, "text": "", "support": "", "base_url": url, "tos_accepted": True,
                                   "acceptance_timestamp": accepted.isoformat()}), encoding="utf-8")
     return record
+
+
+def test_terms_folder_names_match_real_conda_records():
+    # Folder names copied from a real Sandbox install (v340 round v1): conda-anaconda-tos hashes the channel's
+    # location + name with no slash between them. The old "repo.anaconda.com/pkgs/main" guess never matched, so her
+    # own records stayed in ~\.conda after every fresh install.
+    assert {url.rsplit("/", 1)[1]: cleanup.conda_tos_folder(url) for url in (
+        "https://repo.anaconda.com/pkgs/main", "https://repo.anaconda.com/pkgs/r",
+        "https://repo.anaconda.com/pkgs/msys2")} == {
+        "main": "3c9d068aa053e2a1c4313fe3391b7a8ee57c4fbd09c4e8aeae49ef333a740150",
+        "r": "8c054ac91082b2ed4862701ed278dc96a78db796db69dedc296e13baab307527",
+        "msys2": "af083a5740bb2f49d127a362ef07b9491dd648014948bcd835b4bdf0a1ca3b9f",
+    }
+
+
+def test_fresh_install_drops_real_shaped_terms_records(tmp_path, monkeypatch):
+    home, install = tmp_path / "home", tmp_path / "Amadeus"
+    conda = home / ".conda"
+    arrived = datetime.now() - timedelta(minutes=1)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+    for name, folder in (("main", "3c9d068aa053e2a1c4313fe3391b7a8ee57c4fbd09c4e8aeae49ef333a740150"),
+                         ("r", "8c054ac91082b2ed4862701ed278dc96a78db796db69dedc296e13baab307527"),
+                         ("msys2", "af083a5740bb2f49d127a362ef07b9491dd648014948bcd835b4bdf0a1ca3b9f")):
+        (conda / "tos" / folder).mkdir(parents=True)
+        (conda / "tos" / folder / "1752577200.0.json").write_text(json.dumps({
+            "version": "2025-07-15T11:00:00Z", "text": "ANACONDA TERMS OF SERVICE",
+            "support": "https://support.anaconda.com/", "base_url": f"https://repo.anaconda.com/pkgs/{name}",
+            "tos_accepted": True, "acceptance_timestamp": stamp}, separators=(",", ":")), encoding="utf-8")
+    (conda / "environments.txt").write_text("", encoding="utf-8")
+    monkeypatch.setattr(cleanup, "installation_time", lambda path: datetime.now())
+    cleanup.tidy_conda_env_registry(home, install, arrived)
+    assert not conda.exists()
 
 
 def test_parse_date_converts_a_zoned_stamp_to_local_time():

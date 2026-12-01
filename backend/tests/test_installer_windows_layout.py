@@ -1192,6 +1192,7 @@ function Test-ToolPart($base, $part) {
 function Test-EnvWorks($path) { return (Test-Path -LiteralPath (Join-Path $path 'python.exe')) }
 function Test-VersionCommand($exe, $argument) { $script:versions += $exe; return $true }
 function Test-SpeechFiles($dir) { return $true }
+function Write-LogOnly($m) { $script:why += $m }
 function Test-AppSmoke($python, $proj, $prefix) { $script:appPrefix = $prefix; return $true }
 function Test-MemorySmoke($venv, $base) { return $true }
 function Test-VoiceSmoke($python, $build, $prefix) { return $true }
@@ -1207,11 +1208,24 @@ foreach ($marker in @('git\cmd\git.exe', 'git-lfs\git-lfs.exe', 'node\node.exe',
     New-Item -ItemType Directory -Force -Path (Split-Path $file -Parent) | Out-Null
     [IO.File]::WriteAllText($file, '')
 }
-# v2.1.1-v3.3.0 FFmpeg came from winget and is only on PATH, never among her tools (Sandbox x2).
+# v2.1.1-v3.3.0 FFmpeg came from winget and is only on PATH, never among her tools (Sandbox x2), reached through
+# winget's symbolic links in WinGet\Links (Sandbox y2). Creating real links needs admin rights, so Get-Item
+# reports the link here.
 $winget = Join-Path $Fixture 'WinGet\Packages\Gyan.FFmpeg\ffmpeg-7\bin'
-New-Item -ItemType Directory -Force -Path $winget | Out-Null
-foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) { [IO.File]::WriteAllText((Join-Path $winget $name), '') }
-$env:Path = $winget + ';' + $env:Path
+$links = Join-Path $Fixture 'WinGet\Links'
+New-Item -ItemType Directory -Force -Path $winget, $links | Out-Null
+foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) {
+    [IO.File]::WriteAllText((Join-Path $winget $name), '')
+    [IO.File]::WriteAllText((Join-Path $links $name), '')
+}
+function Get-Item {
+    [CmdletBinding()] param([string]$LiteralPath, [switch]$Force)
+    if ((Split-Path $LiteralPath -Parent) -eq $links) {
+        return [pscustomobject]@{ LinkType = 'SymbolicLink'; Target = @(Join-Path $winget (Split-Path $LiteralPath -Leaf)) }
+    }
+    Microsoft.PowerShell.Management\Get-Item @PSBoundParameters
+}
+$env:Path = $links + ';' + $env:Path
 $moves = @(foreach ($part in @('git', 'git-lfs', 'node')) {
     New-RuntimeMove $part (Join-Path $legacy $part) (Join-Path $ToolsDir $part) })
 $appReady = $true; $memoryReady = $true; $voiceReady = $true; $embedReady = $true; $frontendReady = $true
@@ -1228,9 +1242,9 @@ $no = Test-CleanupStartup
 $checked = @($script:versions | ForEach-Object { $_ })
 $script:KeepOutside = $false; $script:OutsideEnvs = @{}; $script:OutsideToolDirs = @{}
 $yes = Test-CleanupStartup
-@{ No = $no; Yes = $yes; AppPrefix = $script:appPrefix; Checked = $checked; Winget = $winget } | ConvertTo-Json -Compress
+@{ No = $no; Yes = $yes; AppPrefix = $script:appPrefix; Checked = $checked; Winget = $winget; Why = $script:why } | ConvertTo-Json -Compress
 """)
-        self.assertTrue(found["No"])
+        self.assertTrue(found["No"], found)
         self.assertFalse(found["Yes"])        # "Y" still needs everything inside her folder
         self.assertEqual(found["AppPrefix"], str(self.tmp / "miniconda3" / "envs" / "amadeus-test"))
         self.assertIn(str(Path(found["Winget"]) / "ffmpeg.exe"), found["Checked"])

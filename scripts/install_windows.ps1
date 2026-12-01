@@ -3757,9 +3757,21 @@ function Test-CleanupStartup {
     foreach ($name in $settings) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
     # With "N" an FFmpeg pair already on PATH (e.g. winget's, from v2.1.1-v3.3.0) is reused ("FFmpeg already
     # present"); the check must accept that pair, found before PATH is narrowed below (Sandbox v3.4.0 x2).
+    # winget puts a symbolic link in WinGet\Links on PATH; the check runs the real file it points to (Sandbox y2).
     $pathFfmpeg = @(foreach ($name in @('ffmpeg', 'ffprobe')) {
         $found = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($found) { $found.Source }
+        if ($found) {
+            $source = $found.Source
+            try {
+                $item = Get-Item -LiteralPath $source -Force -ErrorAction Stop
+                if ($item.LinkType) {
+                    $target = @($item.Target)[0]
+                    if ($target -and -not [IO.Path]::IsPathRooted($target)) { $target = Join-Path (Split-Path $source -Parent) $target }
+                    if ($target) { $source = [IO.Path]::GetFullPath($target) }
+                }
+            } catch { }
+            $source
+        }
     })
     try {
         foreach ($path in @($amPy, $cmPy, $voicePy, $activeMemoryVenv, $ToolsDir)) { Assert-OrdinaryPath $path }

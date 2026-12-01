@@ -680,7 +680,7 @@ chmod +x "$kept/bin/"* "$HOME/miniforge3/bin/conda"
 ln -s "$2" "$HOME/miniforge3/envs/amadeus/bin/python"
 APP_PREFIX="$HOME/miniforge3/envs/amadeus"; app_py="$APP_PREFIX/bin/python"; cm_py="$CM_PREFIX/bin/python"
 env_python() { printf '%s' "$VOICE_PREFIX/bin/python"; }
-app_ok=1; memory_ok=1; voice_ok=1; frontend_ok=1; MOVE_JOURNAL="$HOME/no-journal"
+app_ok=1; memory_ok=1; voice_ok=1; frontend_ok=1; MOVE_JOURNAL="$HOME/no-journal"; MEMORY_VENV="$CM_DIR/venv"
 embedder_cached() { :; }; app_smoke() { :; }; memory_smoke() { :; }; validate_voice() { :; }
 CONDA="$HOME/miniforge3/bin/conda"; KEPT_TOOLS_DIR="$kept"
 KEEP_OUTSIDE=1

@@ -1934,3 +1934,35 @@ def test_fresh_install_drops_her_base_from_the_conda_registry(pc):
     registry.write_text(f"{pc.install / 'runtime' / 'miniconda3'}\n", encoding="utf-8")
     cleanup.cleanup(pc)
     assert not (pc.home / ".conda").exists()
+
+
+def tos_record(folder, accepted):
+    url = "https://repo.anaconda.com/pkgs/main"
+    hashed = folder / "tos" / hashlib.sha256(url.removeprefix("https://").encode()).hexdigest()
+    hashed.mkdir(parents=True, exist_ok=True)
+    record = hashed / "1752577200.0.json"
+    record.write_text(json.dumps({"version": 1, "text": "", "support": "", "base_url": url, "tos_accepted": True,
+                                  "acceptance_timestamp": accepted.isoformat()}), encoding="utf-8")
+    return record
+
+
+def test_conda_usage_tokens_and_terms_records_go_unless_they_predate_amadeus(tmp_path, monkeypatch):
+    # Seen in the Sandbox after a v2.1.1 install: ~\.conda held aau_token(+_host) and tos\<hash>\<time>.json.
+    home, install = tmp_path / "home", tmp_path / "Amadeus"
+    conda = home / ".conda"
+    arrived = datetime.now() - timedelta(days=1)
+    tos_record(conda, datetime.now())
+    (conda / "aau_token").write_text("x" * 22, encoding="utf-8")
+    (conda / "aau_token_host").write_text("y" * 8, encoding="utf-8")
+    (conda / "environments.txt").write_text("\n", encoding="utf-8")
+    monkeypatch.setattr(cleanup, "installation_time", lambda path: datetime.now())
+    cleanup.tidy_conda_env_registry(home, install, arrived)
+    assert not conda.exists()
+    # The same files from the user's own Conda, from before Amadeus arrived, stay.
+    old = arrived - timedelta(days=30)
+    record = tos_record(conda, old)
+    (conda / "aau_token").write_text("x" * 22, encoding="utf-8")
+    monkeypatch.setattr(cleanup, "installation_time", lambda path: old)
+    monkeypatch.setattr(cleanup, "timestamp_date", lambda value: old)
+    cleanup.tidy_conda_env_registry(home, install, arrived)
+    assert (conda / "aau_token").is_file() and record.is_file()

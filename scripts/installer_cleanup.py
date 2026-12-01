@@ -2139,11 +2139,48 @@ def empty_folder(item):
     return not any(True for _ in tree_files(item, include_dirs=False))
 
 
-def tidy_conda_env_registry(home, install=None):
+CONDA_USAGE_TOKENS = ("aau_token", "aau_token_host")
+
+
+def retire_conda_bookkeeping(folder, arrived):
+    """Conda's anonymous-usage tokens and terms-of-service acceptance records in ~/.conda, written by the Conda
+    old installers (and her own Miniconda's installer runs) put on the PC. Kept only when their own date shows the
+    user had them before Amadeus first arrived."""
+    def predates(path):
+        try:
+            return owned_before_arrival(oldest_date(installation_time(path), timestamp_date(path.stat().st_mtime)),
+                                        arrived)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return True
+    for name in CONDA_USAGE_TOKENS:
+        token = folder / name
+        ordinary(token)
+        info = metadata(token)
+        if info and stat.S_ISREG(info.st_mode) and info.st_size < 4096 and not predates(token):
+            token.unlink()
+    tos = folder / "tos"
+    ordinary(tos)
+    info = metadata(tos)
+    if not info or linked(info) or not stat.S_ISDIR(info.st_mode):
+        return
+    for record in tos.glob("*/*.json"):
+        ordinary(record)
+        if record.is_file() and conda_tos_record(record, tos, arrived):   # same rule as retire_conda_settings
+            record.unlink()
+    for directory in sorted((path for path in tos.rglob("*") if path.is_dir()), key=lambda path: len(path.parts),
+                            reverse=True):
+        if not any(directory.iterdir()):
+            directory.rmdir()
+    if not any(tos.iterdir()):
+        tos.rmdir()
+
+
+def tidy_conda_env_registry(home, install=None, arrived=None):
     """Drop ~/.conda/environments.txt lines for her own install (its Miniconda installer registers its base; her
     envs are always used by path), blank lines, and lines for folders that no longer exist inside the places old
     installers put Conda (a line for any other folder may be the user's, e.g. on a drive that is not plugged in).
-    Remove the file and the folder when nothing else is left in them."""
+    Also retires Conda's usage tokens and terms records (retire_conda_bookkeeping). Remove the file and the folder
+    when nothing else is left in them."""
     registry = home / ".conda" / "environments.txt"
     local = Path(os.environ["LOCALAPPDATA"]) if WINDOWS and os.environ.get("LOCALAPPDATA") else None
     program_data = Path(os.environ["ProgramData"]) if WINDOWS and os.environ.get("ProgramData") else None
@@ -2153,6 +2190,10 @@ def tidy_conda_env_registry(home, install=None):
     try:
         ordinary(registry.parent)
         ordinary(registry)
+        if registry.parent.is_dir() and not linked(registry.parent.lstat()):
+            if arrived is None and install is not None:
+                arrived = first_arrival(install, home)
+            retire_conda_bookkeeping(registry.parent, arrived)
         if not registry.is_file():
             folder = registry.parent
             if folder.is_dir() and not linked(folder.lstat()) and all(empty_folder(item) for item in folder.iterdir()):
@@ -2165,9 +2206,10 @@ def tidy_conda_env_registry(home, install=None):
         bom = b"\xef\xbb\xbf" if before.startswith(b"\xef\xbb\xbf") else b""
         kept = []
         for line in before[len(bom):].splitlines(keepends=True):
-            entry = Path(line.decode("utf-8", errors="replace").strip())
-            if not str(entry).strip():
+            text = line.decode("utf-8", errors="replace").strip()
+            if not text:        # Path("") would read as "."
                 continue
+            entry = Path(text)
             if install is not None and entry.is_absolute() and entry.is_relative_to(install):
                 continue        # her own Conda and envs: always used by path, never through this list
             if (not entry.is_absolute() or ".." in entry.parts or metadata(entry)
@@ -3181,7 +3223,7 @@ def cleanup(args):
         retire_conda_settings(home, [root for root, scope in cache_roots if (scope == "machine") == machine_only], arrived)
         clear_caches(args, cache_roots, journal, pending)
         if not machine_only:
-            tidy_conda_env_registry(home, args.install)
+            tidy_conda_env_registry(home, args.install, arrived)
             tidy_empty_hf_cache(home)
         if WINDOWS and not machine_only:
             for root, scope in cache_roots:

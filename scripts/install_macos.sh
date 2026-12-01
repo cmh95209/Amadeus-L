@@ -3758,12 +3758,20 @@ esac
 # ----------------------------------------------------------------------------
 step 9 "Preparing the web page"
 
+# The packages are set up again when an update changes them or the Node.js that runs them: the stamp holds
+# package.json, package-lock.json and the Node.js version they were last set up with (written after success).
+FRONTEND_STAMP="$PROJ/frontend/node_modules/.amadeus-deps"
+frontend_stamp() {
+    cat "$PROJ/frontend/package.json" "$PROJ/frontend/package-lock.json" 2>/dev/null
+    PATH="$NODE_BIN_DIR:$PATH" node --version 2>/dev/null
+}
 frontend_ok=1
-if [ -d "$PROJ/frontend/node_modules" ]; then
+if [ -d "$PROJ/frontend/node_modules" ] && [ -f "$FRONTEND_STAMP" ] && frontend_stamp | cmp -s - "$FRONTEND_STAMP"; then
     log "  Web page already prepared - skipping."
 else
     log "  Downloading the web page's packages..."
     if ( cd "$PROJ/frontend" && PATH="$NODE_BIN_DIR:$PATH" "$NPM" install --no-audit --no-fund ); then
+        frontend_stamp >"$FRONTEND_STAMP" 2>/dev/null || true
         log "  Web page ready."
     else
         frontend_ok=0

@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -270,3 +271,55 @@ class SnapshotListTests(unittest.TestCase):
     def test_memory_venv_base_path_is_restored_by_a_rollback(self):
         # Moving her memory base env rewrites this file in place; after a rollback the old memory must start.
         self.assertIn(Path("Amadeus-Project/memory_sidecar/venv/pyvenv.cfg"), state.SNAPSHOTS)
+
+
+@unittest.skipUnless(shutil.which("git"), "needs Git")
+class FailedCheckoutLeftoverTests(unittest.TestCase):
+    """WSL v3.4.0 test: one missing Git LFS download stopped the fast-forward halfway. The rollback put HEAD back, but
+    the new version's added files stayed as untracked files, and Git then refused every later update."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name) / "Amadeus-Project"
+        self.project.mkdir()
+        self.git = shutil.which("git")
+        for args in (("init", "-q"), ("config", "user.email", "t@example.invalid"), ("config", "user.name", "t"),
+                     ("config", "core.autocrlf", "false")):
+            self.run_git(*args)
+        put(self.project / "old.py", "old")
+        self.run_git("add", "old.py")
+        self.run_git("commit", "-q", "-m", "old")
+        self.old = self.run_git("rev-parse", "HEAD")
+        for rel in ("backend/action_lines.py", "backend/assets/reaction_audio/clip.wav", "docs/user-note.txt"):
+            put(self.project / rel, "new " + rel)
+        self.run_git("add", ".")
+        self.run_git("commit", "-q", "-m", "new")
+        self.new = self.run_git("rev-parse", "HEAD")
+        self.run_git("checkout", "-q", "--detach", self.old)
+        self.addCleanup(setattr, state, "TOOL_PATH", list(state.TOOL_PATH))
+
+    def run_git(self, *args):
+        return subprocess.run([self.git, "-C", str(self.project), *args], check=True, capture_output=True,
+                              text=True).stdout.strip()
+
+    def test_rollback_removes_files_a_failed_update_left_but_keeps_the_users(self):
+        put(self.project / "docs/user-note.txt", "the user's own file, there before the update")
+        saved = state.checkout_state(self.git, self.project, self.new)
+        self.assertEqual(set(saved["arrivals"]), {"backend/action_lines.py", "backend/assets/reaction_audio/clip.wav"})
+        self.assertEqual(saved["arrival_folders"], ["backend", "backend/assets", "backend/assets/reaction_audio"])
+        # The half-finished checkout: new files on disk, HEAD still on the old commit.
+        for rel in saved["arrivals"]:
+            put(self.project / rel, "new " + rel)
+        state.restore_checkout(self.git, self.project, saved)
+        self.assertEqual(self.run_git("rev-parse", "HEAD"), self.old)
+        self.assertFalse((self.project / "backend").exists())
+        self.assertEqual((self.project / "docs/user-note.txt").read_text(), "the user's own file, there before the update")
+        self.assertEqual(self.run_git("status", "--porcelain", "--untracked-files=all"), "?? docs/user-note.txt")
+        self.run_git("rm", "-q", "--cached", "--ignore-unmatch", "docs/user-note.txt")
+        (self.project / "docs/user-note.txt").unlink()
+        self.run_git("merge", "--ff-only", "-q", self.new)   # the next update is no longer blocked
+
+    def test_an_unknown_target_records_nothing(self):
+        saved = state.checkout_state(self.git, self.project, "c" * 40)
+        self.assertEqual((saved["arrivals"], saved["arrival_folders"]), ([], []))

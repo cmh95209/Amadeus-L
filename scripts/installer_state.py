@@ -158,14 +158,59 @@ def git(executable, project, *options, optional=False):
     return run.stdout.decode("utf-8", errors="replace").strip() if run.returncode == 0 else ""
 
 
-def checkout_state(executable, project):
+def checkout_state(executable, project, target=None):
     ordinary(project / ".git")
     if not (project / ".git").is_dir():
         return None
     commit = git(executable, project, "rev-parse", "--verify", "HEAD^{commit}")
     branch = git(executable, project, "symbolic-ref", "-q", "HEAD", optional=True)
     worktree = git(executable, project, "stash", "create", "Amadeus before installer update")
-    return {"commit": commit, "branch": branch, "worktree": worktree}
+    saved = {"commit": commit, "branch": branch, "worktree": worktree}
+    if target:
+        saved.update(arrivals(executable, project, commit, target))
+    return saved
+
+
+def arrivals(executable, project, commit, target):
+    """Files the new version adds that are not on disk yet, and the folders they would create. A failed update can
+    leave them behind as untracked files (WSL v3.4.0 test: one missing Git LFS download), and Git then refuses every
+    later update ("untracked working tree files would be overwritten"); restore_checkout removes exactly these."""
+    if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", target):
+        raise ValueError("the update target commit is invalid")
+    added = git(executable, project, "diff", "--name-only", "--no-renames", "-z", "--diff-filter=A", commit, target,
+                optional=True)
+    files, folders = [], set()
+    for name in filter(None, added.split("\0")):
+        relative = Path(name)
+        if relative.is_absolute() or ".." in relative.parts or relative.parts[:1] == (".git",):
+            continue
+        if info(project / relative) is None:
+            files.append(relative.as_posix())
+            folders.update(parent.as_posix() for parent in relative.parents
+                           if parent != Path(".") and info(project / parent) is None)
+    return {"arrivals": files, "arrival_folders": sorted(folders)}
+
+
+def remove_arrivals(project, saved):
+    """Best effort: a leftover that cannot be removed must not stop the rest of the rollback."""
+    for name in saved.get("arrivals", ()):
+        path = project / name
+        try:
+            ordinary(path, leaf=True)
+            meta = info(path)
+            if meta and not stat.S_ISDIR(meta.st_mode):
+                path.unlink()
+        except (OSError, ValueError) as exc:
+            print(f"Could not remove {name} from the failed update: {exc}", file=sys.stderr)
+    for name in sorted(saved.get("arrival_folders", ()), key=lambda name: len(Path(name).parts), reverse=True):
+        path = project / name
+        try:
+            ordinary(path)
+            meta = info(path)
+            if meta and stat.S_ISDIR(meta.st_mode) and not any(path.iterdir()):
+                path.rmdir()
+        except (OSError, ValueError) as exc:
+            print(f"Could not remove the folder {name} from the failed update: {exc}", file=sys.stderr)
 
 
 def prepare_recovery_python(install):
@@ -210,7 +255,7 @@ def prepare_recovery_python(install):
     stage.rename(folder)
 
 
-def begin(install, owner, executable):
+def begin(install, owner, executable, target=None):
     folder = install / JOURNAL
     ordinary(folder)
     folder.mkdir(parents=True)
@@ -219,7 +264,7 @@ def begin(install, owner, executable):
              "git": executable, "tool_path": TOOL_PATH[:], "checkouts": [], "snapshots": [], "moves": []}
     save(folder, state)
     for rel in PROJECTS:
-        saved = checkout_state(executable, install / rel)
+        saved = checkout_state(executable, install / rel, target if rel == PROJECTS[0] else None)
         state["checkouts"].append(saved)
         save(folder, state)
         if saved and saved["worktree"]:
@@ -411,6 +456,7 @@ def restore_checkout(executable, project, saved):
         if not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", worktree):
             raise ValueError("the original worktree receipt is invalid")
         git(executable, project, "stash", "apply", "--index", worktree)
+    remove_arrivals(project, saved)
 
 
 def discard_journal(folder):
@@ -513,7 +559,7 @@ def main():
             if args.action == "prepare-python":
                 prepare_recovery_python(args.install)
             elif args.action == "begin":
-                begin(args.install, int(args.values[0]), args.values[1])
+                begin(args.install, int(args.values[0]), args.values[1], *args.values[2:3])
             elif args.action == "move":
                 part, source, target, mode = args.values
                 record_move(args.install, part, Path(source), Path(target), mode)

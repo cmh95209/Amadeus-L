@@ -845,7 +845,7 @@ function Begin-InstallUpdate {
     & $python -I -S -B $helper prepare-python $InstallDir
     if ($LASTEXITCODE -ne 0) { throw "Could not prepare the update recovery interpreter." }
     $script:UpdateTransaction = $true
-    Invoke-InstallState @('begin', $InstallDir, "$PID", $git)
+    Invoke-InstallState @('begin', $InstallDir, "$PID", $git, "$updateRevision")
 }
 
 function Undo-InstallUpdate {

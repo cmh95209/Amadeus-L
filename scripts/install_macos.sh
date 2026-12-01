@@ -1918,7 +1918,7 @@ begin_install_update() {
     mv -f "$INSTALL_SCRATCH/update-recovery.py" "$runtime/.update-recovery.py" || return 1
     RUNTIME_REPAIR_HELPER="$INSTALL_SCRATCH/runtime-repair.py"
     UPDATE_TRANSACTION=1
-    move_python update-state begin "$INSTALL_DIR" "$$" "$executable" >>"$INSTALL_LOG" 2>&1 || return 1
+    move_python update-state begin "$INSTALL_DIR" "$$" "$executable" "$update_revision" >>"$INSTALL_LOG" 2>&1 || return 1
 }
 
 finish_install_update() {

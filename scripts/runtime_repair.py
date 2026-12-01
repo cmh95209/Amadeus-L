@@ -232,6 +232,52 @@ def restore(undo):
         entry.unlink()
 
 
+def console_encoding():
+    """The code page start_windows.bat reads app_python.txt with (the installer writes it the same way)."""
+    if os.name != "nt":
+        return "utf-8"
+    page = 0
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Nls\CodePage") as key:
+            page = int(winreg.QueryValueEx(key, "OEMCP")[0])
+    except (OSError, ValueError):
+        pass
+    if page <= 0:
+        import ctypes
+        page = ctypes.windll.kernel32.GetOEMCP()
+    return "utf-8" if page == 65001 else f"cp{page}"
+
+
+def record_encoding(name):
+    return console_encoding() if name == "app_python.txt" else "utf-8"
+
+
+def decode_record(name, data):
+    """app_python.txt is in the console code page on Windows; older repairs wrote UTF-8. Prefer the reading that
+    names an existing path, then the console reading."""
+    if os.name != "nt":
+        return os.fsdecode(data.removeprefix(b"\xef\xbb\xbf")).strip()
+    readings = []
+    for encoding in dict.fromkeys((record_encoding(name), "utf-8")):
+        try:
+            readings.append(data.decode(encoding).lstrip("﻿").strip())
+        except (LookupError, UnicodeDecodeError):
+            continue
+    if not readings:
+        raise ValueError(f"unreadable runtime record: {name}")
+    return next((value for value in readings if value and Path(value).exists()), readings[0])
+
+
+def encode_record(name, value):
+    if os.name != "nt" or name != "app_python.txt":
+        return os.fsencode(value)
+    try:
+        return value.encode(record_encoding(name))
+    except (LookupError, UnicodeEncodeError):
+        return value.encode("utf-8")
+
+
 def previous_root(project, current):
     records = project / ".runtime"
     marker = records / ROOT_RECORD
@@ -245,7 +291,7 @@ def previous_root(project, current):
         ordinary(record)
         if not record.is_file():
             continue
-        value = Path(record.read_text(encoding="utf-8-sig").strip())
+        value = Path(decode_record(name, record.read_bytes()))
         if not value.is_absolute() or ".." in value.parts:
             continue
         for parent in value.parents:
@@ -269,11 +315,10 @@ def repair_install(project):
             record = project / ".runtime" / name
             ordinary(record)
             if record.is_file():
-                data = record.read_bytes()
-                value = Path(data.decode("utf-8-sig").strip())
+                value = Path(decode_record(name, record.read_bytes()))
                 if (value.is_absolute() and value.is_relative_to(old) and ".." not in value.parts
                         and not (root.is_relative_to(old) and value.is_relative_to(root))):
-                    atomic_bytes(record, os.fsencode(root / value.relative_to(old)) + b"\n")
+                    atomic_bytes(record, encode_record(name, str(root / value.relative_to(old))) + b"\n")
         links = runtime / "env_links.txt"
         ordinary(links)
         if links.is_file():

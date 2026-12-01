@@ -826,6 +826,38 @@ RUNTIME_PATH_RECORDS = ("app_python.txt", "cm_python.txt", "voice_python.txt", "
                         "tools_dir.txt", "hf_home.txt", "cm_venv.txt")
 
 
+def console_encoding():
+    """Windows saves .runtime/app_python.txt in the console code page (start_windows.bat reads it with set /p)."""
+    page = 0
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Nls\CodePage") as key:
+            page = int(winreg.QueryValueEx(key, "OEMCP")[0])
+    except (OSError, ValueError):
+        pass
+    if page <= 0:
+        import ctypes
+        page = ctypes.windll.kernel32.GetOEMCP()
+    return "utf-8" if page == 65001 else f"cp{page}"
+
+
+def runtime_record_path(record):
+    """Read one .runtime/*.txt path record; app_python.txt may be in the console code page (or UTF-8 from older
+    repairs): prefer the reading that names an existing path."""
+    data = record.read_bytes()
+    if not WINDOWS or record.name != "app_python.txt":
+        return Path(data.decode("utf-8-sig").strip())
+    readings = []
+    for encoding in dict.fromkeys((console_encoding(), "utf-8")):
+        try:
+            readings.append(Path(data.decode(encoding).lstrip("﻿").strip()))
+        except (LookupError, UnicodeDecodeError):
+            continue
+    if not readings:
+        raise ValueError(f"unreadable runtime record: {record}")
+    return next((path for path in readings if path.exists()), readings[0])
+
+
 def known_checkout(path):
     for ancestor in (path, *path.parents):
         if ancestor.name == "Amadeus-Project":
@@ -857,7 +889,7 @@ def arrival_paths(install, home, conda_roots):
         try:
             ordinary(record)
             if record.is_file():
-                yield Path(record.read_text(encoding="utf-8-sig").strip())
+                yield runtime_record_path(record)
         except (OSError, ValueError):
             continue
     try:
@@ -1191,7 +1223,7 @@ def legacy_named_envs(install, home, roots, names):
             record = records / file
             ordinary(record)
             if record.is_file():
-                exe = Path(record.read_text(encoding="utf-8-sig").strip())
+                exe = runtime_record_path(record)
                 path = exe.parent if WINDOWS else exe.parent.parent
                 if path.name.lower() in names:
                     paths.add(path)

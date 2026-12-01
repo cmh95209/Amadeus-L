@@ -298,8 +298,10 @@ class ModelEventTests(unittest.TestCase):
                                  "(gemma-4-12B-it-qat-UD-Q4_K_XL.gguf): port 8091 is used by another program")
 
     def test_status_read_from_the_backend(self):
+        # A full path in this computer's own style (the backend sends one).
+        model = os.path.join(os.path.abspath(os.sep), "m", "a.gguf")
         body = json.dumps({"available": True, "mode": "builtin",
-                           "server": {"state": "loaded", "file": "C:\\\\m\\\\a.gguf", "error": ""}})
+                           "server": {"state": "loaded", "file": model, "error": ""}})
 
         class Reply(io.BytesIO):
             def __enter__(self):

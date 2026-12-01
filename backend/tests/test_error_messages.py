@@ -25,14 +25,20 @@ import api  # noqa: E402
 import llm  # noqa: E402
 
 
+def _response(status):
+    """A real response from the web library openai itself uses: newer openai
+    versions read more of it (headers, history) than a hand-made fake has."""
+    import httpx2
+    return httpx2.Response(status, request=httpx2.Request("POST", "https://example.invalid/v1"))
+
+
 def _not_found_exc(exc_class=None):
     """A real 404 exception from the model endpoint, built against a minimal
-    fake response object. Defaults to openai.NotFoundError; pass a subclass
+    response object. Defaults to openai.NotFoundError; pass a subclass
     (e.g. langchain's OpenAIModelNotFoundError) for the wrapped variants."""
     import openai
     cls = exc_class if exc_class is not None else openai.NotFoundError
-    fake_response = type("FakeResponse", (),
-                         {"status_code": 404, "headers": {}, "request": object()})()
+    fake_response = _response(404)
     return cls(message="model not found", response=fake_response, body=None)
 
 
@@ -65,8 +71,7 @@ class ModelNotFoundMessageTests(unittest.TestCase):
         # 2026-11-05: OpenRouter refused a phone video (402, balance
         # under $1) and the chat only said "(APIStatusError)".
         import openai
-        fake_response = type("FakeResponse", (),
-                             {"status_code": 402, "headers": {}, "request": object()})()
+        fake_response = _response(402)
         exc = openai.APIStatusError("requires at least $1.00 in balance for video",
                                     response=fake_response, body=None)
         msg = api._llm_error_message(exc)

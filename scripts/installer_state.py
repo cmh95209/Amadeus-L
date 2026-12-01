@@ -24,6 +24,10 @@ SNAPSHOTS = tuple(map(Path, (
     # Moving her memory base env rewrites the memory venv's base path in place; a rollback must put it back.
     "Amadeus-Project/memory_sidecar/venv/pyvenv.cfg",
 )))
+# Her app window's browser profile lives in .runtime but is not a record: the window stays open during an in-app
+# update and the browser locks its cache files (Sandbox v3.4.0: "Permission denied ... app-window\...\data_0" stopped
+# the update at once). The snapshot skips it and a rollback leaves it where it is.
+SNAPSHOT_SKIP = {Path("Amadeus-Project/.runtime"): frozenset({"app-window"})}
 PART_ROOTS = (Path("runtime/envs"), Path("runtime/tools"))
 PARTS = tuple(map(Path, (
     "runtime/miniconda3", "runtime/miniforge3",
@@ -57,7 +61,7 @@ def ordinary(path, *, leaf=False):
             raise ValueError(f"the update path points elsewhere: {part}")
 
 
-def copy_snapshot(source, target):
+def copy_snapshot(source, target, skip=frozenset()):
     meta = source.lstat()
     if stat.S_ISLNK(meta.st_mode):
         target.symlink_to(os.readlink(source), target_is_directory=source.is_dir())
@@ -66,7 +70,8 @@ def copy_snapshot(source, target):
     elif stat.S_ISDIR(meta.st_mode):
         target.mkdir()
         for child in source.iterdir():
-            copy_snapshot(child, target / child.name)
+            if child.name not in skip:
+                copy_snapshot(child, target / child.name)
         shutil.copystat(source, target)
     elif stat.S_ISREG(meta.st_mode):
         shutil.copy2(source, target)
@@ -283,7 +288,7 @@ def begin(install, owner, executable, target=None):
         ordinary(source)
         if source.exists():
             backup.parent.mkdir(parents=True, exist_ok=True)
-            copy_snapshot(source, backup)
+            copy_snapshot(source, backup, SNAPSHOT_SKIP.get(rel, frozenset()))
         state["snapshots"].append({"path": rel.as_posix(), "backup": identity(backup)})
     state["phase"] = "active"
     save(folder, state)
@@ -421,7 +426,9 @@ def restore_snapshots(install, folder, state, *, git_files=False):
         for path in (destination, source, previous):
             ordinary(path)
         expected = entry["backup"]
-        if expected and not source.exists():
+        if rel in SNAPSHOT_SKIP:
+            restore_folder_around(destination, source, previous, expected, SNAPSHOT_SKIP[rel], entry, folder, state)
+        elif expected and not source.exists():
             if identity(destination) != expected:
                 raise ValueError(f"the original snapshot is missing: {destination}")
         else:
@@ -436,6 +443,29 @@ def restore_snapshots(install, folder, state, *, git_files=False):
                 source.rename(destination)
         entry["restored"] = True
         save(folder, state)
+
+
+def restore_folder_around(destination, source, previous, expected, keep, entry, folder, state):
+    """Restore a snapshot folder child by child, leaving the `keep` children (never snapshotted) in place: the folder
+    itself cannot be renamed while a browser holds files in it. Safe to re-run after an interruption."""
+    if not entry.get("cleared"):
+        if expected and identity(source) != expected:
+            raise ValueError(f"the update snapshot changed: {destination}")
+        previous.mkdir(exist_ok=True)
+        if info(destination):
+            for child in list(destination.iterdir()):
+                if child.name not in keep:
+                    ordinary(child, leaf=True)
+                    if info(previous / child.name):
+                        raise ValueError(f"the update path changed during recovery: {child}")
+                    child.rename(previous / child.name)
+        entry["cleared"] = True
+        save(folder, state)
+    if expected:
+        destination.mkdir(parents=True, exist_ok=True)
+        for child in list(source.iterdir()):
+            ordinary(child, leaf=True)
+            child.rename(destination / child.name)
 
 
 def restore_checkout(executable, project, saved):

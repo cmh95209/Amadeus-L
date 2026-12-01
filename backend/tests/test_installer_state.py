@@ -195,13 +195,37 @@ class InstallerStateTests(unittest.TestCase):
         self.assert_original_restored()
         self.assertFalse(state.recover(self.install))
 
-    def test_rollback_resumes_if_interrupted_after_restoring_a_snapshot(self):
+    def test_open_app_window_profile_is_neither_copied_nor_moved(self):
+        # Sandbox v3.4.0: her app window stays open during an in-app update and the browser locks its cache files;
+        # copying them stopped the update ("Permission denied ... app-window\...\data_0").
+        profile = self.project / ".runtime/app-window/Default/Cache/Cache_Data/data_0"
+        put(profile, "browser cache")
+        start_update(self.install)
+        self.assertFalse((self.journal / "original/Amadeus-Project/.runtime/app-window").exists())
+        self.assertTrue((self.journal / "original/Amadeus-Project/.runtime/app_python.txt").is_file())
+        put(self.project / ".runtime/new_record.txt", "written by the failed update")
+        rename = Path.rename
+        locked = self.project / ".runtime"
+
+        def browser_locks(path, destination):
+            # Windows refuses to rename a folder while a file inside it is open.
+            if path in (locked, locked / "app-window"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return rename(path, destination)
+
+        with patch.object(Path, "rename", browser_locks):
+            self.assertTrue(state.recover(self.install, os.getpid()))
+        self.assert_original_restored()
+        self.assertEqual(profile.read_text(), "browser cache")
+        self.assertFalse((self.project / ".runtime/new_record.txt").exists())
+
+    def interrupt_rollback_after(self, moved):
         start_update(self.install)
         rename = Path.rename
 
         def interrupt_once(path, destination):
             result = rename(path, destination)
-            if path == self.journal / "original/Amadeus-Project/.runtime":
+            if path == moved:
                 raise KeyboardInterrupt
             return result
 
@@ -209,6 +233,12 @@ class InstallerStateTests(unittest.TestCase):
             state.recover(self.install, os.getpid())
         self.assertTrue(state.recover(self.install, os.getpid()))
         self.assert_original_restored()
+
+    def test_rollback_resumes_if_interrupted_after_restoring_a_snapshot(self):
+        self.interrupt_rollback_after(self.journal / "original/Amadeus-Project/.runtime/app_python.txt")
+
+    def test_rollback_resumes_if_interrupted_while_clearing_the_updated_records(self):
+        self.interrupt_rollback_after(self.project / ".runtime/app_python.txt")
 
     def test_commit_keeps_the_new_checkout_and_runtime(self):
         start_update(self.install)

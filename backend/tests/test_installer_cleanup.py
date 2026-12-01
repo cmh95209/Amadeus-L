@@ -56,6 +56,9 @@ def pc(tmp_path, monkeypatch):
     event_time = datetime.now().replace(microsecond=0) + timedelta(seconds=30)
     monkeypatch.setattr(cleanup, "installation_time", lambda path: history_birth(path, event_time))
     monkeypatch.setattr(cleanup, "VENDOR_SETTLE_SECONDS", 0)
+    # Fixture items are made "now": keep every kind installable by Amadeus unless a test sets the real end dates.
+    monkeypatch.setattr(cleanup, "LAST_INSTALLED_BY_AMADEUS",
+                        dict.fromkeys(cleanup.LAST_INSTALLED_BY_AMADEUS, "2099-01-01T00:00:00+00:00"))
     monkeypatch.setattr(cleanup, "windows_registrations", lambda: [])
     monkeypatch.setattr(cleanup, "windows_nsis_effects",
                         lambda path, entry: [f"HKCU\\Uninstall\\{entry.key}"] if entry else [])
@@ -1694,7 +1697,9 @@ def test_migration_dates_same_named_envs_and_tools_and_cleans_only_later_envs_in
                                                                                              windows):
     monkeypatch.setattr(cleanup, "WINDOWS", windows)
     prefix = make_conda(pc, "anaconda3")
-    old = pc.event_time - timedelta(hours=7)
+    # Her own env outside ("amadeus", 5 h ago) and her old tools folder date her arrival (own_outside_marks):
+    # only what is more than 6 h older than that is the user's.
+    old = pc.event_time - timedelta(hours=12)
     recent = pc.event_time - timedelta(hours=5)
     (prefix / "conda-meta/history").write_text(f"==> {old} <==\n", encoding="utf-8")
     if windows:
@@ -1714,14 +1719,15 @@ def test_migration_dates_same_named_envs_and_tools_and_cleans_only_later_envs_in
     archive.mkdir()
     (node / "important").touch()
     monkeypatch.setattr(cleanup, "installation_time",
-                        lambda path: old if path == node else history_birth(path, pc.event_time))
-    assert set(cleanup.migration_paths(pc.install, pc.home)) == {("env", later), ("keep-tool", node)}
+                        lambda path: recent if path == node else history_birth(path, pc.event_time))
+    assert cleanup.first_arrival(pc.install, pc.home) == recent
+    assert set(cleanup.migration_paths(pc.install, pc.home)) == {("env", later)}
     cleanup.cleanup(pc)
-    assert prefix.is_dir() and older.is_dir() and (node / "important").is_file()
+    assert prefix.is_dir() and older.is_dir() and not node.exists()
     assert replacement.is_file() and not later.exists() and not archive.exists()
     output = capsys.readouterr().out
     assert f"Kept: Amadeus Conda environment ({older})" in output
-    assert f"Kept: legacy Amadeus tool ({node})" in output
+    assert f"Removed: legacy Amadeus tool (0.00 GB, {node})" in output
     assert f"Removed: legacy Amadeus tool (0.00 GB, {archive})" in output
 
 

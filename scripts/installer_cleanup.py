@@ -960,6 +960,12 @@ def oldest_date(*dates):
     return min((date for date in dates if date is not None), default=None)
 
 
+# Amadeus-specific names every installer (v1.0 on) creates directly in the install folder; their birth times date
+# Amadeus's arrival. Generic names (runtime, downloads, models) are left out: the user may have had them before.
+AMADEUS_INSTALL_ENTRIES = ("Amadeus-Project", "Amadeus-Project/.git", "install_log.txt", "install_linux.log",
+                           "voice_pip.log", "ffmpeg-err.log")
+
+
 def first_arrival(install, home, *, installs=None):
     """Find the oldest known Amadeus installation across this user's PC."""
     if installs is None:
@@ -982,7 +988,13 @@ def first_arrival(install, home, *, installs=None):
             pass
         try:
             ordinary(root)
-            birth = installation_time(root) if root.is_dir() else None
+            # Never the chosen folder itself: it may have existed for years (e.g. D:\Programs) before Amadeus.
+            birth = None
+            for name in AMADEUS_INSTALL_ENTRIES:
+                entry = root / name
+                ordinary(entry)
+                if (info := metadata(entry)) and not linked(info):
+                    birth = oldest_date(birth, installation_time(entry))
             if birth is None:
                 for path in (git_dir / "description", git_dir / "config"):
                     ordinary(path)
@@ -991,7 +1003,47 @@ def first_arrival(install, home, *, installs=None):
             arrived = oldest_date(arrived, birth)
         except (OSError, ValueError, subprocess.SubprocessError):
             continue
+    for date in own_outside_marks(install, home):
+        arrived = oldest_date(arrived, date)
     return arrived
+
+
+def own_outside_marks(install, home):
+    """Dates of Amadeus-named things outside her folder that belong to THIS install: its own envs (its recorded
+    env suffix only, so another copy's envs never move the date) and, for the default suffix, the old tools folder.
+    They still date Amadeus's arrival after the folder was copied by hand or deleted and installed again."""
+    try:
+        suffix = recorded_env_suffix(install / "runtime").lower()
+    except (OSError, ValueError):
+        return
+    # Not GPTSoVits: GPT-SoVITS's own setup guide names its env that way, so a user may have one of their own.
+    names = {name + suffix for name in CONDA_ENV_NAMES if name.startswith("amadeus")}
+    roots = [path for kind, path, _ in candidates(home, None, None) if kind == "conda"]
+    try:
+        envs = list(legacy_named_envs(install, home, roots, names))
+    except (OSError, ValueError):
+        envs = []
+    for env in envs:
+        try:
+            if not linked(env.lstat()):
+                yield conda_install_date(env)
+        except (OSError, ValueError):
+            continue
+    if suffix:
+        return
+    tools = home / ".amadeus-tools"
+    try:
+        ordinary(tools)
+        parts = [part for part in tools.iterdir() if legacy_tool_name(part.name)] if tools.is_dir() else []
+    except (OSError, ValueError):
+        return
+    for part in parts:
+        try:
+            ordinary(part, leaf_link=True)
+            if not linked(part.lstat()):
+                yield made_on_this_pc(part)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            continue
 
 
 def remember_first_arrival(install, home):
@@ -1000,17 +1052,35 @@ def remember_first_arrival(install, home):
         save_json(install / "Amadeus-Project" / ".runtime" / "first_arrival.json", arrived.isoformat())
 
 
+def bounded_by_change_time(birth, changed):
+    """Unpacking an archive (tar, unzip, Homebrew bottles) sets modification times back to the archive's date, and
+    on macOS that moves the birth time back with it. A change time is always set by this PC, so the date is never
+    taken older than it: without a birth time it is the change time, on macOS the later of the two."""
+    if birth is None or (MACOS and changed is not None and changed > birth):
+        return changed
+    return birth
+
+
 def folder_install_date(path):
     if not path.is_dir():
         return None
     birth = installation_time(path)
-    if birth is not None or WINDOWS:
+    if WINDOWS or (birth is not None and not MACOS):
         return birth
-    # No birth time: use change times. Unpacking an archive restores old modification times, but a change time
-    # is always set by this PC, so it can never make a copy look older than it is.
-    return oldest_date(timestamp_date(path.stat().st_ctime), *(
+    return bounded_by_change_time(birth, oldest_date(timestamp_date(path.stat().st_ctime), *(
         timestamp_date(info.st_ctime) for _, info in tree_files(path, allow_links=True, include_dirs=True)
-        if not linked(info)))
+        if not linked(info))))
+
+
+def file_install_date(path):
+    birth = installation_time(path)
+    if WINDOWS or (birth is not None and not MACOS):
+        return birth
+    return bounded_by_change_time(birth, timestamp_date(path.stat().st_ctime))
+
+
+def made_on_this_pc(path):
+    return folder_install_date(path) if path.is_dir() else file_install_date(path)
 
 
 def windows_install_date(registration):
@@ -1105,6 +1175,36 @@ def item_install_date(kind, path, registration):
 
 def owned_before_arrival(installed, arrived):
     return bool(installed and arrived and installed < arrived - timedelta(hours=AMADEUS_ARRIVAL_WINDOW_HOURS))
+
+
+# MH 2026-12-01: an item counts as Amadeus's only if an Amadeus installer that installs it was on the PC when it
+# appeared. Last moment a released installer could put each item there (installers always run the newest script
+# from the project; dates from its history). Items not listed are still installed by v3.3.0. A later run of an old
+# installer that its own log shows installing the item moves the date later.
+LAST_INSTALLED_BY_AMADEUS = {
+    "win-git": "2026-11-07T20:24:20+08:00",     # v3.0 replaced winget Git, Node.js and Git LFS
+    "win-node": "2026-11-07T20:24:20+08:00",
+    "win-lfs": "2026-11-07T20:24:20+08:00",
+    "brew-ffmpeg": "2026-10-09T20:53:03+08:00",  # macOS installer v1.2 stopped `brew install ffmpeg`
+}
+
+
+def last_amadeus_install(kind, events=()):
+    stamp = LAST_INSTALLED_BY_AMADEUS.get(kind)
+    if stamp is None:
+        return None
+    end = datetime.fromisoformat(stamp).astimezone().replace(tzinfo=None)
+    return max([end, *(event.time for event in events if event.kind == kind and event.time)])
+
+
+def installed_after_amadeus_stopped(kind, installed, events=()):
+    end = last_amadeus_install(kind, events)
+    return bool(end and installed and installed > end + timedelta(hours=AMADEUS_ARRIVAL_WINDOW_HOURS))
+
+
+def after_amadeus_reason(kind, installed, events=()):
+    return (f"you installed it on {installed:%Y-%m-%d %H:%M:%S}, after Amadeus stopped installing it "
+            f"({last_amadeus_install(kind, events):%Y-%m-%d})")
 
 
 def windows_tool_locations():
@@ -1279,7 +1379,7 @@ def migration_paths(install, home, extra=()):
                     ordinary(part, leaf_link=True)
                     info = metadata(part)
                     if info and not linked(info):
-                        date = folder_install_date(part) if part.is_dir() else installation_time(part)
+                        date = made_on_this_pc(part)
                         if owned_before_arrival(date, arrived):
                             yield "keep-tool", part
         except (OSError, ValueError, subprocess.SubprocessError):
@@ -2825,7 +2925,7 @@ def retire_legacy_temp(args, arrived, journal, pending):
                     if clone and not voice_temp_clone(path):
                         show_result(kind, path, None, reason="no matching Hugging Face clone remote")
                         continue
-                    date = folder_install_date(path) if path.is_dir() else installation_time(path)
+                    date = made_on_this_pc(path)
                     if clone:
                         date = oldest_date(date, clone_time(path / ".git"))
                     if owned_before_arrival(date, arrived):
@@ -2869,7 +2969,7 @@ def retire_legacy_tool_parts(args, arrived, links, journal, pending, receipt, ch
                     continue
                 ordinary(path)
                 if str(path) not in pending:
-                    date = folder_install_date(path) if path.is_dir() else installation_time(path)
+                    date = made_on_this_pc(path)
                     if owned_before_arrival(date, arrived):
                         show_result("tool-part", path, None, reason=predating_reason(date, arrived))
                         continue
@@ -2885,7 +2985,7 @@ def retire_legacy_tool_parts(args, arrived, links, journal, pending, receipt, ch
         show_result("tools", root, None, reason=str(exc), incomplete=True)
 
 
-def user_has_git_lfs(install, home, arrived, registrations):
+def user_has_git_lfs(install, home, arrived, registrations, events=()):
     if not arrived:
         return False
     paths = []
@@ -2914,8 +3014,8 @@ def user_has_git_lfs(install, home, arrived, registrations):
             ordinary(path)
             date = item_install_date(kind, path, registration)
             if path.is_file():
-                date = installation_time(path) or (timestamp_date(path.stat().st_mtime) if not WINDOWS else None)
-            if owned_before_arrival(date, arrived):
+                date = file_install_date(path)
+            if owned_before_arrival(date, arrived) or installed_after_amadeus_stopped(kind, date, events):
                 return True
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError):
             continue
@@ -3065,7 +3165,7 @@ def cleanup(args):
     arrived = first_arrival(install, home, installs=installs)
     env_names = conda_env_names(installs)
     keep_lfs = (args.apply and not machine_only and metadata(home / ".gitconfig")
-                and user_has_git_lfs(install, home, arrived, registrations))
+                and user_has_git_lfs(install, home, arrived, registrations, events))
     # Reconcile portable packages that already lost their original folders.
     for name in pending:
         path = Path(name)
@@ -3098,6 +3198,10 @@ def cleanup(args):
             ordinary(path)
             if not record or record.get("phase") == "prepared":
                 installed = item_install_date(kind, path, registration)
+                if installed_after_amadeus_stopped(kind, installed, events):
+                    if not machine_only:
+                        show_result(kind, path, size, reason=after_amadeus_reason(kind, installed, events))
+                    continue
                 if owned_before_arrival(installed, arrived):
                     if not machine_only:
                         show_result(kind, path, size, reason=(

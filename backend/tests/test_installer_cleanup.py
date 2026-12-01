@@ -1703,9 +1703,12 @@ def test_old_temp_cleanup_uses_original_roots_and_requires_the_voice_clone_remot
     (current / "GPT-SoVITS-hf").mkdir()
     (old / "node-unpack").mkdir()
     (old / "unrelated-unpack").mkdir()
-    names = ["amadeus-ffmpeg.zip", "amadeus-ffmpeg.zip.verified",
-             "Miniconda3-latest-Windows-x86_64.exe" if windows else "Miniforge3-Linux-x86_64.sh",
-             "amadeus_defaults_123.a"]
+    (old / "amadeus-node-unpack").mkdir()
+    # Finding F8 (MH 2026-12-01): in the user's own temp folder only Amadeus's names go, never generic ones.
+    generic = ["Miniconda3-latest-Windows-x86_64.exe" if windows else "Miniforge3-Linux-x86_64.sh", "node-v24.zip"]
+    for name in generic:
+        (old / name).write_bytes(b"the user's own download")
+    names = ["amadeus-ffmpeg.zip", "amadeus-ffmpeg.zip.verified", "amadeus_defaults_123.a"]
     for name in names:
         (old / name).write_bytes(b"fixture")
         (current / name).touch()
@@ -1716,8 +1719,9 @@ def test_old_temp_cleanup_uses_original_roots_and_requires_the_voice_clone_remot
     cleanup.cleanup(pc)
     output = capsys.readouterr().out
     assert voice.exists() is not valid_clone
-    assert (old / "unrelated-unpack").is_dir()
-    assert not (old / "node-unpack").exists()
+    assert (old / "unrelated-unpack").is_dir() and (old / "node-unpack").is_dir()
+    assert not (old / "amadeus-node-unpack").exists()
+    assert all((old / name).is_file() for name in generic)
     for name in names:
         assert not (old / name).exists() and (current / name).exists()
         assert f"Removed: old installer temporary files (0.00 GB, {old / name})" in output

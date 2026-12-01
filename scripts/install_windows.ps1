@@ -308,6 +308,10 @@ $InstallGb = @{
     Tools = 0.9; Git = 0.05; Node = 0.12; Ffmpeg = 0.35; Speech = 0.5
     Miniconda = 0.9; Llama = 0.8; Headroom = 0.10
 }
+# TUNABLE: how deep her deepest file sits below the install folder: the voice toolbox's longest file (178
+# characters, measured 2026-12-01) + "\runtime\envs\GPTSoVits" + an update's ".amadeus-moving" staging name.
+# Windows stops at 260 characters for a full path, so a longer folder gets a warning (finding #7).
+$DeepestRuntimePath = 216
 $MinicondaDownloadAttempts = 3
 $MinicondaDownloadTimeoutSeconds = 3600
 $TempCleanupAttempts = 4
@@ -331,6 +335,18 @@ $env:CONDA_PLUGINS_AUTO_ACCEPT_TOS = "yes"
 # A bare word such as "Yes" typed after the command would otherwise become a
 # folder inside wherever the window happens to be - C:\Windows\System32 in
 # an Administrator window (2026-11 tester report).
+# A folder path long enough that her deepest files would pass Windows' 260-character limit: say so before
+# anything is installed or updated, and suggest a shorter folder (no full long-path rework, MH 2026-12-01).
+function Show-LongPathWarning($dir){
+    $length = ([string]$dir).TrimEnd('\').Length
+    if ($length + $DeepestRuntimePath + $EnvSuffix.Length -lt 260) { return $false }
+    Log ("  WARNING: this folder's path is long (" + $length + " characters). Windows stops at 260 characters for a " +
+        "file's full path, and some of her files sit about " + $DeepestRuntimePath + " characters deep inside it, so " +
+        "they may fail to install or update. A shorter folder is safer, e.g. run the installer again with " +
+        "-InstallDir C:\Amadeus.") "Yellow"
+    return $true
+}
+
 function Test-InstallDirOk($dir){
     return ([string]$dir -match '^[A-Za-z]:\\' -or [string]$dir -match '^\\\\[^\\]+\\[^\\]+')
 }
@@ -3941,6 +3957,7 @@ try {
         if ($SimulateRamGB -ge 0) { Log ("  pretend normal memory: " + $SimulateRamGB + " GB") "Magenta" }
         if ($SkipLlmDownload)     { Log "  no local-model downloads (screens + settings file only)" "Magenta" }
     }
+    Show-LongPathWarning $InstallDir
     if ($Source -and -not ($ForkUrl -and (Test-Path (Join-Path $ForkUrl ".git")))) {
         Die ("-Source must be a git project folder on this PC (with a .git folder inside): " + $Source)
     }

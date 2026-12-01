@@ -63,6 +63,9 @@ LEGACY_CONDA_DOWNLOAD = re.compile(
     r"(?:miniforge(?:-setup)?\.sh|(?:miniconda3|miniforge3)-(?:[\w.-]+-)?"
     r"(?:windows|linux|macosx)-(?:x86_64|aarch64|arm64)\.(?:exe|sh))(?:\.(?:part|tmp))?", re.I)
 LEGACY_DEFAULTS_SCRATCH = re.compile(r"amadeus_defaults_\d+\.[ab]")
+# In the user's own temp folder only names that are Amadeus's (MH 2026-12-01): never generic downloads such as
+# node-*.zip or a Miniconda installer, which the user may have fetched themselves.
+AMADEUS_TEMP_NAME = re.compile(r"amadeus-.+\.zip(?:\.(?:verified|part|tmp))?|amadeus-[\w.-]*-unpack", re.I)
 LEGACY_VOICE_TEMP = "GPT-SoVITS-hf"
 WINDOWS_TOOL_FOLDERS = {"win-lfs": "Git LFS", "win-git": "Git", "win-node": "nodejs"}
 MAC_BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"))
@@ -1461,8 +1464,13 @@ def registration_prefix(entry, kind):
             return executable.parent if executable else None
         if entry.scope == "user" and (local := os.environ.get("LOCALAPPDATA")):
             return Path(local) / "Programs" / WINDOWS_TOOL_FOLDERS[kind]
-        system_programs = os.environ.get("ProgramW6432") or os.environ.get("ProgramFiles")
-        return Path(system_programs) / "nodejs" if system_programs and entry.scope == "machine" else None
+        if entry.scope != "machine":
+            return None
+        # Node.js's MSI records no folder: the 64-bit one is in Program Files, a 32-bit one in Program Files (x86).
+        folders = [Path(parent) / "nodejs" for parent in dict.fromkeys(
+            os.environ.get(name) for name in ("ProgramW6432", "ProgramFiles", "ProgramFiles(x86)")) if parent]
+        present = [folder for folder in folders if (folder / "node.exe").is_file()]
+        return present[0] if len(present) == 1 else (folders[0] if folders else None)
     location = Path(entry.path) if entry.path else None
     if kind != "conda":
         return location
@@ -3031,9 +3039,8 @@ def retire_legacy_temp(args, arrived, journal, pending):
         for path in sorted(entries):
             if path.is_relative_to(args.install) or args.install.is_relative_to(path):
                 continue
-            clone = path.name == LEGACY_VOICE_TEMP
-            if not (clone or LEGACY_TOOL_DOWNLOAD.fullmatch(path.name) or LEGACY_CONDA_DOWNLOAD.fullmatch(path.name)
-                    or LEGACY_DEFAULTS_SCRATCH.fullmatch(path.name)):
+            clone = path.name == LEGACY_VOICE_TEMP     # checked below: its git remote must be the voice models
+            if not (clone or AMADEUS_TEMP_NAME.fullmatch(path.name) or LEGACY_DEFAULTS_SCRATCH.fullmatch(path.name)):
                 continue
             kind = "voice-temp" if clone else "temp"
             try:
@@ -3183,6 +3190,11 @@ def retire_git_lfs_settings(home, keep):
 def retire_conda_settings(home, roots, arrived):
     config_home = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
     candidates = [home / ".conda" / "tos", config_home / "conda" / "tos"]
+    # Conda's own config folder per system (platformdirs): Windows %LOCALAPPDATA%\conda\conda, macOS Application Support.
+    if WINDOWS and os.environ.get("LOCALAPPDATA"):
+        candidates.append(Path(os.environ["LOCALAPPDATA"]) / "conda" / "conda" / "tos")
+    if MACOS:
+        candidates.append(home / "Library" / "Application Support" / "conda" / "tos")
     for root in roots:
         if root.name != ".conda" and root.is_dir() and not linked(root.lstat()):
             candidates.append(root / "conda-meta" / "tos")
@@ -3197,6 +3209,13 @@ def retire_conda_settings(home, roots, arrived):
                     size = path.stat().st_size / GIB
                     path.unlink()
                     show_result("settings", path, size, removed=True)
+            # Folders left empty (by this run or an earlier one) go too; anything with a file in it stays.
+            for directory in sorted((item for item in tos.rglob("*") if item.is_dir() and not linked(item.lstat())),
+                                    key=lambda item: len(item.parts), reverse=True):
+                if not any(directory.iterdir()):
+                    directory.rmdir()
+            if not any(tos.iterdir()):
+                tos.rmdir()
         except (OSError, ValueError) as exc:
             show_result("settings", tos, None, reason=str(exc), incomplete=True)
     root = next((path for path in roots if path.name.lower() == "miniforge3" and path.is_dir()), home / "miniconda3")

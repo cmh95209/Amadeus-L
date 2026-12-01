@@ -3687,8 +3687,7 @@ if [ -e "$PROJ/.git" ]; then
         fi
         stashed=""
     }
-    update_git_errors="$TMP/project-update-git.err"
-    : >"$update_git_errors"
+    update_git_errors="$(mktemp "${TMP:-/tmp}/project-update-git.XXXXXX" 2>/dev/null)" || update_git_errors=/dev/null
     if [ "$project_update_action" = switch ]; then
         if git -C "$PROJ" checkout --quiet -B "$BRANCH" "$update_revision" 2>"$update_git_errors"; then
             if [ "$update_target" != FETCH_HEAD ]; then
@@ -3700,7 +3699,7 @@ if [ -e "$PROJ/.git" ]; then
             log "  (switched this copy to the $BRANCH branch)"
         else
             restore_personal
-            cat "$update_git_errors" >>"$INSTALL_LOG" 2>/dev/null || true
+            cat "$update_git_errors" >>"${INSTALL_LOG:-/dev/null}" 2>/dev/null || true
             if download_failed "$update_git_errors"; then project_download_failed; fi
             project_update_failed "Could not switch the project to the requested branch."
         fi
@@ -3711,7 +3710,7 @@ if [ -e "$PROJ/.git" ]; then
                 log "  (the project's history was cleaned up - moved this copy onto it)"
             else
                 restore_personal
-                cat "$update_git_errors" >>"$INSTALL_LOG" 2>/dev/null || true
+                cat "$update_git_errors" >>"${INSTALL_LOG:-/dev/null}" 2>/dev/null || true
                 # "Diverged" only for real local changes, never for a failed download.
                 if download_failed "$update_git_errors"; then project_download_failed; fi
                 project_update_failed "Your existing Amadeus copy has diverged and cannot be updated automatically."

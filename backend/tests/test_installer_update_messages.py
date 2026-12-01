@@ -82,7 +82,7 @@ FROM_LAUNCHER=1; ask_remove_old_leftovers <<<"y"; printf 'app=%s;' "$?"
                     f'download_failed "{path}" && printf yes, || printf no,\n' for path in errors))
                 self.assertEqual(out, "yes,yes,no,")
                 # Both update paths check the error before saying "diverged".
-                update = source[source.index('update_git_errors="$TMP/project-update-git.err"'):]
+                update = source[source.index("update_git_errors=\"$(mktemp"):]
                 update = update[:update.index("restore_personal\n    head_revision")]
                 self.assertEqual(update.count("project_download_failed"), 2)
                 self.assertLess(update.index("if download_failed"), update.index("has diverged"))

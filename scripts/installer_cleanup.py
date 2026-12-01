@@ -2131,6 +2131,14 @@ def prune_conda_env_registry(root, record, home, *, keep_base=False):
     return str(registry)
 
 
+def empty_folder(item):
+    """A real folder (no link) with no files anywhere inside, e.g. ~/.conda/pkgs after its cache was cleared."""
+    info = item.lstat()
+    if linked(info) or not stat.S_ISDIR(info.st_mode):
+        return False
+    return not any(True for _ in tree_files(item, include_dirs=False))
+
+
 def tidy_conda_env_registry(home, install=None):
     """Drop ~/.conda/environments.txt lines for her own install (its Miniconda installer registers its base; her
     envs are always used by path), blank lines, and lines for folders that no longer exist inside the places old
@@ -2146,6 +2154,12 @@ def tidy_conda_env_registry(home, install=None):
         ordinary(registry.parent)
         ordinary(registry)
         if not registry.is_file():
+            folder = registry.parent
+            if folder.is_dir() and not linked(folder.lstat()) and all(empty_folder(item) for item in folder.iterdir()):
+                for item in folder.iterdir():
+                    remove_tree(item)
+                folder.rmdir()
+                show_result("settings", folder, 0.0, removed=True)
             return
         before = registry.read_bytes()
         bom = b"\xef\xbb\xbf" if before.startswith(b"\xef\xbb\xbf") else b""
@@ -2159,16 +2173,19 @@ def tidy_conda_env_registry(home, install=None):
             if (not entry.is_absolute() or ".." in entry.parts or metadata(entry)
                     or not any(entry.is_relative_to(root) and not metadata(root) for root in legacy)):
                 kept.append(line)
-        if len(kept) == len(before[len(bom):].splitlines(keepends=True)):
-            return
         folder = registry.parent
-        if not b"".join(kept).strip() and {item.name for item in folder.iterdir()} == {"environments.txt"}:
+        others = [item for item in folder.iterdir() if item.name != "environments.txt"]
+
+
+        if not b"".join(kept).strip() and all(empty_folder(item) for item in others):
             if registry.read_bytes() != before:
                 raise ValueError(f"the config file changed during cleanup: {registry}")
+            for item in others:
+                remove_tree(item)
             registry.unlink()
             folder.rmdir()
             show_result("settings", folder, 0.0, removed=True)
-        else:
+        elif len(kept) != len(before[len(bom):].splitlines(keepends=True)):
             replace_config(registry, before, bom + b"".join(kept))
     except (OSError, ValueError) as exc:
         show_result("settings", registry, None, reason=str(exc), incomplete=True)

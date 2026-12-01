@@ -1904,3 +1904,21 @@ def test_tree_removal_deletes_read_only_files(tmp_path):
     os.chmod(index, stat.S_IREAD)
     cleanup.remove_tree(clone)
     assert not clone.exists()
+
+
+def test_blank_registry_with_an_emptied_package_cache_goes_too(tmp_path):
+    # Seen in the Sandbox: environments.txt holding one blank line next to ~/.conda/pkgs emptied by the cache clean.
+    home = tmp_path / "home"
+    conda = home / ".conda"
+    (conda / "pkgs" / "cache").mkdir(parents=True)
+    (conda / "environments.txt").write_text("\n", encoding="utf-8")
+    cleanup.tidy_conda_env_registry(home, tmp_path / "Amadeus")
+    assert not conda.exists()
+    (conda / "pkgs").mkdir(parents=True)          # no registry at all, only the emptied cache
+    cleanup.tidy_conda_env_registry(home, tmp_path / "Amadeus")
+    assert not conda.exists()
+    (conda / "pkgs").mkdir(parents=True)
+    (conda / "pkgs" / "urls.txt").write_text("https://example/pkg\n", encoding="utf-8")  # something real stays
+    (conda / "environments.txt").write_text("\n", encoding="utf-8")
+    cleanup.tidy_conda_env_registry(home, tmp_path / "Amadeus")
+    assert (conda / "pkgs" / "urls.txt").is_file()

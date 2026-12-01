@@ -3739,9 +3739,11 @@ function Show-SavedCache($label, $path){
 function Test-CleanupStartup {
     if (-not ($appReady -and $memoryReady -and $voiceReady -and $embedReady -and $frontendReady) -or
         (Test-Path -LiteralPath $MoveJournal)) { return $false }
-    $appPrefix = Join-Path $Layout.Envs $EnvApp
-    $cmPrefix = Join-Path $Layout.Envs $EnvCm
-    $voicePrefix = Join-Path $Layout.Envs $EnvVoice
+    # With "N" the envs and tool folders she keeps outside count as hers (Get-EnvPrefix / Get-ToolDir; Sandbox
+    # v3.4.0 test: every "N" update failed this check and rolled back). With "Y" both return the inside paths.
+    $appPrefix = Get-EnvPrefix $EnvApp
+    $cmPrefix = Get-EnvPrefix $EnvCm
+    $voicePrefix = Get-EnvPrefix $EnvVoice
     if (-not ((Test-SamePath $amPy (Join-Path $appPrefix 'python.exe')) -and
         (Test-SamePath $cmPy (Join-Path $cmPrefix 'python.exe')) -and
         (Test-SamePath $voicePy (Join-Path $voicePrefix 'python.exe')) -and
@@ -3753,7 +3755,8 @@ function Test-CleanupStartup {
     foreach ($name in $settings) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
     try {
         foreach ($path in @($amPy, $cmPy, $voicePy, $activeMemoryVenv, $ToolsDir)) { Assert-OrdinaryPath $path }
-        $paths = @(foreach ($name in @('node', 'git\cmd', 'git-lfs', 'ffmpeg\bin')) { Join-Path $ToolsDir $name })
+        $paths = @((Get-ToolDir 'node'), (Join-Path (Get-ToolDir 'git') 'cmd'), (Get-ToolDir 'git-lfs'),
+            (Join-Path (Get-ToolDir 'ffmpeg') 'bin'))
         foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
             $paths += (Join-Path $root 'nodejs'), (Join-Path $root 'Git\cmd'), (Join-Path $root 'Git LFS')
         }
@@ -3776,7 +3779,7 @@ function Test-CleanupStartup {
             $argument = if ($tool -eq 'git-lfs.exe') { 'version' } else { '--version' }
             if (-not (Test-VersionCommand $exe.Source $argument)) { return $false }
         }
-        $ffmpeg, $ffprobe = @($ToolMarkers.ffmpeg | ForEach-Object { Join-Path $ToolsDir $_ })
+        $ffmpeg, $ffprobe = @($ToolMarkers.ffmpeg | ForEach-Object { Join-Path (Split-Path (Get-ToolDir 'ffmpeg') -Parent) $_ })
         foreach ($exe in @($ffmpeg, $ffprobe)) {
             Assert-OrdinaryPath $exe
             if (-not (Test-VersionCommand $exe '-version')) { return $false }

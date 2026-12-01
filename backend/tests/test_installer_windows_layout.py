@@ -28,7 +28,7 @@ $names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPa
     'Get-MemoryVenvPaths', 'Get-ActiveMemoryVenvPaths', 'Get-MemoryVenvHome',
     'Update-PrefixFile', 'Invoke-RuntimeRepair', 'Update-PythonPrefix',
     'Get-InstallHistoryDirectory', 'Start-InstallHistory', 'Complete-InstallHistory', 'Mark-RepairHistory',
-    'Test-MovedPart', 'Test-AppSmoke', 'Test-MemorySmoke', 'Test-VoiceSmoke',
+    'Test-MovedPart', 'Test-AppSmoke', 'Test-MemorySmoke', 'Test-VoiceSmoke', 'Test-CleanupStartup',
     'Test-UnsharedLegacyEnv', 'Get-InstallCondaCandidates',
     'Get-EnvPrefix', 'Get-ToolDir', 'Get-HfHome', 'Get-SavedMigrateAnswer', 'Save-MigrateAnswer', 'Get-OutsideEnv',
     'Get-OutsideParts', 'Confirm-MoveToolsIn', 'Use-OutsideTools', 'Read-Answer', 'Get-ToolMoves', 'Get-CondaMove', 'Show-InstallSummary', 'Measure-TreeGb',
@@ -1179,6 +1179,57 @@ Use-OutsideTools $moves
         self.assertTrue(found["Ffmpeg"].startswith(found["Runtime"]))
         self.assertEqual(found["Hf"], str(self.tmp / ".cache" / "huggingface"))
         self.assertEqual(found["Roots"] if isinstance(found["Roots"], list) else [found["Roots"]], [found["Legacy"]])
+
+    def test_startup_check_accepts_kept_envs_and_tools_only_after_no(self):
+        # Sandbox v3.4.0 test: every "N" update failed Test-CleanupStartup (inside-only paths) and rolled back.
+        found = self.run_helpers(r"""
+$ToolMarkers = [ordered]@{ git = @('git\cmd\git.exe'); 'git-lfs' = @('git-lfs\git-lfs.exe'); node = @('node\node.exe')
+    ffmpeg = @('ffmpeg\bin\ffmpeg.exe', 'ffmpeg\bin\ffprobe.exe'); speech = @() }
+function Test-ToolPart($base, $part) {
+    foreach ($marker in $ToolMarkers[$part]) { if (-not (Test-Path -LiteralPath (Join-Path $base $marker))) { return $false } }
+    return $true
+}
+function Test-EnvWorks($path) { return (Test-Path -LiteralPath (Join-Path $path 'python.exe')) }
+function Test-VersionCommand($exe, $argument) { $script:versions += $exe; return $true }
+function Test-SpeechFiles($dir) { return $true }
+function Test-AppSmoke($python, $proj, $prefix) { $script:appPrefix = $prefix; return $true }
+function Test-MemorySmoke($venv, $base) { return $true }
+function Test-VoiceSmoke($python, $build, $prefix) { return $true }
+$old = Join-Path $Fixture 'miniconda3'
+$candidates = @(Join-Path $old 'Scripts\conda.exe')
+foreach ($name in @($EnvApp, $EnvCm, $EnvVoice)) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $old "envs\$name") | Out-Null
+    [IO.File]::WriteAllText((Join-Path $old "envs\$name\python.exe"), '')
+}
+$legacy = $Layout.LegacyTools
+foreach ($marker in @('git\cmd\git.exe', 'git-lfs\git-lfs.exe', 'node\node.exe', 'node\npm.cmd',
+                      'ffmpeg\bin\ffmpeg.exe', 'ffmpeg\bin\ffprobe.exe')) {
+    $file = Join-Path $legacy $marker
+    New-Item -ItemType Directory -Force -Path (Split-Path $file -Parent) | Out-Null
+    [IO.File]::WriteAllText($file, '')
+}
+$moves = @(foreach ($part in @('git', 'git-lfs', 'node', 'ffmpeg')) {
+    New-RuntimeMove $part (Join-Path $legacy $part) (Join-Path $ToolsDir $part) })
+$appReady = $true; $memoryReady = $true; $voiceReady = $true; $embedReady = $true; $frontendReady = $true
+$MoveJournal = Join-Path $Fixture 'no-journal'
+$activeMemoryVenv = Join-Path $InstallDir 'Amadeus-Project\memory_sidecar\venv'
+$conda = Join-Path $old 'Scripts\conda.exe'
+$SpeechDir = Join-Path $Fixture 'speech'
+Use-OutsideTools $moves
+$amPy = Join-Path (Get-EnvPrefix $EnvApp) 'python.exe'
+$cmPy = Join-Path (Get-EnvPrefix $EnvCm) 'python.exe'
+$voicePy = Join-Path (Get-EnvPrefix $EnvVoice) 'python.exe'
+$script:versions = @()
+$no = Test-CleanupStartup
+$checked = @($script:versions | ForEach-Object { $_ })
+$script:KeepOutside = $false; $script:OutsideEnvs = @{}; $script:OutsideToolDirs = @{}
+$yes = Test-CleanupStartup
+@{ No = $no; Yes = $yes; AppPrefix = $script:appPrefix; Checked = $checked; Legacy = $legacy } | ConvertTo-Json -Compress
+""")
+        self.assertTrue(found["No"])
+        self.assertFalse(found["Yes"])        # "Y" still needs everything inside her folder
+        self.assertEqual(found["AppPrefix"], str(self.tmp / "miniconda3" / "envs" / "amadeus-test"))
+        self.assertIn(str(Path(found["Legacy"]) / "ffmpeg" / "bin" / "ffmpeg.exe"), found["Checked"])
 
     def test_no_runs_only_the_junk_and_cache_cleanup(self):
         text = _INSTALLER.read_text(encoding="utf-8")

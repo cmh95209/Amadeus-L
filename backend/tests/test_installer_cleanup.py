@@ -1432,7 +1432,8 @@ def test_interrupted_tree_removal_resumes_only_after_startup(pc, monkeypatch, ca
 
 
 @pytest.mark.parametrize("kind", ["win-git", "win-node", "win-lfs"])
-@pytest.mark.parametrize("case", ["owned", "delayed", "updated-again", "predating", "within-window", "incomplete", "no-runtime", "refused", "resume"])
+@pytest.mark.parametrize("case", ["owned", "delayed", "updated-again", "predating", "within-window", "incomplete", "no-runtime",
+                                  "refused", "refused-both", "resume"])
 def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc, monkeypatch, capsys, kind, case):
     monkeypatch.setattr(cleanup, "WINDOWS", True)
     machine = pc.home / "Program Files"
@@ -1446,7 +1447,8 @@ def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc,
         markers.append("node_modules/npm/bin/npm-cli.js")
     else:
         key = "Git_is1" if kind == "win-git" else "{286391DE-F778-44EA-9375-1B21AAA04FF0}_is1"
-        name = "Git version 2.56.0" if kind == "win-git" else "Git LFS"
+        # Git LFS's Inno installer names itself "Git LFS version X" (finding K); older entries say "Git LFS".
+        name = "Git version 2.56.0" if kind == "win-git" else ("Git LFS" if case == "predating" else "Git LFS version 3.7.1")
         command, publisher = f'"{root / "unins000.exe"}"', ""
         markers.extend(("unins000.exe", "unins000.dat"))
     for marker in markers[:-1] if case == "incomplete" else markers:
@@ -1478,9 +1480,15 @@ def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc,
     (pc.install / "install_log.txt").write_text("\n".join(lines), encoding="utf-8")
 
     def remove(argv, **kwargs):
-        assert argv == ["winget.exe", "uninstall", "--id", cleanup.WINDOWS_TOOL_IDS[kind], "--exact", "--scope",
-                        "machine", "--source", "winget", "--silent", "--disable-interactivity"]
-        if case in {"refused", "resume"} and not started:
+        if argv[0] == "winget.exe":
+            assert argv == ["winget.exe", "uninstall", "--id", cleanup.WINDOWS_TOOL_IDS[kind], "--exact", "--scope",
+                            "machine", "--source", "winget", "--silent", "--disable-interactivity",
+                            "--accept-source-agreements"]
+        else:   # WinGet failed: the tool's own uninstaller runs next in the same update (finding J)
+            assert argv[1:] == (["/x", key, "/qn", "/norestart"] if kind == "win-node" else
+                                ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
+        if case in {"refused", "refused-both", "resume"} and (argv[0] == "winget.exe" or case != "refused") and (
+                case == "refused-both" or len(started) < 2):
             started.append(True)
             raise subprocess.CalledProcessError(1, argv)
         if case == "delayed":
@@ -1502,9 +1510,9 @@ def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc,
         if case == "resume":
             assert root.is_dir()
             cleanup.cleanup(pc)
-        expected_calls = 2 if case == "resume" else int(case not in {"predating", "no-runtime"})
+        expected_calls = {"resume": 3, "refused": 2, "refused-both": 2}.get(case, int(case not in {"predating", "no-runtime"}))
         assert command.call_count == expected_calls
-    assert root.exists() == (case in {"predating", "no-runtime", "refused"})
+    assert root.exists() == (case in {"predating", "no-runtime", "refused-both"})
     if root.exists() and case != "predating":
         assert f"winget uninstall --id {cleanup.WINDOWS_TOOL_IDS[kind]}" in capsys.readouterr().out
 

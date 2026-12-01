@@ -1408,7 +1408,9 @@ def windows_tool_registration(entry, kind):
     if kind == "win-git":
         return key == "git_is1" and (name == "git" or name.startswith("git version "))
     if kind == "win-lfs":
-        return key == "{286391de-f778-44ea-9375-1b21aaa04ff0}_is1" and name == "git lfs"
+        # Inno Setup's default name is "Git LFS version 3.x.y".
+        return key == "{286391de-f778-44ea-9375-1b21aaa04ff0}_is1" and (name == "git lfs" or
+                                                                         name.startswith("git lfs version "))
     return (name == "node.js" and bool(re.fullmatch(r"\{[0-9a-f-]{36}\}", key))
             and "msiexec" in entry.uninstaller.casefold() and key in entry.uninstaller.casefold()
             and (bool(entry.package) or entry.publisher in {"Node.js Foundation", "OpenJS Foundation", "Node.js"}))
@@ -2040,6 +2042,7 @@ def remove_apple_tools(path, record, checkpoint):
 
 
 def vendor_removal(kind, path, scope, record, runtime, checkpoint):
+    commands = []
     saved = Registration(**record["registration"]) if "registration" in record else None
     if saved and matching_registration(windows_registrations(), kind, path, scope) != saved:
         raise ValueError("the uninstall registration changed")
@@ -2050,17 +2053,18 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
         if kind == "ffmpeg" and metadata(path):
             verify_portable_targets(path, saved, record["tree"])
         winget = winget_command()
-        if winget:
-            command = [winget, *winget_uninstall_args(kind, scope, saved)]
-        elif kind in {"win-git", "win-lfs"}:
+        commands = [[winget, *winget_uninstall_args(kind, scope, saved)]] if winget else []
+        # The tool's own uninstaller: without WinGet, or when WinGet fails (offline, catalog id changed).
+        if kind in {"win-git", "win-lfs"}:
             executable = inno_tool_uninstaller(saved)
             ordinary(executable)
-            command = [str(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+            commands.append([str(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
         elif kind == "win-node":
-            command = [str(Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"),
-                       "/x", saved.key, "/qn", "/norestart"]
-        else:
+            commands.append([str(Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"),
+                             "/x", saved.key, "/qn", "/norestart"])
+        if not commands:
             raise ValueError("WinGet is unavailable")
+        command = commands[0]
         if metadata(path):
             assert_vendor_tree(path)
     elif record["method"] == "inno":
@@ -2120,13 +2124,18 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
             ordinary(bundled_git / "git.exe")
             environment["PATH"] = str(bundled_git) + os.pathsep + environment.get("PATH", "")
     checkpoint("removal-in-progress")
-    try:
-        subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=environment,
-                       cwd=path.parent, timeout=UNINSTALL_TIMEOUT, check=True)
-    except subprocess.CalledProcessError as exc:
-        record["vendor_status"] = exc.returncode
-        checkpoint("vendor-exited")
-        raise
+    fallbacks = [attempt for attempt in commands[1:] if Path(attempt[0]).is_file()] if record["method"] == "winget" else []
+    for attempt in (command, *fallbacks):
+        try:
+            subprocess.run(attempt, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           env=environment, cwd=path.parent, timeout=UNINSTALL_TIMEOUT, check=True)
+            break
+        except subprocess.CalledProcessError as exc:
+            if attempt is not (fallbacks or [command])[-1]:
+                continue    # WinGet failed: the tool's own uninstaller runs next, in the same update
+            record["vendor_status"] = exc.returncode
+            checkpoint("vendor-exited")
+            raise
     record["vendor_status"] = 0
     checkpoint("vendor-exited")
 
@@ -2441,7 +2450,7 @@ def winget_uninstall_args(kind, scope, registration):
     command = ["uninstall", "--id", package, "--exact", "--scope", scope]
     if kind == "ffmpeg" and registration.version:
         command += ["--version", registration.version]
-    command += ["--source", "winget", "--silent", "--disable-interactivity"]
+    command += ["--source", "winget", "--silent", "--disable-interactivity", "--accept-source-agreements"]
     if kind == "ffmpeg":
         command.append("--preserve")
     return command

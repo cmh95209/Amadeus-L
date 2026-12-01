@@ -1861,7 +1861,7 @@ def test_late_cleanup_is_wired_after_move_commits_and_startup_checks():
         invocation = unix.split("retire_outside_installs() {", 1)[1].split("\n}\n", 1)[0]
         assert '--legacy-temp "$ORIGINAL_INSTALL_TEMP"' in invocation
         assert invocation.index("cleanup_startup_check") < invocation.index("--apply") < invocation.index('"$helper" \\')
-        assert invocation.index("--has-legacy-log") < invocation.index("--receipts-only") < invocation.index("cleanup_startup_check")
+        assert invocation.index("--has-old-amadeus-items") < invocation.index("--receipts-only") < invocation.index("cleanup_startup_check")
         assert "private_dev_tools_ready" in invocation
         assert '2>>"$INSTALL_LOG"' in invocation
 

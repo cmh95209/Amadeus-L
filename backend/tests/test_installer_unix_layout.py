@@ -11,7 +11,7 @@ from pathlib import Path
 from test_installer_macos_llm import _BASH, _posix
 
 ROOT = Path(__file__).resolve().parents[2]
-SHARED_TOOLS_NOTICE = "Shared Amadeus tools found (developer PC) - copied, the originals stay."
+MOVE_QUESTION = "Move her tools into the Amadeus folder? (Y/N, Enter = {default}): "
 INSTALLERS = (ROOT / "scripts/install_linux.sh", ROOT / "scripts/install_macos.sh")
 STARTS = tuple(ROOT / name for name in (
     "start_linux.sh", "start_linux_no_model.sh", "start_macos.command", "start_macos_no_model.command",
@@ -214,7 +214,7 @@ PY
                 self.assertTrue(found["latest"].endswith("run 11\n"))
                 self.assertFalse(found["staged"])
 
-    def test_storage_summary_lists_external_conda_and_shared_tools_only_when_present(self):
+    def test_storage_summary_lists_external_conda_and_kept_tools_only_when_present(self):
         output = self.run_layout(r"""
 tee_to() { cat; }
 app_py="$2"
@@ -225,15 +225,19 @@ show_install_storage
 CONDA_HOME="$HOME/miniconda3"
 mkdir -p "$CONDA_HOME" "$HOME/.amadeus-tools"
 dd if=/dev/zero of="$CONDA_HOME/conda" bs=1024 count=64 2>/dev/null
-dd if=/dev/zero of="$HOME/.amadeus-tools/.shared" bs=1024 count=64 2>/dev/null
+dd if=/dev/zero of="$HOME/.amadeus-tools/node" bs=1024 count=64 2>/dev/null
+KEEP_OUTSIDE=1
+KEPT_TOOLS_DIR="$HOME/.amadeus-tools"
 show_install_storage
 """)
-        default, updated, outside = output.splitlines()
+        default, updated, outside, keep = output.splitlines()
         self.assertIn("Amadeus uses about 0.0 GB in ", default)
         self.assertEqual(default, updated)
         self.assertIn("About 0.0 GB is outside it: ", outside)
         self.assertIn("miniconda3 (0.0 GB)", outside)
         self.assertIn(".amadeus-tools (0.0 GB)", outside)
+        self.assertEqual(keep, "  Your tools stay in your user folder. To move them into Amadeus's folder and free 0.0 GB, "
+                               "run the Amadeus installer again and answer Y.")
 
     def test_project_update_preflight_keeps_old_tools_and_runtime_records_when_code_is_skipped(self):
         for scenario in ("other-branch", "dirty", "diverged", "main", "launcher", "legacy", "pinned"):
@@ -611,6 +615,62 @@ printf 'relative=%s|%s\n' "$OLD_APP_PREFIX" "$(tool_source node)"
         self.assertRegex(sources, r"sources=.*/miniconda3/envs/amadeus-test\|.*/home/\.amadeus-tools/node\|.*/home/\.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-0.6B")
         self.assertRegex(relative, r"relative=.*/runtime/envs/amadeus-test\|.*/runtime/tools/node")
 
+    def test_old_shared_switch_no_longer_changes_the_move(self):
+        # MH 2026-12-01: the developer switch is gone; the Y/N question decides for every copy alike.
+        output = self.run_layout(r"""
+legacy_tools="$HOME/.amadeus-tools"
+mkdir -p "$legacy_tools/node/bin"
+: >"$legacy_tools/.shared"
+export AMADEUS_SHARED_TOOLS=1
+plan_install_layout
+printf 'planned=%s\n' "$(tool_move_mode "$(tool_source node)")"
+""")
+        self.assertIn("planned=move", output.splitlines())
+
+    def test_move_question_default_saved_answer_and_in_app_update(self):
+        for installer in INSTALLERS:
+            with self.subTest(installer=installer.name):
+                output = self.run_layout(r"""
+mkdir -p "$PROJ/.runtime"
+eval "$(sed -n '/^read_answer() {/,/^}/p' "$3/scripts/install_linux.sh" | tr -d '\r')"
+plan_install_layout
+ask() { KEEP_OUTSIDE=0; FROM_LAUNCHER="$1"; ask_move_tools_in <<<"$2" >/dev/null; printf '%s:%s;' "$KEEP_OUTSIDE" "$(cat "$PROJ/.runtime/migrate_tools.txt")"; }
+ask 0 ""; ask 0 n; ask 0 ""; ask 1 ""; ask 0 Y; ask 1 ""
+rm "$PROJ/.runtime/migrate_tools.txt"; ask 1 ""
+printf '\n'
+""", installer)
+                # Enter = Y the first time, then the last answer; an in-app update keeps it, none = N.
+                self.assertEqual(output.strip().splitlines()[-1], "0:yes;1:no;1:no;1:no;0:yes;0:yes;1:no;")
+
+    def test_no_uses_working_parts_where_they_are_and_puts_new_ones_inside(self):
+        for installer in INSTALLERS:
+            with self.subTest(installer=installer.name):
+                output = self.run_layout(r"""
+old="$HOME/miniconda3"
+mkdir -p "$old/bin" "$old/envs/amadeus/bin" "$old/envs/amadeus-cm" "$HOME/.amadeus-tools/node/bin" \
+    "$HOME/.cache/huggingface/$EMBED_MODEL_DIR"
+printf '#!/bin/sh\nexit 0\n' >"$old/bin/conda"
+cp "$old/bin/conda" "$old/envs/amadeus/bin/python"
+chmod +x "$old/bin/conda" "$old/envs/amadeus/bin/python"
+plan_install_layout
+LEGACY_EMBED_REPO="$HOME/.cache/huggingface/$EMBED_MODEL_DIR"
+outside_tools_found || exit 3
+plan_keep_outside >/dev/null
+use_runtime_tools
+move_tool_files
+printf 'app=%s\ncm=%s\nconda=%s\nkept=%s\nembed=%s\nmoved=%s\n' "$APP_PREFIX" "$CM_PREFIX" "$CONDA" \
+    "$KEPT_TOOLS_DIR" "$EMBED_HOME" "$([ -e "$TOOLS_DIR/node" ] && echo yes || echo no)"
+case ":$PATH:" in *":$TOOLS_DIR/node/bin:"*":$KEPT_TOOLS_DIR/node/bin:"*) echo path=ordered ;; esac
+""", installer)
+                found = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+                self.assertTrue(found["app"].endswith("/home/miniconda3/envs/amadeus"))
+                self.assertIn("/runtime/envs/amadeus-cm", found["cm"])        # no working Python: set up inside
+                self.assertTrue(found["conda"].endswith("/home/miniconda3/bin/conda"))
+                self.assertTrue(found["kept"].endswith("/home/.amadeus-tools"))
+                self.assertTrue(found["embed"].endswith("/home/.cache/huggingface"))
+                self.assertEqual(found["moved"], "no")
+                self.assertEqual(found["path"], "ordered")
+
     def check_legacy_tools(self, switch, shared):
         output = self.run_layout("switch=" + switch + "\n" + r"""
 legacy_tools="$HOME/.amadeus-tools"
@@ -622,8 +682,6 @@ chmod +x "$legacy_tools/node/bin/node" "$legacy_tools/node/bin/npm"
 printf speech >"$legacy_tools/speech/faster-whisper-small/.verified"
 printf '#!/bin/sh\nexit 0\n' >"$legacy_conda/bin/conda"
 chmod +x "$legacy_conda/bin/conda"
-if [ "$switch" = marker ]; then : >"$legacy_tools/.shared"; fi
-if [ "$switch" = env ]; then export AMADEUS_SHARED_TOOLS=1; fi
 CONDA_EXE="$legacy_conda/bin/conda"
 plan_install_layout
 printf 'planned=%s|%s\n' "$(tool_move_mode "$(tool_source node)")" "$CONDA"
@@ -650,17 +708,10 @@ fi
 [ -x "$legacy_conda/bin/conda" ] && [ ! -e "$MOVE_JOURNAL" ] || exit 2
 move_tool_files
 """)
-        self.assertEqual(output.splitlines().count(SHARED_TOOLS_NOTICE), int(shared))
         if shared:
             self.assertIn("planned=copy|", output.splitlines())
         else:
             self.assertIn("planned=move|", output.splitlines())
-
-    def test_shared_marker_copies_legacy_tools_and_keeps_the_base(self):
-        self.check_legacy_tools("marker", shared=True)
-
-    def test_shared_env_var_copies_legacy_tools_and_keeps_the_base(self):
-        self.check_legacy_tools("env", shared=True)
 
     @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
     def test_without_shared_switch_legacy_tools_are_moved(self):

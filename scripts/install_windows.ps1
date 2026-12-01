@@ -4034,6 +4034,7 @@ try {
         if ($keep) {
             Use-OutsideTools $moves
             $moves = @()
+            $cmTarget = Get-EnvPrefix $EnvCm     # her memory toolbox stays bound to the kept cm env
             $ExcludedToolRoots = @()
             $SpeechDir = Get-ToolDir $SpeechSubdir
             Refresh-Path

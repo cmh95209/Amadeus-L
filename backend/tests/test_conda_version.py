@@ -190,8 +190,15 @@ class CondaWiringTests(unittest.TestCase):
         self.assertRegex(
             self.text,
             r'function Get-EnvPath\(\$name\)\{\s*'
-            r'\$target = Join-Path \$Layout\.Envs \$name\s*'
+            r'\$target = Get-EnvPrefix \$name\s*'
             r'if \(Test-Path -LiteralPath \$target\) \{ return \$target \}\s*\}',
+        )
+        # Her env folder, or (answer N) the working env she already had outside: never another conda's env.
+        self.assertRegex(
+            self.text,
+            r'function Get-EnvPrefix\(\$name\)\{\s*'
+            r'if \(\$script:OutsideEnvs\.ContainsKey\(\$name\)\) \{ return \$script:OutsideEnvs\[\$name\] \}\s*'
+            r'return \(Join-Path \$Layout\.Envs \$name\)\s*\}',
         )
         self.assertRegex(
             self.text,

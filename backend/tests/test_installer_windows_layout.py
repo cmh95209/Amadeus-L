@@ -1202,13 +1202,17 @@ foreach ($name in @($EnvApp, $EnvCm, $EnvVoice)) {
     [IO.File]::WriteAllText((Join-Path $old "envs\$name\python.exe"), '')
 }
 $legacy = $Layout.LegacyTools
-foreach ($marker in @('git\cmd\git.exe', 'git-lfs\git-lfs.exe', 'node\node.exe', 'node\npm.cmd',
-                      'ffmpeg\bin\ffmpeg.exe', 'ffmpeg\bin\ffprobe.exe')) {
+foreach ($marker in @('git\cmd\git.exe', 'git-lfs\git-lfs.exe', 'node\node.exe', 'node\npm.cmd')) {
     $file = Join-Path $legacy $marker
     New-Item -ItemType Directory -Force -Path (Split-Path $file -Parent) | Out-Null
     [IO.File]::WriteAllText($file, '')
 }
-$moves = @(foreach ($part in @('git', 'git-lfs', 'node', 'ffmpeg')) {
+# v2.1.1-v3.3.0 FFmpeg came from winget and is only on PATH, never among her tools (Sandbox x2).
+$winget = Join-Path $Fixture 'WinGet\Packages\Gyan.FFmpeg\ffmpeg-7\bin'
+New-Item -ItemType Directory -Force -Path $winget | Out-Null
+foreach ($name in @('ffmpeg.exe', 'ffprobe.exe')) { [IO.File]::WriteAllText((Join-Path $winget $name), '') }
+$env:Path = $winget + ';' + $env:Path
+$moves = @(foreach ($part in @('git', 'git-lfs', 'node')) {
     New-RuntimeMove $part (Join-Path $legacy $part) (Join-Path $ToolsDir $part) })
 $appReady = $true; $memoryReady = $true; $voiceReady = $true; $embedReady = $true; $frontendReady = $true
 $MoveJournal = Join-Path $Fixture 'no-journal'
@@ -1224,12 +1228,12 @@ $no = Test-CleanupStartup
 $checked = @($script:versions | ForEach-Object { $_ })
 $script:KeepOutside = $false; $script:OutsideEnvs = @{}; $script:OutsideToolDirs = @{}
 $yes = Test-CleanupStartup
-@{ No = $no; Yes = $yes; AppPrefix = $script:appPrefix; Checked = $checked; Legacy = $legacy } | ConvertTo-Json -Compress
+@{ No = $no; Yes = $yes; AppPrefix = $script:appPrefix; Checked = $checked; Winget = $winget } | ConvertTo-Json -Compress
 """)
         self.assertTrue(found["No"])
         self.assertFalse(found["Yes"])        # "Y" still needs everything inside her folder
         self.assertEqual(found["AppPrefix"], str(self.tmp / "miniconda3" / "envs" / "amadeus-test"))
-        self.assertIn(str(Path(found["Legacy"]) / "ffmpeg" / "bin" / "ffmpeg.exe"), found["Checked"])
+        self.assertIn(str(Path(found["Winget"]) / "ffmpeg.exe"), found["Checked"])
 
     def test_no_runs_only_the_junk_and_cache_cleanup(self):
         text = _INSTALLER.read_text(encoding="utf-8")

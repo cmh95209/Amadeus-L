@@ -3738,7 +3738,7 @@ function Show-SavedCache($label, $path){
 
 function Test-CleanupStartup {
     if (-not ($appReady -and $memoryReady -and $voiceReady -and $embedReady -and $frontendReady) -or
-        (Test-Path -LiteralPath $MoveJournal)) { return $false }
+        (Test-Path -LiteralPath $MoveJournal)) { Write-LogOnly "  startup check: a setup step did not finish"; return $false }
     # With "N" the envs and tool folders she keeps outside count as hers (Get-EnvPrefix / Get-ToolDir; Sandbox
     # v3.4.0 test: every "N" update failed this check and rolled back). With "Y" both return the inside paths.
     $appPrefix = Get-EnvPrefix $EnvApp
@@ -3747,12 +3747,20 @@ function Test-CleanupStartup {
     if (-not ((Test-SamePath $amPy (Join-Path $appPrefix 'python.exe')) -and
         (Test-SamePath $cmPy (Join-Path $cmPrefix 'python.exe')) -and
         (Test-SamePath $voicePy (Join-Path $voicePrefix 'python.exe')) -and
-        (Test-PathUnder $activeMemoryVenv $InstallDir) -and (Test-PathUnder $ToolsDir $Layout.Runtime))) { return $false }
+        (Test-PathUnder $activeMemoryVenv $InstallDir) -and (Test-PathUnder $ToolsDir $Layout.Runtime))) {
+        Write-LogOnly "  startup check: her Python records do not match the planned environments"; return $false
+    }
 
     $isolated = @('PYTHONPATH', 'PYTHONHOME', 'CONDA_PREFIX', 'VIRTUAL_ENV', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'REQUESTS_CA_BUNDLE')
     $settings = $isolated + @('Path', 'PYTHONNOUSERSITE', 'HF_HOME', 'HF_HUB_CACHE')
     $previous = @{}
     foreach ($name in $settings) { $previous[$name] = [Environment]::GetEnvironmentVariable($name, 'Process') }
+    # With "N" an FFmpeg pair already on PATH (e.g. winget's, from v2.1.1-v3.3.0) is reused ("FFmpeg already
+    # present"); the check must accept that pair, found before PATH is narrowed below (Sandbox v3.4.0 x2).
+    $pathFfmpeg = @(foreach ($name in @('ffmpeg', 'ffprobe')) {
+        $found = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($found) { $found.Source }
+    })
     try {
         foreach ($path in @($amPy, $cmPy, $voicePy, $activeMemoryVenv, $ToolsDir)) { Assert-OrdinaryPath $path }
         $paths = @((Get-ToolDir 'node'), (Join-Path (Get-ToolDir 'git') 'cmd'), (Get-ToolDir 'git-lfs'),
@@ -3774,19 +3782,24 @@ function Test-CleanupStartup {
         }
         foreach ($tool in @('git.exe', 'git-lfs.exe', 'npm.cmd', 'node.exe')) {
             $exe = Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
-            if (-not $exe) { return $false }
+            if (-not $exe) { Write-LogOnly ("  startup check: " + $tool + " was not found"); return $false }
             Assert-OrdinaryPath $exe.Source
             $argument = if ($tool -eq 'git-lfs.exe') { 'version' } else { '--version' }
-            if (-not (Test-VersionCommand $exe.Source $argument)) { return $false }
+            if (-not (Test-VersionCommand $exe.Source $argument)) { Write-LogOnly ("  startup check: " + $exe.Source + " did not run"); return $false }
         }
         $ffmpeg, $ffprobe = @($ToolMarkers.ffmpeg | ForEach-Object { Join-Path (Split-Path (Get-ToolDir 'ffmpeg') -Parent) $_ })
+        if ($script:KeepOutside -and -not (Test-Path -LiteralPath $ffmpeg -PathType Leaf) -and $pathFfmpeg.Count -eq 2) {
+            $ffmpeg, $ffprobe = $pathFfmpeg
+        }
         foreach ($exe in @($ffmpeg, $ffprobe)) {
             Assert-OrdinaryPath $exe
-            if (-not (Test-VersionCommand $exe '-version')) { return $false }
+            if (-not (Test-VersionCommand $exe '-version')) { Write-LogOnly ("  startup check: " + $exe + " did not run"); return $false }
         }
-        return ((Test-AppSmoke $amPy $proj $appPrefix) -and (Test-MemorySmoke $activeMemoryVenv $cmPrefix) -and
+        $smoke = ((Test-AppSmoke $amPy $proj $appPrefix) -and (Test-MemorySmoke $activeMemoryVenv $cmPrefix) -and
             (Test-VoiceSmoke $voicePy $voiceBuild $voicePrefix) -and (Test-SpeechFiles $SpeechDir))
-    } catch { return $false }
+        if (-not $smoke) { Write-LogOnly "  startup check: an environment smoke test or her speech files failed" }
+        return $smoke
+    } catch { Write-LogOnly ("  startup check: " + $_.Exception.Message); return $false }
     finally {
         foreach ($name in $settings) { [Environment]::SetEnvironmentVariable($name, $previous[$name], 'Process') }
     }

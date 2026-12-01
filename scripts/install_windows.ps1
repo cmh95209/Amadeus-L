@@ -1,9 +1,14 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.3.0  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.4.0  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
 #  This is the official installer for this fork. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.4.0 (December 2026):
+#   - Updates move Amadeus's own tools into its folder and remove the copies
+#     older installers left elsewhere on the computer.
+#   - Settings > System can check for updates and start one.
 #
 #  WHAT'S NEW IN v3.3.0 (November 2026):
 #   - Option C sets up Amadeus for in-app sign-in with a ChatGPT Plus or Pro plan.
@@ -298,7 +303,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.3.1"
+$InstallerVersion = "v3.4.0"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{

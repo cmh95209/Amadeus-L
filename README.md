@@ -4,7 +4,7 @@
 
 # Amadeus-L
 
-**Latest version: v3.3.0 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)** 
+**Latest version: v3.4.0 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)** 
 
 **Join Discord for support and discussions:** [![](https://dcbadge.limes.pink/api/server/qSYmSYkpuA)](https://discord.gg/qSYmSYkpuA)
 

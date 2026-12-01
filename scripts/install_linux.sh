@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR LINUX   v3.3.1  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR LINUX   v3.4.0  (resumable / safe to re-run)
 #  This is the official Linux installer, served from the fork to new Linux
 #  installs. It follows the macOS installer (install_macos.sh) step for step,
 #  with the Windows installer's graphics-card rules for her built-in model.
@@ -44,6 +44,11 @@
 #     --hardware-check-only [--json]   only show which model this PC gets
 #     --skip-llm-download       all screens, but no model downloads
 #     --llm-screens-only        ONLY the model screens + its settings file
+#
+#  WHAT'S NEW IN v3.4.0 (December 2026):
+#   - Updates move Amadeus's own tools into its folder and remove the copies
+#     older installers left elsewhere on the computer.
+#   - Settings > System can check for updates and start one.
 #
 #  WHAT'S NEW IN v3.3.0 (November 2026):
 #   - Option C sets up Amadeus for in-app sign-in with a ChatGPT Plus or Pro plan.
@@ -220,7 +225,7 @@ copy_install_log() {
 # ----------------------------------------------------------------------------
 REPO_URL="https://github.com/cmh95209/Amadeus-L"
 BRANCH="main"
-INSTALLER_VERSION="v3.3.1"
+INSTALLER_VERSION="v3.4.0"
 LEGACY_BRANCH="feature/character-memory-spike"
 GPT_REPO_URL="https://github.com/RVC-Boss/GPT-SoVITS.git"
 # Her voice's model files: only the 8 she loads (about 1.2 GB), pinned to

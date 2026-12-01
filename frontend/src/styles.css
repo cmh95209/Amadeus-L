@@ -1609,6 +1609,10 @@ button {
   -webkit-touch-callout: none;
   user-select: none;
   touch-action: manipulation;
+  /* The spot's name (read by screen readers) must stay inside its box: on a
+     phone a 12 px cheek wrapped its invisible text into a tall column that
+     caught touches on her lips, neck and collar. */
+  overflow: hidden;
 }
 
 .touch-button:focus-visible {

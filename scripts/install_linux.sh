@@ -1984,6 +1984,9 @@ outside_tools_found() {
     local part
     outside_env app "amadeus$ENV_SUFFIX" >/dev/null || outside_env cm "amadeus-cm$ENV_SUFFIX" >/dev/null ||
         outside_env voice $(voice_env_names) >/dev/null || [ -n "${LEGACY_EMBED_REPO:-}" ] && return 0
+    # Her own tools folder (recorded after a "Y" move or a fresh install) is not "outside" (WSL v3.4.0 test: the
+    # question came back on every later update).
+    case "$OLD_TOOLS_DIR/" in "$RUNTIME_ROOT/"*) return 1 ;; esac
     for part in node git git-lfs ffmpeg speech basics libs; do
         [ -e "$OLD_TOOLS_DIR/$part" ] && return 0
     done

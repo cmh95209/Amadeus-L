@@ -2898,7 +2898,9 @@ def clear_own_caches(args, journal, pending):
                 if size:
                     show_result(kind, path, size, removed=True)
             elif path.is_dir() or str(path) in pending:
-                show_result(kind, path, remove_tree_item(path, journal, pending), removed=True)
+                size = remove_tree_item(path, journal, pending)
+                if size is None or size >= 0.005:   # her own near-empty cache is not worth a summary line
+                    show_result(kind, path, size, removed=True)
         except (OSError, ValueError, RuntimeError) as exc:
             show_result(kind, path, None, reason=str(exc), incomplete=True)
 

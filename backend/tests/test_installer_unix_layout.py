@@ -642,6 +642,28 @@ printf '\n'
                 # Enter = Y the first time, then the last answer; an in-app update keeps it, none = N.
                 self.assertEqual(output.strip().splitlines()[-1], "0:yes;1:no;1:no;1:no;0:yes;0:yes;1:no;")
 
+    def test_her_own_tools_folder_does_not_count_as_outside(self):
+        # WSL v3.4.0 test: after a "Y" move the record points at runtime/tools, and every later update asked again.
+        for installer in INSTALLERS:
+            with self.subTest(installer=installer.name):
+                output = self.run_layout(r"""
+mkdir -p "$PROJ/.runtime"
+plan_install_layout
+mkdir -p "$RUNTIME_ROOT/tools/node/bin"
+printf '%s' "$RUNTIME_ROOT/tools" >"$PROJ/.runtime/tools_dir.txt"
+plan_install_layout
+printf 'tools=%s\n' "$OLD_TOOLS_DIR"
+if outside_tools_found; then echo outside=yes; else echo outside=no; fi
+mkdir -p "$HOME/.amadeus-tools/node/bin"
+rm "$PROJ/.runtime/tools_dir.txt"
+plan_install_layout
+if outside_tools_found; then echo legacy=yes; else echo legacy=no; fi
+""", installer)
+                lines = output.splitlines()
+                self.assertIn("outside=no", lines)
+                self.assertIn("legacy=yes", lines)
+                self.assertTrue(any(line.startswith("tools=") and line.endswith("/runtime/tools") for line in lines))
+
     def test_no_uses_working_parts_where_they_are_and_puts_new_ones_inside(self):
         for installer in INSTALLERS:
             with self.subTest(installer=installer.name):

@@ -53,10 +53,9 @@ class AlwaysSentTextTests(unittest.TestCase):
         self.assertEqual(_names_in(common), [])
 
     def test_default_personality_names_no_tier(self):
-        for name in ("personality.default.txt", "personality.txt"):
-            with self.subTest(file=name):
-                text = (ROOT / "data" / name).read_text(encoding="utf-8")
-                self.assertEqual(_names_in(text), [])
+        # The shipped default (a user's own personality.txt may say anything).
+        text = (ROOT / "data" / "personality.default.txt").read_text(encoding="utf-8")
+        self.assertEqual(_names_in(text), [])
 
     def test_summaries_are_one_line_each(self):
         for name, section in SECTIONS.items():

@@ -775,6 +775,13 @@ def test_legacy_package_caches_are_cleared_and_listed_after_startup(pc, monkeypa
         (path / "urls.txt").touch()
         (path / "unused/info").mkdir(parents=True)
         (path / "unused/info/index.json").touch()
+    # The shared caches are cleared once, on the first update that finds old Amadeus items (MH 2026-12-01).
+    old_part = pc.home / ".amadeus-tools/node"
+    old_part.mkdir(parents=True)
+    own_npm, model = pc.install / "runtime/cache/npm", pc.install / "runtime/cache/huggingface/hub" / cleanup.MODEL
+    for path in (own_npm, model):
+        path.mkdir(parents=True)
+        (path / "file").write_text("bytes", encoding="utf-8")
     pc.apply = False
     cleanup.cleanup(pc)
     assert pip.is_dir() and npm.is_dir() and all((path / "cache").is_dir() for path in caches)
@@ -787,6 +794,32 @@ def test_legacy_package_caches_are_cleared_and_listed_after_startup(pc, monkeypa
     assert not pip.exists() and not npm.exists()
     assert private.is_dir() and user_env.is_dir()
     assert all({file.name for file in path.iterdir()} == {"urls.txt"} for path in caches)
+    assert (pc.install / "Amadeus-Project/.runtime" / cleanup.SHARED_CACHES_DONE).is_file()
+    # Her own caches go after every run; her memory model never.
+    assert not own_npm.exists() and (model / "file").is_file()
+    # The next update leaves the user's own (new) downloads alone, but still clears her own cache.
+    for path in (pip, own_npm):
+        path.mkdir(parents=True)
+        (path / "important").write_text("bytes", encoding="utf-8")
+    cleanup.cleanup(pc)
+    assert (pip / "important").is_file() and not own_npm.exists() and (model / "file").is_file()
+
+
+def test_shared_caches_stay_when_no_old_amadeus_item_is_found(pc, monkeypatch):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    monkeypatch.setattr(cleanup, "MACOS", False)
+    pip = pc.home / ".cache/pip"
+    xet = pc.home / ".cache/huggingface/xet"
+    for path in (pip, xet):
+        path.mkdir(parents=True)
+        (path / "important").write_text("bytes", encoding="utf-8")
+    cleanup.cleanup(pc)
+    assert (pip / "important").is_file() and (xet / "important").is_file()
+    assert not (pc.install / "Amadeus-Project/.runtime" / cleanup.SHARED_CACHES_DONE).exists()
+    # With an old Amadeus item, the Hugging Face download cache goes with the others.
+    (pc.home / ".amadeus-tools/node").mkdir(parents=True)
+    cleanup.cleanup(pc)
+    assert not pip.exists() and not xet.exists()
 
 
 def make_ffmpeg(pc):

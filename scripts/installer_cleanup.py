@@ -46,7 +46,7 @@ LABELS = {"ffmpeg": "FFmpeg", "conda": "Conda", "embedder": "older copy of her m
           "tools": "old Amadeus tool links", "win-git": "Git", "win-lfs": "Git LFS", "win-node": "Node.js",
           "brew-node": "Homebrew Node.js", "brew-git-lfs": "Homebrew Git LFS", "brew-ffmpeg": "Homebrew FFmpeg", "clt": "Apple Command Line Tools",
           "conda-env": "Amadeus Conda environment", "pip-cache": "pip cache", "npm-cache": "npm cache",
-          "conda-cache": "Conda package cache", "voice-temp": "old GPT-SoVITS voice-model clone",
+          "conda-cache": "Conda package cache", "hf-xet-cache": "Hugging Face download cache", "voice-temp": "old GPT-SoVITS voice-model clone",
           "temp": "old installer temporary files", "tool-part": "legacy Amadeus tool", "settings": "legacy installer settings"}
 WINDOWS_LOG_HEADER = re.compile(r"Amadeus install \(installer (v\d+(?:\.\d+){0,2}(?:-pinned)?)\) started (.+)")
 DATED_INSTALL_LOG = re.compile(r"install_log_\d{4}-\d{2}-\d{2}_\d{6}\.txt")
@@ -2503,6 +2503,7 @@ def reinstall(kind):
         "pip-cache": "pip rebuilds this cache when downloading packages",
         "npm-cache": "npm rebuilds this cache when downloading packages",
         "conda-cache": "Conda rebuilds this cache when downloading packages",
+        "hf-xet-cache": "Hugging Face rebuilds this cache when downloading models",
         "voice-temp": "download lj1995/GPT-SoVITS from Hugging Face",
         "temp": "rerun the original installer",
         "tool-part": "update Amadeus or reinstall the tool from its publisher",
@@ -2510,9 +2511,18 @@ def reinstall(kind):
     }.get(kind, "reinstall it from its publisher")
 
 
+CACHE_KINDS = {"pip-cache", "npm-cache", "conda-cache", "hf-xet-cache"}
+# Kinds of old Amadeus items this run removed or still has to remove; the shared caches are cleared once, on the
+# first update that finds any (MH 2026-12-01).
+OLD_ITEMS_FOUND = []
+SHARED_CACHES_DONE = "shared_caches_cleared.txt"
+
+
 def show_result(kind, path, size, *, removed=False, reason="", registration=None, scope="user",
                 incomplete=False, remaining=(), waiting=False, record=None):
     amount = f"{size:.2f} GB" if size is not None else "size unavailable"
+    if (removed or incomplete) and kind not in CACHE_KINDS:
+        OLD_ITEMS_FOUND.append(kind)
     if removed:
         print(f"  Removed: {LABELS[kind]} ({amount}, {path}) - to get it back: {reinstall(kind)}")
     elif incomplete:
@@ -2834,6 +2844,35 @@ def clear_conda_cache(path, prefixes, journal, pending):
     return size
 
 
+def shared_caches_due(args):
+    """The shared caches are cleared once: on the first update that finds old Amadeus items (or uses her old tools
+    in place), until that clearing finished. After that they hold only the user's own downloads."""
+    marker = args.install / "Amadeus-Project" / ".runtime" / SHARED_CACHES_DONE
+    ordinary(marker)
+    return not metadata(marker) and bool(OLD_ITEMS_FOUND or getattr(args, "keep_outside", False))
+
+
+def clear_own_caches(args, journal, pending):
+    """Her own download caches inside her folder, after every run. Never her memory model (cache/huggingface/hub),
+    her environments or tools: only npm's cache, Hugging Face's download cache and her Conda's package downloads."""
+    runtime = args.install / "runtime"
+    directories = [("npm-cache", runtime / "cache/npm"), ("hf-xet-cache", runtime / "cache/huggingface/xet")]
+    bases = [runtime / "miniconda3", runtime / "miniforge3"]
+    prefixes = {*bases, runtime / "envs"}
+    directories.extend(("conda-cache", base / "pkgs") for base in bases)
+    for kind, path in directories:
+        try:
+            ordinary(path)
+            if kind == "conda-cache":
+                size = clear_conda_cache(path, prefixes, journal, pending)
+                if size:
+                    show_result(kind, path, size, removed=True)
+            elif path.is_dir() or str(path) in pending:
+                show_result(kind, path, remove_tree_item(path, journal, pending), removed=True)
+        except (OSError, ValueError, RuntimeError) as exc:
+            show_result(kind, path, None, reason=str(exc), incomplete=True)
+
+
 def clear_caches(args, conda_roots, journal, pending):
     home, install = args.home, args.install
     local = Path(os.environ["LOCALAPPDATA"]) if WINDOWS and os.environ.get("LOCALAPPDATA") else None
@@ -2843,6 +2882,8 @@ def clear_caches(args, conda_roots, journal, pending):
         cache_home = home / "Library/Caches" if MACOS else Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache")
         directories = [("pip-cache", cache_home / "pip"), ("npm-cache", home / ".npm")]
     directories.append(("conda-cache", home / ".conda/pkgs"))
+    hf_cache = Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache") if not WINDOWS and not MACOS else home / ".cache"
+    directories.append(("hf-xet-cache", hf_cache / "huggingface/xet"))
     machine_only = getattr(args, "machine_cleanup", False)
     if machine_only:
         directories.clear()
@@ -2857,6 +2898,7 @@ def clear_caches(args, conda_roots, journal, pending):
     for root, scope in conda_roots:
         if root in kept and (scope == "machine") == machine_only:
             directories.append(("conda-cache", root / "pkgs"))
+    failed = False
     for kind, path in dict.fromkeys(directories):
         if path.is_relative_to(install) or install.is_relative_to(path):
             continue
@@ -2870,6 +2912,8 @@ def clear_caches(args, conda_roots, journal, pending):
                 show_result(kind, path, remove_tree_item(path, journal, pending), removed=True)
         except (OSError, ValueError, RuntimeError) as exc:
             show_result(kind, path, None, reason=str(exc), incomplete=True)
+            failed = True
+    return not failed
 
 
 def powershell_executable():
@@ -2891,6 +2935,8 @@ def run_elevated_cleanup(args, runtime):
         command.append("--own-ffmpeg-ready")
     if getattr(args, "own_dev_tools_ready", False):
         command.append("--own-dev-tools-ready")
+    if getattr(args, "clear_shared_caches", False):
+        command.append("--clear-shared-caches")
     executable = str(Path(sys.executable)).replace("'", "''")
     arguments = subprocess.list2cmdline(command).replace("'", "''")
     program = (
@@ -3194,7 +3240,9 @@ def cleanup(args):
     links = read_links(runtime, install)
     machine_only = getattr(args, "machine_cleanup", False)
     if not machine_only:
+        OLD_ITEMS_FOUND.clear()
         record_outside_changes(receipt, changes, links, install, args.menu)
+        clear_own_caches(args, journal, pending)
         # Safe in every mode (it only drops lines for her own install, blank lines and dead lines in old Amadeus
         # places): a fresh install's Miniconda installer registers her base in ~/.conda, outside her folder.
         if not args.apply:
@@ -3409,11 +3457,17 @@ def cleanup(args):
             retire_legacy_temp(args, arrived, journal, pending)
             retire_git_lfs_settings(home, keep_lfs)
         retire_conda_settings(home, [root for root, scope in cache_roots if (scope == "machine") == machine_only], arrived)
-        clear_caches(args, cache_roots, journal, pending)
+        # The elevated worker clears the all-users caches only when the user's run found them due.
+        shared_due = getattr(args, "clear_shared_caches", False) if machine_only else shared_caches_due(args)
+        if shared_due:
+            args.clear_shared_caches = True
+            if clear_caches(args, cache_roots, journal, pending) and not machine_only:
+                marker = project / ".runtime" / SHARED_CACHES_DONE
+                marker.write_text(datetime.now().astimezone().isoformat(), encoding="utf-8")
         if not machine_only:
             tidy_conda_env_registry(home, args.install, arrived)
             tidy_empty_hf_cache(home)
-        if WINDOWS and not machine_only:
+        if WINDOWS and not machine_only and shared_due:
             for root, scope in cache_roots:
                 cache = root / "pkgs"
                 if scope == "machine" and ("conda", root, scope) not in elevate:
@@ -3499,6 +3553,7 @@ def main():
     parser.add_argument("--own-dev-tools-ready", action="store_true")
     parser.add_argument("--receipts-only", action="store_true")
     parser.add_argument("--machine-cleanup", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--clear-shared-caches", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--elevated-report", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:

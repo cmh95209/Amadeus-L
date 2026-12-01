@@ -4681,10 +4681,20 @@ try {
         $npmArgs += @('--prefix', $nodeWorkspace)
     }
     Invoke-Tool "Setting up the web interface" (Join-Path $env:SystemRoot "System32\cmd.exe") $npmArgs
+    if ($LASTEXITCODE -ne 0) {
+        # Sandbox v3.4.0: one network drop (ECONNRESET) left no page tools, yet the install ended "ALL DONE".
+        Log "  The web page's package download did not finish - trying once more." "Yellow"
+        Invoke-Tool "Setting up the web interface (second try)" (Join-Path $env:SystemRoot "System32\cmd.exe") $npmArgs
+    }
     $frontendReady = $LASTEXITCODE -eq 0
     if (-not $frontendReady) {
         if ($FromLauncher) { throw "Could not set up the updated web interface. See the install log." }
-        Log "  npm install reported an issue, but this is often harmless. Continuing." "Yellow"
+        $npmOut = if ($nodeStage) { Join-Path $nodeWorkspace 'node_modules' } else { $nodeModules }
+        if (-not (Test-Path -LiteralPath (Join-Path $npmOut '.bin\vite.cmd') -PathType Leaf)) {
+            Pop-Location
+            Die "Her web page's parts could not be downloaded (check your internet connection). Run the installer again: it resumes where it stopped."
+        }
+        Log "  npm install reported an issue, but her web page's parts are in place. Continuing." "Yellow"
     } else {
         if ($nodeStage) {
             Move-Item -LiteralPath (Join-Path $nodeWorkspace 'node_modules') -Destination $nodeStage -ErrorAction Stop

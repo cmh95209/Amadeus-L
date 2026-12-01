@@ -91,3 +91,15 @@ $long = Show-LongPathWarning ('D:\' + ('Projects\' * 6) + 'Amadeus')
             said = found["Said"] if isinstance(found["Said"], str) else found["Said"][0]
             self.assertIn("Windows stops at 260 characters", said)
             self.assertIn("-InstallDir C:\\Amadeus", said)
+
+
+@pytest.mark.parametrize("name", ["install_windows.ps1", "install_linux.sh", "install_macos.sh"])
+def test_failed_page_download_is_retried_once_then_stops_without_its_tools(name):
+    # Sandbox v3.4.0 (w1): one network drop during npm install left no vite, yet the install said "ALL DONE" and
+    # she could not start. Now: one retry; still no page tools -> an honest stop, not "Continuing".
+    text = (ROOT / "scripts" / name).read_text(encoding="utf-8")
+    step = text[text.index("trying once more"):]
+    step = step[:step.index("parts could not be downloaded") + 200]
+    assert "often harmless" not in text
+    assert ("vite.cmd" if name.endswith(".ps1") else "node_modules/.bin/vite") in step
+    assert ("Die " if name.endswith(".ps1") else "die ") in step

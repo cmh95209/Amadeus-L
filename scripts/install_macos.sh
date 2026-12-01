@@ -3950,12 +3950,18 @@ if [ -d "$PROJ/frontend/node_modules" ] && [ -f "$FRONTEND_STAMP" ] && frontend_
     log "  Web page already prepared - skipping."
 else
     log "  Downloading the web page's packages..."
-    if ( cd "$PROJ/frontend" && PATH="$NODE_BIN_DIR:$PATH" "$NPM" install --no-audit --no-fund ); then
+    # One retry: a single network drop otherwise left no page tools (Sandbox v3.4.0).
+    if ( cd "$PROJ/frontend" && PATH="$NODE_BIN_DIR:$PATH" "$NPM" install --no-audit --no-fund ) ||
+        { log "  The web page's package download did not finish - trying once more.";
+          ( cd "$PROJ/frontend" && PATH="$NODE_BIN_DIR:$PATH" "$NPM" install --no-audit --no-fund ); }; then
         frontend_stamp >"$FRONTEND_STAMP" 2>/dev/null || true
         log "  Web page ready."
     else
         frontend_ok=0
         [ "$FROM_LAUNCHER" = 0 ] || die "Could not finish preparing the web page." "See $INSTALL_LOG."
+        [ -x "$PROJ/frontend/node_modules/.bin/vite" ] ||
+            die "Her web page's parts could not be downloaded (check your internet connection)." \
+                "Run the installer again: it resumes where it stopped."
         log "  WARNING: the web page's package download did not finish."
         log "  (If the page does not open later, re-run this installer - it resumes where it stopped.)"
     fi

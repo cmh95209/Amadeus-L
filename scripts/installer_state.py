@@ -21,6 +21,8 @@ SNAPSHOTS = tuple(map(Path, (
     "runtime/env_links.txt", "runtime/.move-journal", "runtime/.move-backups",
     "runtime/.miniforge-installing", "Amadeus-Project/.runtime",
     "Amadeus-Project/memory_sidecar/.venv_installed",
+    # Moving her memory base env rewrites the memory venv's base path in place; a rollback must put it back.
+    "Amadeus-Project/memory_sidecar/venv/pyvenv.cfg",
 )))
 PART_ROOTS = (Path("runtime/envs"), Path("runtime/tools"))
 PARTS = tuple(map(Path, (

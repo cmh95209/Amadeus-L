@@ -264,3 +264,9 @@ class RecoveryGitTests(unittest.TestCase):
         self.assertEqual(checkout[5:], ["checkout", "--detach", "--force", "abc"])
         self.assertNotIn("-c", calls[1][0])
         self.assertFalse(Path(checkout[4].split("=", 1)[1]).exists())
+
+
+class SnapshotListTests(unittest.TestCase):
+    def test_memory_venv_base_path_is_restored_by_a_rollback(self):
+        # Moving her memory base env rewrites this file in place; after a rollback the old memory must start.
+        self.assertIn(Path("Amadeus-Project/memory_sidecar/venv/pyvenv.cfg"), state.SNAPSHOTS)

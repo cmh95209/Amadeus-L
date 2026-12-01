@@ -11,6 +11,7 @@ import plistlib
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -1882,3 +1883,24 @@ def test_empty_hf_cache_shell_is_removed_but_never_one_with_a_model(tmp_path):
     (hub / "blobs" / "abc").write_bytes(b"weights")
     cleanup.tidy_empty_hf_cache(home)
     assert (hub / "blobs" / "abc").is_file()
+
+
+def test_registry_lines_for_her_own_install_go_too(tmp_path):
+    home, install = tmp_path / "home", tmp_path / "Amadeus"
+    (install / "runtime" / "miniconda3").mkdir(parents=True)
+    registry = home / ".conda" / "environments.txt"
+    registry.parent.mkdir(parents=True)
+    registry.write_text(f"{install / 'runtime' / 'miniconda3'}\n\n", encoding="utf-8")
+    cleanup.tidy_conda_env_registry(home, install)
+    assert not (home / ".conda").exists()
+
+
+def test_tree_removal_deletes_read_only_files(tmp_path):
+    clone = tmp_path / "GPT-SoVITS-hf"
+    pack = clone / ".git" / "objects" / "pack"
+    pack.mkdir(parents=True)
+    index = pack / "pack-1.idx"
+    index.write_bytes(b"git")
+    os.chmod(index, stat.S_IREAD)
+    cleanup.remove_tree(clone)
+    assert not clone.exists()

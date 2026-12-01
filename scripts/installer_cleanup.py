@@ -1647,6 +1647,18 @@ def tree_inventory(path):
             for file, info in tree_files(path, allow_links=True, include_dirs=True)}
 
 
+def remove_tree(path):
+    """shutil.rmtree that also deletes read-only files (Git keeps its pack files read-only on Windows)."""
+    def clear_read_only(function, name, _error):
+        info = os.lstat(name)
+        if linked(info) or not WINDOWS:
+            raise
+        os.chmod(name, stat.S_IWRITE)
+        function(name)
+
+    shutil.rmtree(path, onerror=clear_read_only)
+
+
 def limited_tree_removal(path, record):
     stage = quarantine(path)
     ordinary(stage)
@@ -1666,7 +1678,7 @@ def limited_tree_removal(path, record):
         for file, info in tree_files(stage, allow_links=True):
             if linked(info) and not file.is_symlink():
                 raise ValueError("the cleanup staging folder contains an unexpected junction")
-        shutil.rmtree(stage)
+        remove_tree(stage)
     if record.get("locks"):
         lock = path.parent / ".locks" / MODEL
         ordinary(lock)
@@ -2119,10 +2131,11 @@ def prune_conda_env_registry(root, record, home, *, keep_base=False):
     return str(registry)
 
 
-def tidy_conda_env_registry(home):
-    """Drop ~/.conda/environments.txt lines for folders that no longer exist inside the places old installers
-    put Conda (a line for any other folder may be the user's, e.g. on a drive that is not plugged in); remove the
-    file and the folder when nothing else is left in them."""
+def tidy_conda_env_registry(home, install=None):
+    """Drop ~/.conda/environments.txt lines for her own install (its Miniconda installer registers its base; her
+    envs are always used by path), blank lines, and lines for folders that no longer exist inside the places old
+    installers put Conda (a line for any other folder may be the user's, e.g. on a drive that is not plugged in).
+    Remove the file and the folder when nothing else is left in them."""
     registry = home / ".conda" / "environments.txt"
     local = Path(os.environ["LOCALAPPDATA"]) if WINDOWS and os.environ.get("LOCALAPPDATA") else None
     program_data = Path(os.environ["ProgramData"]) if WINDOWS and os.environ.get("ProgramData") else None
@@ -2139,7 +2152,11 @@ def tidy_conda_env_registry(home):
         kept = []
         for line in before[len(bom):].splitlines(keepends=True):
             entry = Path(line.decode("utf-8", errors="replace").strip())
-            if (not str(entry).strip() or not entry.is_absolute() or ".." in entry.parts or metadata(entry)
+            if not str(entry).strip():
+                continue
+            if install is not None and entry.is_absolute() and entry.is_relative_to(install):
+                continue        # her own Conda and envs: always used by path, never through this list
+            if (not entry.is_absolute() or ".." in entry.parts or metadata(entry)
                     or not any(entry.is_relative_to(root) and not metadata(root) for root in legacy)):
                 kept.append(line)
         if len(kept) == len(before[len(bom):].splitlines(keepends=True)):
@@ -2178,7 +2195,7 @@ def tidy_empty_hf_cache(home):
             if entry.is_dir() and any(info for _, info in tree_files(entry, allow_links=False) if not stat.S_ISDIR(info.st_mode)
                                       and info.st_size):
                 return
-        shutil.rmtree(hub)
+        remove_tree(hub)
         for folder in (hub.parent, hub.parent.parent):
             if folder.is_dir() and not any(folder.iterdir()):
                 folder.rmdir()
@@ -3143,7 +3160,7 @@ def cleanup(args):
         retire_conda_settings(home, [root for root, scope in cache_roots if (scope == "machine") == machine_only], arrived)
         clear_caches(args, cache_roots, journal, pending)
         if not machine_only:
-            tidy_conda_env_registry(home)
+            tidy_conda_env_registry(home, args.install)
             tidy_empty_hf_cache(home)
         if WINDOWS and not machine_only:
             for root, scope in cache_roots:

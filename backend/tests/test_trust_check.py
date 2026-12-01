@@ -44,7 +44,7 @@ class RunTests(unittest.TestCase):
         llm = SimpleNamespace(invoke=lambda msgs: SimpleNamespace(content=reply))
         with tempfile.TemporaryDirectory() as d, \
                 patch.object(chat.store, "PATH_TO_MEMORY", os.path.join(d, "memory.db")), \
-                patch.object(chat.store, "load_memory_raw", lambda: [
+                patch.object(chat.store, "load_memory_raw", lambda **_: [
                     {"role": "user", "content": "haha you're funny"},
                     {"role": "assistant", "content": "Hmph."}]), \
                 patch.object(chat, "get_llm", lambda *a, **k: llm), \

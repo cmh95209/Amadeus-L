@@ -32,11 +32,12 @@ one log per part to `logs/`, and stops everything on exit. The sidecar is
 page  POST /  (frontend/src/api.ts -> backend/api.py request_message)
   pin the conversation; atomically admit one foreground reply per conversation
   a persisted request ID resolves to the saved reply without a new model call
+  the page opts into live progress and cancellation with live_reply
   web access OFF (default): chat.getOutputPackedVoiceFirst()
     1. store the user turn (memory.py), including its request ID and device
     2. build the prompt (section 3) and make ONE model call -> her line in her
        voice language (AmadeusReply format, guarded and retried in chat.py)
-    3. stream event "voice": speech id -> page opens GET /speech/<id>
+    3. after saving the spoken line, stream event "voice": speech id -> page opens GET /speech/<id>
        -> tts.streamVoiceChunks -> GPT-SoVITS :9880 -> audio streams to the page
     4. background: one short call writes the translation line in the user's
        display language (chat._backfill_english / _translate_reply_en)
@@ -59,10 +60,70 @@ and attachments, and links the new answer to the same user row. If no user row
 was saved, the page keeps a **Not sent** bubble with its text and attachments in
 session storage. Resend reuses its request ID while the text is unchanged.
 
+Live typed and Natural touch streams report the current stage and warn after
+the slow-reply threshold in `reply_jobs.py`. The page cancels by conversation
+and job ID. A job lock serializes cancellation with the assistant save: a
+committed reply stands (including voice-first replies still translating), or
+cancellation persists the outcome and prevents late results from saving or
+starting speech. Foreground work checks cancellation at the same checkpoints
+as the deadline. Cancelled and failed typed replies keep a `reply_outcome`
+field on the sent user row. The page can edit that row and retry it through
+Ask again, including when a newer message has been sent. Deleting the
+recovery bubble dismisses it and keeps the sent message. The UI history
+response alone exposes recovery metadata. Prompt, summary, transcript, lookup
+and CharacterMemory inputs use their normal dialogue projections.
+
 Other entry points in `chat.py`: `generate_greeting` (startup, tab switch, wake;
 greetings READ the sidecar but never WRITE to it), `regenerateReply`,
-`regenerate_greeting`, the picture reaction, and special interactions
-(`chat_interactions.py`). The first-run ceremony is `ceremony.py`.
+`regenerate_greeting`, the picture reaction, and `generate_touch_pack`.
+The first-run ceremony is `ceremony.py`.
+
+Natural Live2D taps and holds share a 1.5-second window across spots in `touchBursts.ts` and
+go to the conversation-scoped touch route. `touch_reactions.py` chooses a
+recording or treats the facts as a pending user turn in the normal chat prompt.
+Natural uses chat history planning, sidecar and cross-tab recall, reasoning,
+and provider limits. Additional bursts join until dispatch and queue behind
+the running call after dispatch. The page opts into a Natural touch stream.
+Each validated request emits an `accepted` event at queue entry with its
+resolved spots, counts, hold durations, and whether it joined a reaction.
+Natural touches interrupt active speech immediately. If a group cuts off
+speech, its request marks the interruption for the current reaction prompt.
+A touch during a typed reply opens a generic pending bubble. After the typed
+user row is ready, the touch can queue on the server and be cancelled while
+waiting for the typed reply to settle. Its reaction voice waits for the
+typed reply's voice. If speech is already playing when the group sends, the
+touch interrupts it. The accepted detail fills the italic bubble, and the
+typing dots show the group's status and Cancel control. Joined requests share
+one job. Pending touches leave the composer available.
+Each reaction saves the event and reply together, and deleting either removes
+the pair. The `reply` event replaces the pending bubble with the saved rows,
+deduplicated by ID. Cancelled or failed Natural touches store their retry
+payload and display details in the UI-only `touch_outcomes` table. Retry
+reuses the gesture in the current chat and clears its marker in the same
+transaction as saving the new reaction. Touch attempt numbers correlate
+queue, model, save, failure and disconnect lines in the backend log.
+A touch has its own time limit (`touch_reactions.TOUCH_TIMEOUT_S`), and the
+queue moves on at once after a time-out. Each outcome keeps `anchor_id` (the
+newest row when the touch happened), so the page places it there.
+`GET /conversations/<id>/touch-jobs` lists touches still running. A
+reloaded page shows them again and polls until they finish. A running retry
+shows "Retrying…" inside its bubble, and deleting the bubble cancels the
+retry first.
+Natural clients without stream opt-in and Pre-recorded requests use JSON.
+The backend uses trust to resolve intimate Natural touches before building
+the confirmation, prompt and saved event. The page sends combined chest timing so
+chest and breast touches can share one burst when resolved to chest. The
+latest real user message anchors consecutive reactions.
+Neither touch row is exported to summaries, sidecar learning or transcript
+embeddings. Only the current reaction prompt receives the full touch timing.
+The legacy `/doSpecialInteraction` route always uses recordings.
+Pre-recorded taps and holds use the same clips. Breast spots use chest clips,
+and spots without recordings play only their motion. Playback uses the current
+voice language, falling back to the original Japanese WAV when a localized
+file is missing. Saved reaction rows keep the original line's path so they
+can follow later language changes.
+Japanese WAVs keep their original names. The other recordings add the voice
+code before `.wav` in `backend/assets/reaction_audio/`.
 
 ## 3. Her prompt
 
@@ -74,10 +135,14 @@ so providers can reuse (and discount) the start of the prompt:
    one): personality -> voice rules (`ja_voice.py`) -> reply-format rules -> web
    rules (on/off) -> other-tabs catch-up (`cross_tab.py`) -> this tab's running
    summary.
-2. **Chat history**: this tab's recent turns word for word
-   (`memory.build_prompt_messages`, inside the token budget). Device metadata
-   is rendered beside user text in the response prompt and on greeting events.
-   Summaries, translation, recall, and the sidecar receive the original text.
+2. **Chat history**: this tab's recent turns inside the token budget
+   (`memory.build_prompt_messages`). Device metadata is rendered beside user
+   text in the response prompt and on greeting events. A whole single-asterisk
+   line in a new user message becomes a neutral action note. Inline emphasis
+   keeps its words. A migration cutoff preserves the prior reading of old
+   messages. Touch history supplies compact facts. Italics in the page are
+   display formatting. Summaries and sidecar mirrors use the typed dialogue,
+   with attachment labels retained in sidecar mirrors.
 3. **Changing part**: closeness (the current tier's section of the voice file in
    full, one line per lower tier, and one per higher tier she once reached -
    `stats.record_trust_peak`; never a tier she has not reached), feelings,
@@ -117,11 +182,12 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `main.py` | process entry: patches, UTF-8 console, default refresh, starts the Flask app |
-| `api.py` | HTTP routes, conversation-scoped chat admission, saved request replay, Ask again, and reply status |
-| `reply_jobs.py` | per-conversation worker ownership and cooperative reply deadline |
+| `api.py` | HTTP routes, conversation-scoped chat admission, saved request replay, Ask again, typed/touch progress streams and recovery routes |
+| `reply_jobs.py` | worker ownership, cooperative deadlines, context-scoped status and cancellation serialized with reply saves |
 | `client_context.py` | validated device metadata and response-prompt labels |
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
-| `memory.py` | SQLite store (`memory.db`): messages, tabs, versions, presence, attachments index; most setting readers; `build_prompt_messages`; rolling summary |
+| `memory.py` | SQLite store (`memory.db`): messages, tabs, versions, presence, attachments index and UI reply outcomes; most setting readers; `build_prompt_messages`; rolling summary |
+| `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out and consent |
@@ -151,7 +217,8 @@ memory data in an issue, log paste or test fixture.
 | `transcribe_helper.py` | the faster-whisper step, run with the voice engine's Python |
 | `ceremony.py` | the first-launch ceremony and its saved state |
 | `greeting_cooldown.py` | no second greeting right after a reopen |
-| `chat_interactions.py` | touch/pat/tap events and her recorded answers |
+| `chat_interactions.py` | touch/pat/tap events, display keys and spoken scripts for the recordings |
+| `touch_reactions.py` | touch mode preference, recorded and generated reactions, burst validation, trust rules, queueing, recovery and numbered touch logs |
 | `ja_voice.py` | her editable voice rules and the closeness-tier context |
 | `stats.py` | key-value stats (trust and others) in `stats.db` |
 | `feelings.py` | short-term feelings that fade by half-life |
@@ -169,7 +236,7 @@ memory data in an issue, log paste or test fixture.
 | `tts.py` | voice client for GPT-SoVITS: streaming to the page, saved files |
 | `speech_text.py` | rewriting text into speakable form (numbers, names, English words) |
 | `voice_gate.py` | lets background model work wait while her voice is made |
-| `voice_lang.py` | the "Voice language" setting |
+| `voice_lang.py` | the "Voice language" setting, dialogue cleanup for live voice and replay, and selection of saved clips |
 | `display_lang.py` | the "Your language" setting |
 | `start_gptsovits.py` | starts the voice engine with Windows audio fixes |
 | `restart_control.py` | restart from Settings and the parts' live status (via the launcher) |
@@ -186,9 +253,11 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `App.tsx` | the whole screen: chat, tabs, Settings, status (the biggest file) |
-| `api.ts` | shared backend address (`API_BASE`), conversation-scoped chat and settings calls, reply stream |
+| `api.ts` | shared backend address (`API_BASE`), conversation-scoped chat and settings calls, typed-message reply stream and Natural touch stream |
 | `clientContext.ts` | per-browser device preference and default detection |
 | `replyRecovery.ts` | local unsent messages, retry request IDs, unanswered history, and reply-status polling |
+| `replyProgress.ts` | live reply status labels and the edit-and-retry save flow |
+| `components/ReplyRecoveryActions.tsx` | Retry, Edit before retrying and Delete on recovery bubbles, with Retry and Delete for touches |
 | `audio/SpeechPlayer.ts`, `audio/voicePacing.ts` | playing her voice smoothly |
 | `greetingFlow.ts` | placing greetings and the status bar text (`deriveFooter`) |
 | `attachments.ts`, `useAttachments.ts` | pictures, documents, videos in the composer |
@@ -197,6 +266,10 @@ memory data in an issue, log paste or test fixture.
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
 | `components/SystemPanel.tsx`, `components/UpdatePanel.tsx`, `components/ReleaseMarkdown.tsx`, `useUpdates.ts` | Settings → System live status and version, update controls, release intro and shared update indicator |
+| `interactions.ts`, `touchBursts.ts`, `touchMessages.ts` | Live2D hit areas, motions, hold cancellation, Natural tap bursts, pending and saved localized touch bubbles |
+| `touchAim.ts`, `components/TouchViewport.tsx` | always-on nearest-spot aiming in viewport pixels for finger and pen, pointer routing, visual feedback and its browser-local switch |
+| `touchDelivery.ts` | Natural touch dispatch during typed replies and speech interruption |
+| `linkText.ts`, `components/LinkedText.tsx` | clickable links and single-asterisk italics in chat bubbles |
 | `picker/` | resizable emoji, GIF and sticker picker below the composer, appearance preferences and inline chat media |
 | `../public/icons/amadeus-logo.png` | logo in the desktop header |
 | `scripts/build_emoji_data.mjs` (under `frontend/`) | builds the picker's Unicode emoji data and localized search names |
@@ -233,11 +306,17 @@ ChatGPT bridge when the user has signed in and enabled background use.
 | `scripts/llm_tiers.py` | built-in model tiers by graphics memory (`local_llm_tiers.json`) |
 | `scripts/lang_her.py` | collects her fixed lines and error texts into `frontend/src/lang/en.json` |
 | `scripts/lang_fill.py` | translates the lines a language file is missing (`--check` lists them) |
+| `scripts/record_touch_lines.py` | records localized touch WAVs with the app's TTS settings against a running GPT-SoVITS engine |
 | `scripts/measure_asks.py`, `scripts/measure_meaning.py` | measuring tools for `meaning.py` against the running sidecar (development only) |
 | `scripts/bench_embed_order.py` | measures embedding latency for web search result ordering |
 
 New page text: write the English, run `node frontend/scripts/lang_extract.mjs`,
 then `scripts/lang_her.py` and `scripts/lang_fill.py`.
+
+Run `python scripts/record_touch_lines.py --dry-run` to list missing localized
+WAVs. Drop `--dry-run` to generate them with a running GPT-SoVITS engine at
+`http://127.0.0.1:9882`, or pass its base URL with `--engine`. Use `--force`
+to replace existing localized WAVs.
 
 Root start files: `start_windows.bat`, `start_linux.sh`, `start_macos.command`
 (plus "no model" variants), `Update Amadeus.bat`, `check_amadeus.bat`.

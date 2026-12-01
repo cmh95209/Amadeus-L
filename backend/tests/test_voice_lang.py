@@ -23,7 +23,8 @@ route tests drive the real Flask app against the shared temp-data harness
   5. the routes: /voice_language GET/POST incl. 400; /speech decides at
      request time (display line, voice-first translation, fixed line,
      failure fallback), sends X-Amadeus-Voice-Lang, and saves the clip
-     under its language; replay never serves a ja clip for an en voice.
+     under its language; generated clips match the voice language and touch
+     recordings fall back to the original clip.
 """
 import importlib.util
 import io
@@ -322,13 +323,26 @@ class VoiceTextTests(_VoiceFile):
         with self.no_model():
             self.assertEqual(voice_lang.voice_text(JPS, ZH), (ZH, "zh"))
 
-    def test_display_line_is_cleaned_for_the_voice(self):
+    def test_ambiguous_display_prefers_dialogue_from_japanese(self):
         self.display("en")
         voice_lang.set("en")
-        line = "*smiles* Yeah, it's cold. See https://x.example/a (laughs)"
+        line = "*smiles* Yeah, it's cold."
+        llm = _FakeLLM("That is *really* odd.")
+        with patch.object(self.chat, "_translation_llm", return_value=llm):
+            text, lang = voice_lang.voice_text("*ため息*\n" + JPS, line)
+        self.assertEqual((text, lang), ("That is really odd.", "en"))
+        prompt = llm.seen[0][0]["content"]
+        self.assertIn(JPS, prompt)
+        self.assertNotIn("smiles", prompt)
+        self.assertNotIn("ため息", prompt)
+
+    def test_japanese_fallback_and_action_only_silence(self):
+        jps = "*ため息*\nそれは *本当に* 変ね。（苦笑）"
+        self.assertEqual(voice_lang.voice_text(jps, ""), ("それは 本当に 変ね。", "ja"))
+        voice_lang.set("en")
         with self.no_model():
-            text, lang = voice_lang.voice_text(JPS, line)
-        self.assertEqual((text, lang), ("Yeah, it's cold. See", "en"))
+            self.assertEqual(voice_lang.voice_text(jps, "（苦笑）"), ("それは 本当に 変ね。", "ja"))
+            self.assertEqual(voice_lang.voice_text("*ため息*\n（苦笑）。", EN), ("", "ja"))
 
     def test_voice_differs_from_display_translates_once(self):
         cases = [("en", "ja", EN, "English"),
@@ -482,7 +496,8 @@ class VoiceTextTests(_VoiceFile):
 # --- 4. clean() ----------------------------------------------------------------
 class CleanTests(unittest.TestCase):
     def test_stage_directions(self):
-        self.assertEqual(voice_lang.clean("*smiles* Hello there."), "Hello there.")
+        self.assertEqual(voice_lang.clean("*smiles*\nHello there."), "Hello there.")
+        self.assertEqual(voice_lang.clean("That is *really* odd."), "That is really odd.")
         self.assertEqual(voice_lang.clean("Hello (laughs) there."), "Hello there.")
         self.assertEqual(voice_lang.clean("你好（轻轻一笑）。"), "你好。")
         self.assertEqual(voice_lang.clean("Hello [sighs] there."), "Hello there.")
@@ -524,7 +539,22 @@ class ClipTests(unittest.TestCase):
         self.assertEqual(voice_lang.clip_language("generated/voice_12.wav"), "ja")
         self.assertEqual(voice_lang.clip_language("generated/voice_12_en.wav"), "en")
         self.assertEqual(voice_lang.clip_language("generated/voice_12_klingon.wav"), "ja")
-        self.assertEqual(voice_lang.clip_language("assets/reaction_audio/poke1.wav"), "ja")
+        self.assertEqual(voice_lang.clip_language("assets/reaction_audio/kurisu_head_1.wav"), "ja")
+        self.assertEqual(voice_lang.clip_language("assets/reaction_audio/kurisu_head_1_klingon.wav"), "ja")
+        for code in voice_lang.VOICES.keys() - {voice_lang.DEFAULT}:
+            with self.subTest(code=code):
+                path = f"assets/reaction_audio/kurisu_head_1_{code}.wav"
+                self.assertEqual(voice_lang.clip_language(path), code)
+
+    def test_recording_scripts_cover_every_voice_language(self):
+        from chat_interactions import INTERACTION_RESPONSES
+
+        self.assertEqual([len(lines) for lines in INTERACTION_RESPONSES.values()], [10, 11, 8, 8, 8])
+        for lines in INTERACTION_RESPONSES.values():
+            for line in lines:
+                with self.subTest(clip=line["audio_url"]):
+                    self.assertEqual(line["spoken"].keys(), voice_lang.VOICES.keys() - {voice_lang.DEFAULT})
+                    self.assertTrue(all(text.strip() for text in line["spoken"].values()))
 
 
 # --- 6. The routes (real Flask app, temp data dir) ------------------------------
@@ -755,6 +785,39 @@ class RouteTests(_FreshAppTests):
         self.assertEqual(seen[0]["lang"], "zh")
 
     # --- replay ---
+    def test_live_and_replay_use_clean_japanese_and_ignore_the_old_clip(self):
+        japanese = "*ため息*\nそれは*本当に*変ね。（苦笑）"
+        mid = self.store_line(jps=japanese)
+        self.clips.mkdir(parents=True, exist_ok=True)
+        (self.clips / f"voice_{mid}.wav").write_bytes(b"RIFF")
+        replay = self.client.post(f"/memory/{mid}/speak")
+        self.assertIn("speech_id", replay.json)
+        seen = []
+        with patch.object(self.api, "streamVoiceChunks", self.chunks_fake(seen)):
+            result, _ = self.speak(replay.json["speech_id"])
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(seen[0]["text"], "それは本当に変ね。")
+        self.assertEqual(seen[0]["save_path"].name, f"voice_{mid}_speech.wav")
+        self.assertEqual(self.memory.get_message_japanese(mid), japanese)
+
+    def test_action_only_live_and_replay_are_silent_without_the_engine(self):
+        self.voice("en")
+        japanese = "*ため息*\n（苦笑）。"
+        mid = self.store_line(jps=japanese)
+        self.api._register_speech("action-only", japanese, mid)
+        with patch.object(self.api, "streamVoiceChunks") as stream, \
+                patch.object(self.api, "renderVoiceToPath") as render:
+            result, body = self.speak("action-only")
+            replay = self.client.post(f"/memory/{mid}/speak")
+            render_replay = self.client.post(f"/memory/{mid}/voice")
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(body.startswith(b"RIFF"))
+        self.assertEqual(set(body[44:]), {0})
+        self.assertTrue(replay.json["silent"])
+        self.assertTrue(render_replay.json["silent"])
+        stream.assert_not_called()
+        render.assert_not_called()
+
     def test_speak_never_replays_a_ja_clip_for_an_en_voice(self):
         self.display("en")
         self.voice("en")
@@ -800,9 +863,41 @@ class RouteTests(_FreshAppTests):
         self.assertNotIn("audio_url", self.memory._message_item(row))
         en_row = row[:4] + ("generated/voice_5_en.wav",) + row[5:]
         self.assertIn("audio_url", self.memory._message_item(en_row))
-        # Pre-recorded interaction lines are Japanese clips.
-        reaction = row[:4] + ("assets/reaction_audio/poke1.wav",) + row[5:]
-        self.assertNotIn("audio_url", self.memory._message_item(reaction))
+
+    def test_saved_reaction_replay_resolves_current_clip_and_fallback(self):
+        mid = self.store_line()
+        original = "assets/reaction_audio/kurisu_head_1.wav"
+        localized = "assets/reaction_audio/kurisu_head_1_en.wav"
+        self.memory.set_message_audio(mid, original)
+        directory = (self.tmp_backend / original).parent
+        directory.mkdir(parents=True)
+        (self.tmp_backend / original).write_bytes(b"Japanese")
+        (self.tmp_backend / localized).write_bytes(b"English")
+
+        with patch.object(voice_lang, "REACTION_AUDIO_DIR", directory):
+            self.voice("en")
+            row, = self.memory.load_memory_raw()
+            replay_url = row["audio_url"]
+            self.assertEqual(replay_url, "/message_audio/" + localized)
+            for route in ("speak", "voice"):
+                resp = self.client.post(f"/memory/{mid}/{route}")
+                self.assertEqual(resp.json, {"status": "ok", "audio_url": replay_url})
+            with self.client.get(replay_url) as clip:
+                self.assertEqual(clip.data, b"English")
+
+            self.voice("ko")  # No Korean fixture, including on replay of the old URL.
+            row, = self.memory.load_memory_raw()
+            self.assertEqual(row["audio_url"], "/message_audio/" + original)
+            resp = self.client.post(f"/memory/{mid}/speak")
+            self.assertEqual(resp.json["audio_url"], row["audio_url"])
+            with self.client.get(replay_url) as clip:
+                self.assertEqual(clip.data, b"Japanese")
+            self.assertEqual(self.memory.get_message_voice(mid)[1], original)
+
+            (self.tmp_backend / original).unlink()
+            row, = self.memory.load_memory_raw()
+            self.assertNotIn("audio_url", row)
+            self.assertEqual(self.client.post(f"/memory/{mid}/speak").status_code, 404)
 
     def test_prune_counts_language_clips(self):
         gen = Path(self.directory.name) / "gen"

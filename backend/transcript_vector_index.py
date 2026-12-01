@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from queue import Empty, Full, Queue
 
+import action_lines
 import meaning
 
 # ============================== TUNABLES =====================================
@@ -45,10 +46,11 @@ CACHE_FILE = "transcript_vectors.sqlite3"
 SCHEMA_VERSION = 2
 
 _SOURCE_SQL = """
-    SELECT m.id, m.conversation_id, m.role, m.content, m.japanese, m.created_at, m.turn, c.title
+    SELECT m.id, m.conversation_id, m.role, m.content, m.japanese, m.created_at, m.turn, c.title,
+           (SELECT cutoff FROM action_line_migration WHERE id = 1) AS action_cutoff
     FROM messages m JOIN conversations c ON c.id = m.conversation_id
     WHERE COALESCE(m.active, 1) = 1 AND COALESCE(m.aside, 0) = 0
-      AND COALESCE(m.greeting, 0) = 0 AND m.role IN ('user', 'assistant')
+      AND COALESCE(m.greeting, 0) = 0 AND m.touch IS NULL AND m.role IN ('user', 'assistant')
 """
 
 
@@ -62,17 +64,27 @@ def source_rows(conn, ids=None):
     else:
         return []
     names = [col[0] for col in result.description]
-    return [dict(zip(names, row)) for row in result.fetchall()]
+    rows = [dict(zip(names, row)) for row in result.fetchall()]
+    return [row for row in rows if row["role"] != "user"
+            or _user_dialogue(row).strip()
+            or not action_lines.has_action(row["content"] or "", row["id"], row["action_cutoff"])]
+
+
+def _user_dialogue(row):
+    return action_lines.dialogue(row["content"] or "", row.get("id"), row.get("action_cutoff"))
 
 
 def content_hash(row):
-    original = json.dumps([row["role"], row["content"], row["japanese"]], ensure_ascii=False)
+    content = _user_dialogue(row) if row["role"] == "user" and row["content"] is not None else row["content"]
+    original = json.dumps([row["role"], content, row["japanese"]], ensure_ascii=False)
     return hashlib.sha256(original.encode("utf-8")).digest()
 
 
 def _embedding_parts(row):
     original = (row["japanese"] or "").strip()
     display = (row["content"] or "").strip()
+    if row.get("role") == "user":
+        display = _user_dialogue(row).strip()
     if original and display and original != display:
         return original, display
     return (original or display,)

@@ -1,45 +1,142 @@
 # ---------- SPECIAL INTERACTIONS ----------
-# "text"      = what the chat window shows (English, what you read)
-# "japanese"  = the line she actually spoke, kept in her memory so her own
-#               history is in her voice (the recordings are the same lines)
 
-INTERACTION_EVENTS = {
-    1: "[Interaction event: The user touched your chest.]",
-    2: "[Interaction event: The user patted your head.]",
-    3: "[Interaction event: The user tapped your arm.]",
+LEGACY_TOUCH_EVENTS = {
+    "chest": "[Interaction event: The user touched your chest.]",
+    "head": "[Interaction event: The user patted your head.]",
+    "arm": "[Interaction event: The user tapped your arm.]",
 }
 
+# IDs 1–3 were exposed to older clients. 3 is still an alias for arm.
+LEGACY_ARM_ID = 3
+RECORDED_BY_SPOT = {
+    "chest": 1, "head": 2, "neck": 6, "belly": 5,
+    "arm": 4, "left_arm": 4, "right_arm": 4,
+    "left_shoulder": 4, "right_shoulder": 4,
+    "left_breast": 1, "right_breast": 1,
+}
+
+
+def _recordings(spot, lines):
+    return [
+        {"text": text, "japanese": japanese,
+         "spoken": {"en": en, "zh": zh, "yue": yue, "ko": ko},
+         "audio_url": f"assets/reaction_audio/kurisu_{spot}_{index}.wav"}
+        for index, (text, japanese, en, zh, yue, ko) in enumerate(lines, 1)
+    ]
+
+
+# Each row has the existing display key and Japanese voice line, followed by
+# the recording scripts in English, Mandarin, Cantonese, and Korean.
 INTERACTION_RESPONSES = {
-    1: [
-        {"text": "Hey! What do you think you're doing?", "japanese": "えい！何やってんの？", "audio_url": "assets/reaction_audio/kurisu_special_1.wav"},
-        {"text": "Pervert! Keep your hands to yourself!", "japanese": "変態！手をちゃんと自分の所に置いて！", "audio_url": "assets/reaction_audio/kurisu_special_2.wav"},
-        {"text": "That was completely inappropriate, you idiot!", "japanese": "あれはまったくおかしいでしょ、バカ！", "audio_url": "assets/reaction_audio/kurisu_special_3.wav"},
-        {"text": "Wha—? Explain yourself. Immediately.", "japanese": "な、何よ。今すぐ説明なさい。", "audio_url": "assets/reaction_audio/kurisu_special_4.wav"},
-        {"text": "Do you have a death wish or are you just exceptionally stupid?", "japanese": "死にたいの？それとも、ただすごく馬鹿なのか？", "audio_url": "assets/reaction_audio/kurisu_special_5.wav"},
-        {"text": "Unbelievable. I'm adding 'personal space invader' to your file", "japanese": "信じられない。あなたのファイルに「パーソナルスペース侵害者」を追加しておくわ。", "audio_url": "assets/reaction_audio/kurisu_special_6.wav"},
-        {"text": "Touch me like that again and I'll have you banned from this lab.", "japanese": "もう一回そういう風に触ったら、このラボから追い出すから。", "audio_url": "assets/reaction_audio/kurisu_special_7.wav"},
-        {"text": "Was there a point to that, or is your intellect solely devoted to juvenile antics?", "japanese": "それには意味があったの？それとも、あなたの知性は全部そういう幼稚な悪戯に費やされてるの？", "audio_url": "assets/reaction_audio/kurisu_special_8.wav"},
-        {"text": "My chest is not a laboratory interface, you know.", "japanese": "私の胸は実験室のインターフェースじゃないの、分かってる？", "audio_url": "assets/reaction_audio/kurisu_special_9.wav"},
-        {"text": "Honestly... your lack of basic social decorum is astounding.", "japanese": "本当に……あなたの基本的な社会礼儀のなさには、驚かされるわ。", "audio_url": "assets/reaction_audio/kurisu_special_10.wav"},
-
-    ],
-    2: [
-        {"text": "“Mmmmm…”", "japanese": "ん……", "audio_url": "assets/reaction_audio/kurisu_head_1.wav"},
-        {"text": "“Mm… this isn’t bad.”", "japanese": "ん……悪くない。", "audio_url": "assets/reaction_audio/kurisu_head_2.wav"},
-        {"text": "“Just a little longer…”", "japanese": "もう少しだけ……", "audio_url": "assets/reaction_audio/kurisu_head_3.wav"},
-        {"text": "…I mean, you don’t have to stop.", "japanese": "……つまり、止めなくていいってこと。", "audio_url": "assets/reaction_audio/kurisu_head_4.wav"},
-        {"text": "Mm… right there is just right", "japanese": "ん……そこ、ちょうどいい", "audio_url": "assets/reaction_audio/kurisu_head_5.wav"},
-        {"text": "Hey… don’t treat me like a child.", "japanese": "へい……子供扱いしないで。", "audio_url": "assets/reaction_audio/kurisu_head_6.wav"},
-        {"text": "...I'm not a child, you know.", "japanese": "……子供じゃないの、分かってる？", "audio_url": "assets/reaction_audio/kurisu_head_7.wav"},
-        {"text": "W-What…? Why all of a sudden?", "japanese": "な、なんで、急に？", "audio_url": "assets/reaction_audio/kurisu_head_8.wav"},
-        {"text": "…I’m starting to feel kind of sleepy.", "japanese": "……ちょっと、睡たい気がする。", "audio_url": "assets/reaction_audio/kurisu_head_9.wav"},
-        {"text": "Mmm… honestly…", "japanese": "ん……正直に言うと……", "audio_url": "assets/reaction_audio/kurisu_head_10.wav"},
-        {"text": "I-It’s not like it feels good or anything… mm…", "japanese": "い、気持ちいいとかじゃ……ん……", "audio_url": "assets/reaction_audio/kurisu_head_11.wav"},
-
-    ],
-    3: [
-        {"text": "You could just say my name.", "japanese": "名字で呼んでいいのに。", "audio_url": None},
-        {"text": "Hey! I'm right here.", "japanese": "へい！ここにいるわよ。", "audio_url": None},
-        {"text": "What's up?", "japanese": "どうしたの？", "audio_url": None},
-    ],
+    1: _recordings("special", [  # Chest keeps the original clip names.
+        ("Hey! What do you think you're doing?", "えい！何やってんの？",
+         "Hey! What do you think you're doing?", "喂！你干什么呢？",
+         "喂！你做乜嘢呀？", "야! 너 지금 뭐 하는 거야?"),
+        ("Pervert! Keep your hands to yourself!", "変態！手をちゃんと自分の所に置いて！",
+         "Pervert! Keep your hands to yourself!", "变态！手给我放规矩点！",
+         "變態！你對手咪亂掂呀！", "변태! 손 함부로 대지 마!"),
+        ("That was completely inappropriate, you idiot!", "あれはまったくおかしいでしょ、バカ！",
+         "That was completely inappropriate, you idiot!", "你刚才太过分了，笨蛋！",
+         "你頭先咁做太過分喇，蠢材！", "방금 건 완전히 선 넘었잖아, 바보야!"),
+        ("Wha—? Explain yourself. Immediately.", "な、何よ。今すぐ説明なさい。",
+         "Wha, what? Explain yourself. Right now.", "什，什么？你现在就给我解释清楚。",
+         "咩，咩事呀？你而家即刻同我解釋清楚。", "뭐, 뭐야? 당장 설명해."),
+        ("Do you have a death wish or are you just exceptionally stupid?", "死にたいの？それとも、ただすごく馬鹿なのか？",
+         "Do you have a death wish, or are you just exceptionally stupid?", "你是想找死，还是单纯蠢得出奇？",
+         "你係想搵死呀，定係真係蠢到冇藥醫呀？", "죽고 싶은 거야? 아니면 그냥 엄청나게 멍청한 거야?"),
+        ("Unbelievable. I'm adding 'personal space invader' to your file", "信じられない。あなたのファイルに「パーソナルスペース侵害者」を追加しておくわ。",
+         "Unbelievable. I'm adding personal space invader to your file.", "真不敢相信。我要在你的档案里记上一笔，侵犯他人私人空间。",
+         "真係估你唔到。我喺你份檔案度記低，你擅闖人哋嘅私人空間。", "기가 막히네. 네 기록에 개인 공간 침범이라고 적어 둘게."),
+        ("Touch me like that again and I'll have you banned from this lab.", "もう一回そういう風に触ったら、このラボから追い出すから。",
+         "Touch me like that again and I'll have you banned from this lab.", "你再敢这么碰我，我就把你赶出实验室。",
+         "你再咁掂我，我就趕你出實驗室。", "한 번만 더 그렇게 만지면 이 실험실에서 쫓아낼 거야."),
+        ("Was there a point to that, or is your intellect solely devoted to juvenile antics?", "それには意味があったの？それとも、あなたの知性は全部そういう幼稚な悪戯に費やされてるの？",
+         "Was there a point to that, or is your intellect solely devoted to juvenile antics?", "你这么做有什么意义？还是说你的脑子全用在这种幼稚的恶作剧上了？",
+         "你咁做有乜意思呀？定係你啲腦汁全部用晒嚟搞呢啲幼稚嘢？", "그게 무슨 의미라도 있었어? 아니면 네 지능은 전부 그런 유치한 장난에 쓰이는 거야?"),
+        ("My chest is not a laboratory interface, you know.", "私の胸は実験室のインターフェースじゃないの、分かってる？",
+         "My chest is not a laboratory interface, you know.", "我的胸口可不是实验室的操作界面，懂吗？",
+         "我心口唔係實驗室嘅操作介面，你明唔明呀？", "내 가슴은 실험실 인터페이스가 아니거든. 알아들었어?"),
+        ("Honestly... your lack of basic social decorum is astounding.", "本当に……あなたの基本的な社会礼儀のなさには、驚かされるわ。",
+         "Honestly, your lack of basic social decorum is astounding.", "真是的。你连最基本的社交礼仪都不懂，真让我吃惊。",
+         "真係，你連最基本嘅禮貌都唔識，真係令我大開眼界。", "정말이지, 기본적인 예의가 이렇게까지 없다니 놀라울 정도야."),
+    ]),
+    2: _recordings("head", [
+        ("“Mmmmm…”", "ん……",
+         "Mmm.", "嗯。", "唔。", "음."),
+        ("“Mm… this isn’t bad.”", "ん……悪くない。",
+         "Mm, this isn't bad.", "嗯，还不错。", "唔，都唔錯喎。", "음, 나쁘지 않네."),
+        ("“Just a little longer…”", "もう少しだけ……",
+         "Just a little longer.", "再一小会儿。", "再一陣就好。", "조금만 더."),
+        ("…I mean, you don’t have to stop.", "……つまり、止めなくていいってこと。",
+         "I mean, you don't have to stop.", "我是说，你不用停。", "即係話，你唔使停。", "그러니까, 굳이 멈출 필요는 없다고."),
+        ("Mm… right there is just right", "ん……そこ、ちょうどいい",
+         "Mm, right there. That's perfect.", "嗯，就那儿，刚刚好。", "唔，就嗰度啱啱好。", "음, 거기가 딱 좋아."),
+        ("Hey… don’t treat me like a child.", "へい……子供扱いしないで。",
+         "Hey, don't treat me like a child.", "喂，别把我当小孩子。", "喂，咪當我細路仔啦。", "야, 어린애 취급하지 마."),
+        ("...I'm not a child, you know.", "……子供じゃないの、分かってる？",
+         "I'm not a child, you know.", "我又不是小孩子，你知道吧？", "我唔係細路仔㗎，你知㗎可？", "나 어린애 아니거든. 알고 있지?"),
+        ("W-What…? Why all of a sudden?", "な、なんで、急に？",
+         "Wha, what? Why all of a sudden?", "怎，怎么突然这样？", "做，做乜突然間咁呀？", "왜, 왜 갑자기?"),
+        ("…I’m starting to feel kind of sleepy.", "……ちょっと、睡たい気がする。",
+         "I'm starting to feel kind of sleepy.", "我好像有点困了。", "我好似有啲眼瞓喇。", "조금 졸려 오는 것 같아."),
+        ("Mmm… honestly…", "ん……正直に言うと……",
+         "Mmm. To be honest.", "嗯，说实话呀。", "唔，講真呀。", "음, 솔직히 말하면."),
+        ("I-It’s not like it feels good or anything… mm…", "い、気持ちいいとかじゃ……ん……",
+         "I, it's not like it feels good or anything. Mm.", "才，才没有觉得舒服呢。嗯。",
+         "先，先唔係覺得舒服呀。唔。", "기, 기분이 좋다거나 그런 건 아니고. 음."),
+    ]),
+    4: _recordings("arm", [
+        ("Hm? What is it?", "ん？どうしたの？",
+         "Hm? What is it?", "嗯？怎么了？", "嗯？咩事呀？", "응? 무슨 일이야?"),
+        ("You could just call my name.", "名前を呼べばいいでしょ。",
+         "You could just call my name.", "叫我一声就行了嘛。", "嗌我個名咪得囉。", "그냥 내 이름을 부르면 되잖아."),
+        ("Yes, yes. I'm listening.", "はいはい、聞いてるわよ。",
+         "Yes, yes. I'm listening.", "好好好，我听着呢。", "得喇得喇，我聽緊呀。", "그래, 그래. 듣고 있어."),
+        ("What's with the poking?", "さっきから、何つついてるの？",
+         "What's with all the poking?", "你干嘛一直戳我？", "你做乜係咁篤我呀？", "아까부터 왜 자꾸 콕콕 찔러?"),
+        ("There's no button there, you know.", "そこにボタンなんてないわよ。",
+         "There's no button there, you know.", "那儿可没有按钮。", "嗰度冇掣㗎。", "거기 버튼 같은 거 없거든."),
+        ("Need something, or are you just bored?", "何か用？それとも、暇なだけ？",
+         "Need something, or are you just bored?", "找我有事？还是闲得慌？", "搵我有事呀？定係得閒冇嘢做呀？", "무슨 일이야? 아니면 그냥 심심해?"),
+        ("All right, you have my attention. What is it?", "わかった、ちゃんと聞くから。どうしたの？",
+         "All right, I'm listening. What is it?", "好啦，我听着呢。怎么了？", "好喇，我聽住。咩事呀？", "알았어, 제대로 들을게. 무슨 일이야?"),
+        ("You really can't sit still, can you?", "ほんと、落ち着きがないわね。",
+         "You really can't sit still, can you?", "你还真是一刻都闲不住啊。", "你真係一刻都唔安樂喎。", "정말 한시도 가만히 못 있네."),
+    ]),
+    5: _recordings("belly", [
+        ("Um... What are you doing?", "あの……何してるの？",
+         "Um, what are you doing?", "那个，你在干嘛？", "喂，你做緊乜呀？", "저기, 뭐 하는 거야?"),
+        ("I'm not a cat, you know.", "私、猫じゃないんだけど。",
+         "I'm not a cat, you know.", "我又不是猫。", "我又唔係貓。", "나 고양이 아니거든."),
+        ("Mm... That tickles a little.", "んっ……ちょっとくすぐったい。",
+         "Mm, that tickles a little.", "嗯，有点痒。", "唔，有啲痕呀。", "읏, 좀 간지러워."),
+        ("You're getting awfully comfortable, aren't you?", "ずいぶん遠慮がなくなったわね。",
+         "You're getting awfully comfortable, aren't you?", "你现在还真是一点都不客气了啊。", "你而家真係一啲都唔客氣喎。", "이젠 아주 스스럼이 없어졌네."),
+        ("Don't expect me to purr.", "喉を鳴らしたりしないからね。",
+         "Don't expect me to purr.", "别指望我像猫一样呼噜呼噜的。", "咪諗住我會好似隻貓咁咕嚕咕嚕呀。", "고양이처럼 가르랑거릴 거라곤 기대하지 마."),
+        ("Honestly... Is this your idea of taking a break?", "もう……これがあなたの息抜きなわけ？",
+         "Honestly, is this your idea of taking a break?", "真是的，你就这么放松啊？", "真係服咗你，你就係咁樣唞氣㗎？", "참나, 넌 이런 식으로 쉬는 거야?"),
+        ("Gently, okay? I just ate.", "優しくしてよね。さっき食べたばかりなんだから。",
+         "Gently, okay? I just ate.", "轻一点，好吗？我才刚吃完饭。", "輕手啲得唔得？我啱啱先食完飯。", "살살 해, 알았지? 나 방금 밥 먹었단 말이야."),
+        ("You look oddly pleased with yourself.", "なんだか妙に満足そうね。",
+         "You look oddly pleased with yourself.", "你看起来怎么还挺得意的。", "你個樣又好似幾得戚喎。", "왠지 묘하게 뿌듯해 보이네."),
+    ]),
+    6: _recordings("neck", [
+        ("Mm—hey, that tickles.", "んっ……ちょっと、くすぐったいんだけど。",
+         "Mm, hey, that tickles.", "嗯，喂，有点痒啦。", "唔，喂，好痕㗎。", "읏, 잠깐. 간지럽잖아."),
+        ("You could just say my name.", "名前を呼べばいいでしょ。",
+         "You could just say my name.", "叫我一声就行了嘛。", "嗌我個名咪得囉。", "그냥 내 이름을 부르면 되잖아."),
+        ("You startled me... What is it?", "びっくりした……どうしたの？",
+         "You startled me. What is it?", "吓我一跳。怎么了？", "嚇咗我一跳。咩事呀？", "깜짝이야. 무슨 일이야?"),
+        ("Honestly... I was trying to think.", "もう……今、考え事してたのに。",
+         "Honestly, I was trying to think.", "真是的，我刚才在想事情呢。", "真係嘅，我頭先諗緊嘢㗎嘛。", "아, 나 지금 생각 중이었는데."),
+        ("Was that reaction really so entertaining?", "今の反応、そんなに面白かった？",
+         "Was that reaction really so entertaining?", "我刚才的反应有那么好笑吗？", "我頭先個反應有咁好笑咩？", "방금 내 반응이 그렇게 재밌었어?"),
+        ("If you want my attention, you could just ask.", "構ってほしいなら、そう言えばいいのに。",
+         "If you want my attention, you could just ask.", "想让我理你就直说嘛。", "想我理你咪出聲囉。", "나한테 관심 받고 싶으면 그냥 말로 해."),
+        ("My neck's ticklish... Watch where you're touching.", "首はくすぐったいんだから……触る場所、気をつけてよ。",
+         "My neck's ticklish. Watch where you're touching.", "我脖子怕痒，注意点，别乱碰。", "我條頸好怕痕㗎，你小心啲，咪亂掂。", "목은 간지럼 탄단 말이야. 어디 만지는지 좀 조심해."),
+        ("I'm not upset. You just caught me off guard.", "別に怒ってないわよ。ちょっとびっくりしただけ。",
+         "I'm not upset. You just caught me off guard.", "我没生气，只是吓了一跳。", "我冇嬲呀，不過畀你嚇一嚇啫。", "화난 거 아니야. 그냥 좀 놀랐을 뿐이야."),
+    ]),
 }

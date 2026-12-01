@@ -6,7 +6,6 @@ import origin_guard
 from chat import (
     getOutputPacked,
     generate_greeting,
-    apply_interaction_trust,
     regenerateReply,
     regenerate_greeting,
     setKey,
@@ -14,7 +13,6 @@ from chat import (
     resetMemory,
     setLLMModel,
     getLLMModel,
-    SpecialInteraction,
     setPersonality,
     getPersonality,
     reset_llm,
@@ -23,6 +21,7 @@ from chat import (
     GreetingSuperseded,
 )
 
+import action_lines
 import attachments
 import gifs
 import picker
@@ -53,6 +52,7 @@ from update_routes import routes as update_routes
 import speech_text
 import stats
 import timing
+import touch_reactions
 import voice_gate
 import providers
 import reply_errors
@@ -240,7 +240,6 @@ _speech_requests_lock = threading.Lock()
 # a settings-save re-fire landing mid-generation would otherwise start a
 # second wake-up and double her first line.
 _wake_gate = threading.Lock()
-_reaction_audio_dir = Path(__file__).resolve().parent / "assets" / "reaction_audio"
 
 
 def _unlink_voice(assistant_id) -> None:
@@ -456,28 +455,51 @@ def _register_speech(speech_id, jps_text, assistant_id, fixed_english="") -> Non
     voice_gate.expect(speech_id)
 
 
+def _speech_display_line(assistant_id):
+    try:
+        return memory.get_message_content(assistant_id) or ""
+    except Exception:
+        return ""
+
+
 def _voice_for_speech(jps_text, assistant_id, fixed_english=""):
     """(the text her voice speaks, the engine language), decided AT REQUEST
     TIME through voice_lang: the voice language may have changed since the
-    speech id was minted. ja is today's path byte-for-byte; another language
+    speech id was minted. Another language
     uses the reply's saved display line when it exists yet, else translates
-    the Japanese line itself (the "start voice early" mode). Any failure
-    speaks her Japanese - her voice never goes silent because of this."""
-    if voice_lang.get() == "ja":
-        return jps_text, "ja"
-    display_line = ""
-    if assistant_id and not fixed_english:
-        try:
-            display_line = memory.get_message_content(assistant_id) or ""
-        except Exception:
-            display_line = ""
+    the Japanese line itself (the "start voice early" mode). A translation
+    failure falls back to the cleaned Japanese dialogue."""
+    display_line = (_speech_display_line(assistant_id)
+                    if assistant_id and not fixed_english and voice_lang.get() != "ja" else "")
     try:
         return voice_lang.voice_text(jps_text, display_line,
                                      message_id=assistant_id,
                                      fixed_english=fixed_english)
     except Exception as exc:
         print(f"[Flask] Voice language failed, speaking Japanese: {exc!r}")
-        return jps_text, "ja"
+        return voice_lang.clean(jps_text), "ja"
+
+
+def _speech_clip_name(assistant_id, lang, japanese):
+    marked = action_lines.ambiguous_for_voice(japanese)
+    if not marked and lang != "ja":
+        marked = action_lines.ambiguous_for_voice(_speech_display_line(assistant_id))
+    return voice_lang.clip_name(assistant_id, lang, speech_only=marked)
+
+
+_SILENT_SAMPLE_RATE = 24000
+_SILENT_DURATION_S = 0.1
+
+
+def _silent_speech():
+    from io import BytesIO
+    import wave
+
+    output = BytesIO()
+    with wave.open(output, "wb") as wav:
+        wav.setparams((1, 2, _SILENT_SAMPLE_RATE, 0, "NONE", ""))
+        wav.writeframes(bytes(int(_SILENT_SAMPLE_RATE * _SILENT_DURATION_S) * wav.getsampwidth()))
+    return Response(output.getvalue(), mimetype="audio/wav", headers={"Cache-Control": "no-store"})
 
 
 # pre:
@@ -507,11 +529,104 @@ def _voice_for_speech(jps_text, assistant_id, fixed_english=""):
 #     data: {"phase": "aside", "assistant_id", "response", "japanese", "speech_id"}
 #     data: {"phase": "reply", ...}            (last)
 #     data: {"phase": "error", "message"}      (last)
-WEB_STREAM_KEEPALIVE = 15.0   # seconds between keep-alive comments
+SSE_KEEPALIVE = 15.0   # seconds between keep-alive comments
 
 
 def _sse(payload: dict) -> str:
     return "data: " + json.dumps(payload, ensure_ascii=False) + "\n\n"
+
+
+def _sse_response(events):
+    response = Response(events, mimetype="text/event-stream")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+_LIVE_TERMINAL = {"reply", "text", "error", "cancelled", "superseded"}
+
+
+def _live_events(events, *, on_disconnect=None, show_slow=True):
+    slow_at = time.monotonic() + reply_jobs.SLOW_REPLY_S if show_slow else None
+    finished = False
+    try:
+        while True:
+            if slow_at is not None and time.monotonic() >= slow_at:
+                yield _sse({"phase": "status", "step": "slow", "text": ""})
+                slow_at = None
+            timeout = SSE_KEEPALIVE if slow_at is None else min(
+                SSE_KEEPALIVE, max(0.0, slow_at - time.monotonic()))
+            try:
+                event = events.get(timeout=timeout)
+            except queue.Empty:
+                if slow_at is None or time.monotonic() < slow_at:
+                    yield ": keep-alive\n\n"
+                continue
+            finished = event["phase"] in _LIVE_TERMINAL
+            yield _sse(event)
+            if finished:
+                return
+    except GeneratorExit:
+        if on_disconnect is not None and not finished:
+            on_disconnect()
+        raise
+
+
+def _status_event(step, text):
+    return {"phase": "status", "step": step, "text": text}
+
+
+def _live_reply_stream(job, run):
+    events = queue.Queue()
+    job.on_cancel = lambda: events.put({"phase": "cancelled"})
+    job.listen(lambda step, text: events.put(
+        {"phase": "ready", "job_id": job.id, "user_id": job.anchor_id}
+        if step == "ready" else _status_event(step, text)))
+
+    def runner():
+        terminal = None
+        timing.start_reports()
+        try:
+            with reply_jobs.work(job):
+                for event in run(events.put):
+                    if event["phase"] in _LIVE_TERMINAL:
+                        terminal = event
+                    else:
+                        events.put(event)
+        except reply_jobs.Cancelled:
+            if job.state != "cancelled":
+                terminal = {"phase": "cancelled"}
+        except Exception as exc:
+            try:
+                state = reply_jobs.fail(job)
+            except Exception as outcome_error:
+                state, exc = "failed", outcome_error
+            if state != "cancelled":
+                print("[Flask] LLM failure during live reply:", type(exc).__name__)
+                terminal = {"phase": "error", **_error_json(exc)}
+        finally:
+            if terminal is None or not terminal.get("incomplete"):
+                reply_jobs.finish(job)
+        if terminal is not None:
+            events.put(terminal)
+
+    threading.Thread(target=runner, daemon=True).start()
+    return _sse_response(_live_events(events))
+
+
+def _emit_aside(emit, assistant_id, pack):
+    speech_id = uuid.uuid4().hex
+
+    def register():
+        _register_speech(speech_id, pack.assistant_reply_JPS, assistant_id)
+        return speech_id
+
+    def revoke(key):
+        with _speech_requests_lock:
+            _speech_requests.pop(key, None)
+
+    reply_jobs.effect(register, revoke)
+    emit({"phase": "aside", "assistant_id": assistant_id, "response": pack.assistant_reply_ENG,
+          "japanese": pack.assistant_reply_JPS, "speech_id": speech_id})
 
 
 def _web_stream(work, finish, with_aside: bool, job=None):
@@ -520,12 +635,7 @@ def _web_stream(work, finish, with_aside: bool, job=None):
     events = queue.Queue()
 
     def on_aside(assistant_id, pack):
-        speech_id = uuid.uuid4().hex
-        _register_speech(speech_id, pack.assistant_reply_JPS, assistant_id)
-        events.put(("aside", {"phase": "aside", "assistant_id": assistant_id,
-                              "response": pack.assistant_reply_ENG,
-                              "japanese": pack.assistant_reply_JPS,
-                              "speech_id": speech_id}))
+        _emit_aside(lambda event: events.put(("aside", event)), assistant_id, pack)
 
     def runner():
         chat._turn.progress = lambda step, text: events.put(
@@ -552,7 +662,7 @@ def _web_stream(work, finish, with_aside: bool, job=None):
     def generate():
         while True:
             try:
-                kind, payload = events.get(timeout=WEB_STREAM_KEEPALIVE)
+                kind, payload = events.get(timeout=SSE_KEEPALIVE)
             except queue.Empty:
                 yield ": keep-alive\n\n"
                 continue
@@ -566,9 +676,7 @@ def _web_stream(work, finish, with_aside: bool, job=None):
                 yield _sse(finish(payload))
                 return
 
-    response = Response(generate(), mimetype="text/event-stream")
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    return _sse_response(generate())
 
 
 # --- Pictures the user attaches (attachments Phase 1, 2026-10-26) --------------
@@ -1075,15 +1183,37 @@ def _reply_payload(conv, user_id, assistant_id, display, spoken):
 def reply_status(conversation_id):
     if not memory.conversation_exists(conversation_id):
         abort(404)
-    busy = reply_jobs.current(conversation_id) is not None
+    job = reply_jobs.current(conversation_id)
+    busy = job is not None
     request_id = client_context.request_uuid(request.args.get("request_id"))
     user_id, reply = (None, None) if busy else memory.load_request_turn(conversation_id, request_id)
     busy = busy or reply_jobs.current(conversation_id) is not None
-    state = "busy" if busy else "done" if reply else "interrupted" if user_id else "unknown"
+    outcome = memory.load_reply_outcome(conversation_id, user_id) if user_id is not None and not reply else None
+    state = ("busy" if busy else "done" if reply else outcome if outcome in ("cancelled", "failed")
+             else "interrupted" if user_id else "unknown")
     response = jsonify({"busy": busy, "state": state, "conversation_id": conversation_id,
-                        "user_id": user_id, "assistant_id": reply[0] if reply else None})
+                        "user_id": user_id, "assistant_id": reply[0] if reply else None,
+                        **reply_jobs.progress_fields(job)})
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+@application.route("/conversations/<int:conv>/reply-jobs/<uuid:job_id>/cancel", methods=["POST"])
+def cancel_reply(conv, job_id):
+    return jsonify({"state": reply_jobs.cancel(conv, str(job_id))})
+
+
+@application.route("/conversations/<int:conv>/messages/<int:message_id>/reply-outcome", methods=["DELETE"])
+def dismiss_reply_outcome(conv, message_id):
+    job = reply_jobs.claim(conv)
+    if job is None:
+        return _busy_reply(conv)
+    try:
+        if not memory.dismiss_reply_outcome(conv, message_id):
+            abort(404)
+        return jsonify({"status": "ok"})
+    finally:
+        reply_jobs.finish(job)
 
 
 @application.route("/", methods=["POST"])
@@ -1107,7 +1237,8 @@ def ask_again(conv, message_id):
 
 
 def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
-    job = reply_jobs.claim(conv, request_id)
+    live = content.get("live_reply") is True
+    job = reply_jobs.claim(conv, request_id, recovery=live)
     if job is None:
         return _busy_reply(conv)
     handed_off = False
@@ -1149,8 +1280,30 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
                 return _reply_payload(conv_id, user_id, assistant_id,
                                       pack.assistant_reply_ENG, pack.assistant_reply_JPS)
 
-            response = _web_stream(lambda: getOutputPacked(user_input, attachment_ids, **options),
-                                   finish, with_aside=existing_user_id is None, job=job)
+            def work():
+                return getOutputPacked(user_input, attachment_ids, **options)
+
+            def live_web(emit):
+                chat._turn.aside_emit = (lambda mid, pack: _emit_aside(emit, mid, pack)
+                                         ) if existing_user_id is None else None
+                try:
+                    result = work()
+                    reply_jobs.report("preparing_voice")
+                    yield finish(result)
+                finally:
+                    chat._turn.aside_emit = None
+
+            response = (_live_reply_stream(job, live_web) if live else
+                        _web_stream(work, finish, with_aside=existing_user_id is None, job=job))
+            handed_off = True
+            return response
+
+        if live:
+            def live_voice(_emit):
+                turn = chat.getOutputPackedVoiceFirst(user_input, attachment_ids, job=job, **options)
+                yield from _voice_first_events(turn, content, started)
+
+            response = _live_reply_stream(job, live_voice)
             handed_off = True
             return response
 
@@ -1167,6 +1320,10 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
 
 
 def _voice_first_response(turn, content, started):
+    return _sse_response(_sse(event) for event in _voice_first_events(turn, content, started))
+
+
+def _voice_first_events(turn, content, started):
     timing.line_ready(turn.assistant_id, started)
     print("\n[Flask]: JPS (voice-first call 1):", turn.pack.assistant_reply_JPS)
 
@@ -1179,51 +1336,33 @@ def _voice_first_response(turn, content, started):
     if voice_ready is not None:
         voice_ready(speech_id, hold_english=bool(content.get("voice_early")))
 
-    def generate():
-        yield "data: " + json.dumps(
-            {"phase": "voice", "speech_id": speech_id, "user_id": turn.user_id,
+    yield {"phase": "voice", "speech_id": speech_id, "user_id": turn.user_id,
              "assistant_id": turn.assistant_id, "conversation_id": turn.conv_id,
              "japanese": turn.pack.assistant_reply_JPS,
-             "doc_reads": memory.load_message_doc_reads(turn.assistant_id)},
-            ensure_ascii=False) + "\n\n"
-        # Wait (bounded) for the background English backfill; her voice is
-        # already playing by the time this line runs. Longer than the voice
-        # gate's cap (90 s): in "early" mode on a processor voice the English
-        # line is written only after she finished speaking.
-        # 2026-11-19: a rate-limited English line waits and retries in the
-        # background; the page is told at once ("text_pending" -> it shows
-        # "Translation loading..." with her Japanese line). Bounded by the
-        # voice wait + the retry wait.
-        pending = getattr(turn, "en_pending", None)
-        deadline = time.monotonic() + 300.0
-        english = None
-        if pending is not None:
-            told = False
-            while time.monotonic() < deadline:
-                if getattr(turn, "_en_event").wait(1.0):
-                    break
-                if not told and pending.is_set():
-                    told = True
-                    yield "data: " + json.dumps(
-                        {"phase": "text_pending", "assistant_id": turn.assistant_id},
-                        ensure_ascii=False) + "\n\n"
-            english = turn.wait_en(timeout=0.1)
-        else:
-            english = turn.wait_en(timeout=180.0)
-        failed = bool(getattr(turn, "en_failed", False))
-        incomplete = pending is not None and not turn._en_event.is_set()
-        error = getattr(turn, "en_error", "")
-        yield "data: " + json.dumps(
-            {"phase": "text", "assistant_id": turn.assistant_id, "response": english,
+             "doc_reads": memory.load_message_doc_reads(turn.assistant_id)}
+    # In early-voice mode on a processor, English waits until speech finishes.
+    # A rate limit can also put translation into its own background retry.
+    pending = getattr(turn, "en_pending", None)
+    deadline = time.monotonic() + 300.0
+    if pending is not None:
+        told = False
+        while time.monotonic() < deadline:
+            if turn._en_event.wait(1.0):
+                break
+            if not told and pending.is_set():
+                told = True
+                yield {"phase": "text_pending", "assistant_id": turn.assistant_id}
+        english = turn.wait_en(timeout=0.1)
+    else:
+        english = turn.wait_en(timeout=180.0)
+    failed = bool(getattr(turn, "en_failed", False))
+    incomplete = pending is not None and not turn._en_event.is_set()
+    error = getattr(turn, "en_error", "")
+    yield {"phase": "text", "assistant_id": turn.assistant_id, "response": english,
              # True: no English line - "response" is her Japanese line (old
              # clients show it); the page shows "Translate again" instead.
              "translation_failed": failed, "incomplete": incomplete,
-             **({"message": error} if error else {})},
-            ensure_ascii=False) + "\n\n"
-
-    response = Response(generate(), mimetype="text/event-stream")
-    response.headers["Cache-Control"] = "no-store"
-    return response
+             **({"message": error} if error else {})}
 
 @application.route("/speech/<speech_id>", methods=["GET"])
 def speech(speech_id):
@@ -1241,12 +1380,15 @@ def speech(speech_id):
     # voice language may have changed since the id was minted, and the
     # display line may not be written yet ("start voice early").
     text, lang = _voice_for_speech(jps_text, assistant_id, fixed_english)
+    if not text:
+        voice_gate.finished(speech_id)
+        return _silent_speech()
     save_path = None
     rel = None
     if assistant_id:
         # A non-ja clip carries its language in the name, so a Japanese
         # clip is never replayed for an English request (voice_lang).
-        rel = "generated/" + voice_lang.clip_name(assistant_id, lang)
+        rel = "generated/" + _speech_clip_name(assistant_id, lang, jps_text)
         save_path = Path(__file__).resolve().parent / rel
     voice_gate.started(speech_id)
     watch = timing.VoiceWatch(assistant_id)
@@ -1300,7 +1442,7 @@ def speech(speech_id):
 @application.route("/reaction_audio/<path:filename>", methods=["GET"])
 def reaction_audio(filename):
     # Serve prerecorded interaction lines from backend/assets/reaction_audio.
-    response = send_from_directory(_reaction_audio_dir, filename, conditional=True)
+    response = send_from_directory(voice_lang.REACTION_AUDIO_DIR, filename, conditional=True)
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -1363,7 +1505,9 @@ def getCurrLLMModel():
 def getMemory():
     print("[Flask] /getMemory triggered")
     conv = _conversation_from(request.get_json(silent=True) or {})
-    response = jsonify({"status": "ok", "messages": memory.load_memory_raw(conv),
+    touch_outcomes = []
+    response = jsonify({"status": "ok", "messages": memory.load_memory_raw(conv, touch_outcomes=touch_outcomes),
+                        "touch_outcomes": touch_outcomes,
                         "conversation_id": conv})
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -1427,35 +1571,166 @@ def default_answer():
     return jsonify({"status": "ok"})
 
 
-# pre: Interaction number is given. e.g., 1,2,3
-# post: use SpecialInteraction() from chat to update accordingly
+def _recorded_touch_payload(reply):
+    audio = voice_lang.reaction_clip_path(reply["audio_url"])
+    audio_url = "/reaction_audio/" + Path(audio).name if audio else None
+    return {"status": "ok", **reply, "audio_url": audio_url}
+
+
 @application.route("/doSpecialInteraction", methods=["POST"])
 def doSpecialInteraction():
+    trace = touch_reactions.TouchLog()
     data = request.get_json(silent=True)
     interaction_value = data.get("interaction_value") if isinstance(data, dict) else None
     if type(interaction_value) is not int:
+        trace("failed", error_type="InvalidInteraction")
         return jsonify({"message": "Interaction must be an integer"}), 400
-    try:
-        reply = SpecialInteraction(interaction_value)
-    except ValueError:
+    spot = touch_reactions.legacy_spot(interaction_value)
+    if spot is None:
+        trace("failed", error_type="UnknownInteraction")
         return jsonify({"message": "Unknown interaction"}), 400
+    trace.received((touch_reactions.Burst(spot, 1, 0, None),))
     try:
-        apply_interaction_trust(interaction_value)
-    except Exception:
-        pass
+        reply = touch_reactions.recorded_reaction(memory.load_active_conversation(), spot)
+    except touch_reactions.Superseded as exc:
+        trace("superseded", why=str(exc) or "conversation changed")
+        return jsonify({"message": "Conversation not found"}), 404
+    except Exception as exc:
+        trace("failed", error_type=type(exc).__name__)
+        raise
+    trace("saved", duration_s=f"{time.monotonic() - trace.started:.2f}")
+    reply.pop("touch_detail", None)
+    return jsonify(_recorded_touch_payload(reply))
 
-    # chat.py stores reaction recordings relative to backend/. Convert those
-    # internal paths into a browser-facing Flask endpoint.
-    audio_url = reply.get("audio_url")
-    prefix = "assets/reaction_audio/"
-    if isinstance(audio_url, str) and audio_url.startswith(prefix):
-        reply = {
-            **reply,
-            "audio_url": "/reaction_audio/" + audio_url[len(prefix):],
-        }
 
-    return jsonify({"status": "ok", **reply,
-                    "conversation_id": memory.load_active_conversation()})
+@application.route("/touchReactionSetting", methods=["GET", "POST"])
+def touch_reaction_setting():
+    if request.method == "GET":
+        return jsonify({"value": touch_reactions.load_mode()})
+    data = request.get_json(silent=True)
+    try:
+        value = touch_reactions.save_mode(data.get("value") if isinstance(data, dict) else None)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify({"value": value})
+
+
+def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=None,
+                  trace=None, retry_id=None):
+    trace = trace or touch_reactions.TouchLog()
+    try:
+        if mode == touch_reactions.PRE_RECORDED:
+            trace.received(burst.bursts, interrupted=burst.interrupted)
+            if not touch_reactions.has_recording(burst.bursts[0].spot):
+                trace("failed", error_type="NoRecording")
+                return {"message": "No recorded line for this spot"}, 400
+            payload = _recorded_touch_payload(touch_reactions.recorded_reaction(
+                conversation_id, burst.bursts[0].spot, after_user_id=burst.after_user_id,
+                burst=burst.bursts[0],
+            ))
+            trace("saved", duration_s=f"{time.monotonic() - trace.started:.2f}")
+            return payload, 200
+        available = memory.load_ceremony_state() == memory.CEREMONY_DONE and has_api_key()
+        reply, owns_speech = touch_reactions.natural_reaction(
+            conversation_id, burst, on_accepted=on_accepted, on_status=on_status, trace=trace,
+            retry_id=retry_id, model_available=available,
+        )
+        if owns_speech:
+            reply = {**reply, "speech_id": _mint_speech_id_text(reply["japanese"], reply["response_id"])}
+        return {"status": "ok", **reply}, 200
+    except touch_reactions.Superseded as exc:
+        trace("superseded", why=str(exc) or "conversation changed")
+        return {"superseded": True}, 409
+    except reply_jobs.Cancelled:
+        trace("cancelled")
+        return {"cancelled": True}, 409
+    except TimeoutError:
+        trace("timed out")
+        return {"message": "Touch reaction timed out"}, 504
+    except Exception as exc:
+        trace("failed", error_type=type(exc).__name__)
+        return {"message": "Touch reaction failed"}, 503 if isinstance(exc, touch_reactions.TouchUnavailable) else 502
+
+
+def _touch_terminal_event(payload, status_code):
+    if status_code == 200:
+        return {"phase": "reply", **payload}
+    phase = "cancelled" if payload.get("cancelled") else "superseded" if status_code == 409 else "error"
+    return {"phase": phase, "status_code": status_code, **payload}
+
+
+def _touch_stream(conversation_id, burst, mode, *, live=False, retry_id=None):
+    events = queue.Queue()
+    trace = touch_reactions.TouchLog()
+
+    def accepted(detail, joined, job_id):
+        events.put({"phase": "accepted", "touch_detail": detail, "joined": joined,
+                    **({"job_id": job_id} if live else {})})
+
+    def runner():
+        payload, status_code = _touch_result(
+            conversation_id, burst, mode, on_accepted=accepted, trace=trace, retry_id=retry_id,
+            on_status=(lambda step, text: events.put(_status_event(step, text))) if live else None,
+        )
+        events.put(_touch_terminal_event(payload, status_code))
+
+    # The request can finish saving the pair even if the page closes its stream.
+    threading.Thread(target=runner, daemon=True).start()
+
+    return _sse_response(_live_events(events, on_disconnect=lambda: trace("client disconnected"),
+                                      show_slow=live))
+
+
+@application.route("/conversations/<int:conversation_id>/touch", methods=["POST"])
+def touch_conversation(conversation_id):
+    data = request.get_json(silent=True)
+    stream = (isinstance(data, dict) and data.get("mode") == touch_reactions.NATURAL
+              and data.get("stream") is True)
+
+    def reject(payload, status_code):
+        if stream:
+            return _sse_response(iter((_sse(_touch_terminal_event(payload, status_code)),)))
+        return jsonify(payload), status_code
+
+    try:
+        burst = touch_reactions.validate_burst(data)
+    except ValueError as exc:
+        touch_reactions.TouchLog()("failed", error_type=type(exc).__name__)
+        return reject({"message": str(exc)}, 400)
+    mode = touch_reactions.load_mode()
+    if data.get("mode") != mode:
+        trace = touch_reactions.TouchLog()
+        trace.received(burst.bursts, interrupted=burst.interrupted)
+        trace("superseded", why="touch mode changed")
+        return reject({"mode": mode, "superseded": True}, 409)
+    if stream:
+        return _touch_stream(conversation_id, burst, mode, live=data.get("live_reply") is True)
+    payload, status_code = _touch_result(conversation_id, burst, mode)
+    return jsonify(payload), status_code
+
+
+@application.route("/conversations/<int:conv>/touch-jobs", methods=["GET"])
+def touch_jobs(conv):
+    """Touch reactions still running in this chat (a reloaded page shows them again)."""
+    if not memory.conversation_exists(conv):
+        abort(404)
+    response = jsonify({"jobs": touch_reactions.active_touches(conv)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@application.route("/conversations/<int:conv>/touch-outcomes/<uuid:outcome_id>", methods=["DELETE", "POST"])
+def touch_outcome(conv, outcome_id):
+    key = str(outcome_id)
+    if request.method == "DELETE":
+        return (jsonify({"status": "ok"}) if touch_reactions.delete_outcome(conv, key)
+                else (jsonify({"message": "Touch response is unavailable"}), 409))
+    saved = memory.load_touch_retry(conv, key)
+    if saved is None:
+        abort(404)
+    # A retry is a new reaction to the same gesture in the current chat.
+    burst = touch_reactions.validate_burst({**saved, "after_user_id": memory.latest_user_message_id(conv)})
+    return _touch_stream(conv, burst, touch_reactions.NATURAL, live=True, retry_id=key)
 
 
 @application.route("/getWebAccess", methods=["GET"])
@@ -1629,12 +1904,14 @@ def edit_message(message_id):
 @application.route("/memory/<int:message_id>", methods=["DELETE"])
 def delete_message(message_id):
     titled = attachments.picture_titled_chat(message_id)   # (before the row is gone)
-    if not memory.delete_message(message_id):
+    paired_ids = []
+    if not memory.delete_message(message_id, paired_ids=paired_ids):
         return jsonify({"message": "Message not found"}), 404
-    _unlink_voice(message_id)
+    for deleted_id in paired_ids or [message_id]:
+        _unlink_voice(deleted_id)
     if titled is not None:
         attachments.untitle_chat(titled)   # its title came from the deleted picture
-    return jsonify({"status": "ok"})
+    return jsonify({"status": "ok", **({"deleted_ids": paired_ids} if paired_ids else {})})
 
 
 # pre: at least one assistant reply exists in memory
@@ -1727,17 +2004,28 @@ def activate_version():
     return jsonify({"status": "ok", "activated_id": activated})
 
 
+def _recorded_replay(audio):
+    clip = voice_lang.reaction_clip_path(audio)
+    if clip is None:
+        abort(404)
+    return jsonify({"status": "ok", "audio_url": "/message_audio/" + clip})
+
+
 # pre: message_id is an assistant reply with a saved Japanese voice line
 # post: its voice is (re)synthesized on demand when the file is missing, so
 #       any reply can be replayed even after its file was pruned by the cap
 @application.route("/memory/<int:message_id>/voice", methods=["POST"])
 def regenerate_voice(message_id):
-    japanese = memory.get_message_japanese(message_id)
+    japanese, audio = memory.get_message_voice(message_id)
+    if voice_lang.is_reaction_clip(audio):
+        return _recorded_replay(audio)
     if japanese is None:
         return jsonify({"message": "This reply has no saved voice line to re-speak."}), 400
     # The CURRENT voice language decides the text and the clip's name.
     text, lang = _voice_for_speech(japanese, message_id)
-    rel = "generated/" + voice_lang.clip_name(message_id, lang)
+    if not text:
+        return jsonify({"status": "ok", "silent": True})
+    rel = "generated/" + _speech_clip_name(message_id, lang, japanese)
     path = Path(__file__).resolve().parent / rel
     if not path.exists():
         ok = (renderVoiceToPath(text, path) if lang == "ja"
@@ -1760,12 +2048,16 @@ _GENERATED_DIR = Path(__file__).resolve().parent / "generated"
 
 @application.route("/memory/<int:message_id>/speak", methods=["POST"])
 def speak_message(message_id):
-    japanese = memory.get_message_japanese(message_id)
+    japanese, audio = memory.get_message_voice(message_id)
+    if voice_lang.is_reaction_clip(audio):
+        return _recorded_replay(audio)
     if japanese is None:
         return jsonify({"message": "This reply has no saved voice line to re-speak."}), 400
     # Only the clip for the CURRENT voice language counts as saved: a
     # Japanese clip is never replayed for an English request (voice_lang).
-    name = voice_lang.clip_name(message_id, voice_lang.engine_lang())
+    if not voice_lang.clean(japanese):
+        return jsonify({"status": "ok", "silent": True})
+    name = _speech_clip_name(message_id, voice_lang.engine_lang(), japanese)
     rel = "generated/" + name
     if (_GENERATED_DIR / name).exists():
         memory.set_message_audio(message_id, rel)
@@ -2678,6 +2970,11 @@ def _voice_engine_reachable(timeout: float = 2.0) -> bool:
 # post: a stored voice line is streamed back for replay
 @application.route("/message_audio/<path:relpath>", methods=["GET"], merge_slashes=False)
 def message_audio(relpath):
+    # History may still hold a URL from before the voice language changed.
+    if voice_lang.is_reaction_clip(relpath):
+        relpath = voice_lang.reaction_clip_path(relpath)
+        if relpath is None:
+            abort(404)
     parts = relpath.split("/")
     if (parts[0] not in ("generated", "assets") or len(parts) < 2
             or any(part in ("", ".", "..") for part in parts)

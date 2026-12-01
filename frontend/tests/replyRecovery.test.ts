@@ -1,5 +1,9 @@
 import assert from "node:assert/strict";
-import { askAgain, getMemory, ReplyConflict, sendMessage } from "../src/api";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { askAgain, cancelReply, getMemory, ReplyConflict, sendMessage } from "../src/api";
+import { saveReplyEdit } from "../src/replyProgress";
+import { ReplyRecoveryActions } from "../src/components/ReplyRecoveryActions";
 import { guessDevice, parseDevice, saveDevicePreference, currentDevice } from "../src/clientContext";
 import {
   beginPendingTurn, editPendingTurn, keepSentDevice, markNotSent, optimisticUserMessage, pendingResend,
@@ -87,10 +91,17 @@ const savedQuestion = { id: 27, role: "user", content: "Saved question." };
 const greeting = { id: 28, role: "assistant", content: "Hello", is_greeting: true };
 const aside = { id: 29, role: "assistant", content: "Wait…", is_aside: true };
 const answered = { id: 30, role: "assistant", content: "Saved answer." };
+const touch = { id: 31, role: "assistant", content: "Oh!", is_touch: true };
 assert.equal(unansweredUserMessageId([savedQuestion, greeting, aside]), 27);
+assert.equal(unansweredUserMessageId([savedQuestion, touch]), 27);
+assert.equal(unansweredUserMessageId([savedQuestion, answered, touch]), undefined);
 assert.equal(unansweredUserMessageId([savedQuestion, greeting, aside, answered]), undefined);
 assert.equal(unansweredUserMessageId([savedQuestion, answered, { ...savedQuestion, id: 31 }]), 31);
 assert.equal(unansweredUserMessageId([savedQuestion, answered, { ...savedQuestion, id: undefined }]), undefined);
+assert.equal(unansweredUserMessageId([
+  savedQuestion, { id: 31, role: "user", content: "Newer question." }, { ...answered, reply_to: 27 },
+]), 31);
+assert.equal(unansweredUserMessageId([{ ...savedQuestion, reply_outcome: "dismissed" }]), undefined);
 
 const previousFetch = globalThis.fetch;
 const requests: { path: string; body?: string }[] = [];
@@ -136,7 +147,7 @@ try {
   assert.equal(composer.text(), "");
   assert.deepEqual(readPendingTurns(4), []);
   assert.deepEqual(JSON.parse(requests[0].body!), {
-    user_input: draft.text, attachment_ids: [12], conversation_id: 4, request_id: id, client: "glasses",
+    user_input: draft.text, attachment_ids: [12], conversation_id: 4, request_id: id, client: "glasses", live_reply: true,
   });
   assert.deepEqual(requests.slice(1).map(({ path }) => path),
     ["/conversations/4/reply-status", "/conversations/4/reply-status", "/getMemory"]);
@@ -145,11 +156,53 @@ try {
   assert.equal(retried.reply.userId, 27);
   assert.equal(await retried.text, "Now answered.");
   assert.deepEqual(requests[4], {
-    path: "/conversations/4/messages/27/ask-again", body: JSON.stringify({ voice_early: true }),
+    path: "/conversations/4/messages/27/ask-again", body: JSON.stringify({ voice_early: true, live_reply: true }),
   });
+
+  globalThis.fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith("/cancel")) {
+      assert.equal(init?.method, "POST");
+      assert.equal(path, "/conversations/4/reply-jobs/" + id + "/cancel");
+      return Response.json({ state: "cancelled" });
+    }
+    return Response.json({ messages: [{ ...saved, reply_outcome: "cancelled" }], touch_outcomes: [
+      { id, outcome: "cancelled", detail: [{ spot: "head", count: 1 }], after_user_id: saved.id },
+    ] });
+  };
+  assert.equal((await cancelReply(4, id)).state, "cancelled");
+  const reloaded = await getMemory(4);
+  assert.deepEqual(reloaded.map((row) => [row.role, row.reply_outcome, row.touch_outcome_id]), [
+    ["user", "cancelled", undefined], ["user", "cancelled", id],
+  ]);
+  const actionProps = {
+    disabled: false, retryDisabled: false, editing: false,
+    onRetry: () => {}, onEdit: () => {}, onDelete: () => {},
+  };
+  const touchActions = renderToStaticMarkup(createElement(ReplyRecoveryActions, {
+    ...actionProps, isTouch: reloaded[1].is_touch === true,
+  }));
+  assert.match(touchActions, /class="message-actions reply-recovery-actions"/);
+  assert.match(touchActions, /Retry<\/button>/);
+  assert.match(touchActions, /Delete<\/button>/);
+  assert.doesNotMatch(touchActions, /Edit before retrying/);
+  const typedActions = renderToStaticMarkup(createElement(ReplyRecoveryActions, {
+    ...actionProps, isTouch: reloaded[0].is_touch === true,
+  }));
+  assert.match(typedActions, /Edit before retrying<\/button>/);
 } finally {
   globalThis.fetch = previousFetch;
   saveDevicePreference("auto");
 }
+
+const actions: string[] = [];
+const save = async (text: string) => { actions.push("save " + text); return text; };
+const apply = (text: string) => { actions.push("show " + text); };
+const send = (text: string) => { actions.push("ask again with " + text); };
+await saveReplyEdit("Edited", save, apply);
+await saveReplyEdit("Edited again", save, apply, send);
+await assert.rejects(saveReplyEdit<string>("Offline", async () => { throw new Error("offline"); }, apply, send), /offline/);
+assert.deepEqual(actions, ["save Edited", "show Edited", "save Edited again", "show Edited again",
+  "ask again with Edited again"]);
 
 console.log("replyRecovery.test.ts: ok");

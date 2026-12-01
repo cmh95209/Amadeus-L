@@ -208,9 +208,13 @@ def call_with_retry(fn, *, profile="foreground", on_wait=None,
     spent = 0.0
     last_exc = None
     for attempt in range(1, total + 1):
+        reply_jobs.check_cancelled()
         try:
             return fn()
+        except reply_jobs.Cancelled:
+            raise
         except Exception as exc:  # noqa: BLE001 - only busy errors are caught
+            reply_jobs.check_cancelled()
             if not is_retryable(exc):
                 raise
             last_exc = exc

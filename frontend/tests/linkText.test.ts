@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { hrefFor, isKnownLink, knownLinkKeys, splitLinks, trimLink } from "../src/linkText";
+import { hrefFor, isKnownLink, knownLinkKeys, splitLinks, splitMessageText, trimLink } from "../src/linkText";
 import { normalizeSources } from "../src/sources";
 import { LinkedText } from "../src/components/LinkedText";
 
@@ -29,6 +29,19 @@ assert.equal(hrefFor("https://nodot"), null);
 // The text around links is kept exactly.
 const parts = splitLinks("A https://a.com/x B");
 assert.deepEqual(parts.map((p) => p.text), ["A ", "https://a.com/x", " B"]);
+
+const italic = "That is *really* odd.\n*頷く* **bold** \\*escaped\\* *unmatched";
+assert.deepEqual(splitMessageText(italic).filter((part) => part.italic).map((part) => part.text),
+  ["really", "頷く"]);
+assert.deepEqual(splitMessageText("[*label*](https://example.com/a*b) and *words*"), [
+  { text: "*label*", href: "https://example.com/a*b" },
+  { text: " and " },
+  { text: "words", italic: true },
+]);
+const withItalics = renderToStaticMarkup(createElement(LinkedText, { text: italic }));
+assert.match(withItalics, /<em translate="no">really<\/em>/);
+assert.match(withItalics, /\*\*bold\*\*/);
+assert.match(withItalics, /\\\*escaped\\\* \*unmatched/);
 
 // --- which of her links came from a real search in this reply.
 const sources = normalizeSources([

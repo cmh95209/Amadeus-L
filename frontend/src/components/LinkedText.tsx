@@ -1,4 +1,4 @@
-import { isKnownLink, splitLinks } from "../linkText";
+import { isKnownLink, splitMessageText } from "../linkText";
 import { EmojiText } from "../picker/EmojiText";
 
 // A chat message's text with its web links clickable (opened in a new tab).
@@ -7,9 +7,9 @@ import { EmojiText } from "../picker/EmojiText";
 // came from her memory and may be wrong or out of date.
 
 export function LinkedText({ text, known }: { text: string; known?: Set<string> }) {
-  const parts = splitLinks(text);
+  const parts = splitMessageText(text);
   // translate="no": chat text is never swapped by the page translator (i18n.ts).
-  if (!parts.some((p) => p.href)) return <span translate="no"><EmojiText text={text} /></span>;
+  if (!parts.some((p) => p.href || p.italic)) return <span translate="no"><EmojiText text={text} /></span>;
   return (
     <>
       {parts.map((part, i) =>
@@ -26,6 +26,8 @@ export function LinkedText({ text, known }: { text: string; known?: Set<string> 
               </span>
             )}
           </span>
+        ) : part.italic ? (
+          <em key={i} translate="no"><EmojiText text={part.text} /></em>
         ) : (
           <span key={i} translate="no"><EmojiText text={part.text} /></span>
         ),

@@ -7,6 +7,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import action_lines
 
 import reply_jobs
 
@@ -54,9 +55,10 @@ class TemporalContextTests(unittest.TestCase):
 
     def test_capture_precedes_insert_and_does_not_enter_memory(self):
         # Run the real orchestration function against a temporary SQLite store.
-        tree = ast.parse((ROOT / 'chat.py').read_text())
+        tree = ast.parse((ROOT / 'chat.py').read_text(encoding='utf-8'))
         functions = [n for n in tree.body if isinstance(n, ast.FunctionDef)
-                     and n.name in {'getOutputPacked', '_invoke_prompt'}]
+                     and n.name in {'getOutputPacked', '_save_user_for_reply', '_pictures_for_reply',
+                                    '_recoverable_reply', '_invoke_prompt', '_invoke_reply_model'}]
         now = datetime(2026, 9, 6, 18, 42).astimezone()
         captures = []
         reply = SimpleNamespace(assistant_reply_ENG='Welcome back.',
@@ -110,7 +112,8 @@ class TemporalContextTests(unittest.TestCase):
                      'attachments': SimpleNamespace(claim=lambda *a: [], release=lambda *a: None,
                                                     take_turn_reads=lambda: ""),
                      '_after_picture_turn': lambda *a: None,
-                     'cm_bridge': SimpleNamespace(save_turn=lambda *a, **k: None)}
+                     'cm_bridge': SimpleNamespace(save_turn=lambda *a, **k: None),
+                     'action_lines': action_lines}
             exec(compile(ast.Module(body=functions, type_ignores=[]), 'chat.py', 'exec'), scope)
             with patch.object(store, 'load_internal_context', side_effect=lambda **k: original_context(now, **k)):
                 scope['getOutputPacked']('Hello again')

@@ -1,5 +1,5 @@
-import { FormEvent, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { refreshLanguage } from "./i18n";
+import { FormEvent, Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
+import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
 import { currentDevice, loadDevicePreference, parseDevice, saveDevicePreference } from "./clientContext";
 import type { DevicePreference } from "./clientContext";
 import {
@@ -10,6 +10,7 @@ import {
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
 import Live2DCharacter from "./components/Live2DCharacter";
+import { TouchViewport } from "./components/TouchViewport";
 import SamplingSettings from "./components/SamplingSettings";
 import ChatGPTConnection, { REASONING_HELP, useChatGPTConnection } from "./components/ChatGPTConnection";
 import MoodPanel from "./components/MoodPanel";
@@ -22,6 +23,7 @@ import { useSystemStatus, RESTART_GREET_KEY } from "./useSystemStatus";
 import { ModelPicker } from "./components/ModelPicker";
 import { NameListEditor, nameListProblem } from "./components/NameListEditor";
 import { SourcesBar } from "./components/SourcesBar";
+import { ReplyRecoveryActions } from "./components/ReplyRecoveryActions";
 import { LinkedText } from "./components/LinkedText";
 import { InfoIcon, SettingsLabel } from "./components/InfoIcon";
 import { LanguagePicker } from "./components/LanguagePicker";
@@ -88,6 +90,12 @@ import {
   resetMemory,
   sendMessage,
   askAgain,
+  cancelReply,
+  dismissReplyOutcome,
+  ReplyCancelled,
+  retryTouch,
+  getTouchJobs,
+  deleteTouchOutcome,
   type StreamHooks,
   getGreeting,
   getGreetingCooldown,
@@ -102,7 +110,9 @@ import {
   setWebReading,
   getReasoning,
   setReasoning,
-  sendInteraction,
+  getTouchMode,
+  setTouchMode as saveTouchMode,
+  sendTouchReaction,
   editMessage,
   deleteMessage,
   undoLastReply,
@@ -187,8 +197,17 @@ const eyeOffIcon = (
   </svg>
 );
 
-import { interactions, pokeSpots } from "./interactions";
+import { interactions, canHold, hasRecording, HOLD_MOTION } from "./interactions";
 import type { InteractionName } from "./interactions";
+import { readTouchFeedback, saveTouchFeedback } from "./touchAim";
+import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "./touchBursts";
+import type { TouchBurst, TouchMode } from "./touchBursts";
+import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "./touchDelivery";
+import type { TouchReplyGate } from "./touchDelivery";
+import { latestRealUserId, mergeTouchRows, pendingTouchReducer, savedTouchRows, touchLines } from "./touchMessages";
+import { replyProgressText, saveReplyEdit, updateReplyProgress } from "./replyProgress";
+import type { ReplyProgress } from "./replyProgress";
+import type { TouchDetail } from "./touchMessages";
 
 // Server tags can carry an "org/" prefix (e.g. "unsloth/Qwen3.8-27B-GGUF")
 // while the model Amadeus actually talks to is the bare name. Compare on the
@@ -241,6 +260,50 @@ const REASONING_CHOICES: Array<[ReasoningLevel, string]> = [
 
 const DEVICE_LABELS = { desktop: "Desktop", phone: "Phone", glasses: "Glasses" } as const;
 const DEVICE_ICONS = { desktop: "🖥", phone: "📱", glasses: "👓" } as const;
+function TouchEventText({ detail }: { detail?: TouchDetail[] }) {
+  const language = useSyncExternalStore(subscribe, currentLanguage);
+  return <em translate="no">{touchLines(detail, t, language).join("\n")}</em>;
+}
+
+type ProgressProps = {
+  progress?: ReplyProgress | null;
+  cancelling?: boolean;
+  onCancel?: () => void;
+  // Shown instead of the step line (e.g. "Retrying…"); a real wait still wins.
+  label?: string;
+};
+
+// Her typing dots, the Cancel button (always shown while she answers; usable
+// once the backend gave the job's id) and the live status line.
+function ReplyProgressBody({ progress, cancelling, onCancel, label }: ProgressProps) {
+  const line = progress?.step === "queued" || !label ? replyProgressText(progress) : label;
+  return (
+    <>
+      <div className="reply-indicator-actions">
+        <div className="bubble typing"><i /><i /><i /></div>
+        <button type="button" className="reply-cancel" disabled={!onCancel || cancelling} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+      {line && (
+        <div className="web-status" role="status">
+          <span className="web-status-spinner" aria-hidden="true" />
+          <span>{line}</span>
+          {progress?.slow && <span>Taking longer than usual…</span>}
+        </div>
+      )}
+    </>
+  );
+}
+
+function ReplyIndicator(props: ProgressProps) {
+  return (
+    <article className="message assistant reply-indicator">
+      <div className="message-meta">AMADEUS</div>
+      <ReplyProgressBody {...props} />
+    </article>
+  );
+}
 
 export default function App() {
   const [messages, setMessages] = useState<MemoryMessage[]>([]);
@@ -260,6 +323,8 @@ export default function App() {
   const [renamingConvId, setRenamingConvId] = useState<number | null>(null);
   const [convDraft, setConvDraft] = useState("");
   const [sessionsBusy, setSessionsBusy] = useState(false);
+  const sessionsBusyRef = useRef(false);
+  sessionsBusyRef.current = sessionsBusy;
   // What is typed lives in ComposerBox (a keystroke redraws only the box);
   // App only knows whether the box is empty (the Send button).
   const [hasText, setHasText] = useState(() => readDraft().trim().length > 0);
@@ -337,6 +402,10 @@ export default function App() {
   // Web ON: what her reply is doing right now ("Searching the web: ...",
   // "Reading game8.co...") - shown under the typing dots; "" = nothing to say.
   const [webStatus, setWebStatus] = useState("");
+  const [typedProgress, setTypedProgress] = useState<ReplyProgress | null>(null);
+  const [cancellingJobs, setCancellingJobs] = useState<string[]>([]);
+  const cancelRequests = useRef(new Set<string>());
+  const [editBeforeRetry, setEditBeforeRetry] = useState(false);
   const [status, setStatus] = useState("Connecting to Amadeus...");
   // The footer's health inputs (deriveFooter): is the backend answering at
   // all, and where the startup greeting stands. A refresh that already
@@ -480,8 +549,10 @@ export default function App() {
   const modalRef = useRef<HTMLDivElement>(null);
   const missingKey = hasApiKey === false;
   let lastAssistantIndex = -1;
+  let lastSavedIndex = -1;
   messages.forEach((m, i) => {
     if (m.role !== "user") lastAssistantIndex = i;
+    if (!m.touch_outcome_id) lastSavedIndex = i;
   });
   const unansweredId = replyCheckedConv === displayedConvId ? unansweredUserMessageId(messages) : undefined;
   const visibleMessages = notSentTurns.length
@@ -591,6 +662,24 @@ export default function App() {
   const [dropGlow, setDropGlow] = useState(false);
   const [attachNote, setAttachNote] = useState("");
   const [reactionChoice, setReactionChoice] = useState<ReactionChoice>("always");
+  const [touchMode, setTouchMode] = useState<TouchMode | null>(null);
+  const [touchFeedback, setTouchFeedback] = useState(readTouchFeedback);
+  const [touchSettingBusy, setTouchSettingBusy] = useState(false);
+  const [touchNotice, setTouchNotice] = useState(false);
+  const [pendingTouches, dispatchPendingTouch] = useReducer(pendingTouchReducer, []);
+  const footerProgress = loading && typedProgress ? typedProgress
+    : pendingTouches.find(({ progress }) => progress)?.progress;
+  const [touchBursts] = useState(() => new TouchBursts());
+  const [touchHold] = useState(() => new TouchHold());
+  const deletedTouchRows = useRef(new Set<number>());
+  const touchScope = useRef(0);
+  const touchRequestSequence = useRef(0);
+  const touchReplyGate = useRef<TouchReplyGate | null>(null);
+  const touchPressInterrupt = useRef<InteractionName | null>(null);
+  const recordedTouchRequests = useRef(new Set<number>());
+  const touchSpeech = useRef<{ done: Promise<void>; revision?: number; id?: number }>({
+    done: Promise.resolve(),
+  });
   // Greeting cooldown: null until the backend reports the setting (an older
   // backend has no such route - the settings row stays hidden).
   const [greetingCooldown, setGreetingCooldown] = useState<number | null>(null);
@@ -683,6 +772,103 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    void getTouchMode().then(setTouchMode).catch(() => setTouchMode("natural"));
+  }, []);
+
+  useLayoutEffect(() => {
+    resetTouchScope();
+    return () => {
+      touchBursts.reset();
+      touchHold.cancel();
+    };
+  }, [displayedConvId, touchMode, touchBursts, touchHold]);
+
+  useEffect(() => {
+    if (!touchNotice) return;
+    const timer = window.setTimeout(() => setTouchNotice(false), TOUCH_TUNABLES.noticeMs);
+    return () => window.clearTimeout(timer);
+  }, [touchNotice]);
+
+  // Touches still running after a reload / tab switch: shown again from the
+  // backend's job list and polled until they finish (then the chat reloads).
+  const touchJobSync = useRef<{ conv: number | null; ids: Set<string>; busy: boolean }>(
+    { conv: null, ids: new Set(), busy: false });
+  const recoveredTouches = pendingTouches.some((touch) => touch.recovered);
+
+  async function syncRunningTouches(conv: number | null) {
+    const state = touchJobSync.current;
+    if (conv == null || state.busy) return;
+    state.busy = true;
+    try {
+      const jobs = await getTouchJobs(conv);
+      if (displayedConvIdRef.current !== conv) return;
+      const previous = state.conv === conv ? state.ids : new Set<string>();
+      const ids = new Set(jobs.map((job) => job.job_id));
+      state.conv = conv;
+      state.ids = ids;
+      dispatchPendingTouch({ type: "sync",
+        jobs: jobs.map((job) => ({ ...job, requestId: ++touchRequestSequence.current })) });
+      if ([...previous].some((id) => !ids.has(id)) && !loadingRef.current && !replySync.current) {
+        const fresh = await getMemory(conv);
+        if (displayedConvIdRef.current === conv && !loadingRef.current && !replySync.current) setMessages(fresh);
+      }
+    } catch {
+      // The next check (poll or the page becoming visible) tries again.
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  useEffect(() => {
+    if (displayedConvId == null || touchMode !== "natural") return;
+    void syncRunningTouches(displayedConvId);
+    const visible = () => {
+      if (document.visibilityState === "visible") void syncRunningTouches(displayedConvIdRef.current);
+    };
+    document.addEventListener("visibilitychange", visible);
+    const timer = recoveredTouches
+      ? window.setInterval(() => void syncRunningTouches(displayedConvIdRef.current), TOUCH_TUNABLES.jobPollMs)
+      : undefined;
+    return () => {
+      document.removeEventListener("visibilitychange", visible);
+      if (timer !== undefined) window.clearInterval(timer);
+    };
+    // Call through refs so the check always uses the chat on screen.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [displayedConvId, touchMode, recoveredTouches]);
+
+  function resetTouchScope() {
+    touchScope.current += 1;
+    touchBursts.reset();
+    touchHold.cancel();
+    touchPressInterrupt.current = null;
+    touchSpeech.current = { done: Promise.resolve() };
+    dispatchPendingTouch({ type: "clear" });
+    setTouchNotice(false);
+  }
+
+  function changeTouchFeedback(enabled: boolean) {
+    setTouchFeedback(enabled);
+    saveTouchFeedback(enabled);
+  }
+
+  async function changeTouchMode(mode: TouchMode) {
+    if (touchMode === null || mode === touchMode || touchSettingBusy) return;
+    const previous = touchMode;
+    resetTouchScope();
+    setTouchMode(mode);
+    setTouchSettingBusy(true);
+    try {
+      setTouchMode(await saveTouchMode(mode));
+    } catch {
+      setTouchMode(previous);
+      setSettingsError("Could not save that setting");
+    } finally {
+      setTouchSettingBusy(false);
+    }
+  }
+
+  useEffect(() => {
     // The row stays hidden when this fails (older backend, no route).
     void getGreetingCooldown().then(setGreetingCooldown).catch(() => setGreetingCooldown(null));
   }, []);
@@ -741,7 +927,7 @@ export default function App() {
     if (!list) return;
     const distance = list.scrollHeight - list.clientHeight - list.scrollTop;
     list.scrollTo({ top: list.scrollHeight, behavior: distance > list.clientHeight * 2 ? "auto" : "smooth" });
-  }, [messages, loading]);
+  }, [messages, loading, pendingTouches]);
 
   useEffect(() => {
     // Safety net: if anything still scrolls the page itself (a phone browser
@@ -1780,6 +1966,7 @@ export default function App() {
       replySync.current?.abort();
       replySync.current = null;
       setReplyBusy(false);
+      setTypedProgress(null);
       setReplyCheckedConv(null);
       cancelEdit();
     }
@@ -1802,9 +1989,12 @@ export default function App() {
     replySync.current = controller;
     let waited = false;
     try {
-      const report = await waitForReply(conv, pending, () => {
+      const report = await waitForReply(conv, pending, (progress) => {
+        if (displayedConvIdRef.current !== conv) return;
         waited = true;
         setReplyBusy(true);
+        setTypedProgress({ step: progress.step || "thinking", text: progress.text,
+          jobId: progress.job_id ?? undefined, slow: progress.slow });
       }, controller.signal);
       const fresh = await getMemory(conv, controller.signal);
       if (controller.signal.aborted || displayedConvIdRef.current !== conv) return null;
@@ -1825,6 +2015,7 @@ export default function App() {
       if (replySync.current === controller) {
         replySync.current = null;
         setReplyBusy(false);
+        setTypedProgress(null);
       }
     }
   }
@@ -1865,7 +2056,39 @@ export default function App() {
     return characterRef.current?.prepareSpeech().then(() => true, () => false);
   }
 
-  async function sendComposer(picked?: PickerMessage, retry?: PendingTurn, savedUser?: MemoryMessage) {
+  function startPageReply() {
+    const gate = createTouchReplyGate();
+    touchReplyGate.current = gate;
+    loadingRef.current = true;
+    setLoading(true);
+    return gate;
+  }
+
+  function finishPageReply(gate: TouchReplyGate) {
+    gate.finish(characterRef.current?.speechRevision());
+    if (touchReplyGate.current !== gate) return;
+    touchReplyGate.current = null;
+    loadingRef.current = false;
+    setLoading(false);
+  }
+
+  async function requestReplyCancel(jobId: string) {
+    const conv = displayedConvIdRef.current;
+    if (conv == null || cancelRequests.current.has(jobId)) return;
+    cancelRequests.current.add(jobId);
+    setCancellingJobs(Array.from(cancelRequests.current));
+    try {
+      await cancelReply(conv, jobId);
+    } catch {
+      if (displayedConvIdRef.current === conv) setStatus("Could not cancel the response");
+    } finally {
+      cancelRequests.current.delete(jobId);
+      setCancellingJobs(Array.from(cancelRequests.current));
+    }
+  }
+
+  async function sendComposer(picked?: PickerMessage, retry?: PendingTurn, savedUser?: MemoryMessage,
+                              preparedAudio?: Promise<boolean>) {
     const draft = (composerRef.current?.text() ?? "").trim();
     const text = savedUser?.content ?? retry?.text ?? picked?.text ?? draft;
     const conv = displayedConvIdRef.current;
@@ -1889,11 +2112,14 @@ export default function App() {
 
     // Unlock Web Audio while this function still runs from a real user gesture.
     characterRef.current?.stopSpeech();
-    const speechReady = picked?.speechReady ?? prepareReplyAudio();
+    const speechReady = preparedAudio ?? picked?.speechReady ?? prepareReplyAudio();
 
     sendInFlight.current = true;
     replySync.current?.abort();
     userSpokeSeq.current += 1;
+    touchBursts.cancelPending();
+    if (touchMode === "natural") touchHold.cancel();
+    touchPressInterrupt.current = null;
     const sent = savedUser ? null : pictures.takeForSend(retry?.attachments);
     const attachmentIds = retry?.attachments ?? sent?.ids ?? [];
     let pending = retry ?? (savedUser ? null : {
@@ -1902,20 +2128,24 @@ export default function App() {
     });
     if (pending && !retry) beginPendingTurn(conv, pending, draft === text ? composerRef.current : null);
     let acknowledged = false;
+    let userAcknowledged = false;
     const rememberFailure = () => {
-      if (!pending || acknowledged) return;
+      if (!pending || acknowledged || userAcknowledged) return;
       const id = pending.id;
       markNotSent(conv, pending);
       refreshNotSent(conv);
       setMessages((current) => current.filter((message) =>
         message.request_id !== id || message.id != null));
     };
-    setLoading(true);
+    const touchGate = startPageReply();
     const stream = new AbortController();
     const timeout = window.setTimeout(() => stream.abort(), SEND_TIMEOUT_MS);
+    let asideSpoken = false;
+    let cancelled = false;
+    let jobId: string | undefined;
     try {
       const before = await getReplyStatus(conv, pending?.id);
-      if (pending && (before.state === "done" || before.state === "interrupted")) {
+      if (pending && !before.busy && before.state !== "unknown") {
         acknowledged = true;
         removePendingTurn(conv, pending.id);
         refreshNotSent(conv);
@@ -1940,10 +2170,27 @@ export default function App() {
       if (hasPictures) characterRef.current?.setLooking(true);
       // Her hold-on line (web ON) is spoken at once; her answer's voice waits
       // until it is finished, never cutting it off.
-      let asideSpoken = false;
       setWebStatus("");
+      setTypedProgress({ step: "thinking" });
       const hooks: StreamHooks = {
-        onStatus: (line) => setWebStatus(line),
+        onReady: (id, userId) => {
+          jobId = id;
+          touchGate.arrive(userId == null ? undefined : Math.max(userId, latestRealUserId(messages)));
+          if (displayedConvIdRef.current === conv) {
+            setTypedProgress((current) => ({ ...current, step: current?.step ?? "thinking", jobId: id }));
+            if (pendingId && userId != null) {
+              userAcknowledged = true;
+              setMessages((current) => current.map((message) =>
+                message.request_id === pendingId && message.id == null ? { ...message, id: userId } : message));
+            }
+          }
+        },
+        onCommitted: () => setTypedProgress((current) => current && { ...current, jobId: undefined }),
+        onStatus: (line, step) => {
+          if (displayedConvIdRef.current === conv) {
+            setTypedProgress((current) => updateReplyProgress(current, line, step));
+          }
+        },
         onTranslationError: (message) => setMessages((current) => [
           ...current, { role: "assistant", content: message },
         ]),
@@ -1970,6 +2217,8 @@ export default function App() {
             asideSpoken = true;
             void speechReady?.then((ok) => {
               if (ok && aside.speechUrl) {
+                if (cancelled || displayedConvIdRef.current !== conv ||
+                    (jobId && cancelRequests.current.has(jobId))) return;
                 void characterRef.current?.playSpeech(aside.speechUrl).catch(() => undefined);
                 rememberVoiceLine(aside.assistantId);
               }
@@ -2024,19 +2273,27 @@ export default function App() {
             break;
           }
         }
-        next.push({
+        const asked = next.findIndex((message) => message.id === reply.userId && message.role === "user");
+        if (asked >= 0) next[asked] = { ...next[asked], reply_outcome: undefined };
+        const assistant: MemoryMessage = {
           role: "assistant",
           content: reply.response,
           japanese: reply.japanese,
           id: reply.assistantId,
+          reply_to: reply.userId,
           translating: !reply.response && !englishPending,
           ...(englishPending ? { translation: "pending" as const } : {}),
           ...(englishFailed ? { translation: "failed" as const } : {}),
           ...(reply.sources && reply.sources.length > 0 ? { sources: reply.sources } : {}),
           ...(reply.docReads ? { doc_reads: reply.docReads } : {}),
-        });
+        };
+        const id = reply.assistantId;
+        const insertAt = id == null ? -1 : next.findIndex((message) => message.id != null && message.id > id);
+        if (insertAt < 0) next.push(assistant);
+        else next.splice(insertAt, 0, assistant);
         return next;
       });
+      touchGate.arrive(reply.userId);
 
       setStatus("Online");
       setWebStatus("");
@@ -2109,6 +2366,8 @@ export default function App() {
       }).catch(() => undefined);
     } catch (error) {
       characterRef.current?.setLooking(false);
+      cancelled = error instanceof ReplyCancelled;
+      if (cancelled && asideSpoken) characterRef.current?.stopSpeech();
       if (pending && error instanceof ReplyConflict && error.code === "reply_interrupted") {
         acknowledged = true;
         removePendingTurn(conv, pending.id);
@@ -2116,7 +2375,7 @@ export default function App() {
       }
       const report = await reconcileReply(conv, pending).catch(() => null);
       if (!report) rememberFailure();
-      if (report?.state === "done" || report?.state === "interrupted") {
+      if (error instanceof ReplyCancelled || (report && !["busy", "unknown"].includes(report.state))) {
         setStatus("Online");
       } else {
         setStatus(error instanceof ReplyConflict && error.code === "reply_busy" && report
@@ -2126,8 +2385,9 @@ export default function App() {
     } finally {
       window.clearTimeout(timeout);
       sendInFlight.current = false;
-      setLoading(false);
+      finishPageReply(touchGate);
       setWebStatus("");
+      setTypedProgress(null);
       void refreshConversations();
     }
   }
@@ -2477,6 +2737,7 @@ export default function App() {
       return;
     }
 
+    resetTouchScope();
     try {
       await resetMemory(activeConvId ?? undefined);
 
@@ -2492,55 +2753,188 @@ export default function App() {
     }
   }
 
-  async function handleInteraction(name: InteractionName) {
-    if (loading) return;
+  function takeTouchPressInterrupt(spot: InteractionName) {
+    if (touchPressInterrupt.current !== spot) return false;
+    touchPressInterrupt.current = null;
+    return true;
+  }
 
-    const interaction = interactions[name];
-    const result = characterRef.current?.playMotion(interaction.motion) ?? "not-ready";
-    if (result === "busy") return;
-    if (result !== "started") {
-      setStatus(result === "missing" ? "Reaction animation is missing" : "Character is still loading");
-      return;
+  // A press shorter than holdMinMs stays a tap. Longer presses commit on release.
+  function startTouchHold(spot: InteractionName) {
+    if (!canHold(spot) || touchMode === null) return;
+    if (touchMode === "natural" && (displayedConvIdRef.current == null ||
+        sessionsBusyRef.current || touchSettingBusy || ceremonyPendingRef.current)) return;
+    touchPressInterrupt.current = interruptTouchSpeech(touchMode, loadingRef.current, characterRef.current)
+      ? spot : null;
+    touchHold.start(spot, () => {
+      if (touchMode === "pre-recorded" && hasRecording(spot) && loadingRef.current) return;
+      if (!touchBursts.canStartMotion(spot)) return;
+      if (characterRef.current?.playMotion(HOLD_MOTION) === "started") touchBursts.motionStarted(spot);
+    });
+  }
+
+  function endTouchHold(spot: InteractionName, pointerLeft = false) {
+    const held = touchHold.release(spot);
+    if (held !== undefined) handleInteraction(spot, Math.round(held), takeTouchPressInterrupt(spot));
+    else if (pointerLeft) takeTouchPressInterrupt(spot);
+  }
+
+  function cancelTouchHold(spot: InteractionName) {
+    touchHold.cancel(spot);
+    takeTouchPressInterrupt(spot);
+  }
+
+  function clickTouch(spot: InteractionName) {
+    if (!touchHold.consumeClick(spot)) handleInteraction(spot, undefined, takeTouchPressInterrupt(spot));
+  }
+
+  function handleInteraction(spot: InteractionName, holdMs?: number, pressInterrupted = false) {
+    const convId = displayedConvIdRef.current;
+    const mode = touchMode;
+    if (convId == null || mode == null || sessionsBusyRef.current || touchSettingBusy) return;
+    if (mode === "natural" && ceremonyPendingRef.current) return;
+    setTouchNotice(false);
+
+    const recorded = mode === "pre-recorded";
+    const motionOnly = recorded && !hasRecording(spot);
+    if (recorded && !motionOnly && loadingRef.current) return;
+    const motion = holdMs ? HOLD_MOTION
+      : recorded && spot.endsWith("_shoulder")
+      ? "PokeReaction" : interactions[spot].motion;
+    if ((recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
+      const result = characterRef.current?.playMotion(motion) ?? "not-ready";
+      if (result === "started") touchBursts.motionStarted(spot);
+      else if (recorded && !motionOnly && !holdMs) return;
     }
+    if (motionOnly) return;
 
-    // Unlock audio during the click; the recording URL arrives with the reply.
-    const speechReady = characterRef.current?.prepareSpeech().then(
-      () => true,
-      () => false
-    );
-    setLoading(true);
+    const interrupted = interruptTouchSpeech(mode, loadingRef.current, characterRef.current) || pressInterrupted;
+    const scope = touchScope.current;
+    const spokeBefore = userSpokeSeq.current;
+    const requestId = ++touchRequestSequence.current;
+    const gestureGate = touchReplyGate.current;
+    const playbackBefore = characterRef.current?.speechRevision();
+    const afterUserId = latestRealUserId(messages);
+    // Unlock Web Audio during a real gesture, before the timer or request.
+    const speechReady = prepareReplyAudio();
+    const deliver = (bursts: TouchBurst[], chestBurst: TouchBurst | undefined, cutSpeech: boolean) =>
+      void deliverTouch({ convId, mode, scope, spokeBefore, requestId, gestureGate, playbackBefore,
+        afterUserId, speechReady }, bursts, chestBurst, cutSpeech);
+    if (recorded) {
+      deliver([{ spot, count: 1, elapsed_ms: 0, since_ms: null, hold_ms: holdMs }], undefined, false);
+    } else {
+      const opened = holdMs ? touchBursts.hold(spot, holdMs, deliver, interrupted)
+        : touchBursts.tap(spot, deliver, interrupted);
+      if (opened && gestureGate) dispatchPendingTouch({ type: "queued", requestId });
+    }
+  }
 
+  async function deliverTouch(touch: {
+    convId: number; mode: TouchMode; scope: number; spokeBefore: number; requestId: number;
+    gestureGate: TouchReplyGate | null; playbackBefore?: number; afterUserId: number;
+    speechReady?: Promise<boolean>; retryId?: string;
+  }, bursts: TouchBurst[], chestBurst: TouchBurst | undefined, interrupted: boolean) {
+    const { convId, mode, scope, spokeBefore, requestId, gestureGate, afterUserId, speechReady, retryId } = touch;
+    const tabStillShown = () => displayedConvIdRef.current === convId && !sessionsBusyRef.current;
+    const stillCurrent = () => tabStillShown() && touchScope.current === scope;
+    const sameUserTurn = () => stillCurrent() && userSpokeSeq.current === spokeBefore;
+    const canReact = () => sameUserTurn() && !loadingRef.current;
+    if (mode === "pre-recorded") {
+      if (!canReact()) return;
+      if (recordedTouchRequests.current.has(convId)) {
+        setTouchNotice(true);
+        return;
+      }
+      recordedTouchRequests.current.add(convId);
+    }
+    let outcomeId = retryId;
+    const onAccepted = ({ detail, jobId }: { detail: TouchDetail[]; jobId?: string }) => {
+      outcomeId ??= jobId;
+      if (stillCurrent()) dispatchPendingTouch({ type: "accepted", requestId, detail, jobId });
+    };
+    const onStatus: NonNullable<StreamHooks["onStatus"]> = (text, step) => {
+      if (stillCurrent()) dispatchPendingTouch({ type: "status", requestId, step, text });
+    };
+    const send = (userId: number | undefined, cutSpeech: boolean) => retryId
+      ? retryTouch(convId, retryId, onAccepted, onStatus)
+      : sendTouchReaction(convId, mode, bursts, userId ?? afterUserId, cutSpeech, chestBurst, onAccepted, onStatus);
+    const restoreOutcome = async () => {
+      if (!tabStillShown() || outcomeId == null) return false;
+      const fresh = await getMemory(convId).catch(() => []);
+      const outcome = fresh.find((message) => message.touch_outcome_id === outcomeId);
+      if (!tabStillShown() || !outcome) return false;
+      setMessages((current) => [...current.filter((message) => message.touch_outcome_id !== outcomeId), outcome]);
+      return true;
+    };
     try {
-      const reply = await sendInteraction(interaction.backendId);
-
-      setMessages((current) => [
-        ...current,
-        {
-          role: "assistant",
-          content: reply.response,
-          id: reply.assistantId,
-          audio_url: reply.audioRelUrl,
-        },
-      ]);
-
-      setStatus("Online");
-      if (reply.speechUrl && await speechReady) {
-        void characterRef.current?.playSpeech(reply.speechUrl).catch((error) => {
-          setStatus(error instanceof Error ? error.message : "Interaction audio failed");
+      const delivery = mode === "natural"
+        ? await deliverNaturalTouch(() => touchReplyGate.current, gestureGate, () => characterRef.current,
+          sameUserTurn, interrupted, send)
+        : { result: await send(afterUserId, false), playbackBefore: touch.playbackBefore, voiceAfter: undefined };
+      if (!delivery) return;
+      const { result, playbackBefore, voiceAfter } = delivery;
+      if ("superseded" in result) {
+        if (stillCurrent() && result.mode) setTouchMode(result.mode);
+        await restoreOutcome();
+        return;
+      }
+      if (!tabStillShown()) return;
+      const { reply } = result;
+      const id = reply.assistantId;
+      if (deletedTouchRows.current.has(id)) return;
+      const rows = savedTouchRows(convId, result);
+      setMessages((current) => mergeTouchRows(
+        retryId ? current.filter((message) => message.touch_outcome_id !== retryId) : current,
+        rows, deletedTouchRows.current,
+      ));
+      void refreshConversations();
+      if (mode === "natural" && reply.speechUrl && stillCurrent()) {
+        const queue = touchSpeech.current;
+        const url = reply.speechUrl;
+        queue.done = queue.done.then(async () => {
+          const expectedRevision = voiceAfter ? await voiceAfter : playbackBefore;
+          const character = characterRef.current;
+          if (!canReact() || !character || !(await speechReady) || id <= (queue.id ?? 0)) return;
+          const revision = character.speechRevision();
+          if (revision !== expectedRevision && revision !== queue.revision) return;
+          if (voiceAfter || (revision === queue.revision && character.isSpeechBusy())) {
+            await waitUntilQuiet(() => canReact() && character.speechRevision() === revision &&
+              character.isSpeechBusy());
+          }
+          if (!canReact() || character.speechRevision() !== revision || character.isSpeechBusy()) return;
+          const started = character.playSpeech(url);
+          queue.id = id;
+          queue.revision = character.speechRevision();
+          await started;
+        }).catch((error) => {
+          if (stillCurrent()) setStatus(error instanceof Error ? error.message : "Interaction audio failed");
         });
-      } else if (reply.speechUrl) {
-        setStatus("Audio could not start. Check browser audio permissions and try again.");
+      } else if (mode === "pre-recorded" && reply.speechUrl && await speechReady && canReact() &&
+                 characterRef.current?.speechRevision() === playbackBefore) {
+        void characterRef.current?.playSpeech(reply.speechUrl).catch((error) => {
+          if (stillCurrent()) setStatus(error instanceof Error ? error.message : "Interaction audio failed");
+        });
       }
     } catch (error) {
-      setStatus(
-        error instanceof Error
-          ? error.message
-          : "Interaction failed"
-      );
+      const restored = mode === "natural" && await restoreOutcome();
+      if (!restored && !(error instanceof ReplyCancelled) && stillCurrent()) setTouchNotice(true);
     } finally {
-      setLoading(false);
-      void refreshConversations();
+      if (mode === "natural") dispatchPendingTouch({ type: "settled", requestId });
+      if (mode === "pre-recorded") recordedTouchRequests.current.delete(convId);
     }
+  }
+
+  function retryTouchOutcome(message: MemoryMessage, preparedAudio?: Promise<boolean>) {
+    const convId = displayedConvIdRef.current;
+    const retryId = message.touch_outcome_id;
+    if (convId == null || !retryId || pendingTouches.some((touch) => touch.retryId === retryId)) return;
+    const requestId = ++touchRequestSequence.current;
+    const speechReady = preparedAudio ?? prepareReplyAudio();
+    dispatchPendingTouch({ type: "queued", requestId, retryId });
+    void deliverTouch({
+      convId, mode: "natural", scope: touchScope.current, spokeBefore: userSpokeSeq.current,
+      requestId, retryId, gestureGate: touchReplyGate.current, afterUserId: latestRealUserId(messages), speechReady,
+    }, [], undefined, false);
   }
 
   // The saved WAV only exists once GPT-SoVITS finished streaming the line.
@@ -2597,6 +2991,7 @@ export default function App() {
 
   async function newChat() {
     if (sessionsBusy || loading) return;
+    resetTouchScope();
     characterRef.current?.stopSpeech();
     setSessionsBusy(true);
     try {
@@ -2614,6 +3009,7 @@ export default function App() {
 
   async function switchConversation(id: number) {
     if (id === activeConvId || sessionsBusy || loading) return;
+    resetTouchScope();
     // Captured BEFORE the switch: once the target is activated the backend
     // can no longer tell which tab the user came from.
     const previousId = activeConvId;
@@ -2667,6 +3063,7 @@ export default function App() {
   async function deleteConvSession(conv: Conversation) {
     if (sessionsBusy || loading) return;
     if (!window.confirm(`Delete “${conv.title}” and all of its messages?`)) return;
+    if (conv.id === displayedConvIdRef.current) resetTouchScope();
     characterRef.current?.stopSpeech();
     setSessionsBusy(true);
     try {
@@ -2718,52 +3115,44 @@ export default function App() {
       return;
     }
     try {
-      if (message.audio_url) {
-        await characterRef.current?.playSpeech(API_BASE + message.audio_url).catch((error) => {
-          setStatus(error instanceof Error ? error.message : "Replay failed");
-        });
-      } else {
-        // No saved clip (cut off, never played, or cleared by the cap):
-        // stream her saved line again - first sound in seconds, not after
-        // the whole clip is made - and keep it once heard to the end.
-        const replay = await speakMessage(message.id);
-        if (replay.audioUrl) {
-          const audioUrl = replay.audioUrl;
-          setMessages((current) =>
-            current.map((m) => (m.id === message.id ? { ...m, audio_url: audioUrl } : m))
-          );
-          await characterRef.current?.playSpeech(API_BASE + audioUrl).catch((error) => {
-            setStatus(error instanceof Error ? error.message : "Replay failed");
-          });
-        } else if (replay.speechUrl) {
-          setStatus("Voicing her line...");
-          let started = true;
-          await characterRef.current?.playSpeech(replay.speechUrl).catch((error) => {
-            started = false;
-            setStatus(error instanceof Error ? error.message : "Replay failed");
-          });
-          if (started) setStatus("Online");
-          rememberVoiceLine(message.id);
-        }
+      // Resolve the current voice clip and dialogue at the same boundary as live speech.
+      const replay = await speakMessage(message.id);
+      if (replay.audioUrl) {
+        const audioUrl = replay.audioUrl;
+        setMessages((current) =>
+          current.map((m) => (m.id === message.id ? { ...m, audio_url: audioUrl } : m))
+        );
+        await characterRef.current?.playSpeech(API_BASE + audioUrl);
+      } else if (replay.speechUrl) {
+        setStatus("Voicing her line...");
+        await characterRef.current?.playSpeech(replay.speechUrl);
+        setStatus("Online");
+        rememberVoiceLine(message.id);
       }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Replay failed");
     }
   }
 
-  function startEdit(message: MemoryMessage) {
+  function startEdit(message: MemoryMessage, retry = false) {
     const key = message.not_sent ? message.request_id : message.id;
     if (key == null || loading || sendInFlight.current) return;
     setEditingId(key);
     setEditDraft(message.content);
+    setEditBeforeRetry(retry);
+    if (retry) {
+      const index = visibleMessages.indexOf(message);
+      setShownCount((count) => Math.max(count, visibleMessages.length - index));
+    }
   }
 
   function cancelEdit() {
     setEditingId(null);
     setEditDraft("");
+    setEditBeforeRetry(false);
   }
 
-  async function saveEdit(id: number | string) {
+  async function saveEdit(id: number | string, sendAfter = false) {
     const text = editDraft.trim();
     if (loading || sendInFlight.current || editSaving) return;
     if (typeof id === "string") {
@@ -2777,26 +3166,57 @@ export default function App() {
       return;
     }
     if (!text) return;
-    const isHers = messages.some((m) => m.id === id && m.role !== "user");
+    const message = messages.find((m) => m.id === id);
+    if (!message) return;
+    const conv = displayedConvIdRef.current;
+    const isHers = message.role !== "user";
+    const retry = sendAfter && editBeforeRetry;
+    const audio = retry ? prepareReplyAudio() : undefined;
     setEditSaving(true);
     if (isHers) setStatus("Saving edit - rewriting her Japanese line...");
     try {
-      const japanese = await editMessage(id, text);
-      setMessages((current) =>
-        current.map((m) => {
+      await saveReplyEdit(text, (value) => editMessage(id, value), (japanese) => {
+        if (displayedConvIdRef.current !== conv) return;
+        setMessages((current) => current.map((m) => {
           if (m.id !== id) return m;
           if (japanese === undefined) return { ...m, content: text };
           // Her line changed: the old voice clip is gone; Replay re-speaks it.
           return { ...m, content: text, japanese, has_japanese: true, audio_url: undefined };
-        })
-      );
-      setStatus("Message updated");
-      cancelEdit();
+        }));
+        setStatus("Message updated");
+        cancelEdit();
+      }, retry ? (value) => {
+        if (displayedConvIdRef.current !== conv) return;
+        void sendComposer(undefined, undefined, { ...message, content: value }, audio);
+      } : undefined);
     } catch (error) {
       // Keep the edit box open so the draft is not lost.
       setStatus(error instanceof Error ? error.message : "Could not save the edit");
     } finally {
       setEditSaving(false);
+    }
+  }
+
+  async function removeReplyOutcome(message: MemoryMessage) {
+    const conv = displayedConvIdRef.current;
+    const touchId = message.touch_outcome_id;
+    const messageId = message.id;
+    if (conv == null || (!touchId && messageId == null)) return;
+    try {
+      if (touchId) await deleteTouchOutcome(conv, touchId);
+      else if (messageId != null) await dismissReplyOutcome(conv, messageId);
+      if (displayedConvIdRef.current === conv) {
+        setMessages((current) => touchId ? current.filter((entry) => entry.touch_outcome_id !== touchId)
+          : current.map((entry) => entry.id === messageId ? { ...entry, reply_outcome: "dismissed" } : entry));
+      }
+    } catch {
+      if (displayedConvIdRef.current !== conv) return;
+      setStatus("Could not remove the message");
+      // e.g. its retry had just answered: show what the chat really holds now.
+      if (touchId && !loadingRef.current && !replySync.current) {
+        const fresh = await getMemory(conv).catch(() => null);
+        if (fresh && displayedConvIdRef.current === conv) setMessages(fresh);
+      }
     }
   }
 
@@ -2827,13 +3247,14 @@ export default function App() {
     const withHers = hers.length > 0 && window.confirm(
       `Also delete her reply about this ${what}?\n\nOK = delete her reply too. Cancel = keep her reply.`);
     try {
-      await deleteMessage(message.id);
+      const removed = new Set(await deleteMessage(message.id));
+      if (message.is_touch) removed.forEach((id) => deletedTouchRows.current.add(id));
       for (const id of withHers ? hers : []) await deleteMessage(id);
       // Deleting a line with versions removes ALL of its versions on the
       // server (a greeting by group, a reply by turn): reload so no sibling
       // version is left on screen.
       if (withHers || (message.total_versions ?? 1) > 1) setMessages(await getMemory(displayedConvIdRef.current));
-      else setMessages((current) => current.filter((m) => m.id !== message.id));
+      else setMessages((current) => current.filter((m) => m.id == null || !removed.has(m.id)));
       if (message.attachments?.length) {
         void pictures.refreshDesk();   // its pictures went with it
         void refreshConversations();   // a "Picture: ..." title may be gone too
@@ -2889,7 +3310,7 @@ export default function App() {
       () => true,
       () => false
     );
-    setLoading(true);
+    const touchGate = startPageReply();
     setStatus("Amadeus is rethinking...");
     try {
       setWebStatus("");
@@ -2897,6 +3318,7 @@ export default function App() {
       // The previous reply is kept as an earlier version; reload the active
       // view so the new version and the version arrows appear correctly.
       setMessages(await getMemory(conv));
+      touchGate.arrive();
       setStatus("Online");
       if (reply.speechUrl && (await speechReady)) {
         void characterRef.current?.playSpeech(reply.speechUrl).catch(() => undefined);
@@ -2907,7 +3329,7 @@ export default function App() {
       else setStatus(error instanceof Error ? error.message : "Regeneration failed");
       void refreshConnection();
     } finally {
-      setLoading(false);
+      finishPageReply(touchGate);
       setWebStatus("");
     }
   }
@@ -2922,11 +3344,12 @@ export default function App() {
       () => true,
       () => false
     );
-    setLoading(true);
+    const touchGate = startPageReply();
     setStatus("Amadeus is rethinking her greeting...");
     try {
       const g = await regenerateGreeting(messageId, conv);
       setMessages(await getMemory(conv));
+      touchGate.arrive();
       setStatus("Online");
       if (g.ready && g.speechUrl && (await speechReady)) {
         void characterRef.current?.playSpeech(g.speechUrl).catch(() => undefined);
@@ -2937,11 +3360,11 @@ export default function App() {
       else setStatus(error instanceof Error ? error.message : "Could not regenerate her greeting");
       void refreshConnection();
     } finally {
-      setLoading(false);
+      finishPageReply(touchGate);
     }
   }
 
-  // The user pokes her (the Poke button or a tap on her shoulders): she
+  // The user pokes her with the composer button: she
   // starts talking in the tab on screen. Her line is a greeting-like line of
   // its own (regenerable, no version arrows).
   async function handlePoke() {
@@ -2953,7 +3376,7 @@ export default function App() {
       () => true,
       () => false
     );
-    setLoading(true);
+    const touchGate = startPageReply();
     setStatus("Amadeus is thinking...");
     try {
       const g = await pokeConversation(convId);
@@ -2968,6 +3391,7 @@ export default function App() {
         role: "assistant", content: line, id: g.assistantId, is_greeting: true,
         greeting_regenerable: true,
       }));
+      touchGate.arrive();
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (g.speechUrl && (await speechReady)) {
         void characterRef.current?.playSpeech(g.speechUrl).catch(() => undefined);
@@ -2976,7 +3400,7 @@ export default function App() {
       setStatus(error instanceof Error ? error.message : "Poke failed");
       void refreshConnection();
     } finally {
-      setLoading(false);
+      finishPageReply(touchGate);
       void refreshConversations();
     }
   }
@@ -3005,7 +3429,17 @@ export default function App() {
         <div className="character-stage">
           <div className="scanline" />
 
-          <div className="character-viewport">
+          <TouchViewport
+            disabled={touchMode === null || sessionsBusy || touchSettingBusy ||
+              (touchMode === "natural" && ceremonyPending)}
+            feedback={touchFeedback}
+            recorded={touchMode === "pre-recorded"}
+            scope={touchScope}
+            onStart={startTouchHold}
+            onEnd={endTouchHold}
+            onCancel={cancelTouchHold}
+            onTap={clickTouch}
+          >
             <Live2DCharacter
               ref={characterRef}
               onSpeechError={setStatus}
@@ -3013,37 +3447,7 @@ export default function App() {
               onVoicePreparing={setVoicePreparing}
             />
 
-            {(Object.keys(interactions) as InteractionName[]).map((name) => {
-              const interaction = interactions[name];
-              return (
-                <button
-                  key={name}
-                  type="button"
-                  className="touch-button"
-                  style={interaction.position}
-                  aria-label={interaction.label}
-                  disabled={loading}
-                  onClick={() => void handleInteraction(name)}
-                >
-                  {interaction.label}
-                </button>
-              );
-            })}
-
-            {Object.entries(pokeSpots).map(([key, spot]) => (
-              <button
-                key={key}
-                type="button"
-                className="touch-button"
-                style={spot.position}
-                aria-label={spot.label}
-                disabled={loading || ceremonyPending}
-                onClick={() => void handlePoke()}
-              >
-                {spot.label}
-              </button>
-            ))}
-          </div>
+          </TouchViewport>
         </div>
 
         <footer className="system-footer" role="status" aria-live="polite">
@@ -3059,8 +3463,9 @@ export default function App() {
           />
 
           <span>
-            {footer.text}
+            {(!backendDown && !missingKey && replyProgressText(footerProgress)) || footer.text}
           </span>
+          {footerProgress?.slow && !backendDown && <span>Taking longer than usual…</span>}
           {voicePreparing !== null && (
             <span className="voice-preparing" aria-label="Preparing her voice">
               <span className="voice-preparing-label">Preparing her voice…</span>
@@ -3228,7 +3633,7 @@ export default function App() {
 
         {/* Messages */}
         <div className="messages">
-          {visibleMessages.length === 0 && (
+          {visibleMessages.length === 0 && pendingTouches.length === 0 && (
             <div className="empty-state">
               <span>
                 AMADEUS SYSTEM READY
@@ -3251,10 +3656,15 @@ export default function App() {
             const localId = message.not_sent ? message.request_id : undefined;
             const editKey = localId ?? message.id;
             const isEditing = editKey != null && editingId === editKey;
-            const unanswered = unansweredId != null && message.id === unansweredId;
+            const recovery = message.reply_outcome === "cancelled" || message.reply_outcome === "failed";
+            const unanswered = !recovery && unansweredId != null && message.id === unansweredId;
+            const retryPending = message.touch_outcome_id != null
+              ? pendingTouches.find((touch) => touch.retryId === message.touch_outcome_id) : undefined;
+            const retrying = retryPending !== undefined;
+            const retryJob = retryPending?.progress?.jobId;
             return (
+            <Fragment key={message.request_id ?? message.touch_outcome_id ?? `${message.id ?? "message"}-${index}`}>
             <article
-              key={message.request_id ?? `${message.id ?? "message"}-${index}`}
               className={`message ${
                 message.role === "user"
                   ? "user"
@@ -3324,14 +3734,14 @@ export default function App() {
 
                   {editKey != null && (!loading || localId || unanswered) && !isEditing && (
                     <>
-                      <button
+                      {!(message.role === "user" && message.is_touch) && <button
                         type="button"
                         disabled={loading}
                         title="Edit this message"
                         onClick={() => startEdit(message)}
                       >
                         ✏️ Edit
-                      </button>
+                      </button>}
 
                       <button
                         type="button"
@@ -3364,7 +3774,7 @@ export default function App() {
                       Scripted first-launch lines never get the button. */}
                   {message.is_greeting && message.greeting_regenerable !== false &&
                     typeof message.id === "number" &&
-                    index === messages.length - 1 && !loading && (
+                    index === lastSavedIndex && !loading && (
                     <button
                       type="button"
                       title="Have her greet you again, differently"
@@ -3374,7 +3784,7 @@ export default function App() {
                     </button>
                   )}
                   {message.role !== "user" && index === lastAssistantIndex && !loading &&
-                    !message.is_greeting && !message.is_aside && (
+                    !message.is_greeting && !message.is_aside && !message.is_touch && (
                     <>
                       <button
                         type="button"
@@ -3401,6 +3811,7 @@ export default function App() {
                   <textarea
                     value={editDraft}
                     onChange={(event) => setEditDraft(event.target.value)}
+                    autoFocus={editBeforeRetry}
                     rows={3}
                   />
                   <div className="edit-actions">
@@ -3411,6 +3822,12 @@ export default function App() {
                     >
                       {editSaving ? "Saving..." : "Save"}
                     </button>
+                    {editBeforeRetry && (
+                      <button type="button" disabled={editSaving || loading}
+                        onClick={() => { if (editKey != null) void saveEdit(editKey, true); }}>
+                        Save and send
+                      </button>
+                    )}
                     <button type="button" disabled={editSaving} onClick={cancelEdit}>
                       Cancel
                     </button>
@@ -3429,7 +3846,9 @@ export default function App() {
                     // English place says what is happening (2026-11-19).
                     const missing = untranslatedState(message);
                     return (<>
-                      {!missing && (
+                      {message.role === "user" && message.is_touch ? (
+                        <TouchEventText detail={message.touch_detail} />
+                      ) : !missing && (
                         <LinkedText text={message.content}
                           known={message.role === "user" ? undefined : knownLinkKeys(message.sources)} />
                       )}
@@ -3482,29 +3901,58 @@ export default function App() {
                 </p>
               )}
             </article>
+            {recovery && retrying && (
+              <article className="message assistant reply-indicator">
+                <div className="message-meta">AMADEUS</div>
+                <ReplyProgressBody progress={retryPending?.progress} label="Retrying…"
+                  cancelling={!!retryJob && cancellingJobs.includes(retryJob)}
+                  onCancel={retryJob ? () => void requestReplyCancel(retryJob) : undefined} />
+              </article>
+            )}
+            {recovery && !retrying && (
+              <article className="message assistant delivery-problem">
+                <div className="message-meta">AMADEUS</div>
+                <div className="bubble">
+                  {message.reply_outcome === "cancelled" ? "Response cancelled" : "Response failed"}
+                </div>
+                <ReplyRecoveryActions
+                  isTouch={message.is_touch === true}
+                  disabled={loading || editSaving || retrying}
+                  retryDisabled={ceremonyPending}
+                  editing={isEditing}
+                  onRetry={() => message.touch_outcome_id ? retryTouchOutcome(message)
+                    : void sendComposer(undefined, undefined, message)}
+                  onEdit={message.role === "user" ? () => startEdit(message, true) : undefined}
+                  onDelete={() => void removeReplyOutcome(message)}
+                />
+              </article>
+            )}
+            </Fragment>
             );
           })}
 
-          {/* Typing Indicator */}
           {loading && (
-            <article className="message assistant">
-              <div className="message-meta">
-                AMADEUS
-              </div>
-
-              <div className="bubble typing">
-                <i />
-                <i />
-                <i />
-              </div>
-              {webStatus && (
-                <div className="web-status" role="status" aria-live="polite">
-                  <span className="web-status-spinner" aria-hidden="true" />
-                  {webStatus}
-                </div>
-              )}
-            </article>
+            <ReplyIndicator progress={typedProgress ?? (webStatus ? { step: "", text: webStatus } : null)}
+              cancelling={!!typedProgress?.jobId && cancellingJobs.includes(typedProgress.jobId)}
+              onCancel={typedProgress?.jobId ? () => void requestReplyCancel(typedProgress.jobId!) : undefined} />
           )}
+
+          {pendingTouches.map(({ requestId, detail, progress, retryId }, index) => {
+            // A retry shows inside its failed/cancelled bubble ("Retrying…").
+            if (retryId && messages.some((message) => message.touch_outcome_id === retryId)) return null;
+            const jobId = progress?.jobId;
+            const firstInGroup = !jobId || pendingTouches.findIndex((touch) => touch.progress?.jobId === jobId) === index;
+            return <Fragment key={requestId}>
+              <article className="message user">
+                <div className="message-meta">YOU</div>
+                <div className="bubble"><TouchEventText detail={detail} /></div>
+              </article>
+              {detail && firstInGroup && (
+                <ReplyIndicator progress={progress} cancelling={!!jobId && cancellingJobs.includes(jobId)}
+                  onCancel={jobId ? () => void requestReplyCancel(jobId) : undefined} />
+              )}
+            </Fragment>;
+          })}
 
           <div ref={bottomRef} />
         </div>
@@ -3520,6 +3968,7 @@ export default function App() {
           onClosePrivacyNote={pictures.closePrivacyNote}
         />
         {attachNote && <p className="attach-note" role="status">{attachNote}</p>}
+        {touchNotice && <p className="attach-note" role="status">She didn’t react to the tap. Try again.</p>}
         {chatgptMode && !chatGPTSettingsOpen && chatGPTConnection.error && (
           <p className="attach-note settings-error" role="alert">{chatGPTConnection.error}</p>
         )}
@@ -4532,6 +4981,33 @@ export default function App() {
                       <option key={choice.value} value={choice.value}>{choice.label}</option>
                     ))}
                   </select>
+                </div>
+
+                <div className="settings-field">
+                  <SettingsLabel htmlFor="touch-reactions" tip="Natural uses the chat context to write her reaction. Pre-recorded plays instantly, but may not fit the mood or conversation.">Touch reactions</SettingsLabel>
+                  <select id="touch-reactions" value={touchMode ?? "natural"}
+                    disabled={touchMode === null || touchSettingBusy}
+                    onChange={(event) => void changeTouchMode(event.target.value as TouchMode)}>
+                    <option value="natural">Natural</option>
+                    <option value="pre-recorded">Pre-recorded</option>
+                  </select>
+                </div>
+
+                <div className="settings-toggle-row">
+                  <div className="settings-label-line">
+                    <span className="settings-label" id="touch-preference-feedback">Touch feedback</span>
+                    <InfoIcon>Show a small ripple and label where a touch lands.</InfoIcon>
+                  </div>
+                  <button
+                    type="button"
+                    className={`settings-toggle${touchFeedback ? " on" : ""}`}
+                    onClick={() => changeTouchFeedback(!touchFeedback)}
+                    aria-labelledby="touch-preference-feedback"
+                    aria-pressed={touchFeedback}
+                  >
+                    <span className="settings-toggle-knob" aria-hidden="true" />
+                    <span>{touchFeedback ? "On" : "Off"}</span>
+                  </button>
                 </div>
 
                 {greetingCooldown !== null && (

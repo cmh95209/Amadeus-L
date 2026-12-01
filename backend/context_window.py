@@ -673,7 +673,8 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
              and exchange not in kept for part in m.get("_window_desk_parts", ())]
     if moved:
         newest_user = next((wire[i] for i in reversed(range(len(selected)))
-                            if selected[i]["role"] == "user" and selected[i].get("_window_ids")), None)
+                            if selected[i]["role"] == "user"
+                            and (selected[i].get("_window_ids") or selected[i].get("_window_incoming"))), None)
         if newest_user is None:
             newest_user = next((m for m in reversed(wire) if m["role"] == "user"), None)
         print("[Amadeus] Desk pictures moved to the latest user turn after history trimming.")

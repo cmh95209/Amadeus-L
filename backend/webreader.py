@@ -28,11 +28,13 @@ import math
 import re
 import time
 from contextlib import contextmanager
+from contextvars import copy_context
 from datetime import date
 from http import HTTPStatus
 
 import webdates
 import webfetch
+from reply_jobs import Cancelled, check_cancelled
 
 # --- TUNABLES ---------------------------------------------------------------
 MAX_PAGES = 3            # pages read per search
@@ -483,6 +485,7 @@ def read_pages(question, query, pages, reader, deadline, today, page_chars,
     deadline. Returns the pages, each with "notes" (str or None) and "status"
     ("notes" | "none" | "late" | "failed"). `links`: pages the user sent
     (link_reader_rules, longer notes; no question -> the page's main points)."""
+    check_cancelled()
     for p in pages:
         p["notes"], p["status"] = None, "late"
     if not pages or (not links and not has_reader_time(deadline)):
@@ -503,7 +506,7 @@ def read_pages(question, query, pages, reader, deadline, today, page_chars,
             return None, "late", 0.0
         try:
             result = reader(msgs, max(MIN_READER_TIMEOUT, remaining))
-        except ChatGPTError:
+        except (Cancelled, ChatGPTError):
             raise
         except TimeoutError:
             return None, "timed_out", time.monotonic() - start
@@ -515,7 +518,7 @@ def read_pages(question, query, pages, reader, deadline, today, page_chars,
 
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, int(parallel)))
     started = time.monotonic()
-    futures = {pool.submit(work, p): p for p in pages}
+    futures = {pool.submit(copy_context().run, work, p): p for p in pages}
     done = 0
     try:
         for fut in concurrent.futures.as_completed(futures, timeout=max(
@@ -526,7 +529,7 @@ def read_pages(question, query, pages, reader, deadline, today, page_chars,
                 p.update(notes=notes, status="failed" if links and status == "timed_out" else status)
                 if not links:
                     p["reader_seconds"] = seconds
-            except ChatGPTError:
+            except (Cancelled, ChatGPTError):
                 raise
             except Exception:
                 p["status"] = "failed"
@@ -534,6 +537,7 @@ def read_pages(question, query, pages, reader, deadline, today, page_chars,
             if progress:
                 progress("sorting", f"Picking out what matters ({done} of {len(pages)} pages)")
     except concurrent.futures.TimeoutError:
+        check_cancelled()
         for p in pages:
             if p["status"] == "late" and not links:
                 p["reader_seconds"] = time.monotonic() - started

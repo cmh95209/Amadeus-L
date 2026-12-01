@@ -176,6 +176,8 @@ button {
   width: min(100cqw, 75cqh);
   aspect-ratio: 3 / 4;
   transform: translate(-50%, -50%);
+  -webkit-touch-callout: none;
+  user-select: none;
 }
 
 .live2d-canvas {
@@ -788,9 +790,10 @@ button {
   color: #8fd1ac;
 }
 
-/* Web ON: what her reply is doing right now, under the typing dots. */
+/* Live reply progress under the typing dots. */
 .web-status {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   margin: 8px 5px 0;
@@ -808,6 +811,38 @@ button {
   border-top-color: #8fb3dd;
   border-radius: 50%;
   animation: web-status-spin 0.8s linear infinite;
+}
+
+.reply-indicator-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+/* Same look as the message action buttons, but always shown while she answers. */
+.reply-indicator-actions .reply-cancel {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: #9aa7b8;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 6px;
+  padding: 2px 8px;
+  cursor: pointer;
+  transition: color 0.15s ease, border-color 0.15s ease, background 0.15s ease;
+}
+
+.reply-indicator-actions .reply-cancel:hover:not(:disabled),
+.reply-indicator-actions .reply-cancel:focus-visible {
+  color: #ff9a9a;
+  border-color: rgba(255, 107, 107, 0.55);
+  background: rgba(255, 107, 107, 0.08);
+}
+
+.reply-indicator-actions .reply-cancel:disabled {
+  cursor: default;
+  opacity: 0.45;
 }
 
 @keyframes web-status-spin {
@@ -1640,10 +1675,61 @@ button {
   border-radius: 12px;
   color: transparent;
   cursor: pointer;
+  /* long-press on a phone holds her hand instead of opening a menu or selecting text */
+  -webkit-touch-callout: none;
+  user-select: none;
+  touch-action: manipulation;
 }
 
 .touch-button:focus-visible {
   outline: 2px solid white;
+}
+
+.touch-feedback {
+  position: absolute;
+  z-index: 12;
+  pointer-events: none;
+  color: inherit;
+}
+
+.touch-feedback::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 15px;
+  height: 15px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px color-mix(in srgb, Canvas 65%, transparent);
+  translate: -50% -50%;
+  animation: touch-feedback-ripple 450ms ease-out both;
+}
+
+@keyframes touch-feedback-ripple {
+  from { scale: 0.65; opacity: 0.95; }
+  to { scale: 1.8; opacity: 0; }
+}
+
+.touch-feedback-label {
+  position: absolute;
+  top: 13px;
+  left: 0;
+  translate: -50% 0;
+  width: max-content;
+  max-width: min(8rem, 42cqw);
+  padding: 2px 6px;
+  border-radius: 8px;
+  color-scheme: dark;
+  color: CanvasText;
+  background: color-mix(in srgb, Canvas 86%, transparent);
+  font-size: 11px;
+  line-height: 1.25;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .touch-feedback::before { animation: none; }
 }
 
 /* The quiet note beneath the composer while the first-launch ceremony is
@@ -1687,6 +1773,10 @@ button {
   display: inline-flex;
   gap: 6px;
   margin-left: 10px;
+}
+
+.message-actions.reply-recovery-actions {
+  margin: 0.5rem 0 0;
 }
 
 .message-actions button {

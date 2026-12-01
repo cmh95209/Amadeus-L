@@ -36,6 +36,7 @@ from datetime import datetime, timedelta
 
 import requests
 
+import action_lines
 import meaning
 import chatgpt_llm
 import memory as store
@@ -1627,10 +1628,11 @@ def _newest_user(conv: int):
         c = conn.cursor()
         store._ensure_messages_table(c)
         row = c.execute("SELECT id, content FROM messages WHERE conversation_id = ? AND "
-                        "role = 'user' ORDER BY id DESC LIMIT 1", (int(conv),)).fetchone()
+                        "role = 'user' AND touch IS NULL ORDER BY id DESC LIMIT 1", (int(conv),)).fetchone()
+        cutoff = store.action_line_cutoff(c)
     finally:
         conn.close()
-    return (row[0], row[1] or "") if row else (0, "")
+    return (row[0], action_lines.dialogue(row[1] or "", row[0], cutoff)) if row else (0, "")
 
 
 def referenced(text: str, conv: int, newest_id: int, now=None) -> list:
@@ -1682,11 +1684,11 @@ def referenced(text: str, conv: int, newest_id: int, now=None) -> list:
     return sorted(picked[:SHOW_AGAIN_MAX], key=lambda r: r["id"])
 
 
-def _picture_plan(conv: int, newest_text=None, *, revisit_desk=False):
+def _picture_plan(conv: int, newest_text=None, *, revisit_desk=False, unstored_user=False):
     """(own, desk, again, newest_id): the newest message's pictures, the desk
     ones, and earlier ones it asks to see on the current turn."""
     base = store.prompt_attachments(conv)
-    newest_id, db_text = _newest_user(conv)
+    newest_id, db_text = (0, "") if unstored_user else _newest_user(conv)
     own = [a for a in base if a["message_id"] == newest_id]
     text = db_text if newest_text is None else newest_text
     picks = referenced(text, conv, newest_id)
@@ -2192,7 +2194,7 @@ def picture_index_message(conversation_id=None, now=None):
     return {"role": "system", "content": "\n\n".join(parts)}
 
 
-def with_pictures(messages, conversation_id=None, see=None):
+def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=False):
     """Her prompt with the real pictures added: the newest message's own
     pictures and earlier ones it clearly asks about go into that message;
     desk pictures stay in the message they came with (the history stays
@@ -2208,10 +2210,11 @@ def with_pictures(messages, conversation_id=None, see=None):
     if not users:
         return messages
     last = users[-1]
-    text_of_newest = _text(messages[last].get("content"))
+    text_of_newest = action_lines.without_notes(_text(messages[last].get("content")))
     try:
         conv = store.load_active_conversation() if conversation_id is None else int(conversation_id)
-        own, desk, again, newest = _picture_plan(conv, text_of_newest, revisit_desk=True)
+        own, desk, again, newest = _picture_plan(
+            conv, text_of_newest, revisit_desk=True, unstored_user=unstored_user)
         d_own, d_desk, d_again = _document_plan(conv, newest, text_of_newest)
         v_own, v_desk, v_again = _video_plan(conv, newest, text_of_newest)
     except Exception as exc:
@@ -2723,7 +2726,7 @@ def title_from_picture(conversation_id, message_id, text: str, rows) -> str:
         # Her own lines (an attach reaction, a greeting) may come first: it is
         # the user's FIRST message that names a chat.
         (first,) = c.execute("SELECT MIN(id) FROM messages WHERE conversation_id = ? "
-                             "AND role = 'user'", (conv,)).fetchone()
+                             "AND role = 'user' AND touch IS NULL", (conv,)).fetchone()
         if not row or row[0] != "New chat" or first != int(message_id):
             return ""
         title = prefix + " ".join(caption.split())
@@ -2751,7 +2754,7 @@ def picture_titled_chat(message_id):
             return None
         conv = int(row[0])
         (first,) = c.execute("SELECT MIN(id) FROM messages WHERE conversation_id = ? AND "
-                             "role = 'user'", (conv,)).fetchone()
+                             "role = 'user' AND touch IS NULL", (conv,)).fetchone()
         title = c.execute("SELECT title FROM conversations WHERE id = ?", (conv,)).fetchone()
     finally:
         conn.close()

@@ -323,10 +323,13 @@ class GreetingScopeGuardTests(unittest.TestCase):
         # path.
         self.assertNotIn("save_turn", source)
 
-    def test_splice_lives_only_in_getResponsePacked(self):
+    def test_reply_builders_share_the_read_only_memory_lookup(self):
         import inspect
         self.assertIn("fetch_memory_block",
-                      inspect.getsource(chat.getResponsePacked))
+                      inspect.getsource(chat._reply_memory_block))
+        self.assertIn("_reply_memory_block", inspect.getsource(chat.getResponsePacked))
+        self.assertIn("_reply_memory_block", inspect.getsource(chat._conversation_reply_prompt))
+        self.assertIn("_reply_memory_block", inspect.getsource(chat.generate_touch_pack))
         self.assertNotIn("fetch_memory_block",
                          inspect.getsource(chat.getOutputPacked))
 

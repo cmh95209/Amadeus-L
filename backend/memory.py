@@ -5,12 +5,16 @@ import threading
 from typing import List, Dict, Callable
 import re
 import sqlite3
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from dataclasses import dataclass
+from contextlib import contextmanager
 
 import client_context
+import action_lines
 import context_window as window
+from chat_interactions import LEGACY_TOUCH_EVENTS
 
 DATA_DIR = "data"
 
@@ -48,7 +52,7 @@ class _TrackedConnection:
                 pass
 
 
-def _connect_db():
+def _connect_db(timeout=30.0):
     """Every connection waits up to 30 s for a database lock instead of
     failing. On a fresh install the FIRST request migrates the tables
     (ALTER + backfill), holding an exclusive lock briefly, while the startup
@@ -57,7 +61,7 @@ def _connect_db():
     wrapped in _TrackedConnection so a leaked one can never hold the
     database locked (same run).
     """
-    return _TrackedConnection(sqlite3.connect(PATH_TO_MEMORY, timeout=30.0))
+    return _TrackedConnection(sqlite3.connect(PATH_TO_MEMORY, timeout=timeout))
 PATH_TO_PERSONALITY = os.path.join(DATA_DIR, "personality.txt")
 PATH_TO_API_KEY = os.path.join(DATA_DIR, "api_key.txt")
 PATH_TO_LLM_MODEL = os.path.join(DATA_DIR, "llm_model.txt")
@@ -730,7 +734,7 @@ def _last_user_timing(now: datetime | None = None,
     now_local = (now or datetime.now().astimezone()).astimezone()
     history = load_memory_raw(conversation_id) if conversation_id is not None else load_memory_raw()
     previous = next(
-        (m for m in reversed(history) if m.get("role") == "user"
+        (m for m in reversed(history) if m.get("role") == "user" and not m.get("is_touch")
          and (before_id is None or int(m.get("id") or 0) < int(before_id))),
         None,
     )
@@ -780,17 +784,18 @@ def load_conversation_anchor(conversation_id: int,
         c = conn.cursor()
         _ensure_messages_table(c)
         row = c.execute(
-            "SELECT m.created_at, m.content, c.title FROM messages m "
+            "SELECT m.created_at, m.content, c.title, m.id, m.touch FROM messages m "
             "JOIN conversations c ON c.id = m.conversation_id "
             "WHERE m.conversation_id = ? AND m.role = 'user' "
             "ORDER BY m.id DESC LIMIT 1",
             (int(conversation_id),),
         ).fetchone()
+        cutoff = action_line_cutoff(c)
     finally:
         conn.close()
     if row is None:
         return None
-    created_at, content, title = row
+    created_at, content, title, mid, touch = row
     try:
         previous_time = datetime.fromisoformat(created_at)
         # astimezone interprets legacy naive dates in the server's local zone.
@@ -804,7 +809,7 @@ def load_conversation_anchor(conversation_id: int,
     return {"created_at": created_at, "time": previous_time,
             "elapsed_seconds": elapsed,
             "phrase": _contact_phrase(previous_time, now_local),
-            "content": content or "",
+            "content": _user_context(content, mid, touch, cutoff),
             "title": (title or "").strip() or "New chat"}
 
 
@@ -1006,16 +1011,19 @@ def recent_user_material(days: int = 30, max_chars: int = 6000,
         blocks = []
         for conv_id, title, summary, updated in convs:
             rows = c.execute(
-                "SELECT content, created_at FROM messages WHERE conversation_id = ? "
-                "AND role = 'user' ORDER BY id DESC LIMIT ?",
+                "SELECT content, created_at, id FROM messages WHERE conversation_id = ? "
+                "AND role = 'user' AND touch IS NULL ORDER BY id DESC LIMIT ?",
                 (int(conv_id), int(user_lines))).fetchall()
             if not rows and not summary.strip():
                 continue
             lines = [f"Conversation \"{title}\" (last active {updated}):"]
             if summary.strip():
                 lines.append("Summary: " + " ".join(summary.split())[:1500])
-            for content, created in reversed(rows):
-                lines.append(f"USER ({created}): " + " ".join((content or "").split())[:300])
+            cutoff = action_line_cutoff(c)
+            for content, created, mid in reversed(rows):
+                text = action_lines.dialogue(content or "", mid, cutoff)
+                if text.strip():
+                    lines.append(f"USER ({created}): " + " ".join(text.split())[:300])
             blocks.append("\n".join(lines))
     finally:
         conn.close()
@@ -1054,18 +1062,19 @@ def previous_contact_timing(now: datetime | None = None,
         _ensure_messages_table(c)
         _ensure_conversations(c)
         row = c.execute(
-            "SELECT m.conversation_id, c.title, m.created_at, m.content "
+            "SELECT m.conversation_id, c.title, m.created_at, m.content, m.id, m.touch "
             "FROM messages m JOIN conversations c ON c.id = m.conversation_id "
             "WHERE m.role = 'user' AND m.conversation_id != ? "
             + ("AND m.created_at <= ? " if up_to else "")
             + "ORDER BY m.created_at DESC, m.id DESC LIMIT 1",
             (active, up_to) if up_to else (active,)
         ).fetchone()
+        cutoff = action_line_cutoff(c)
     finally:
         conn.close()
     if row is None:
         return None
-    _conv_id, title, created_at, content = row
+    _conv_id, title, created_at, content, mid, touch = row
     try:
         time = datetime.fromisoformat(created_at).astimezone()
         elapsed = (now_local.astimezone(timezone.utc)
@@ -1074,7 +1083,7 @@ def previous_contact_timing(now: datetime | None = None,
             return None
     except (TypeError, ValueError):
         return None
-    text = " ".join((content or "").split())
+    text = " ".join(_user_context(content, mid, touch, cutoff).split())
     return {
         "time": time,
         "created_at": created_at,
@@ -1237,7 +1246,7 @@ def other_conversation_facts(now: datetime | None = None) -> Dict[str, object]:
         _ensure_messages_table(c)
         _ensure_conversations(c)
         rows = c.execute(
-            "SELECT m.conversation_id, c.title, m.created_at, m.content, "
+            "SELECT m.conversation_id, c.title, m.created_at, m.content, m.id, m.touch, "
             "       COALESCE(c.rolling_summary, '') "
             "FROM messages m JOIN conversations c ON c.id = m.conversation_id "
             "WHERE m.role = 'user' "
@@ -1246,12 +1255,13 @@ def other_conversation_facts(now: datetime | None = None) -> Dict[str, object]:
             "            AND m2.role = 'user') "
             "ORDER BY m.created_at DESC, m.id DESC"
         ).fetchall()
+        cutoff = action_line_cutoff(c)
     finally:
         conn.close()
 
     entries: List[Dict[str, object]] = []
     anchor: Dict[str, object] | None = None
-    for conv_id, title, created_at, content, summary in rows:
+    for conv_id, title, created_at, content, mid, touch, summary in rows:
         try:
             time = datetime.fromisoformat(created_at).astimezone()
             elapsed = (now_local.astimezone(timezone.utc)
@@ -1260,7 +1270,7 @@ def other_conversation_facts(now: datetime | None = None) -> Dict[str, object]:
                 continue
         except (TypeError, ValueError):
             continue
-        text = " ".join((content or "").split())
+        text = " ".join(_user_context(content, mid, touch, cutoff).split())
         collapsed_summary = " ".join((summary or "").split())
         if collapsed_summary:
             digest = _collapse_line(collapsed_summary, MAX_DIGEST_CHARS)
@@ -1645,17 +1655,20 @@ def load_previous_tab_summary(previous_conversation_id: int | None = None,
         c = conn.cursor()
         _ensure_messages_table(c)
         row = c.execute(
-            "SELECT m.content, m.created_at, c.title FROM messages m "
+            "SELECT m.content, m.created_at, c.title, m.id, m.role, m.touch FROM messages m "
             "JOIN conversations c ON c.id = m.conversation_id "
             "WHERE m.conversation_id = ? AND COALESCE(m.active, 1) = 1 "
             "ORDER BY m.id DESC LIMIT 1",
             (pid,),
         ).fetchone()
+        cutoff = action_line_cutoff(c)
     finally:
         conn.close()
     if row is None:
         return None
-    content, created_at, title = row
+    content, created_at, title, mid, role, touch = row
+    if role == "user":
+        content = _user_context(content, mid, touch, cutoff)
     phrase = None
     try:
         time = datetime.fromisoformat(created_at).astimezone()
@@ -1993,9 +2006,9 @@ def _backfill_turns(c: sqlite3.Cursor) -> None:
     """Number the existing messages of every chat (see `turn` above)."""
     counters = {}
     updates = []
-    for mid, conv, role in c.execute(
-            "SELECT id, conversation_id, role FROM messages ORDER BY id ASC").fetchall():
-        n = counters.get(conv, 0) + (1 if role == "user" else 0)
+    for mid, conv, role, touch in c.execute(
+            "SELECT id, conversation_id, role, touch FROM messages ORDER BY id ASC").fetchall():
+        n = counters.get(conv, 0) + (1 if role == "user" and touch is None else 0)
         counters[conv] = n
         updates.append((n, mid))
     c.executemany("UPDATE messages SET turn = ? WHERE id = ?", updates)
@@ -2003,7 +2016,7 @@ def _backfill_turns(c: sqlite3.Cursor) -> None:
 
 # Rows that are a reply turn of their own for the version grouping: greetings
 # and her "hold on" asides (never folded into a reply's versions).
-_OWN_TURN_SQL = "(COALESCE(greeting, 0) OR COALESCE(aside, 0))"
+_OWN_TURN_SQL = "(COALESCE(greeting, 0) OR COALESCE(aside, 0) OR touch IS NOT NULL)"
 
 
 # The turn a new row gets: the chat's newest turn (+1 for a user message).
@@ -2060,8 +2073,7 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     _add_column(c, "messages", "client", "TEXT")
     _add_column(c, "messages", "request_id", "TEXT")
     _add_column(c, "messages", "reply_to", "INTEGER")
-    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_request_id "
-              "ON messages(conversation_id, request_id) WHERE request_id IS NOT NULL")
+    _add_column(c, "messages", "reply_outcome", "TEXT")
     # Versioning: every regenerated reply is kept; active marks the version
     # the user is currently viewing (the only one the model is shown).
     _add_column(c, "messages", "active", "INTEGER DEFAULT 1")
@@ -2116,6 +2128,28 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     # Her "hold on, let me check" line before a web answer (2026-10-25): a
     # line of hers of its own, never a version of the answer after it.
     _add_column(c, "messages", "aside", "INTEGER DEFAULT 0")
+    if _add_column(c, "messages", "touch", "TEXT"):
+        # Older touch pairs were ordinary rows. An adjacent assistant row in
+        # the same chat is the reply to the release's exact event sentinel.
+        for spot, event in LEGACY_TOUCH_EVENTS.items():
+            c.execute(
+                "UPDATE messages SET touch = ? WHERE role = 'user' AND content = ? "
+                "AND request_id IS NULL AND client IS NULL",
+                (spot, event),
+            )
+            c.execute(
+                "UPDATE messages AS reply SET touch = ? WHERE role = 'assistant' AND reply_to IS NULL "
+                "AND COALESCE(greeting, 0) = 0 AND COALESCE(aside, 0) = 0 "
+                "AND EXISTS (SELECT 1 FROM messages AS event WHERE event.id = reply.id - 1 "
+                "AND COALESCE(event.conversation_id, 1) = COALESCE(reply.conversation_id, 1) "
+                "AND event.role = 'user' AND event.touch = ?)", (spot, spot),
+            )
+
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_real_user_request_id "
+              "ON messages(conversation_id, request_id) "
+              "WHERE request_id IS NOT NULL AND role = 'user' AND touch IS NULL")
+    c.execute("DROP INDEX IF EXISTS messages_request_id")
+    _add_column(c, "messages", "touch_detail", "TEXT")
 
     # Migrate pre-session databases: fold everything into one conversation.
     _ensure_conversations(c)
@@ -2137,6 +2171,30 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     if _add_column(c, "messages", "turn", "INTEGER"):
         _backfill_turns(c)
     _ensure_history_revision(c)
+    c.execute("CREATE TABLE IF NOT EXISTS action_line_migration "
+              "(id INTEGER PRIMARY KEY CHECK(id = 1), cutoff INTEGER NOT NULL, policy TEXT NOT NULL)")
+    summary_policy = f"{action_lines.ACTION_RULE}:{action_lines.APPLY_TO_HISTORY}"
+    migrated = c.execute(
+        "INSERT OR IGNORE INTO action_line_migration "
+        "SELECT 1, MAX(COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'messages'), 0), "
+        "              COALESCE((SELECT MAX(id) FROM messages), 0)), ? "
+        "WHERE NOT EXISTS (SELECT 1 FROM action_line_migration)", (summary_policy,),
+    ).rowcount
+    policy_changed = c.execute(
+        "UPDATE action_line_migration SET policy = ? WHERE id = 1 AND policy != ?",
+        (summary_policy, summary_policy),
+    ).rowcount
+    if migrated or policy_changed:
+        # A summary that covered a touch under the old rules may already
+        # contain its timing or wording. Rebuild it from the filtered source.
+        c.execute(
+            "UPDATE conversations SET rolling_summary = '', summary_covers = 0, "
+            "summary_budget = 0, history_revision = history_revision + 1 "
+            "WHERE summary_covers > 0 AND (? OR EXISTS "
+            "(SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id "
+            "AND m.touch IS NOT NULL AND m.id <= conversations.summary_covers))",
+            (bool(policy_changed or action_lines.APPLY_TO_HISTORY),),
+        )
     # Commit the migration work explicitly. Before this, whether the upgrade
     # stuck depended on WHICH caller happened to run it: paths that commit
     # (load_active_conversation) kept it, paths that close without committing
@@ -2146,6 +2204,15 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     # cursor is passed (cursors have no commit of their own), or to the
     # object itself when a bare connection is passed (tests do this).
     getattr(c, "connection", c).commit()
+
+
+def action_line_cutoff(c):
+    return c.execute("SELECT cutoff FROM action_line_migration WHERE id = 1").fetchone()[0]
+
+
+def _user_context(content, mid, touch, cutoff):
+    text = content or ""
+    return action_lines.touch_history(text) if touch else action_lines.prompt(text, mid, cutoff)
 
 
 
@@ -2368,11 +2435,12 @@ class _SummaryJob:
 
 
 class _SummarySnapshot:
-    def __init__(self, conversation_id, state, texts, exclude_ids):
+    def __init__(self, conversation_id, state, texts, exclude_ids, *, schedule=True):
         self.key = (PATH_TO_MEMORY, conversation_id)
         self.text, self.covers, self.revision, self.budget = state
         self.texts = texts
         self.exclude_ids = exclude_ids or ()
+        self.schedule = schedule
 
     def batch_cutoff(self, targets, cutoff, headroom_cutoff, budget):
         with _roll_lock:
@@ -2399,7 +2467,7 @@ class _SummarySnapshot:
 
         # An old greeting version excluded for a particular reply cannot be
         # used to publish a different version of the conversation's summary.
-        if not any(mid <= cutoff for mid in self.exclude_ids):
+        if self.schedule and not any(mid <= cutoff for mid in self.exclude_ids):
             self._schedule(omitted, cutoff, cap, rendered, budget)
         return rendered
 
@@ -2425,7 +2493,7 @@ class _SummarySnapshot:
         job = _SummaryJob(
             self.revision, cutoff, text_cap, budget,
             self.text if start else "",
-            tuple(self.texts[mid] for mid in omitted[start:]),
+            tuple(self.texts[mid] for mid in omitted[start:] if self.texts[mid]),
         )
         with _roll_lock:
             previous = _roll_latest.get(key)
@@ -2543,10 +2611,11 @@ def _roll_worker_loop():
 
 
 def build_prompt_messages(exclude_ids=None, conversation_id=None, now=None,
-                          answering_id=None, proactive=False):
+                          answering_id=None, proactive=False, unstored_user=None):
     """Snapshot the pinned conversation for later per-call prompt planning."""
     return _prompt_snapshot(conversation_id, exclude_ids, now,
-                            answering_id=answering_id, proactive=proactive)
+                            answering_id=answering_id, proactive=proactive,
+                            unstored_user=unstored_user)
 
 
 # pre: created_at / prev_created_at are the stored "YYYY-MM-DD HH:MM" strings
@@ -2607,10 +2676,12 @@ def _group_reply_turns(rows) -> List[List[int]]:
 
     groups: List[List[int]] = []
     emitted = set()
+    last_user = None
     i, n = 0, len(rows)
     while i < n:
         row = rows[i]
         if row[1] == "user":
+            last_user = row[0]
             groups.append([row[0]])
             i += 1
         elif row[2]:
@@ -2621,7 +2692,11 @@ def _group_reply_turns(rows) -> List[List[int]]:
             i += 1
         else:
             j = i
+            answer_to = (row[4] if len(row) > 4 else None) or last_user
             while j < n and not rows[j][2] and rows[j][1] == "assistant":
+                linked = (rows[j][4] if len(rows[j]) > 4 else None) or last_user
+                if linked != answer_to:
+                    break
                 j += 1
             groups.append([r[0] for r in rows[i:j]])
             i = j
@@ -2711,6 +2786,7 @@ def _message_item(row) -> Dict[str, str]:
     saved_sources = row[11] if len(row) > 11 else None
     is_aside = bool(row[12]) if len(row) > 12 else False
     doc_reads = row[13] if len(row) > 13 else None
+    touch = row[16] if len(row) > 16 else None
     item = {"id": mid, "role": role, "content": content, "created_at": created_at,
             "active": bool((active if active is not None else 1)),
             "conversation_id": conv_id}
@@ -2721,11 +2797,20 @@ def _message_item(row) -> Dict[str, str]:
     if greeting:
         item["is_greeting"] = True
         item["greeting_regenerable"] = kind not in (GREETING_KIND_SCRIPTED, GREETING_KIND_ATTACH)
+    if touch is not None:
+        item["is_touch"] = True
+        if role == "user" and len(row) > 17 and row[17]:
+            try:
+                item["touch_detail"] = json.loads(row[17])
+            except (TypeError, ValueError):
+                pass
     if audio:
-        # A saved clip is offered only in the CURRENT voice language: a
-        # Japanese clip must not replay for an English voice (voice_lang).
         import voice_lang
-        if voice_lang.clip_language(audio) == voice_lang.get():
+        if voice_lang.is_reaction_clip(audio):
+            audio = voice_lang.reaction_clip_path(audio)
+        elif voice_lang.clip_language(audio) != voice_lang.get():
+            audio = None
+        if audio:
             item["audio_url"] = "/message_audio/" + audio
     if role == "assistant":
         item["japanese"] = (japanese or "").strip()
@@ -2756,31 +2841,39 @@ def _message_item(row) -> Dict[str, str]:
 #      listed multi-version row carries version metadata (version,
 #      total_versions, version_ids) so the UI can offer version navigation.
 #      If file does not exist, make one and return []
-def load_memory_raw(conversation_id=None) -> List[Dict[str, str]]:
+def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=None) -> List[Dict[str, str]]:
     # conversation_id None means "the active session"
     conv = _active_conv_id(None) if conversation_id is None else int(conversation_id)
     conn = _connect_db()
     c = conn.cursor()
 
     _ensure_messages_table(c)
+    if touch_outcomes is not None:
+        _ensure_touch_outcomes(c)
+        _ensure_attachments_table(c)
     conn.commit()
-
+    if touch_outcomes is not None:
+        c.execute("BEGIN")
+        touch_outcomes.extend(_touch_outcomes(c, conv))
 
     c.execute(
         "SELECT id, role, content, created_at, audio, japanese, active, conversation_id, "
-        "greeting, greeting_group, greeting_kind, sources, aside, doc_reads, client, request_id "
+        "greeting, greeting_group, greeting_kind, sources, aside, doc_reads, client, request_id, "
+        "touch, touch_detail, reply_outcome, reply_to "
         "FROM messages WHERE conversation_id = ? ORDER BY id ASC",
         (conv,),
     )
     rows = c.fetchall()
     shown = _attachments_by_message(c, [r[0] for r in rows if r[1] == "user"])
+    cutoff = action_line_cutoff(c) if for_learning else None
     conn.commit()
     conn.close()
 
     by_id = {r[0]: r for r in rows}
     out = []
+    incidental = False
     for turn in _group_reply_turns(
-            [(r[0], r[1], 1 if (r[8] or r[12]) else 0, r[9]) for r in rows]):
+            [(r[0], r[1], 1 if (r[8] or r[12] or r[16] is not None) else 0, r[9], r[19]) for r in rows]):
         # The one version shown for this turn: the newest ACTIVE row of it;
         # a turn where no row is active shows its newest row (the database is
         # not repaired here - the same rule the version-aware undo/activate
@@ -2792,7 +2885,22 @@ def load_memory_raw(conversation_id=None) -> List[Dict[str, str]]:
         else:
             mid = turn[0]
         row = by_id[mid]
+        if for_learning:
+            if row[16] is not None:
+                continue
+            if row[1] == "user":
+                text = row[2] or ""
+                spoken = action_lines.dialogue(text, mid, cutoff)
+                incidental = not spoken.strip() and action_lines.has_action(text, mid, cutoff)
+                row = (*row[:2], spoken, *row[3:])
+            if incidental and not row[8]:
+                continue
         item = _message_item(row)
+        if touch_outcomes is not None:
+            if row[18] is not None:
+                item["reply_outcome"] = row[18]
+            if row[19] is not None:
+                item["reply_to"] = row[19]
         if shown.get(mid):
             item["attachments"] = attachments_for_ui(shown[mid])
         if len(turn) > 1:
@@ -2837,6 +2945,9 @@ def append_message(_role: str, _content: str, conversation_id=None, japanese=Non
          reply_to if _role == "assistant" else None, 1 if _role == "user" else 0, conv)
     )
     new_id = c.lastrowid
+    if _role == "assistant" and reply_to is not None:
+        c.execute("UPDATE messages SET reply_outcome = NULL WHERE id = ? AND conversation_id = ?",
+                  (reply_to, conv))
     if created_at:
         c.execute("UPDATE messages SET created_at = ? WHERE id = ?", (created_at, new_id))
 
@@ -2847,15 +2958,19 @@ def append_message(_role: str, _content: str, conversation_id=None, japanese=Non
         (conv,),
     )
 
-    # A brand-new session is auto-titled from its first user message.
+    # Incidental actions can precede the first words in an untitled chat.
     if _role == "user":
         title_row = c.execute("SELECT title FROM conversations WHERE id = ?", (conv,)).fetchone()
-        first_id = c.execute(
-            "SELECT MIN(id) FROM messages WHERE conversation_id = ?", (conv,)
-        ).fetchone()[0]
-        if title_row and title_row[0] == "New chat" and new_id == first_id:
-            clean = " ".join(_content.split())
-            if clean:
+        if title_row and title_row[0] == "New chat":
+            cutoff = action_line_cutoff(c)
+            clean = " ".join(action_lines.dialogue(_content, new_id, cutoff).split())
+            if clean and not any(
+                action_lines.dialogue(text or "", mid, cutoff).strip()
+                for mid, text in c.execute(
+                    "SELECT id, content FROM messages WHERE conversation_id = ? "
+                    "AND role = 'user' AND touch IS NULL AND id < ?", (conv, new_id)
+                )
+            ):
                 c.execute("UPDATE conversations SET title = ? WHERE id = ?", (clean[:40], conv))
 
     conn.commit()
@@ -2875,10 +2990,57 @@ def load_request_turn(conversation_id, request_id):
         row = c.execute(
             "SELECT u.id, a.id, a.content, a.japanese FROM messages u "
             "LEFT JOIN messages a ON a.conversation_id = u.conversation_id AND a.reply_to = u.id "
-            "WHERE u.conversation_id = ? AND u.request_id = ? "
+            "AND a.role = 'assistant' AND a.touch IS NULL "
+            "WHERE u.conversation_id = ? AND u.request_id = ? AND u.role = 'user' AND u.touch IS NULL "
             "ORDER BY a.active DESC, a.id DESC LIMIT 1", (conversation_id, request_id),
         ).fetchone()
         return (row[0], row[1:] if row[1] is not None else None) if row else (None, None)
+    finally:
+        conn.close()
+
+
+def append_touch_reaction(conversation_id: int, spot: str, event: str, content: str,
+                          japanese: str, *, detail=None, audio=None, after_user_id=None, deadline=None,
+                          retry_id=None):
+    """Save the synthetic event and its reply together, if the chat is still current."""
+    def remaining():
+        seconds = 30.0 if deadline is None else deadline - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError("Touch reaction expired")
+        return seconds
+
+    conn = _connect_db(timeout=remaining())
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        c.execute(f"PRAGMA busy_timeout = {int(1000 * remaining())}")
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)).fetchone():
+            return None
+        if after_user_id is not None and _latest_real_user(c, conversation_id) != after_user_id:
+            return None
+        c.execute(
+            "INSERT INTO messages (role, content, conversation_id, touch, touch_detail, turn) "
+            "VALUES ('user', ?, ?, ?, ?, " + _NEXT_TURN_SQL + ")",
+            (event, conversation_id, spot, json.dumps(detail) if detail else None, 0, conversation_id),
+        )
+        event_id = c.lastrowid
+        c.execute(
+            "INSERT INTO messages (role, content, conversation_id, japanese, audio, touch, turn) "
+            "VALUES ('assistant', ?, ?, ?, ?, ?, " + _NEXT_TURN_SQL + ")",
+            (content, conversation_id, japanese, audio, spot, 0, conversation_id),
+        )
+        response_id = c.lastrowid
+        if retry_id is not None:
+            _delete_touch_outcomes(c, conversation_id, retry_id)
+        c.execute(
+            "UPDATE conversations SET updated_at = strftime('%Y-%m-%d %H:%M','now','localtime') WHERE id = ?",
+            (conversation_id,),
+        )
+        c.execute(f"PRAGMA busy_timeout = {int(1000 * remaining())}")
+        remaining()
+        conn.commit()
+        return event_id, response_id
     finally:
         conn.close()
 
@@ -2887,15 +3049,17 @@ def _unanswered_content(c, conversation_id, message_id):
     row = c.execute(
         """
         SELECT COALESCE(u.content, '') FROM messages u
-        WHERE u.conversation_id = ? AND u.id = ? AND u.role = 'user'
-          AND NOT EXISTS (
+        WHERE u.conversation_id = ? AND u.id = ? AND u.role = 'user' AND u.touch IS NULL
+          AND (u.reply_outcome IN ('cancelled', 'failed') OR NOT EXISTS (
             SELECT 1 FROM messages newer WHERE newer.conversation_id = u.conversation_id
-              AND newer.role = 'user' AND newer.id > u.id
-          )
+              AND newer.role = 'user' AND newer.touch IS NULL AND newer.id > u.id
+          ))
           AND NOT EXISTS (
             SELECT 1 FROM messages a WHERE a.conversation_id = u.conversation_id
-              AND a.role = 'assistant' AND COALESCE(a.greeting, 0) = 0
-              AND COALESCE(a.aside, 0) = 0 AND (a.reply_to = u.id OR a.id > u.id)
+              AND a.role = 'assistant' AND a.touch IS NULL AND COALESCE(a.greeting, 0) = 0
+              AND COALESCE(a.aside, 0) = 0 AND
+                (a.reply_to = u.id OR (COALESCE(u.reply_outcome, '') NOT IN ('cancelled', 'failed')
+                                       AND a.reply_to IS NULL AND a.id > u.id))
           )
         """, (conversation_id, message_id),
     ).fetchone()
@@ -2913,6 +3077,101 @@ def load_unanswered_content(conversation_id, message_id):
         conn.close()
 
 
+@contextmanager
+def _outcome_connection():
+    conn = _connect_db()
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def mark_reply_outcome(conversation_id, message_id, outcome):
+    with _outcome_connection() as conn:
+        conn.execute("UPDATE messages SET reply_outcome = ? WHERE conversation_id = ? AND id = ?",
+                     (outcome, conversation_id, message_id))
+
+
+def load_reply_outcome(conversation_id, message_id):
+    with _outcome_connection() as conn:
+        row = conn.execute("SELECT reply_outcome FROM messages WHERE conversation_id = ? AND id = ?",
+                           (conversation_id, message_id)).fetchone()
+        return row[0] if row else None
+
+
+def dismiss_reply_outcome(conversation_id, message_id):
+    with _outcome_connection() as conn:
+        _ensure_messages_table(conn.cursor())
+        result = conn.execute(
+            "UPDATE messages SET reply_outcome = 'dismissed' WHERE conversation_id = ? AND id = ? "
+            "AND reply_outcome IN ('cancelled', 'failed')", (conversation_id, message_id))
+        return result.rowcount > 0
+
+
+def _ensure_touch_outcomes(c):
+    # Recovery metadata is read only by the conversation UI and touch retry.
+    c.execute("""CREATE TABLE IF NOT EXISTS touch_outcomes (
+        id TEXT PRIMARY KEY, conversation_id INTEGER NOT NULL, outcome TEXT NOT NULL,
+        detail TEXT NOT NULL, request TEXT NOT NULL
+    )""")
+
+
+def mark_touch_outcome(conversation_id, outcome_id, outcome, detail, touch_request):
+    with _outcome_connection() as conn:
+        c = conn.cursor()
+        _ensure_touch_outcomes(c)
+        c.execute("INSERT OR REPLACE INTO touch_outcomes SELECT ?, ?, ?, ?, ? "
+                  "WHERE EXISTS (SELECT 1 FROM conversations WHERE id = ?)",
+                  (outcome_id, conversation_id, outcome, json.dumps(detail), json.dumps(touch_request),
+                   conversation_id))
+
+
+def _touch_outcomes(c, conversation_id):
+    rows = c.execute("SELECT id, outcome, detail, request FROM touch_outcomes "
+                     "WHERE conversation_id = ? ORDER BY rowid", (conversation_id,))
+    out = []
+    for mid, outcome, detail, payload in rows:
+        request = json.loads(payload)
+        # anchor_id: the newest row when the touch happened (older rows: the
+        # user message it followed), so the page shows it in its real place.
+        out.append({"id": mid, "outcome": outcome, "detail": json.loads(detail),
+                    "after_user_id": request["after_user_id"],
+                    "anchor_id": request.get("anchor_id", request["after_user_id"]),
+                    "touched_at": request.get("touched_at")})
+    return out
+
+
+def load_touch_retry(conversation_id, outcome_id):
+    with _outcome_connection() as conn:
+        c = conn.cursor()
+        _ensure_touch_outcomes(c)
+        row = c.execute("SELECT request FROM touch_outcomes WHERE conversation_id = ? AND id = ?",
+                        (conversation_id, outcome_id)).fetchone()
+        return json.loads(row[0]) if row else None
+
+
+def _delete_touch_outcomes(c, conversation_id, outcome_id=None):
+    _ensure_touch_outcomes(c)
+    c.execute("DELETE FROM touch_outcomes WHERE conversation_id = ? AND (? IS NULL OR id = ?)",
+              (conversation_id, outcome_id, outcome_id))
+    return c.rowcount > 0
+
+
+def delete_touch_outcome(conversation_id, outcome_id):
+    with _outcome_connection() as conn:
+        return _delete_touch_outcomes(conn.cursor(), conversation_id, outcome_id)
+
+
+def _latest_real_user(c, conversation_id: int) -> int:
+    (newest,) = c.execute(
+        "SELECT COALESCE(MAX(id), 0) FROM messages "
+        "WHERE conversation_id = ? AND role = 'user' AND touch IS NULL",
+        (conversation_id,),
+    ).fetchone()
+    return int(newest)
+
+
 def latest_user_message_id(conversation_id: int) -> int:
     """Id of the newest user message in a conversation (0 when none).
     Never modifies memory."""
@@ -2920,10 +3179,21 @@ def latest_user_message_id(conversation_id: int) -> int:
     try:
         c = conn.cursor()
         _ensure_messages_table(c)
-        (newest,) = c.execute(
-            "SELECT COALESCE(MAX(id), 0) FROM messages "
-            "WHERE conversation_id = ? AND role = 'user'",
-            (int(conversation_id),)).fetchone()
+        return _latest_real_user(c, int(conversation_id))
+    finally:
+        conn.close()
+
+
+def latest_message_id(conversation_id: int) -> int:
+    """Id of the newest stored row of a conversation (0 when none): where a
+    touch happened, so its failed/cancelled bubble keeps its place.
+    Never modifies memory."""
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        (newest,) = c.execute("SELECT COALESCE(MAX(id), 0) FROM messages WHERE conversation_id = ?",
+                              (int(conversation_id),)).fetchone()
         return int(newest)
     finally:
         conn.close()
@@ -2987,10 +3257,7 @@ def append_greeting_if_quiet(conversation_id: int, content: str,
         conn.commit()
         c.execute("BEGIN IMMEDIATE")
         if after_user_id is not None:
-            (newest,) = c.execute(
-                "SELECT COALESCE(MAX(id), 0) FROM messages "
-                "WHERE conversation_id = ? AND role = 'user'", (conv,)).fetchone()
-            if int(newest) > int(after_user_id):
+            if _latest_real_user(c, conv) > int(after_user_id):
                 conn.rollback()
                 return None
         c.execute(
@@ -3121,6 +3388,7 @@ def reset_memory(conversation_id=None) -> None:
     _ensure_messages_table(c)
 
     c.execute("DELETE FROM messages WHERE conversation_id = ?", (conv,))
+    _delete_touch_outcomes(c, conv)
     _delete_lookups(c, "conversation_id = ?", (conv,))
     files = _delete_attachments(c, "conversation_id = ?", (conv,))
 
@@ -3168,6 +3436,11 @@ def _ensure_lookups_table(c: sqlite3.Cursor) -> None:
 def _delete_lookups(c: sqlite3.Cursor, where: str, params) -> None:
     _ensure_lookups_table(c)
     c.execute("DELETE FROM web_lookups WHERE " + where, params)
+
+
+def delete_lookup(lookup_id):
+    with _outcome_connection() as conn:
+        _delete_lookups(conn.cursor(), "id = ?", (lookup_id,))
 
 
 # ---------- ATTACHMENTS (pictures the user shows her, 2026-10-26) ----------
@@ -3677,20 +3950,28 @@ DELETE_REMOVES_ALL_VERSIONS = {"greeting": True, "reply": True}
 #       the other versions of the same line; their lookups and attachments
 #       go with them (as a single-row delete already did). Returns True when
 #       a row was removed
-def delete_message(message_id: int) -> bool:
+def delete_message(message_id: int, *, paired_ids=None) -> bool:
     message_id = int(message_id)
     conn = _connect_db()
     c = conn.cursor()
     _ensure_messages_table(c)
     row = c.execute(
-        "SELECT id, role, conversation_id, " + _OWN_TURN_SQL + ", greeting_group "
+        "SELECT id, role, conversation_id, " + _OWN_TURN_SQL + ", greeting_group, touch "
         "FROM messages WHERE id = ?", (message_id,)
     ).fetchone()
     if row is None:
         conn.close()
         return False
-    _mid, role, conv, own_turn, group = row
-    if role == "assistant" and own_turn and DELETE_REMOVES_ALL_VERSIONS.get("greeting"):
+    _mid, role, conv, own_turn, group, touch = row
+    if touch is not None:
+        # Each saved touch is two adjacent rows of the same spot. Remove its
+        # event together with its reply.
+        other_id, other_role = (message_id - 1, "user") if role == "assistant" else (message_id + 1, "assistant")
+        ids = [i for (i,) in c.execute(
+            "SELECT id FROM messages WHERE conversation_id = ? AND touch = ? "
+            "AND (id = ? OR (id = ? AND role = ?))", (conv, touch, message_id, other_id, other_role),
+        )]
+    elif role == "assistant" and own_turn and DELETE_REMOVES_ALL_VERSIONS.get("greeting"):
         # A greeting (or aside) row. Every version of the line carries the
         # group's id in greeting_group; the FIRST version carries its own id
         # with a NULL group. The rows may sit anywhere in the conversation.
@@ -3703,11 +3984,11 @@ def delete_message(message_id: int) -> bool:
     elif role == "assistant" and DELETE_REMOVES_ALL_VERSIONS.get("reply"):
         # An ordinary reply: the whole adjacent turn it belongs to.
         cids = c.execute(
-            "SELECT id, role, " + _OWN_TURN_SQL + ", greeting_group FROM messages "
+            "SELECT id, role, " + _OWN_TURN_SQL + ", greeting_group, reply_to FROM messages "
             "WHERE conversation_id = ? ORDER BY id ASC", (conv,)
         ).fetchall()
         ids = next((g for g in _group_reply_turns(
-            [(i, r, (1 if g else 0), gg) for i, r, g, gg in cids]) if message_id in g),
+            [(i, r, bool(g), gg, answer) for i, r, g, gg, answer in cids]) if message_id in g),
             [message_id])
     else:
         ids = [message_id]
@@ -3719,6 +4000,8 @@ def delete_message(message_id: int) -> bool:
     conn.commit()
     conn.close()
     remove_attachment_files(files)
+    if touch and paired_ids is not None:
+        paired_ids.extend(ids)
     return True
 
 
@@ -3730,13 +4013,16 @@ def get_last_message(conversation_id=None):
     c = conn.cursor()
     _ensure_messages_table(c)
     row = c.execute(
-        "SELECT id, role, content FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1",
+        "SELECT id, role, content, touch FROM messages WHERE conversation_id = ? ORDER BY id DESC LIMIT 1",
         (conv,),
     ).fetchone()
     conn.close()
     if row is None:
         return None
-    return {"id": row[0], "role": row[1], "content": row[2]}
+    message = {"id": row[0], "role": row[1], "content": row[2]}
+    if row[3] is not None:
+        message["is_touch"] = True
+    return message
 
 
 # pre: message_id exists
@@ -3765,11 +4051,11 @@ def activate_version(message_id: int):
         return None
     _, conv, role = row
     cids = c.execute(
-        "SELECT id, role, " + _OWN_TURN_SQL + ", greeting_group FROM messages "
+        "SELECT id, role, " + _OWN_TURN_SQL + ", greeting_group, reply_to FROM messages "
         "WHERE conversation_id = ? ORDER BY id ASC", (conv,)
     ).fetchall()
     turn = next((g for g in _group_reply_turns(
-        [(i, r, (1 if g else 0), gg) for i, r, g, gg in cids])
+        [(i, r, bool(g), gg, answer) for i, r, g, gg, answer in cids])
         if int(message_id) in g), None)
     if turn is None:
         conn.close()
@@ -3793,13 +4079,13 @@ def get_trailing_turn(conversation_id=None) -> List[int]:
     c = conn.cursor()
     _ensure_messages_table(c)
     cids = c.execute(
-        "SELECT id, role, " + _OWN_TURN_SQL + ", greeting_group FROM messages "
+        "SELECT id, role, " + _OWN_TURN_SQL + ", greeting_group, reply_to FROM messages "
         "WHERE conversation_id = ? ORDER BY id ASC", (conv,)
     ).fetchall()
     conn.close()
     if not cids:
         return []
-    turns = _group_reply_turns([(i, r, g if g else 0, gg) for i, r, g, gg in cids])
+    turns = _group_reply_turns(cids)
     # The turn the session ends with - for a line whose versions are not
     # adjacent (a greeting group), it sits EARLIER in the turn list than the
     # last row, so it is looked up instead of assumed to be the last turn.
@@ -3831,14 +4117,20 @@ def get_message_before(exclude_ids, conversation_id=None):
     _ensure_messages_table(c)
     if exclude_ids:
         row = c.execute(
-            "SELECT id, role, content FROM messages WHERE conversation_id = ? AND id < ? "
-            "AND COALESCE(aside, 0) = 0 ORDER BY id DESC LIMIT 1",
-            (conv, min(exclude_ids)),
+            "SELECT id, role, content FROM messages WHERE conversation_id = ? "
+            "AND id = (SELECT reply_to FROM messages WHERE id = ?)",
+            (conv, max(exclude_ids)),
         ).fetchone()
+        if row is None:
+            row = c.execute(
+                "SELECT id, role, content FROM messages WHERE conversation_id = ? AND id < ? "
+                "AND COALESCE(aside, 0) = 0 AND touch IS NULL ORDER BY id DESC LIMIT 1",
+                (conv, min(exclude_ids)),
+            ).fetchone()
     else:
         row = c.execute(
             "SELECT id, role, content FROM messages WHERE conversation_id = ? "
-            "AND COALESCE(aside, 0) = 0 ORDER BY id DESC LIMIT 1",
+            "AND COALESCE(aside, 0) = 0 AND touch IS NULL ORDER BY id DESC LIMIT 1",
             (conv,),
         ).fetchone()
     conn.close()
@@ -3868,19 +4160,19 @@ def undo_last_assistant(conversation_id=None):
     c = conn.cursor()
     _ensure_messages_table(c)
     last = c.execute(
-        "SELECT id, role, COALESCE(greeting, 0) FROM messages WHERE conversation_id = ? "
+        "SELECT id, role, COALESCE(greeting, 0), touch FROM messages WHERE conversation_id = ? "
         "ORDER BY id DESC LIMIT 1",
         (conv,),
     ).fetchone()
-    if last is None or last[1] != "assistant":
+    if last is None or last[1] != "assistant" or last[3] is not None:
         conn.close()
         return None
     kind = "greeting" if last[2] else "reply"
     cids = c.execute(
-        "SELECT id, role, active, " + _OWN_TURN_SQL + ", greeting_group FROM messages "
+        "SELECT id, role, active, " + _OWN_TURN_SQL + ", greeting_group, reply_to FROM messages "
         "WHERE conversation_id = ? ORDER BY id ASC", (conv,)
     ).fetchall()
-    turns = _group_reply_turns([(i, r, (1 if g else 0), gg) for i, r, _a, g, gg in cids])
+    turns = _group_reply_turns([(i, r, bool(g), gg, answer) for i, r, _a, g, gg, answer in cids])
     # The turn the session ends with - for a greeting group whose versions
     # are not adjacent, it sits earlier in the turn list than the last row.
     turn = next((g for g in turns if last[0] in g), None)
@@ -3890,7 +4182,7 @@ def undo_last_assistant(conversation_id=None):
     # The version shown for this turn: the newest ACTIVE row of it; a turn
     # where no row is active shows its newest row (the same rule as the UI
     # list, so undo and the list never disagree on what is being viewed).
-    active = {i: (a if a is not None else 1) == 1 for i, _r, a, _g, _gg in cids}
+    active = {i: (a if a is not None else 1) == 1 for i, _r, a, _g, _gg, _answer in cids}
     actives = [mid for mid in turn if active.get(mid)]
     shown_id = actives[-1] if actives else turn[-1]
 
@@ -4115,6 +4407,7 @@ def delete_conversation(conversation_id: int) -> bool:
         raise ValueError("Cannot delete the last conversation")
     c.execute("DELETE FROM conversations WHERE id = ?", (conv,))
     c.execute("DELETE FROM messages WHERE conversation_id = ?", (conv,))
+    _delete_touch_outcomes(c, conv)
     _delete_lookups(c, "conversation_id = ?", (conv,))
     files = _delete_attachments(c, "conversation_id = ?", (conv,))
     active_saved: int | None = None
@@ -4146,12 +4439,12 @@ def _merge_asides(rows):
     """Join a hold-on line to its answer and preserve both stored IDs."""
     out = []
     pending = None
-    for mid, role, content, japanese, created_at, aside, greeting, client in rows:
+    for mid, role, content, japanese, created_at, aside, greeting, client, touch in rows:
         if role == "assistant" and aside:
             pending = (mid, content, japanese)
             continue
         ids = (mid,)
-        if pending is not None and role == "assistant" and not greeting:
+        if pending is not None and role == "assistant" and not (greeting or touch):
             aside_id, a_content, a_japanese = pending
             base = japanese or content or ""
             content = ((a_content or "").strip() + " " + (content or "")).strip()
@@ -4159,7 +4452,7 @@ def _merge_asides(rows):
                 japanese = ((a_japanese or a_content or "").strip() + base).strip()
             ids = (aside_id, mid)
         pending = None
-        out.append((mid, role, content, japanese, created_at, greeting, ids, client))
+        out.append((mid, role, content, japanese, created_at, greeting, ids, client, touch))
     return out
 
 
@@ -4169,7 +4462,7 @@ def load_memory_for_prompt(conversation_id=None, exclude_ids=None, now=None):
 
 
 def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
-                     proactive=False):
+                     proactive=False, unstored_user=None):
     conv = _active_conv_id(conversation_id)
     conn = _connect_db()
     c = conn.cursor()
@@ -4178,8 +4471,9 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
     conn.commit()
     c.execute("BEGIN")
     state = _read_summary(c, conv)
+    cutoff = action_line_cutoff(c)
     rows = c.execute(
-        "SELECT id, role, content, japanese, created_at, aside, greeting, client FROM messages "
+        "SELECT id, role, content, japanese, created_at, aside, greeting, client, touch FROM messages "
         "WHERE conversation_id = ? AND (role = 'user' OR active = 1) "
         "AND (? IS NULL OR id <= ?) ORDER BY id ASC",
         (conv, answering_id, answering_id),
@@ -4192,22 +4486,34 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
     groups = _group_exchange_turns([(r[0], r[1], r[5]) for r in rows])
     exchange_of = {mid: group[-1] for group in groups for mid in group}
     texts = {group[-1]: [] for group in groups}
-    last_user = next((r[0] for r in reversed(rows) if r[1] == "user"), None)
+    last_user = (next((r[0] for r in reversed(rows) if r[1] == "user"), None)
+                 if unstored_user is None else None)
     mandatory = None if proactive else exchange_of.get(last_user)
     now_local = (now or datetime.now().astimezone()).astimezone()
     out = []
     prev_created_at = None
-    for mid, role, content, japanese, created_at, _greeting, ids, client in rows:
+    incidental = set()
+    for mid, role, content, japanese, created_at, _greeting, ids, client, touch in rows:
         base = (japanese if role == "assistant" and japanese else content) or ""
         exchange = exchange_of[mid]
-        texts[exchange].append(("user: " if role == "user" else "Amadeus: ") + base)
+        durable = base
+        if role == "user" and not touch:
+            durable = action_lines.dialogue(base, mid, cutoff)
+            rendered = action_lines.prompt(base, mid, cutoff)
+            if rendered != durable and not durable.strip() and not shown.get(mid):
+                incidental.add(exchange)
+            base = rendered
+        if not touch and exchange not in incidental:
+            texts[exchange].append(("user: " if role == "user" else "Amadeus: ") + durable)
+        if role == "user" and touch:
+            base = action_lines.touch_history(base)
         if shown.get(mid) and mid != last_user:
             labels = " ".join(
                 attachment_label({**a, "caption": None} if a.get("on_desk") else a)
                 for a in shown[mid]
             )
             base = (base.strip() + " " + labels).strip()
-        note = None if mid == last_user else _time_note(created_at, prev_created_at, now_local)
+        note = None if mid == last_user or touch else _time_note(created_at, prev_created_at, now_local)
         message = {"role": role, "content": note + " " + base if note else base,
                    "_window_ids": ids}
         if role == "user" and client:
@@ -4216,8 +4522,13 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
             message["_window_exchange"] = exchange
         out.append(message)
         prev_created_at = created_at
+    if unstored_user is not None:
+        # A pending user turn belongs to the required prompt just like an
+        # already-stored newest user row, without participating in history IDs.
+        out.append({"role": "user", "content": action_lines.prompt(unstored_user),
+                    "_window_incoming": True})
     summary = _SummarySnapshot(conv, state, {k: "\n".join(v) for k, v in texts.items()},
-                               excluded)
+                               excluded, schedule=unstored_user is None)
     return window.HistoryDraft(conv, out, summary, recall_excluded_ids=excluded,
                                proactive=proactive, now=now_local)
 
@@ -4241,36 +4552,41 @@ def get_unvoiced_assistant_messages() -> List[Dict[str, str]]:
     c = conn.cursor()
     _ensure_messages_table(c)
     rows = c.execute(
-        "SELECT m.id, m.content, "
-        "(SELECT u.content FROM messages u "
-        " WHERE u.conversation_id = m.conversation_id AND u.id < m.id AND u.role = 'user' "
-        " ORDER BY u.id DESC LIMIT 1) AS prev_user "
-        "FROM messages m "
+        "SELECT m.id, m.content, u.id, u.content, u.touch FROM messages m " + _JOIN_PREVIOUS_USER +
         "WHERE m.role = 'assistant' AND (m.japanese IS NULL OR m.japanese = '') "
         "ORDER BY m.id ASC"
     ).fetchall()
+    cutoff = action_line_cutoff(c)
     conn.close()
-    return [{"id": i, "content": content, "prev_user": prev_user} for i, content, prev_user in rows]
+    return [{"id": i, "content": content,
+             "prev_user": _user_context(prev, uid, touch, cutoff) if uid else None}
+            for i, content, uid, prev, touch in rows]
 
 
 # pre: message_id may or may not exist
 # post: for an assistant row, {"prev_user": <the user line right before it, or
 #       None>}; None when the row is missing or is a user message
+_JOIN_PREVIOUS_USER = (
+    "LEFT JOIN messages u ON u.id = (SELECT prior.id FROM messages prior "
+    "WHERE prior.conversation_id = m.conversation_id AND prior.id < m.id "
+    "AND prior.role = 'user' ORDER BY prior.id DESC LIMIT 1) "
+)
+
+
 def get_reply_edit_context(message_id: int) -> Dict[str, str] | None:
     conn = _connect_db()
     c = conn.cursor()
     _ensure_messages_table(c)
     row = c.execute(
-        "SELECT m.role, "
-        "(SELECT u.content FROM messages u "
-        " WHERE u.conversation_id = m.conversation_id AND u.id < m.id AND u.role = 'user' "
-        " ORDER BY u.id DESC LIMIT 1) AS prev_user "
-        "FROM messages m WHERE m.id = ?", (int(message_id),)
+        "SELECT m.role, u.id, u.content, u.touch FROM messages m " + _JOIN_PREVIOUS_USER
+        + "WHERE m.id = ?", (int(message_id),)
     ).fetchone()
+    cutoff = action_line_cutoff(c)
     conn.close()
     if row is None or row[0] != "assistant":
         return None
-    return {"prev_user": row[1]}
+    _, uid, prev, touch = row
+    return {"prev_user": _user_context(prev, uid, touch, cutoff) if uid else None}
 
 
 # ---------- VOICE FILE RETENTION (SQL + disk) ----------
@@ -4294,10 +4610,9 @@ def prune_voice_files(keep_n: int | None = None) -> List[str]:
     import voice_lang
     found = []
     for f in generated.glob("voice_*.wav"):
-        stem = f.name[6:-4]  # strip "voice_" and ".wav"
-        mid, _, lang = stem.partition("_")   # "12" or "12_en" (voice language)
-        if mid.isdigit() and (not lang or lang in voice_lang.VOICES):
-            found.append((int(mid), f))
+        mid = voice_lang.generated_clip_id(f.name)
+        if mid is not None:
+            found.append((mid, f))
     found.sort(key=lambda t: t[0], reverse=True)  # newest first
     to_delete = found[keep_n:]
     if not to_delete:
@@ -4338,21 +4653,23 @@ def delete_voice_file(message_id: int) -> str | None:
     return deleted
 
 
-# pre: message_id may or may not exist
-# post: the saved Japanese voice line of an assistant row, or None when the row
-#       is missing, is not an assistant, or has no line left to speak
-def get_message_japanese(message_id: int) -> str | None:
+def get_message_voice(message_id: int) -> tuple[str | None, str | None]:
+    """Return the assistant row's spoken Japanese and saved audio path."""
     conn = _connect_db()
     c = conn.cursor()
     _ensure_messages_table(c)
     row = c.execute(
-        "SELECT role, japanese FROM messages WHERE id = ?", (int(message_id),)
+        "SELECT role, japanese, audio FROM messages WHERE id = ?", (int(message_id),)
     ).fetchone()
     conn.close()
     if row is None or row[0] != "assistant":
-        return None
-    text = (row[1] or "").strip()
-    return text or None
+        return None, None
+    return (row[1] or "").strip() or None, row[2]
+
+
+def get_message_japanese(message_id: int) -> str | None:
+    """Return the assistant row's spoken Japanese when available."""
+    return get_message_voice(message_id)[0]
 
 
 # pre: message_id may or may not exist

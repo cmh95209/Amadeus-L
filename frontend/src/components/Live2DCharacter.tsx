@@ -19,6 +19,7 @@ export type Live2DCharacterHandle = {
   stopSpeech: () => void;
   /** A line is loading or still being spoken. */
   isSpeechBusy: () => boolean;
+  speechRevision: () => number;
   /** She looks at a picture you sent (eyes down, thinking pose) while on. */
   setLooking: (looking: boolean) => void;
 };
@@ -68,6 +69,9 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       },
       isSpeechBusy() {
         return speechPlayerRef.current?.isBusy() ?? false;
+      },
+      speechRevision() {
+        return speechPlayerRef.current?.speechRevision() ?? 0;
       },
       setLooking(looking: boolean) {
         lookingRef.current = looking;

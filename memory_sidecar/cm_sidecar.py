@@ -736,11 +736,38 @@ def _seed_index():
     placeholder is never loaded - dialogue memory is OFF; it only satisfies
     the library's load-or-rebuild gate."""
     os.makedirs(DATA_DIR, exist_ok=True)
+    # Lore version (2026-12-01): the copy above happens once, so new lore
+    # never reached an install that already had it. When the shipped seed's
+    # lore_version.txt differs from the one this install last took, the lore
+    # index (built ONLY from assets/Amadeus/Information - her learned memories
+    # live elsewhere, in memory.db and the structured indexes) is replaced.
+    # The mark is written once per version, so a rebuild can never loop.
+    seed_ver = _read_text(os.path.join(SEED_DIR, LORE_VERSION_FILE))
+    live_mark = os.path.join(DATA_DIR, LORE_VERSION_FILE)
+    if seed_ver and _read_text(live_mark) != seed_ver:
+        old = os.path.join(DATA_DIR, "info_index")
+        if os.path.isdir(os.path.join(SEED_DIR, "info_index")) and os.path.isdir(old):
+            shutil.rmtree(old)
+            log(f"lore updated to {seed_ver}: replacing info_index/")
     for sub in ("info_index", "dialogue_index"):
         src, dst = os.path.join(SEED_DIR, sub), os.path.join(DATA_DIR, sub)
         if os.path.isdir(src) and not os.path.exists(os.path.join(dst, "nodes.json")):
             shutil.copytree(src, dst)
             log(f"seeded {sub}/ from {os.path.basename(SEED_DIR)}")
+    if seed_ver and _read_text(live_mark) != seed_ver:
+        with open(live_mark, "w", encoding="utf-8") as f:
+            f.write(seed_ver + "\n")
+
+
+LORE_VERSION_FILE = "lore_version.txt"
+
+
+def _read_text(path) -> str:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
 
 
 def _total_ram_gb():

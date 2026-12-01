@@ -3957,7 +3957,8 @@ try {
         if ($SimulateRamGB -ge 0) { Log ("  pretend normal memory: " + $SimulateRamGB + " GB") "Magenta" }
         if ($SkipLlmDownload)     { Log "  no local-model downloads (screens + settings file only)" "Magenta" }
     }
-    Show-LongPathWarning $InstallDir
+    # Only when something is installed (not for -LlmScreensOnly, which shows the first screens only).
+    if (-not $LlmScreensOnly) { Show-LongPathWarning $InstallDir | Out-Null }
     if ($Source -and -not ($ForkUrl -and (Test-Path (Join-Path $ForkUrl ".git")))) {
         Die ("-Source must be a git project folder on this PC (with a .git folder inside): " + $Source)
     }

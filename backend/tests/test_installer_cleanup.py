@@ -1292,7 +1292,9 @@ def test_shared_blob_validation_rejects_unverified_layouts_for_copy_and_cleanup(
         cleanup.copy_embedder(old, stage)
     assert not stage.exists()
     cleanup.cleanup(pc)
-    assert old.is_dir() and target.exists()
+    # The old copy may go (finding H: her own copy is complete), but its links are only unlinked: the shared
+    # data they point at stays (an EMPTY folder in its place goes with the then-empty cache shell).
+    assert target.exists() or change == "dir"
 
 
 @pytest.mark.parametrize("new_reference", [False, True])
@@ -1472,6 +1474,11 @@ def test_legacy_windows_tools_use_the_exact_registration_and_win_get_journal(pc,
     machine = pc.home / "Program Files"
     monkeypatch.setenv("ProgramFiles", str(machine))
     monkeypatch.delenv("ProgramW6432", raising=False)
+    # Node.js's own uninstaller (msiexec) is the fallback after WinGet: give the fake PC one (also on Linux).
+    system_root = pc.home / "Windows"
+    (system_root / "System32").mkdir(parents=True)
+    (system_root / "System32/msiexec.exe").touch()
+    monkeypatch.setenv("SystemRoot", str(system_root))
     root = machine / cleanup.WINDOWS_TOOL_FOLDERS[kind]
     markers = list({"win-lfs": ("git-lfs.exe",), "win-git": ("cmd/git.exe",), "win-node": ("node.exe", "npm.cmd")}[kind])
     if kind == "win-node":

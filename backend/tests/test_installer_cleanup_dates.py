@@ -6,6 +6,7 @@ folder older than Amadeus), E (arrival dated from her own marks outside) and G (
 from datetime import datetime, timedelta
 import json
 import os
+from pathlib import Path
 import shutil
 import subprocess
 from unittest.mock import patch
@@ -140,6 +141,12 @@ def test_linux_git_lfs_without_birth_time_is_dated_by_change_not_modification_ti
     built = datetime(2024, 1, 1).timestamp()
     os.utime(binary, (built, built))                    # a package's file keeps its build date as modification time
     arrived = pc.event_time - timedelta(days=1)
+    assert cleanup.file_install_date(binary) > arrived     # its change time (now), not its 2024 modification time
+    # Only this fake binary counts here, not a Git LFS the test PC has itself (/usr/bin, PATH).
+    monkeypatch.setenv("PATH", "")
+    real = Path
+    monkeypatch.setattr(cleanup, "Path", lambda *parts: real(pc.home / "no-such" / real(*parts).name)
+                        if str(real(*parts)).startswith(("/usr", "/opt")) else real(*parts))
     assert not cleanup.user_has_git_lfs(pc.install, pc.home, arrived, [])
 
 

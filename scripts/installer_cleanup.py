@@ -834,11 +834,14 @@ def console_encoding():
         import winreg
         with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Nls\CodePage") as key:
             page = int(winreg.QueryValueEx(key, "OEMCP")[0])
-    except (OSError, ValueError):
+    except (ImportError, OSError, ValueError):
         pass
     if page <= 0:
-        import ctypes
-        page = ctypes.windll.kernel32.GetOEMCP()
+        try:
+            import ctypes
+            page = ctypes.windll.kernel32.GetOEMCP()
+        except (ImportError, AttributeError, OSError):
+            return "utf-8"
     return "utf-8" if page == 65001 else f"cp{page}"
 
 
@@ -2074,7 +2077,7 @@ def vendor_removal(kind, path, scope, record, runtime, checkpoint):
             executable = inno_tool_uninstaller(saved)
             ordinary(executable)
             commands.append([str(executable), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
-        elif kind == "win-node":
+        elif kind == "win-node" and os.environ.get("SystemRoot"):
             commands.append([str(Path(os.environ["SystemRoot"]) / "System32/msiexec.exe"),
                              "/x", saved.key, "/qn", "/norestart"])
         if not commands:

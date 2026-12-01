@@ -112,7 +112,12 @@ foreach ($run in 1..11) {
     Start-InstallHistory
     if ($run -eq 1) { Mark-RepairHistory }
     [IO.File]::AppendAllText($LogPath, "Amadeus install (installer v3.3.1) started 11/30/2026 09:03:12`n")
-    [IO.File]::AppendAllText($LogPath, "Removed: pip cache (1 MB, path)`nLeft to remove: Git (needs approval)`nrun $run`n")
+    [IO.File]::AppendAllText($LogPath, "Removed: pip cache (1 MB, path)`nLeft to remove: Git (needs approval)`n")
+    if ($run -eq 11) {
+        [IO.File]::AppendAllText($LogPath, "Removed: legacy installer settings (a)`nRemoved: legacy installer settings (b)`n")
+        foreach ($item in 'c1', 'c2', 'c3', 'c4', 'c5', 'Git') { [IO.File]::AppendAllText($LogPath, "Removed: $item (x)`n") }
+    }
+    [IO.File]::AppendAllText($LogPath, "run $run`n")
     Complete-InstallHistory 'success'
 }
 Get-LegacyInstallEvidence $proj | Out-Null
@@ -129,6 +134,11 @@ $folder = Get-InstallHistoryDirectory
         for line, status in zip(found["Entries"], ("fresh | failed", "update | interrupted", "repair | success")):
             self.assertIn(f"v3.3.1 | {status} |", line)
         self.assertIn("Removed: pip cache, Left to remove: Git", found["Entries"][-1])
+        # Repeats are dropped BEFORE the 8-item cap (rz8: a repeated "settings" line pushed out "Removed: Git"),
+        # and what the cap leaves out is counted.
+        self.assertTrue(found["Entries"][-1].endswith(
+            "Removed: legacy installer settings, Removed: c1, Removed: c2, Removed: c3, Removed: c4, Removed: c5, "
+            "and 1 more (see the log)"), found["Entries"][-1])
         self.assertEqual(len(found["Copies"]), 10)
         self.assertEqual(found["LegacyCopies"], 1)
         for name in found["Copies"]:

@@ -676,10 +676,13 @@ function Complete-InstallHistory($result){
         if (-not @(Get-ChildItem -LiteralPath $staged -Force).Count) { [IO.Directory]::Delete($staged) }
     }
     Copy-Item -LiteralPath $LogPath -Destination $archived -Force -ErrorAction Stop
-    $items = @([IO.File]::ReadLines($LogPath) | ForEach-Object {
+    # Unique first, then the cap (Select-Object -Unique -First caps BEFORE dropping repeats).
+    $all = @([IO.File]::ReadLines($LogPath) | ForEach-Object {
         if ($_ -match '(Removed:|Left to remove:|Kept:) ([^(]+)') { "$($Matches[1]) $($Matches[2].Trim())" }
-    } | Select-Object -Unique -First $InstallHistoryItems)
+    } | Select-Object -Unique)
+    $items = @($all | Select-Object -First $InstallHistoryItems)
     $summary = if ($items.Count) { $items -join ', ' } else { 'no outside cleanup reported' }
+    if ($all.Count -gt $items.Count) { $summary += ", and $($all.Count - $items.Count) more (see the log)" }
     $when = [datetime]::ParseExact($stamp, 'yyyy-MM-dd_HHmmss', [Globalization.CultureInfo]::InvariantCulture)
     $key = "$($when.ToString('yyyy-MM-dd HH:mm:ss')) | $version | $kind |"
     if (-not [IO.File]::Exists($history) -or -not (Select-String -LiteralPath $history -SimpleMatch $key -Quiet)) {

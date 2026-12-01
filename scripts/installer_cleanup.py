@@ -194,8 +194,12 @@ class Event:
 
 
 def parse_date(text):
+    """A naive LOCAL date: every other date here (file times, logs, registrations) is local, so a stamp with a zone
+    (e.g. Conda's terms records, written in UTC with a "Z") is converted, never just stripped of it."""
     try:
-        return datetime.fromisoformat(text).replace(tzinfo=None)
+        # Python before 3.11 cannot read a trailing "Z" (UTC).
+        value = datetime.fromisoformat(text[:-1] + "+00:00" if text.endswith("Z") else text)
+        return value.astimezone().replace(tzinfo=None) if value.tzinfo else value
     except ValueError:
         for fmt in ("%m/%d/%Y %H:%M:%S", "%m/%d/%Y %I:%M:%S %p", "%d/%m/%Y %H:%M:%S"):
             try:

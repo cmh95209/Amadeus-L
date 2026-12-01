@@ -2969,6 +2969,10 @@ def cleanup(args):
     machine_only = getattr(args, "machine_cleanup", False)
     if not machine_only:
         record_outside_changes(receipt, changes, links, install, args.menu)
+        # Safe in every mode (it only drops lines for her own install, blank lines and dead lines in old Amadeus
+        # places): a fresh install's Miniconda installer registers her base in ~/.conda, outside her folder.
+        if not args.apply:
+            tidy_conda_env_registry(home, install)
     if args.receipts_only:
         return
     events = list(archived_events(install, project, home))

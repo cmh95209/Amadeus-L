@@ -1922,3 +1922,15 @@ def test_blank_registry_with_an_emptied_package_cache_goes_too(tmp_path):
     (conda / "environments.txt").write_text("\n", encoding="utf-8")
     cleanup.tidy_conda_env_registry(home, tmp_path / "Amadeus")
     assert (conda / "pkgs" / "urls.txt").is_file()
+
+
+def test_fresh_install_drops_her_base_from_the_conda_registry(pc):
+    # Seen in the Sandbox: her Miniconda's installer registers its base in ~\.conda on a fresh install, where the
+    # cleanup runs in receipts-only mode.
+    pc.receipts_only = True
+    pc.apply = False
+    registry = pc.home / ".conda" / "environments.txt"
+    registry.parent.mkdir()
+    registry.write_text(f"{pc.install / 'runtime' / 'miniconda3'}\n", encoding="utf-8")
+    cleanup.cleanup(pc)
+    assert not (pc.home / ".conda").exists()

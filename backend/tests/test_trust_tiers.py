@@ -194,7 +194,10 @@ class TierSectionTests(unittest.TestCase):
         self.assertIn("--- 挨拶と、無視されたとき ---", rules)
         self.assertIn("【Devoted】", devoted)
         self.assertNotIn("【Special】", devoted)
-        self.assertNotIn("【Trusted】", devoted)
+        # Lower tiers come as one-line memories (2026-12-01), never in full.
+        _, sections = ja_voice.split_tier_sections(default)
+        self.assertIn(ja_voice.tier_summary(sections["Trusted"]), devoted)
+        self.assertNotIn(sections["Trusted"], devoted)
 
     def test_file_without_tiers_is_sent_whole(self):
         common, sections = ja_voice.split_tier_sections("自分で書いた声のルール。")

@@ -208,11 +208,12 @@ class EventTests(FeelingsBase):
         self.assertEqual(f["mood"], feelings.CHECK_STEP_MAX)
         self.assertEqual(f["playfulness"], 3)
 
-    def test_no_playfulness_below_familiar(self):
-        feelings.apply_changes({"playfulness": 8, "irritation": 6}, NOW, trust=40)
+    def test_no_playfulness_below_warming_up(self):
+        # Warming up (40+) allows light teasing (MH 2026-12-01).
+        feelings.apply_changes({"playfulness": 8, "irritation": 6}, NOW, trust=39)
         f = feelings.current(NOW)
         self.assertEqual((round(f["playfulness"]), round(f["irritation"])), (0, 6))
-        feelings.apply_changes({"playfulness": 8}, NOW, trust=60)
+        feelings.apply_changes({"playfulness": 8}, NOW, trust=40)
         self.assertEqual(round(feelings.current(NOW)["playfulness"]), 8)
 
 

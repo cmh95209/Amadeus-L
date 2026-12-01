@@ -53,6 +53,19 @@ STAT_DEFS = [
             (99, TRUST_MAX, "Special"),
         ],
     },
+    # Internal (2026-12-01): the highest trust she ever reached with them, so
+    # after a drop she still remembers having been closer (ja_voice's closeness
+    # note). Only ever rises (record_trust_peak); delete the file to reset it.
+    {
+        "key": "trust_peak",
+        "label": "Highest trust reached",
+        "min": 0,
+        "max": TRUST_MAX,
+        "default": 0,
+        "hidden": True,
+        "file": "trust_peak.txt",
+        "description": "Internal: the highest trust so far. Delete data/trust_peak.txt to reset it.",
+    },
     # Internal: user messages since the last trust re-score. Not shown in Settings.
     {
         "key": "_user_msg_counter",
@@ -186,6 +199,22 @@ def tier_label(key, value=None):
         if value >= lo:
             return name
     return d["tiers"][0][2]
+
+
+def tier_names(key):
+    """The stat's tier names, lowest first ([] when it has none)."""
+    d = _BY_KEY.get(key)
+    return [name for _, _, name in d.get("tiers", [])] if d else []
+
+
+def record_trust_peak(trust) -> float:
+    """Raise the highest-trust-reached mark to trust when trust is higher
+    (it never falls); return the mark. Read each reply, so a hand edit of
+    trust.txt counts too."""
+    peak = load_stat("trust_peak")
+    if trust > peak:
+        peak = set_stat("trust_peak", trust)
+    return peak
 
 
 def all_stats(include_hidden: bool = False):

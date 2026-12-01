@@ -3004,7 +3004,17 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
     mood = feelings.feelings_line(trust=trust, path=_feelings_path())
     # Things on her mind about them (concerns.py), Familiar and up.
     mind = concerns.prompt_line(trust, path=_concerns_path())
-    changing = ([ja_voice.build_closeness_context(trust)]
+    # The highest trust she ever reached (2026-12-01): after a drop she
+    # still remembers having been closer. A hiccup only skips that memory.
+    try:
+        peak = stats.record_trust_peak(trust)
+        dropped = stats.tier_label("trust", peak) != stats.tier_label("trust", trust)
+    except Exception as exc:
+        print("[Amadeus] Trust peak skipped:", repr(exc))
+        dropped = False
+    closeness = (ja_voice.build_closeness_context(trust, peak) if dropped
+                 else ja_voice.build_closeness_context(trust))
+    changing = ([closeness]
                 + [{"role": "system", "content": line} for line in (mood, mind) if line]
                 + list(changing))
     if right_now:
@@ -6730,14 +6740,18 @@ def _parse_check(text) -> "tuple[int | None, dict]":
 
 def _check_level_note(trust) -> str:
     """How close they are, for the trust check: her reactions open up with
-    closeness (user decision 2026-10-30, round 3). Below Familiar she is
-    not playful yet; below Close flirting is unwelcome to her."""
+    closeness (user decision 2026-10-30, round 3). Below Warming up she is
+    not playful yet (MH 2026-12-01: Warming up allows light teasing, as her
+    voice rules say); below Close flirting is unwelcome to her."""
     level = stats.tier_label("trust", trust) or ""
     lines = [f"Their closeness level now: {level}."]
-    if trust < feelings.FAMILIAR_FROM:
+    if trust < feelings.PLAYFUL_FROM:
         lines.append("At this level she is a professional assistant with a strong, "
                      "independent will, not a playmate: PLAYFULNESS stays 0 - judge "
                      "jokes by her character instead (amused, unimpressed or irritated).")
+    elif trust < feelings.FAMILIAR_FROM:
+        lines.append("At this level she is still a professional assistant first: light "
+                     "teasing is fine, so PLAYFULNESS may rise only a little.")
     if trust < feelings.CLOSE_FROM:
         lines.append("Flirting, romantic or overly familiar advances are unwelcome to "
                      "her at this level: they raise IRRITATION, never MOOD or "

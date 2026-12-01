@@ -34,6 +34,7 @@ SEEN_FILE = os.path.join(DATA_DIR, "defaults_seen.json")
 # sha256 (first 16 hex) of every default ever committed, after normalize().
 OLD_DEFAULTS = {
     "personality": {
+        "2c92b5586c35cabb",  # 2026-12-01 tier-text (MH's text, tiers moved to voice)
         "2d68dd4dcaafe2e5",  # 2026-10-29 bedf3d3 (identity-trust)
         "39d1b0cda7697ee8",  # 2026-10-26 2558279
         "7035dd6e9b4a41af",  # 2026-10-24 8652a50
@@ -51,6 +52,7 @@ OLD_DEFAULTS = {
         "ca5836252d87b959",  # sample, 2026-10-05 716b788
     },
     "voice": {
+        "60ea5b7aa6a29a7d",  # 2026-12-01 tier-text (each tier's lines in its own section)
         "0101e1c54ab7c20b",  # 2026-10-30 (identity-trust: feelings open up by tier)
         "a3f7b4cc41fa945f",  # 2026-10-29 bedf3d3 (identity-trust)
         "88b5f381aa7ca2a2",  # 2026-10-26 2558279

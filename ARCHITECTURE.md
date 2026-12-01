@@ -63,7 +63,10 @@ so providers can reuse (and discount) the start of the prompt:
    summary.
 2. **Chat history**: this tab's recent turns word for word
    (`memory.build_prompt_messages`, inside the token budget).
-3. **Changing part**: closeness, feelings, concerns, character book (when asked),
+3. **Changing part**: closeness (the current tier's section of the voice file in
+   full, one line per lower tier, and one per higher tier she once reached -
+   `stats.record_trust_peak`; never a tier she has not reached), feelings,
+   concerns, character book (when asked),
    long-term memory (`cm_bridge.fetch_memory_block`), search results from old
    chats, lookup and picture index, time and situation.
    - Built-in model or any cloud provider: placed after the newest user message
@@ -190,7 +193,9 @@ memory data in an issue, log paste or test fixture.
 | `memory_sidecar/transcript_embed_jobs.py` | the single background job slot for transcript embeddings |
 
 `lib/` is the vendored CharacterMemory engine (GPL-3.0, kept in its own
-process). `seed_index/` is her lore, seeded on first start. A durable SQLite
+process). `seed_index/` is her lore, seeded on first start and re-seeded when
+its `lore_version.txt` changes (rebuild it whenever `assets/Amadeus/Information/`
+changes, then bump that file). A durable SQLite
 queue runs learning through the configured provider or through the app's
 ChatGPT bridge when the user has signed in and enabled background use.
 

@@ -11,7 +11,7 @@ irritation, worry, mood (cheerful <-> down) and playfulness, plus missing-you.
 - They open up with closeness (user decision 2026-10-30, round 3): below
   Close (80) an absence stirs nothing in her (the greeting still notes the
   time away and the last topic), late nights do not worry her, and her
-  reactions are irritation and mood - no playfulness yet below Familiar.
+  reactions are irritation and mood - no playfulness yet below Warming up.
   An ignored greeting annoys her at every level; from Familiar it is
   softened.
 - At Close an absence makes her curious what they have been up to (from
@@ -43,6 +43,9 @@ FEELINGS = {
 }
 
 # Closeness levels where her feelings open up (stats.py tiers).
+# Playfulness opens at Warming up (MH 2026-12-01: light teasing, as her
+# voice rules say); before that it was Familiar.
+PLAYFUL_FROM = 40
 FAMILIAR_FROM = 60
 CLOSE_FROM = 80
 TRUSTED_FROM = 85
@@ -397,9 +400,9 @@ def apply_changes(changes: dict, now: datetime | None = None, path=None,
                   trust=None) -> None:
     """Small changes from the background trust check ({name: delta}), each
     capped at CHECK_STEP_MAX. Unknown names are ignored. trust given and
-    below Familiar: playfulness is not raised (she is not playful yet)."""
+    below Warming up: playfulness is not raised (she is not playful yet)."""
     changes = {k: v for k, v in (changes or {}).items() if k in FEELINGS and v}
-    if (trust is not None and _trust(trust) < FAMILIAR_FROM
+    if (trust is not None and _trust(trust) < PLAYFUL_FROM
             and changes.get("playfulness", 0) > 0):
         del changes["playfulness"]
     if not changes:

@@ -139,7 +139,7 @@ class _FakeRelease(unittest.TestCase):
 _EXTRACT = r"""
 param($Installer, $Out)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
-$names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRewrittenHistory',
+$names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRewrittenHistory', 'Test-DownloadFailure',
            'Join-ProcessArgs', 'Resolve-Exe', 'Invoke-Tool', 'Update-MovedRemotes', 'Copy-InstallLogToProject',
            'Test-RewrittenHistory', 'Get-ProjectUpdateTarget', 'Get-ProjectRevision', 'Get-ProjectUpdateDecision')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
@@ -233,7 +233,7 @@ class WindowsUpdateTests(_FakeRelease):
 _EXTRACT_DEFAULTS = r"""
 param($Installer, $Out)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
-$names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRewrittenHistory',
+$names = @('Write-LogLines', 'Log', 'Write-LogOnly', 'Test-Complete', 'Move-ToRewrittenHistory', 'Test-DownloadFailure',
            'Join-ProcessArgs', 'Resolve-Exe', 'Invoke-Tool', 'Read-Answer', 'Die', 'Write-Utf8File',
            'ConvertTo-NormalText', 'Get-GitFileText', 'Get-NewDefaultText', 'Get-DefaultsToOffer',
            'Confirm-NewDefaults', 'Apply-NewDefaults', 'Update-MovedRemotes', 'Copy-InstallLogToProject',

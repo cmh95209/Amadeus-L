@@ -59,7 +59,8 @@ set "UPDATE_FAILED="
         rem Read the entire record as data and keep its values out of cmd expansion.
         powershell -NoProfile -ExecutionPolicy RemoteSigned -Command "try { $record = [IO.File]::ReadAllText($env:PENDING_UPDATE_ARGS, [Text.UTF8Encoding]::new($false, $true)) } catch { $record = '' }; $options = @{ InstallDir = $env:INSTALL_DIR; Branch = 'main'; FromLauncher = $true }; if ($record -cmatch '\A([A-Za-z0-9_][A-Za-z0-9._/-]*)\t([^\p{Cc}\p{Cf}\p{Zl}\p{Zp}\x22\x27&|\x25!^<>`$;*?]*)\z') { $options.Branch = $Matches[1]; if ($Matches[2]) { $options.Source = $Matches[2] } }; $LASTEXITCODE = 1; & $env:UPDATE_INSTALLER @options; exit $LASTEXITCODE"
     ) else (
-        powershell -NoProfile -ExecutionPolicy RemoteSigned -File "%UPDATE_INSTALLER%" -InstallDir "%INSTALL_DIR%" -Branch main -FromLauncher
+        rem The folder goes through the environment: a drive root (D:\) would end the quoted argument early.
+        powershell -NoProfile -ExecutionPolicy RemoteSigned -Command "$LASTEXITCODE = 1; & $env:UPDATE_INSTALLER -InstallDir $env:INSTALL_DIR -Branch main -FromLauncher; exit $LASTEXITCODE"
     )
     if errorlevel 1 (
         set "UPDATE_FAILED=1"
@@ -101,7 +102,8 @@ exit /b 1
 if not exist "%INSTALL_DIR%\runtime\.update-transaction\" exit /b 0
 set "RECOVERY_PYTHON=%INSTALL_DIR%\runtime\.update-python\python.exe"
 if not exist "%RECOVERY_PYTHON%" exit /b 1
-"%RECOVERY_PYTHON%" -I -S -B "%INSTALL_DIR%\runtime\.update-recovery.py" recover "%INSTALL_DIR%"
+rem "%INSTALL_DIR%\." keeps a drive root (D:\) from ending the quoted argument early; Python drops the "\.".
+"%RECOVERY_PYTHON%" -I -S -B "%INSTALL_DIR%\runtime\.update-recovery.py" recover "%INSTALL_DIR%\."
 exit /b %errorlevel%
 
 :missing_python

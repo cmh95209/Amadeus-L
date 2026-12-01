@@ -410,7 +410,7 @@ class WindowsStartUpdateTests(unittest.TestCase):
         if not _remote_signed_runs_local_scripts():
             raise unittest.SkipTest("this shell blocks local scripts under RemoteSigned")
 
-    def assert_update_arguments(self, record, branch="main", source=""):
+    def assert_update_arguments(self, record, branch="main", source="", trailing=""):
         code = (_ROOT / "start_windows.bat").read_text(encoding="utf-8")
         block = code.split("\n:update\n", 1)[1].split("\n:resume_after_update\n", 1)[0]
         self.assertIn('\n(\n    if exist "%PENDING_UPDATE_ARGS%" (\n', block)
@@ -433,14 +433,14 @@ exit 0
                              + "\n:resume_after_update\nif defined UPDATE_FAILED exit /b 1\nexit /b 0\n",
                              encoding="ascii")
             capture = root / "arguments.txt"
-            env = dict(os.environ, INSTALL_DIR=str(root), PENDING_UPDATE=str(pending),
+            env = dict(os.environ, INSTALL_DIR=str(root) + trailing, PENDING_UPDATE=str(pending),
                        PENDING_UPDATE_ARGS=str(pending_args), UPDATE_INSTALLER=str(installer),
                        TEST_CAPTURE=str(capture))
             result = subprocess.run(["cmd.exe", "/d", "/c", str(batch)], capture_output=True, env=env,
                                     stdin=subprocess.DEVNULL, timeout=30)
             self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
             self.assertEqual(capture.read_text(encoding="utf-8").splitlines(),
-                             [str(root), branch, source, "True"])
+                             [str(root) + trailing, branch, source, "True"])
             self.assertFalse(pending.exists())
             self.assertFalse(pending_args.exists())
             self.assertFalse(installer.exists())
@@ -450,6 +450,13 @@ exit 0
         self.assert_update_arguments("release/test\t", branch="release/test")
         source = r"C:\local checkout (test)"
         self.assert_update_arguments(f"release/test\t{source}", branch="release/test", source=source)
+
+    def test_a_drive_root_install_folder_keeps_its_quotes(self):
+        # Amadeus-Project directly on a drive: INSTALL_DIR is "D:\" and must not end a quoted argument early.
+        self.assert_update_arguments(None, trailing="\\")
+        code = (_ROOT / "start_windows.bat").read_text(encoding="utf-8")
+        self.assertIn(r'recover "%INSTALL_DIR%\."', code)
+        self.assertNotIn('-InstallDir "%INSTALL_DIR%"', code)
 
     def test_unsafe_handoff_falls_back_to_main(self):
         self.assert_update_arguments('release/test\tC:\\local"source')

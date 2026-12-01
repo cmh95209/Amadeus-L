@@ -1546,6 +1546,37 @@ def embedder_proof(path, runtime_model):
             "shared_blobs": {file.relative_to(path.parent).as_posix(): data for file, data in shared.items()}}
 
 
+def hf_cache_shaped(relative):
+    """A file Hugging Face itself writes in a model's cache folder (any revision, finished or not)."""
+    parts = relative.parts
+    revision = r"[a-f0-9]{7,64}"
+    if len(parts) == 2 and parts[0] == "refs":
+        return True
+    if len(parts) == 2 and parts[0] == "blobs":
+        return bool(re.fullmatch(r"[a-f0-9]{40,64}(?:\.incomplete)?", parts[1]))
+    if len(parts) == 2 and parts[0] == "trees":
+        return bool(re.fullmatch(revision + r"\.json", parts[1]))
+    if len(parts) >= 3 and parts[0] in {"snapshots", ".no_exist"} and re.fullmatch(revision, parts[1]):
+        return parts[0] == ".no_exist" or Path(*parts[2:]) in MODEL_FILES
+    return False
+
+
+def partial_embedder_proof(path, runtime_model, reason):
+    """Proof for an old model copy that does not match hers file for file: only that her own copy is complete and
+    that no download holds the old copy's locks. Links in it are removed, never followed."""
+    resolved_model_files(runtime_model, copied_blobs=True)
+    for file, info in tree_files(path, allow_links=True):
+        if linked(info) and not file_link(info):
+            raise ValueError(f"{reason}; it also contains a folder link")
+        if not hf_cache_shaped(file.relative_to(path)):
+            raise ValueError(f"{reason}; it also holds other files ({file.relative_to(path).as_posix()})")
+    locks = path.parent / ".locks" / MODEL
+    ordinary(locks)
+    names = {item.name for item in locks.iterdir()} if locks.is_dir() else set()
+    return {"locks": model_locks(locks, names) if metadata(locks) else None, "model": {}, "shared_blobs": {},
+            "partial": reason}
+
+
 def model_locks(folder, allowed):
     ordinary(folder)
     files = {}
@@ -1747,7 +1778,12 @@ def proof(kind, path, registration, runtime_model, links, size, *, conda_envs=()
         for old in result["links"]:
             result["tree"].pop(Path(old).relative_to(path).as_posix(), None)
     elif kind == "embedder":
-        result.update(embedder_proof(path, runtime_model))
+        try:
+            result.update(embedder_proof(path, runtime_model))
+        except ValueError as exc:
+            # An older revision or a half-finished download of the same model. The date rule already says it is
+            # Amadeus's; her own copy must still be complete before it goes.
+            result.update(partial_embedder_proof(path, runtime_model, str(exc)))
     if registration:
         result["registration"] = asdict(registration)
     return result
@@ -3256,7 +3292,7 @@ def cleanup(args):
                 stage = quarantine(path)
                 if metadata(stage) and instance(stage) != record["key"]:
                     raise ValueError("the cleanup staging folder changed")
-                if kind == "embedder":
+                if kind == "embedder" and not record.get("partial"):
                     files = resolved_model_files(runtime_model, copied_blobs=True)
                     expected = {name: checksum for name, checksum in record["model"].items() if not name.startswith("blobs/")}
                     if {name.as_posix(): digest(file) for name, file in files.items()} != expected:

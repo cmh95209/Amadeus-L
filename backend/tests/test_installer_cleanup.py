@@ -1136,8 +1136,11 @@ def make_model(home):
     return model
 
 
-@pytest.mark.parametrize("evidence, removed", [("download", True), ("already-cached", True), ("different-copy", False)])
+@pytest.mark.parametrize("evidence, removed", [("download", True), ("already-cached", True), ("different-copy", True),
+                                               ("older-revision", True), ("half-finished", True),
+                                               ("her-copy-incomplete", False)])
 def test_model_requires_matching_private_copy_even_when_log_was_overwritten(pc, evidence, removed):
+    # An old copy that differs from hers (older revision, half-finished download) still goes once hers is complete.
     source_hf = pc.home / ".cache" / "huggingface"
     old = make_model(source_hf)
     current = make_model(pc.hf_home)
@@ -1148,6 +1151,14 @@ def test_model_requires_matching_private_copy_even_when_log_was_overwritten(pc, 
         lines.append("Her memory model was already cached.")
     if evidence == "different-copy":
         (current / "snapshots/abcdef0/config.json").write_text("another model", encoding="utf-8")
+    if evidence == "older-revision":
+        (old / "snapshots/abcdef0").rename(old / "snapshots/0123456")
+        (old / "refs/main").write_text("0123456", encoding="utf-8")
+    if evidence == "half-finished":
+        (old / "blobs").mkdir()
+        (old / "blobs" / ("0123abcd" * 8 + ".incomplete")).write_bytes(b"partial")
+    if evidence == "her-copy-incomplete":
+        (current / "snapshots/abcdef0/model.safetensors").unlink()
     write_log(pc, *lines)
     cleanup.cleanup(pc)
     assert old.exists() is not removed
@@ -1328,7 +1339,9 @@ def test_hugging_face_snapshot_links_only_use_regular_blobs_in_the_same_cache(pc
     write_log(pc, f"Downloading the memory model into {source_hf}...", "Her memory's search model is in place.")
 
     cleanup.cleanup(pc)
-    removed = mode in {"relative", "nested-relative", "absolute", "flattened-runtime"}
+    # Links that point elsewhere are only unlinked, never followed (finding H): the old copy still goes then.
+    removed = mode in {"relative", "nested-relative", "absolute", "flattened-runtime", "outside-target",
+                       "outside-through-blob"} or (mode == "directory-target" and os.name != "nt")
     assert old.exists() is not removed
     assert runtime_file.read_bytes() == original
     assert outside.read_bytes() == original
@@ -1367,7 +1380,8 @@ def test_model_with_user_files_in_snapshot_is_kept(pc):
     assert (old / "snapshots/abcdef0/my-experiment.txt").is_file()
 
 
-@pytest.mark.parametrize("marker, removed", [(b"", True), (b"not empty", False)])
+# A non-empty marker is no longer a reason to keep the old copy (finding H): her own copy is complete.
+@pytest.mark.parametrize("marker, removed", [(b"", True), (b"not empty", True)])
 def test_model_with_hugging_face_missing_file_markers_is_removed(pc, marker, removed):
     source_hf = pc.home / ".cache" / "huggingface"
     old = make_model(source_hf)

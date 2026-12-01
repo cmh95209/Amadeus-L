@@ -664,6 +664,35 @@ if outside_tools_found; then echo legacy=yes; else echo legacy=no; fi
                 self.assertIn("legacy=yes", lines)
                 self.assertTrue(any(line.startswith("tools=") and line.endswith("/runtime/tools") for line in lines))
 
+    @unittest.skipIf(os.name == "nt", "the tool-path check runs the installer's Python on Unix paths")
+    def test_startup_check_accepts_kept_tools_and_conda_only_after_no(self):
+        # WSL v3.4.0 test: every "N" update failed this check (kept tools and Conda outside) and rolled back.
+        for installer in INSTALLERS:
+            with self.subTest(installer=installer.name):
+                output = self.run_layout(r"""
+mkdir -p "$PROJ/.runtime"
+plan_install_layout
+kept="$HOME/.amadeus-tools"
+mkdir -p "$kept/bin" "$HOME/miniforge3/bin" "$HOME/miniforge3/envs/amadeus/bin"
+for tool in node npm git git-lfs ffmpeg ffprobe; do printf '#!/bin/sh\nexit 0\n' >"$kept/bin/$tool"; done
+printf '#!/bin/sh\necho conda 1\n' >"$HOME/miniforge3/bin/conda"
+chmod +x "$kept/bin/"* "$HOME/miniforge3/bin/conda"
+ln -s "$2" "$HOME/miniforge3/envs/amadeus/bin/python"
+APP_PREFIX="$HOME/miniforge3/envs/amadeus"; app_py="$APP_PREFIX/bin/python"; cm_py="$CM_PREFIX/bin/python"
+env_python() { printf '%s' "$VOICE_PREFIX/bin/python"; }
+app_ok=1; memory_ok=1; voice_ok=1; frontend_ok=1; MOVE_JOURNAL="$HOME/no-journal"
+embedder_cached() { :; }; app_smoke() { :; }; memory_smoke() { :; }; validate_voice() { :; }
+CONDA="$HOME/miniforge3/bin/conda"; KEPT_TOOLS_DIR="$kept"
+KEEP_OUTSIDE=1
+if cleanup_startup_check >"$HOME/out" 2>&1; then echo no=pass; else echo no=fail; cat "$HOME/out"; fi
+KEEP_OUTSIDE=0
+if cleanup_startup_check >"$HOME/out" 2>&1; then echo yes=pass; else echo yes=fail; grep -c '^Startup check failed:' "$HOME/out"; fi
+""", installer)
+                lines = output.splitlines()
+                self.assertIn("no=pass", lines, output)
+                self.assertIn("yes=fail", lines, output)
+                self.assertEqual(lines[lines.index("yes=fail") + 1], "1", output)   # it says why
+
     def test_no_uses_working_parts_where_they_are_and_puts_new_ones_inside(self):
         for installer in INSTALLERS:
             with self.subTest(installer=installer.name):

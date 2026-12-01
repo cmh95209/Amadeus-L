@@ -2258,8 +2258,13 @@ begin_install_update() {
 
 finish_install_update() {
     if [ "${UPDATE_TRANSACTION:-0}" = 1 ]; then
-        cleanup_startup_check >>"$INSTALL_LOG" 2>&1 ||
+        if ! cleanup_startup_check >"$INSTALL_SCRATCH/startup-check.txt" 2>&1; then
+            cat "$INSTALL_SCRATCH/startup-check.txt" >>"$INSTALL_LOG"
+            # The rollback puts the old log back: show the reason on screen too.
+            grep '^Startup check failed:' "$INSTALL_SCRATCH/startup-check.txt" | tail -n 3 | tee_to
             die "The updated runtime did not pass its startup check."
+        fi
+        cat "$INSTALL_SCRATCH/startup-check.txt" >>"$INSTALL_LOG"
         move_python update-state commit "$INSTALL_DIR" >>"$INSTALL_LOG" 2>&1 ||
             die "Could not commit the verified update."
         UPDATE_TRANSACTION=0
@@ -3264,19 +3269,30 @@ write_layout_marker() {
     printf '%s' 'one-folder v1' >"$path.new" && mv -f "$path.new" "$path"
 }
 
+# With "N" (KEEP_OUTSIDE=1) her kept tools folder and kept Conda count as hers too (WSL v3.4.0 test: every "N"
+# update failed this check and rolled back). Each failure says which part failed, in the install log.
 cleanup_startup_check() (
-    [ "$app_ok" = 1 ] && [ "$memory_ok" = 1 ] && [ "$voice_ok" = 1 ] && [ "$frontend_ok" = 1 ] &&
-        [ ! -e "$MOVE_JOURNAL" ] && embedder_cached "$EMBED_HOME" || return 1
+    startup_check_failed() { printf 'Startup check failed: %s\n' "$1"; return 1; }
+    [ "$app_ok" = 1 ] && [ "$memory_ok" = 1 ] && [ "$voice_ok" = 1 ] && [ "$frontend_ok" = 1 ] ||
+        startup_check_failed "a setup step did not finish (app=$app_ok memory=$memory_ok voice=$voice_ok page=$frontend_ok)" || return 1
+    [ ! -e "$MOVE_JOURNAL" ] || startup_check_failed "a move is still unfinished ($MOVE_JOURNAL)" || return 1
+    embedder_cached "$EMBED_HOME" || startup_check_failed "her memory model is missing in $EMBED_HOME" || return 1
     [ "$app_py" = "$APP_PREFIX/bin/python" ] && [ "$cm_py" = "$CM_PREFIX/bin/python" ] &&
-        [ "$(env_python "$VOICE_ENV")" = "$VOICE_PREFIX/bin/python" ] || return 1
-    local tool executable tool_paths=()
-    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR/ffmpeg/bin:$TOOLS_DIR:/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+        [ "$(env_python "$VOICE_ENV")" = "$VOICE_PREFIX/bin/python" ] ||
+        startup_check_failed "her Python records do not match the planned environments" || return 1
+    local tool executable tool_paths=() kept="" kept_root=""
+    if [ "${KEEP_OUTSIDE:-0}" = 1 ] && [ -n "${KEPT_TOOLS_DIR:-}" ]; then
+        kept_root="$KEPT_TOOLS_DIR"
+        kept="$KEPT_TOOLS_DIR/node/bin:$KEPT_TOOLS_DIR/bin:$KEPT_TOOLS_DIR/git/bin:$KEPT_TOOLS_DIR/git-lfs/bin:"
+        kept="$kept$KEPT_TOOLS_DIR/git-lfs:$KEPT_TOOLS_DIR/ffmpeg/bin:$KEPT_TOOLS_DIR:"
+    fi
+    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR/ffmpeg/bin:$TOOLS_DIR:$kept/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
     unset PYTHONPATH PYTHONHOME CONDA_PREFIX VIRTUAL_ENV SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE
     unset LD_LIBRARY_PATH LD_PRELOAD DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
     export PYTHONNOUSERSITE=1 HF_HOME="$EMBED_HOME" HF_HUB_CACHE="$EMBED_HOME/hub"
     hash -r
     for tool in git git-lfs node npm ffmpeg ffprobe; do
-        executable="$(type -P "$tool")" || return 1
+        executable="$(type -P "$tool")" || startup_check_failed "$tool was not found" || return 1
         tool_paths+=("$executable")
     done
     "$app_py" -I -B -c '
@@ -3284,17 +3300,25 @@ from pathlib import Path
 import sys
 
 runtime = Path(sys.argv[1])
+kept = (Path(sys.argv[2]),) if sys.argv[2] else ()
 system = tuple(Path(path) for path in ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local", "/opt/homebrew"))
-for tool in map(Path, sys.argv[2:]):
+for tool in map(Path, sys.argv[3:]):
     actual = tool.resolve(strict=True)
-    if not any(actual.is_relative_to(root) for root in (runtime / "tools", *system)):
+    if not any(actual.is_relative_to(root) for root in (runtime / "tools", *kept, *system)):
+        print(f"Startup check failed: {tool} is outside her tools ({actual})")
         sys.exit(1)
-' "$RUNTIME_ROOT" "${tool_paths[@]}" || return 1
+' "$RUNTIME_ROOT" "$kept_root" "${tool_paths[@]}" || return 1
     git --version && git-lfs version && node --version && npm --version &&
-        ffmpeg -version && ffprobe -version &&
-        app_smoke "$APP_PREFIX" move && memory_smoke "$MEMORY_VENV" "$CM_PREFIX" &&
-        validate_voice "$VOICE_PREFIX/bin/python" "$VOICE_PREFIX" || return 1
-    case "$CONDA" in "$RUNTIME_ROOT/"*) "$CONDA" --version ;; *) return 1 ;; esac
+        ffmpeg -version && ffprobe -version || startup_check_failed "a tool did not start" || return 1
+    app_smoke "$APP_PREFIX" move || startup_check_failed "her app environment did not start ($APP_PREFIX)" || return 1
+    memory_smoke "$MEMORY_VENV" "$CM_PREFIX" ||
+        startup_check_failed "her memory environment did not start ($MEMORY_VENV, base $CM_PREFIX)" || return 1
+    validate_voice "$VOICE_PREFIX/bin/python" "$VOICE_PREFIX" ||
+        startup_check_failed "her voice environment did not start ($VOICE_PREFIX)" || return 1
+    case "$CONDA" in
+        "$RUNTIME_ROOT/"*) "$CONDA" --version ;;
+        *) [ "${KEEP_OUTSIDE:-0}" = 1 ] && "$CONDA" --version ;;
+    esac || startup_check_failed "her Conda is missing or outside her folder ($CONDA)"
 )
 
 remember_first_arrival() {

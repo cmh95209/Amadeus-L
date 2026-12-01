@@ -15,6 +15,7 @@ from langchain_openai import ChatOpenAI
 import builtin_llm
 import chatgpt_auth
 import memory
+import reply_jobs
 import timing
 
 # ---- TUNABLES ----
@@ -310,6 +311,7 @@ def _event_data(response):
     """SSE messages may have multiple data lines and no declared charset."""
     data = []
     for line in response.iter_lines(decode_unicode=False):
+        reply_jobs.remaining()
         if not line:
             if data:
                 yield json.loads(b"\n".join(data).decode("utf-8"))
@@ -406,10 +408,11 @@ class ChatGPTClient(ChatOpenAI):
         body = _response_body(payload, model, effort)
         try:
             token = chatgpt_auth.access_token(generation=generation)
-            timeout = min(self.plan_timeout, kwargs.get("timeout") or self.plan_timeout)
+            ceiling = min(self.plan_timeout, kwargs.get("timeout") or self.plan_timeout)
             refreshed = network_retries = 0
             while True:
                 _check_background()
+                timeout = reply_jobs.remaining(ceiling)
                 try:
                     with requests.post(RESPONSES_URL, json=body, stream=True, allow_redirects=False,
                                        headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream"},

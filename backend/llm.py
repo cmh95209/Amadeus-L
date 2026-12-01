@@ -4,6 +4,7 @@ import socket
 import sys
 import threading
 import time
+from contextvars import copy_context
 from pathlib import Path
 from typing import ClassVar
 
@@ -16,6 +17,7 @@ import chatgpt_llm
 import cloud_retry
 import context_window
 import memory
+import reply_jobs
 import timing
 import vertex_priority
 
@@ -426,13 +428,21 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                     box["reports"] = timing.take_reports()
                     box["done"] = True
 
-            thread = threading.Thread(target=worker, daemon=True,
+            thread = threading.Thread(target=copy_context().run, args=(worker,), daemon=True,
                                       name=f"amadeus-cloud-try-{number}")
             thread.start()
             return thread, box
 
+        wait = reply_jobs.remaining(patience)
         first_thread, first_box = _spawn(1)
-        first_thread.join(timeout=patience)
+        first_thread.join(timeout=wait)
+        if not first_box.get("done"):
+            try:
+                can_retry = reply_jobs.remaining(patience) >= patience
+            except reply_jobs.Deadline:
+                can_retry = False
+            if not can_retry:
+                first_thread.join()
         if first_box.get("done"):
             # The first attempt finished inside the patience: exactly
             # today's outcome (its answer, or its error) - no re-send.
@@ -480,6 +490,15 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         timing.add_reports(winner.get("reports"))
         return winner["result"]
 
+    def _timed_generate(self, messages, stop, run_manager, **kwargs):
+        left = reply_jobs.remaining()
+        if left is not None:
+            timeout = kwargs.get("timeout", self.request_timeout)
+            # The SDK honors a per-request timeout. Allow for its configured retry.
+            budget = left / (1 + (self.max_retries or 0))
+            kwargs["timeout"] = min(timeout, budget) if isinstance(timeout, (int, float)) else budget
+        return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
     def _generate_once(self, messages, stop, run_manager, committed=None,
                        share_client=False, **kwargs):
         """One attempt at the request: the call itself plus the two
@@ -500,7 +519,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
           _generate applies, on the calling thread, for the winning attempt
           only."""
         try:
-            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+            return self._timed_generate(messages, stop, run_manager, **kwargs)
         except Exception as exc:
             softer = _reasoning_fallback(self.extra_body, exc)
             if softer is not None:
@@ -513,13 +532,11 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 elif committed is not None:
                     committed["value"] = softer or None
                 if share_client:
-                    return super()._generate(messages, stop=stop, run_manager=run_manager,
-                                             **kwargs)
+                    return self._timed_generate(messages, stop, run_manager, **kwargs)
                 retry_kwargs = dict(kwargs)
                 if "extra_body" not in retry_kwargs:
                     retry_kwargs["extra_body"] = softer or None
-                return super()._generate(messages, stop=stop, run_manager=run_manager,
-                                         **retry_kwargs)
+                return self._timed_generate(messages, stop, run_manager, **retry_kwargs)
             return self._retry_without_effort(exc, messages, stop, run_manager, kwargs,
                                               committed, share_client)
 
@@ -542,8 +559,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         if share_client:
             self.extra_body = plain or None
             try:
-                result = super()._generate(messages, stop=stop, run_manager=run_manager,
-                                           **kwargs)
+                result = self._timed_generate(messages, stop, run_manager, **kwargs)
             except Exception:
                 self.extra_body = before
                 raise exc
@@ -552,8 +568,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             if "extra_body" not in retry_kwargs:
                 retry_kwargs["extra_body"] = plain or None
             try:
-                result = super()._generate(messages, stop=stop, run_manager=run_manager,
-                                           **retry_kwargs)
+                result = self._timed_generate(messages, stop, run_manager, **retry_kwargs)
             except Exception:
                 # The retry failed: the shared client was never touched,
                 # so there is nothing to put back; the first error surfaces

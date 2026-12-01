@@ -36,12 +36,14 @@ const voice = { phase: "voice", speech_id: "abc", user_id: 1, assistant_id: 2,
   assert.equal(turn.reply.japanese, "こんにちは");
   assert.ok(turn.reply.speechUrl?.endsWith("/speech/abc"));
   assert.equal(await turn.text, "Hello");
+  assert.equal(await turn.complete, true);
 }
 
 // 2. Stream drops after the voice event: the English box gets her Japanese line.
 {
   const turn = await readVoiceFirstStream(slowStream([[0, frame(voice)]], true));
   assert.equal(await turn.text, "こんにちは");
+  assert.equal(await turn.complete, false);
 }
 
 // 3. No voice event at all: an error, as before.

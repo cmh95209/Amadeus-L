@@ -165,14 +165,18 @@ class GreetRouteTests(_Base):
     def canned(self, calls):
         def fake(**kw):
             calls.append(kw)
+            conv = kw["conversation_id"]
             mid = self.memory.append_message(
-                "assistant", "Hello again.", conversation_id=self.tab_a,
-                japanese="こんにちは。", is_greeting=True)
+                "assistant", "Hello again.", conversation_id=conv,
+                japanese="こんにちは。", is_greeting=True, client=kw["client"])
             return (self.chat.AmadeusPack(
                         assistant_reply_ENG="Hello again.",
                         assistant_reply_JPS="こんにちは。"),
-                    mid, self.tab_a)
+                    mid, conv)
         return fake
+
+    def expected_greeting(self, mode="startup", **extra):
+        return {"mode": mode, "conversation_id": self.tab_a, "client": None, **extra}
 
     def greet(self, fake, body=None):
         with patch.object(self.api, "generate_greeting", side_effect=fake), \
@@ -207,7 +211,7 @@ class GreetRouteTests(_Base):
         self.assertEqual(body["ready"], True)
         self.assertEqual(body["response"], "Hello again.")
         self.assertEqual(body["conversation_id"], self.tab_a)
-        self.assertEqual(calls, [{"mode": "startup"}])
+        self.assertEqual(calls, [self.expected_greeting()])
 
     def test_reopen_within_the_window_suppresses_the_next_greeting(self):
         rows_before = len(self.rows())
@@ -228,7 +232,7 @@ class GreetRouteTests(_Base):
         calls = []
         res = self.greet(self.canned(calls))
         self.assertEqual(res.json["ready"], True)
-        self.assertEqual(calls, [{"mode": "startup"}])
+        self.assertEqual(calls, [self.expected_greeting()])
 
     def test_cooldown_zero_always_generates(self):
         self.api.greeting_cooldown.save_seconds(0)
@@ -236,7 +240,7 @@ class GreetRouteTests(_Base):
         calls = []
         res = self.greet(self.canned(calls))
         self.assertEqual(res.json["ready"], True)
-        self.assertEqual(calls, [{"mode": "startup"}])
+        self.assertEqual(calls, [self.expected_greeting()])
 
     def test_expired_window_generates_again(self):
         clock = _Clock()
@@ -248,13 +252,13 @@ class GreetRouteTests(_Base):
             calls = []
             res = self.greet(self.canned(calls))
         self.assertEqual(res.json["ready"], True)
-        self.assertEqual(calls, [{"mode": "startup"}])
+        self.assertEqual(calls, [self.expected_greeting()])
 
     def test_restarted_mode_is_gated_the_same_way(self):
         calls1 = []
         first = self.greet(self.canned(calls1), {"restarted": True})
         self.assertEqual(first.json["ready"], True)
-        self.assertEqual(calls1, [{"mode": "restart"}])
+        self.assertEqual(calls1, [self.expected_greeting("restart")])
         calls2 = []
         second = self.greet(self.canned(calls2), {"restarted": True})
         self.assert_cooldown_answer(second.json)
@@ -275,8 +279,9 @@ class GreetRouteTests(_Base):
             res = self.client.post(
                 f"/conversations/{self.tab_a}/greet", json={"previous_id": self.tab_a})
         self.assertEqual(res.json["ready"], True)
-        self.assertEqual(calls, [{"mode": "switch", "conversation_id": self.tab_a,
-                                  "previous_conversation_id": self.tab_a}])
+        self.assertEqual(calls, [
+            self.expected_greeting("switch", previous_conversation_id=self.tab_a)
+        ])
 
     def test_concurrent_calls_generate_only_once(self):
         # Two tabs open at the same moment (the live bug: 3 greetings in
@@ -312,7 +317,7 @@ class GreetRouteTests(_Base):
         self.assertEqual(len(calls), 1)          # ONE greeting, not two
         self.assertEqual(len(generated), 1)
         self.assertEqual(len(cooled), 1)
-        self.assertEqual(calls[0], {"mode": "startup"})
+        self.assertEqual(calls[0], self.expected_greeting())
 
 
 if __name__ == "__main__":

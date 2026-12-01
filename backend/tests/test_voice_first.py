@@ -475,7 +475,7 @@ class VoiceFirstTests(unittest.TestCase):
                                      assistant_reply_ENG=EN_LINE)
                 patches.append(patch.object(
                     api, "getOutputPacked",
-                    side_effect=lambda user_input: (
+                    side_effect=lambda user_input, attachment_ids=None, **kwargs: (
                         single, 1, 2, 1)))
             for p in patches:
                 p.start()

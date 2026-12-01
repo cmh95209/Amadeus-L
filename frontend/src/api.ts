@@ -1,5 +1,7 @@
 import { isCeremonyWaitLine } from "./greetingFlow";
 import { codedMessage } from "./i18n";
+import { currentDevice } from "./clientContext";
+import type { ClientDevice } from "./clientContext";
 import { normalizeSources } from "./sources";
 import type { SourceEntry } from "./sources";
 import type { PictureInfo } from "./attachments";
@@ -17,6 +19,10 @@ export type MemoryMessage = {
   content: string;
   created_at?: string;
   conversation_id?: number;
+  client?: ClientDevice;
+  request_id?: string;
+  /** A local user bubble with no confirmed server row. */
+  not_sent?: boolean;
   audio_url?: string;
   has_japanese?: boolean;
   /** Her spoken Japanese line (assistant rows; "" when none). */
@@ -121,10 +127,20 @@ export async function setApiKey(key: string): Promise<void> {
   }));
 }
 
+export const REPLY_BUSY = "She's still answering...";
+export class ReplyConflict extends Error {
+  constructor(readonly code: "reply_busy" | "reply_interrupted") {
+    super(code === "reply_busy" ? REPLY_BUSY : "She didn't answer");
+  }
+}
+
 async function parseResponse(response: Response) {
   const data = await response.json().catch(() => ({}));
 
   if (!response.ok) {
+    if (response.status === 409 && (data.code === "reply_busy" || data.code === "reply_interrupted")) {
+      throw new ReplyConflict(data.code);
+    }
     throw new Error(codedMessage(data, `Request failed (${response.status})`));
   }
 
@@ -146,6 +162,8 @@ export type MessageTurn = {
   /** Resolves with the text: true when no English line came (the text is
    *  then her Japanese line). */
   translationFailed: Promise<boolean>;
+  /** True when a final reply or translation frame arrived. */
+  complete: Promise<boolean>;
 };
 
 /** What a live web-ON reply reports while it is being written. */
@@ -159,7 +177,7 @@ export type StreamHooks = {
 
 export async function sendMessage(
   userInput: string, hooks: StreamHooks = {}, attachmentIds: number[] = [],
-  voiceEarly = false,
+  voiceEarly = false, options?: { conversationId: number; requestId: string; signal?: AbortSignal },
 ): Promise<MessageTurn> {
   const response = await fetch(`${API_BASE}/`, {
     method: "POST",
@@ -168,6 +186,9 @@ export async function sendMessage(
     },
     body: JSON.stringify({
       user_input: userInput,
+      conversation_id: options?.conversationId,
+      request_id: options?.requestId,
+      client: currentDevice(),
       // The pictures sent with this message (uploaded when attached).
       ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
       // Her voice starts before the English line (Voice playback: Early /
@@ -175,8 +196,25 @@ export async function sendMessage(
       // English line after she has spoken, so the two never share the PC.
       ...(voiceEarly ? { voice_early: true } : {}),
     }),
+    signal: options?.signal,
   });
 
+  return readMessageTurn(response, hooks);
+}
+
+export async function askAgain(
+  conversationId: number, messageId: number, hooks: StreamHooks, voiceEarly: boolean, signal?: AbortSignal,
+): Promise<MessageTurn> {
+  const response = await fetch(`${API_BASE}/conversations/${conversationId}/messages/${messageId}/ask-again`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ voice_early: voiceEarly }),
+    signal,
+  });
+  return readMessageTurn(response, hooks);
+}
+
+async function readMessageTurn(response: Response, hooks: StreamHooks): Promise<MessageTurn> {
   // Voice-first (web OFF) streams two events: "voice" (start audio at once)
   // then "text" (the display line, filled by the backend's fast call 2).
   // Web ON streams status steps, maybe her hold-on line, then "reply".
@@ -202,9 +240,10 @@ export async function sendMessage(
     conversationId:
       typeof data.conversation_id === "number" ? data.conversation_id : undefined,
     sources: normalizeSources(data.sources),
+    docReads: typeof data.doc_reads === "string" ? data.doc_reads : undefined,
   };
   return { reply, text: Promise.resolve(reply.response), pending: new Promise<void>(() => undefined),
-           translationFailed: Promise.resolve(false) };
+           translationFailed: Promise.resolve(false), complete: Promise.resolve(true) };
 }
 
 type VoiceFirstEvent = {
@@ -221,6 +260,7 @@ type VoiceFirstEvent = {
   sources?: unknown;
   doc_reads?: string;
   translation_failed?: boolean;
+  incomplete?: boolean;
 };
 
 function replyFromEvent(event: VoiceFirstEvent, response: string): MessageReply {
@@ -273,6 +313,9 @@ export async function readVoiceFirstStream(
   let resolveFailed: ((failed: boolean) => void) | null = null;
   const failedPromise = new Promise<boolean>((r) => (resolveFailed = r));
   let textFailed = false;
+  let completed = false;
+  let resolveComplete!: (complete: boolean) => void;
+  const complete = new Promise<boolean>((resolve) => { resolveComplete = resolve; });
 
   let reply: MessageReply | null = null;
   let text = "";
@@ -322,7 +365,8 @@ export async function readVoiceFirstStream(
               (resolvePending as (() => void) | null)?.();
             } else if (event.phase === "text") {
               if (typeof event.response === "string") text = event.response;
-              textFailed = event.translation_failed === true;
+              completed = typeof event.response === "string" && event.incomplete !== true;
+              textFailed = event.translation_failed === true || !completed;
               if (event.message) hooks.onTranslationError?.(event.message);
               settleText(text);
             } else if (event.phase === "status") {
@@ -333,6 +377,7 @@ export async function readVoiceFirstStream(
               }
             } else if (event.phase === "reply") {
               const full = typeof event.response === "string" ? event.response : "";
+              completed = typeof event.response === "string";
               reply = { ...replyFromEvent(event, full), sources: normalizeSources(event.sources) };
               text = full;
               settleReply();
@@ -347,6 +392,7 @@ export async function readVoiceFirstStream(
       failure = error;
     } finally {
       reader.releaseLock();
+      resolveComplete(completed);
     }
     // The server always sends both events (the text event is bounded by a
     // server-side timeout and then carries her Japanese line). If the stream
@@ -364,7 +410,7 @@ export async function readVoiceFirstStream(
 
   const resolvedReply = await replyPromise;
   return { reply: resolvedReply, text: textPromise, pending: pendingPromise,
-           translationFailed: failedPromise };
+           translationFailed: failedPromise, complete };
 }
 
 /** "Translate again" for a reply whose English line failed: one English
@@ -407,6 +453,7 @@ export type GreetingReply = {
   /** True when the user sent a message while the greeting was being
    *  written: the backend dropped the line (not an error, no retry). */
   superseded?: boolean;
+  busy?: boolean;
 };
 
 async function fetchGreetingReport(
@@ -416,7 +463,7 @@ async function fetchGreetingReport(
   const response = await fetch(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ ...body, client: currentDevice() }),
   });
   const data = await parseResponse(response);
   if (typeof data.ready !== "boolean") {
@@ -442,6 +489,7 @@ async function fetchGreetingReport(
         reason: typeof data.reason === "string" ? data.reason : undefined,
         ceremony,
         superseded: data.superseded === true,
+        busy: data.busy === true,
       };
     }
     return {
@@ -479,12 +527,15 @@ async function fetchGreetingReport(
   };
 }
 
-export async function getGreeting(justSaved = false, restarted = false): Promise<GreetingReply> {
+export async function getGreeting(
+  justSaved = false, restarted = false, conversationId?: number | null,
+): Promise<GreetingReply> {
   // just_saved tells the backend the user JUST saved connection settings
   // (a fresh attempt: re-say "checking the line", restart its reminder
   // clock) - the 30 s probes send nothing. restarted: the page reloaded
   // after a restart from Settings, so she says she is back.
   return fetchGreetingReport(`${API_BASE}/greet`, {
+    conversation_id: conversationId ?? undefined,
     ...(justSaved ? { just_saved: true } : {}),
     ...(restarted ? { restarted: true } : {}),
   });
@@ -635,8 +686,9 @@ export async function sendPresence(conversationId?: number | null): Promise<void
 
 // A new version of her latest greeting, written for the same moment. Errors
 // (not her latest line, scripted, model down) throw with a plain message.
-export async function regenerateGreeting(messageId: number): Promise<GreetingReply> {
-  return fetchGreetingReport(`${API_BASE}/greetings/${messageId}/regenerate`);
+export async function regenerateGreeting(messageId: number, conversationId?: number): Promise<GreetingReply> {
+  return fetchGreetingReport(`${API_BASE}/greetings/${messageId}/regenerate`,
+    { conversation_id: conversationId });
 }
 
 // previousId = the tab the user LEFT. The client activates the target tab
@@ -657,12 +709,12 @@ export async function pokeConversation(id: number): Promise<GreetingReply> {
   return fetchGreetingReport(`${API_BASE}/conversations/${id}/poke`, {});
 }
 
-export async function getMemory(): Promise<MemoryMessage[]> {
+export async function getMemory(conversationId?: number | null, signal?: AbortSignal): Promise<MemoryMessage[]> {
   const response = await fetch(`${API_BASE}/getMemory`, {
     method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation_id: conversationId ?? undefined }),
+    signal,
   });
 
   const data = await parseResponse(response);
@@ -670,6 +722,30 @@ export async function getMemory(): Promise<MemoryMessage[]> {
   return messages.map((m) =>
     m.sources === undefined ? m : { ...m, sources: normalizeSources(m.sources) }
   );
+}
+
+export type ReplyStatus = {
+  busy: boolean;
+  state: "busy" | "done" | "interrupted" | "unknown";
+  assistant_id?: number;
+};
+
+export async function getReplyStatus(
+  conversationId: number, requestId?: string, signal?: AbortSignal,
+): Promise<ReplyStatus> {
+  const query = requestId ? `?request_id=${encodeURIComponent(requestId)}` : "";
+  const timeout = new AbortController();
+  const abort = () => timeout.abort();
+  if (signal?.aborted) abort();
+  signal?.addEventListener("abort", abort, { once: true });
+  const timer = setTimeout(abort, 10_000);
+  try {
+    return await parseResponse(await fetch(`${API_BASE}/conversations/${conversationId}/reply-status${query}`,
+      { cache: "no-store", signal: timeout.signal }));
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
+  }
 }
 
 export async function resetMemory(conversationId?: number): Promise<void> {
@@ -830,8 +906,12 @@ export type UndoResult = {
   activated_id?: number;
 };
 
-export async function undoLastReply(): Promise<UndoResult | null> {
-  const data = await parseResponse(await fetch(`${API_BASE}/memory/undo`, { method: "POST" }));
+export async function undoLastReply(conversationId?: number | null): Promise<UndoResult | null> {
+  const data = await parseResponse(await fetch(`${API_BASE}/memory/undo`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation_id: conversationId ?? undefined }),
+  }));
   if (typeof data.action !== "string") return null;
   return {
     action: data.action as UndoResult["action"],
@@ -840,8 +920,12 @@ export async function undoLastReply(): Promise<UndoResult | null> {
   };
 }
 
-export async function regenerate(hooks: StreamHooks = {}): Promise<MessageReply> {
-  const response = await fetch(`${API_BASE}/regenerate`, { method: "POST" });
+export async function regenerate(hooks: StreamHooks = {}, conversationId?: number): Promise<MessageReply> {
+  const response = await fetch(`${API_BASE}/regenerate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ conversation_id: conversationId, client: currentDevice() }),
+  });
   // Web ON: the same live stream as a new reply (status steps, then "reply").
   if ((response.headers.get("content-type") || "").toLowerCase().includes("text/event-stream")) {
     return (await readVoiceFirstStream(response, hooks)).reply;

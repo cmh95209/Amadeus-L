@@ -39,6 +39,7 @@ import source_tags
 import live_lookup
 import meaning
 import reply_errors
+import reply_jobs
 import display_lang
 
 default_LLM_Model = store.DEFAULT_LLM_MODEL
@@ -1136,7 +1137,8 @@ def _maybe_start_aside(topic: str) -> None:
         return
     run = _AsideRun()
     _turn.aside_run = run
-    run.thread = threading.Thread(target=_write_aside, args=(run, topic, list(context), conv, emit),
+    run.thread = threading.Thread(target=copy_context().run,
+                                  args=(_write_aside, run, topic, list(context), conv, emit),
                                   daemon=True)
     run.thread.start()
 
@@ -2749,6 +2751,7 @@ def _is_local(client) -> bool:
 
 
 def _invoke_prompt(client, messages, *, base_client=None, schema=None):
+    reply_jobs.remaining()
     owner = context_window.prompt_owner(messages)
     if owner is None:
         return client.invoke(context_window.provider_messages(messages))
@@ -2983,7 +2986,7 @@ _RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely; "
 
 
 def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
-                    conversation_id=None):
+                    conversation_id=None, *, label_clients=False):
     # Cross-tab catch-up (cross_tab.py): last of the fixed blocks - it changes
     # only when ANOTHER tab changes, so it keeps the reused prompt start.
     catch_up = cross_tab.catch_up_block(conversation_id)
@@ -3017,8 +3020,13 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
     changing = ([closeness]
                 + [{"role": "system", "content": line} for line in (mood, mind) if line]
                 + list(changing))
+    history = [
+        {**message, "_window_show_client": message["_window_client"]}
+        if label_clients and message.get("_window_client") else message
+        for message in context
+    ]
     if right_now:
-        messages = _merge_leading_system_messages(fixed + list(context))
+        messages = _merge_leading_system_messages(fixed + history)
         note = _prompt_block(changing, prefix=_RIGHT_NOW_LABEL)
         if not isinstance(context, context_window.HistoryDraft):
             note.pop("_window_bases", None)
@@ -3026,7 +3034,7 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
         instructions = fixed
     else:
         instructions = fixed + changing
-        messages = _merge_leading_system_messages(instructions + list(context))
+        messages = _merge_leading_system_messages(instructions + history)
     if isinstance(context, context_window.HistoryDraft):
         messages[0] = {**_prompt_block(instructions), "_window_owner": context}
     return messages
@@ -4864,7 +4872,7 @@ def _store_greeting_line(pack: "AmadeusPack",
                          after_user_id: int | None = None,
                          kind: str | None = None,
                          from_conversation_id: int | None = None,
-                         group: int | None = None) -> tuple[int, int]:
+                         group: int | None = None, client=None) -> tuple[int, int]:
     """Persist a greeting as a normal assistant message.
 
     There is no user turn to remove on failure - her line simply never
@@ -4887,7 +4895,7 @@ def _store_greeting_line(pack: "AmadeusPack",
     assistant_id = store.append_greeting_if_quiet(
         conversation_id, pack.assistant_reply_ENG, pack.assistant_reply_JPS,
         after_user_id, kind=kind or store.GREETING_KIND_SCRIPTED,
-        from_conversation_id=from_conversation_id, group=group)
+        from_conversation_id=from_conversation_id, group=group, client=client)
     if assistant_id is None:
         raise GreetingSuperseded("the user spoke first - greeting dropped")
     return assistant_id, int(conversation_id)
@@ -5120,7 +5128,8 @@ def generate_greeting(mode: str = "startup",
                       conversation_id: int | None = None,
                       previous_conversation_id: int | None = None,
                       group: int | None = None,
-                      presence_before: datetime | None = None) -> tuple[AmadeusPack, int, int]:
+                      presence_before: datetime | None = None, *,
+                      client=None) -> tuple[AmadeusPack, int, int]:
     # group: set only by regenerate_greeting - the new line is stored as a
     # further version of that greeting (same version group).
     switch = (mode == "switch")
@@ -5331,10 +5340,11 @@ def generate_greeting(mode: str = "startup",
     # speak". So the greeting prompt always ends on a synthetic arrival line
     # - prompt-only, never stored in memory. The correction retry reuses
     # the same prompt shape with the pointed correction as the tail line.
+    device = client
     def _greeting_call(client, arrival_line):
         ctx = store.build_prompt_messages(
             exclude_ids=exclude_ids, conversation_id=conversation_id, proactive=True)
-        ctx.append({"role": "user", "content": arrival_line})
+        ctx.append({"role": "user", "content": arrival_line, "_window_client": device})
         # The private timing block (2026-10-05: the locked SITUATION truth
         # line + the situation's details) - the same block normal replies
         # get, which is how a weak model stops inventing gaps from raw
@@ -5352,7 +5362,7 @@ def generate_greeting(mode: str = "startup",
                                                previous_conversation_id
                                                if switch else None))],
             ctx,
-            conversation_id=conversation_id,
+            conversation_id=conversation_id, label_clients=True,
         )
         if _is_local(client):
             # Local model: plain Japanese line + translated English line. An
@@ -5471,7 +5481,7 @@ def generate_greeting(mode: str = "startup",
             pack, conversation_id, after_user_id=after_user_id,
             kind=kind,
             from_conversation_id=previous_conversation_id if switch else None,
-            group=group)
+            group=group, client=device)
     except GreetingSuperseded:
         print("[Amadeus] Greeting dropped - the user spoke first.")
         raise
@@ -5514,7 +5524,8 @@ def regenerate_greeting(message_id: int) -> tuple[AmadeusPack, int, int]:
         return generate_greeting(
             mode=kind, conversation_id=row["conversation_id"],
             previous_conversation_id=row["from_conversation_id"],
-            group=row["group"], presence_before=row.get("created_at"))
+            group=row["group"], presence_before=row.get("created_at"),
+            client=row.get("client"))
     except BaseException:
         store.set_message_active(row["id"], True)
         raise
@@ -5561,7 +5572,7 @@ ATTACH_WITHDRAWN_INSTRUCTION = {
 }
 
 
-def generate_attach_reaction(attachment_ids, conversation_id=None):
+def generate_attach_reaction(attachment_ids, conversation_id=None, *, client=None):
     """Her line about cards waiting to be sent, or None when the reaction
     setting says to stay quiet. Raises ValueError when nothing waits,
     GreetingSuperseded when the user sent first."""
@@ -5575,12 +5586,12 @@ def generate_attach_reaction(attachment_ids, conversation_id=None):
     history = " ".join(_content_text(m.get("content")) for m in ctx)
     if chatgpt_llm.active():
         return _attach_line(conv, ctx, attachments.reaction_preview(rows, history),
-                            ATTACH_PREVIEW_REACTION_INSTRUCTION)
+                            ATTACH_PREVIEW_REACTION_INSTRUCTION, device=client)
     return _attach_line(conv, ctx, attachments.reaction_event(rows, history),
-                        ATTACH_REACTION_INSTRUCTION)
+                        ATTACH_REACTION_INSTRUCTION, device=client)
 
 
-def generate_withdraw_reaction(row, conversation_id=None):
+def generate_withdraw_reaction(row, conversation_id=None, *, client=None):
     """Her line when the user takes back a card she already reacted to (the
     row of the removed card), or None when it is not the moment (see
     attachments.may_comment_on_withdraw). GreetingSuperseded when the user
@@ -5589,20 +5600,21 @@ def generate_withdraw_reaction(row, conversation_id=None):
     if not attachments.may_comment_on_withdraw(conv):
         return None
     ctx = store.build_prompt_messages(conversation_id=conv, proactive=True)
-    return _attach_line(conv, ctx, attachments.withdraw_event(row), ATTACH_WITHDRAWN_INSTRUCTION)
+    return _attach_line(conv, ctx, attachments.withdraw_event(row),
+                        ATTACH_WITHDRAWN_INSTRUCTION, device=client)
 
 
-def _attach_line(conv, ctx, event_line, instruction):
+def _attach_line(conv, ctx, event_line, instruction, *, device=None):
     """One short line of hers about an attachment event, stored like a
     greeting (kind attach); reasoning off - it must be quick."""
     after_user_id = store.latest_user_message_id(conv)
-    ctx.append({"role": "user", "content": event_line})
+    ctx.append({"role": "user", "content": event_line, "_window_client": device})
     client = get_llm(API_KEY, LLM_Model, reasoning="off")
     local = _is_local(client)
     messages = _ordered_prompt(
         _lang_rules(_PLAIN_RULES_JA if local else _PACK_RULES), NO_WEB_BLOCK,
         [instruction, store.load_internal_context(conversation_id=conv)], ctx,
-        right_now=_right_now_note(), conversation_id=conv)
+        right_now=_right_now_note(), conversation_id=conv, label_clients=True)
     if local:
         jps = _plain_jps(client, messages)
         en = ""
@@ -5617,7 +5629,7 @@ def _attach_line(conv, ctx, event_line, instruction):
             raise ValueError("attach reaction came back unusable")
     pack = _with_prompt_ids(_finalize(pack, client), messages)
     assistant_id, conv_id = _store_greeting_line(
-        pack, conv, after_user_id=after_user_id, kind=store.GREETING_KIND_ATTACH)
+        pack, conv, after_user_id=after_user_id, kind=store.GREETING_KIND_ATTACH, client=device)
     attachments.note_reaction(conv)
     return pack, assistant_id, conv_id
 
@@ -5681,7 +5693,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
             conversation_id=picture_conv)],
         message_context,
         right_now=_right_now_note(),
-        conversation_id=picture_conv,
+        conversation_id=picture_conv, label_clients=True,
     )
     # Her pictures (the newest message's + her desk), in this reply call only;
     # with web ON that includes her search decision (MH P1 b).
@@ -5889,7 +5901,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
             conversation_id=picture_conv)],
         message_context,
         right_now=_right_now_note(),
-        conversation_id=picture_conv,
+        conversation_id=picture_conv, label_clients=True,
     )
     messages = attachments.with_pictures(messages, picture_conv)   # her pictures (reply call only)
 
@@ -6054,7 +6066,10 @@ def _with_picture_retry(reply, cleanup=None):
     says honestly that she can't see them). Every user-started reply (send,
     voice-first, regenerate) passes through here."""
     original = reply
-    reply = lambda: _checked(original)  # noqa: E731
+
+    def reply():
+        reply_jobs.remaining()
+        return _checked(original)
     try:
         return reply()
     except (reply_errors.ReplyFailed, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
@@ -6111,47 +6126,48 @@ def _after_picture_turn(conv, user_id, user_text, her_line, her_id=None) -> None
     threading.Thread(target=work, daemon=True, name="picture-caption").start()
 
 
-def getOutputPacked(user_message: str, attachment_ids=None):
+def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=None,
+                    client=None, request_id=None, existing_user_id=None):
     # Snapshot the previous turn before the new message becomes the latest one.
-    conv_now = store.load_active_conversation()
-    internal_context = store.load_internal_context(conversation_id=conv_now)
-    user_id = store.append_message("user", user_message, conversation_id=conv_now)
-    pictures = attachments.claim(attachment_ids, user_id, conv_now) if attachment_ids else []
-    # CharacterMemory: mirror the persisted user turn (fire-and-forget); a
-    # turn with pictures is mirrored after its captions (_after_picture_turn).
-    if not pictures:
-        cm_bridge.save_turn(conv_now, "user", user_message)
-    context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
+    conv_now = conversation_id if conversation_id is not None else store.load_active_conversation()
+    timing_context = {"answering_id": existing_user_id} if existing_user_id is not None else {}
+    internal_context = store.load_internal_context(conversation_id=conv_now, **timing_context)
+    user_id = existing_user_id
+    if user_id is None:
+        user_id = store.append_message("user", user_message, conversation_id=conv_now,
+                                      client=client, request_id=request_id)
 
     def _drop_aside():
         aside_id = close_aside()
         if aside_id:
             store.delete_message(aside_id)
 
+    aside_id = None
     try:
+        if existing_user_id is not None:
+            pictures = store.attachments_where("message_id = ?", (user_id,))
+        else:
+            pictures = attachments.claim(attachment_ids, user_id, conv_now) if attachment_ids else []
+        context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
         pack = _with_picture_retry(
             lambda: getResponsePacked(context, internal_context=internal_context),
             cleanup=_drop_aside)
+        reply_jobs.remaining()
+        aside_id = close_aside()
+        assistant_id = store.append_message(
+            "assistant", pack.assistant_reply_ENG, conversation_id=conv_now,
+            japanese=pack.assistant_reply_JPS, reply_to=user_id,
+            expected_question=user_message if existing_user_id is not None else None,
+        )
     except Exception:
-        # No reply came back (server unreachable, timeout, ...). Remove the
-        # user turn so memory never contains a message with no answer and the
-        # next internal-context snapshot stays honest. (Her hold-on line, if
-        # one was saved, goes with it; its pictures go back to the tray.)
         _drop_aside()
-        if pictures:
-            attachments.release(user_id)
-        store.delete_message(user_id)
+        if aside_id is not None:
+            store.delete_message(aside_id)
+        if existing_user_id is None:
+            if attachment_ids:
+                attachments.release(user_id)
+            store.delete_message(user_id)
         raise
-    # Her hold-on line, if still being written, is dropped now: the answer
-    # is stored right after it, never before it.
-    close_aside()
-
-    # Store what the user actually sees, plus the Japanese line she actually
-    # spoke, so her future context is in her own voice.
-    assistant_id = store.append_message(
-        "assistant", pack.assistant_reply_ENG, conversation_id=conv_now,
-        japanese=pack.assistant_reply_JPS
-    )
     store.set_message_sources(assistant_id, take_turn_sources())
     store.set_message_doc_reads(assistant_id, attachments.take_turn_reads())
     # CharacterMemory: mirror the line she actually spoke (prompt-history
@@ -6160,6 +6176,7 @@ def getOutputPacked(user_message: str, attachment_ids=None):
     if pictures:
         _after_picture_turn(conv_now, user_id, user_message, her_line, assistant_id)
     else:
+        cm_bridge.save_turn(conv_now, "user", user_message)
         cm_bridge.save_turn(conv_now, "assistant", her_line)
     _note_reply_feelings()
     maybe_schedule_trust_rescore()
@@ -6205,6 +6222,7 @@ class VoiceFirstTurn:
         # Low-priority calls of this turn (captions, trust rescore): run
         # after the English line so they do not compete with it.
         self.after_english = []
+        self.job = None
         # Set by the route once her line has a speech id (see hold_english).
         self._voice_event = threading.Event()
         self._voice_key = None
@@ -6225,8 +6243,9 @@ class VoiceFirstTurn:
         if not voice_gate.on_processor():
             return
         # The route calls voice_ready() a moment after this turn is returned.
-        self._voice_event.wait(5.0)
-        if self._voice_key and not voice_gate.wait_for(self._voice_key):
+        self._voice_event.wait(reply_jobs.remaining(5.0))
+        if self._voice_key and not voice_gate.wait_for(
+                self._voice_key, timeout=reply_jobs.remaining(voice_gate.QUIET_TIMEOUT_S)):
             print("[Amadeus] Voice-first: her voice is still going after "
                   f"{voice_gate.QUIET_TIMEOUT_S:.0f} s - writing the English line anyway.")
 
@@ -6237,6 +6256,8 @@ class VoiceFirstTurn:
     def _set_en(self, text: str, failed: bool = False) -> None:
         self._en_text = text or ""
         self.en_failed = bool(failed)
+        if self.job is not None:
+            reply_jobs.finish(self.job)
         self._en_event.set()
 
     def _set_pending(self) -> None:
@@ -6428,12 +6449,13 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
     "Translate again" (POST /messages/<id>/translate). The turn's deferred
     side jobs run afterwards, whatever happened."""
     jps = (turn.pack.assistant_reply_JPS or "").strip()
-    # Voice on the processor + voice started early: let her finish first.
-    turn._wait_for_voice()
     started = timing.now()
     timing.start_reports()
     en = ""
     try:
+        # Voice on the processor + voice started early: let her finish first.
+        turn._wait_for_voice()
+        reply_jobs.remaining()
         try:
             en = _translate_reply_en(llm, jps, context_lines)
         except chatgpt_llm.ChatGPTError:
@@ -6447,6 +6469,8 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
             print(f"[Amadeus] Voice-first: English line rate-limited (429); "
                   f"waiting {wait:.0f}s, then retrying once.")
             turn._set_pending()
+            if wait > reply_jobs.remaining(wait + 1):
+                raise reply_jobs.Deadline("The reply took too long.")
             time.sleep(wait)
             en = _translate_reply_en(llm, jps, context_lines)
     except Exception as exc:
@@ -6492,45 +6516,48 @@ def retranslate_message(message_id: int) -> str:
 #   row; the returned turn's wait_en() publishes it to the route
 # - on call-1 failure the user turn is removed (the memory stays clean) and
 #   the exception propagates, exactly like getOutputPacked
-def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None) -> VoiceFirstTurn:
-    conv_now = store.load_active_conversation()
-    internal_context = store.load_internal_context(conversation_id=conv_now)
-    user_id = store.append_message("user", user_message, conversation_id=conv_now)
-    pictures = attachments.claim(attachment_ids, user_id, conv_now) if attachment_ids else []
-    # CharacterMemory: mirror the persisted user turn (fire-and-forget); with
-    # pictures, after their captions (_after_picture_turn).
-    if not pictures:
-        cm_bridge.save_turn(conv_now, "user", user_message)
-    context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
+def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, conversation_id=None,
+                              client=None, request_id=None, job=None, existing_user_id=None) -> VoiceFirstTurn:
+    conv_now = conversation_id if conversation_id is not None else store.load_active_conversation()
+    timing_context = {"answering_id": existing_user_id} if existing_user_id is not None else {}
+    internal_context = store.load_internal_context(conversation_id=conv_now, **timing_context)
+    user_id = existing_user_id
+    if user_id is None:
+        user_id = store.append_message("user", user_message, conversation_id=conv_now,
+                                      client=client, request_id=request_id)
     try:
+        if existing_user_id is not None:
+            pictures = store.attachments_where("message_id = ?", (user_id,))
+        else:
+            pictures = attachments.claim(attachment_ids, user_id, conv_now) if attachment_ids else []
+        context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
         pack = _with_picture_retry(
             lambda: getResponsePackedVoiceFirst(context, internal_context=internal_context))
+        reply_jobs.remaining()
+        context_lines = _voice_first_context_lines(context)
+        assistant_id = store.append_message(
+            "assistant", "", conversation_id=conv_now,
+            japanese=pack.assistant_reply_JPS, reply_to=user_id,
+            expected_question=user_message if existing_user_id is not None else None,
+        )
     except Exception:
-        # No reply came back (server unreachable, timeout, ...). Remove the
-        # user turn so memory never contains a message with no answer (its
-        # pictures go back to the tray).
-        if pictures:
-            attachments.release(user_id)
-        store.delete_message(user_id)
+        if existing_user_id is None:
+            if attachment_ids:
+                attachments.release(user_id)
+            store.delete_message(user_id)
         raise
-    context_lines = _voice_first_context_lines(context)
-
-    # The English text starts empty; call 2 fills it (row + UI). Her future
-    # context reads the Japanese column, so the empty English field changes
-    # nothing about how she speaks next.
-    assistant_id = store.append_message(
-        "assistant", "", conversation_id=conv_now, japanese=pack.assistant_reply_JPS
-    )
     store.set_message_doc_reads(assistant_id, attachments.take_turn_reads())
     # CharacterMemory: mirror the line she actually spoke (same rule as the
     # single-call path: the Japanese line when present).
     her_line = (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG
     turn = VoiceFirstTurn(pack, user_id, assistant_id, conv_now)
+    turn.job = job
     if pictures:
         # The caption call waits for the English line (2026-11-19).
         turn.after_english.append(lambda: _after_picture_turn(
             conv_now, user_id, user_message, her_line, assistant_id))
     else:
+        cm_bridge.save_turn(conv_now, "user", user_message)
         cm_bridge.save_turn(conv_now, "assistant", her_line)
     _note_reply_feelings()
     turn.after_english.append(maybe_schedule_trust_rescore)
@@ -6543,12 +6570,26 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None) -> VoiceFi
         print("[Amadeus] Voice-first: model server unreachable for the English "
               f"backfill: {exc!r}")
         llm = None
+    def translate():
+        if job is None:
+            _backfill_english(turn, llm, context_lines)
+            return
+        try:
+            with reply_jobs.work(job):
+                _backfill_english(turn, llm, context_lines)
+        finally:
+            reply_jobs.finish(job)
+
     if llm is not None:
-        threading.Thread(target=_backfill_english,
-                         args=(turn, llm, context_lines),
-                         daemon=True, name="voice-first-en").start()
-    else:
-        turn._set_en((pack.assistant_reply_JPS or "").strip(), failed=True)
+        try:
+            threading.Thread(target=translate, daemon=True, name="voice-first-en").start()
+            return turn
+        except RuntimeError as exc:
+            print("[Amadeus] Voice-first: could not start the backfill:", repr(exc))
+    try:
+        store.update_message_content(assistant_id, her_line)
+    finally:
+        turn._set_en(her_line, failed=True)
         turn._run_after_english()
     return turn
 
@@ -6561,8 +6602,8 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None) -> VoiceFi
 # - the old reply stays saved as a previous version (nothing is deleted); the
 #   fresh reply is stored as the new viewed version, with its Japanese line
 # - returns (AmadeusPack, new_assistant_message_id) for the re-answered turn
-def regenerateReply():
-    conv = store.load_active_conversation()
+def regenerateReply(conversation_id=None):
+    conv = conversation_id if conversation_id is not None else store.load_active_conversation()
     last = store.get_last_message(conversation_id=conv)
     if last is None:
         raise ValueError("No conversation to regenerate yet")
@@ -6597,6 +6638,7 @@ def regenerateReply():
         # The same pictures as the first answer (they belong to the user's message).
         pack = _with_picture_retry(
             lambda: getResponsePacked(context, internal_context=internal_context))
+        reply_jobs.remaining()
     except Exception:
         # The fresh version never got stored - restore the previous versions to
         # viewed state so nothing the user had is lost.
@@ -6608,7 +6650,7 @@ def regenerateReply():
         _turn.skip_lookup_turn = None
     new_id = store.append_message(
         "assistant", pack.assistant_reply_ENG, japanese=pack.assistant_reply_JPS,
-        created_at=stamp, conversation_id=conv
+        created_at=stamp, conversation_id=conv, reply_to=answering_id
     )
     store.set_message_sources(new_id, take_turn_sources())
     store.set_message_doc_reads(new_id, attachments.take_turn_reads())

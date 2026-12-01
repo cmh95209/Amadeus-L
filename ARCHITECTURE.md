@@ -30,8 +30,10 @@ one log per part to `logs/`, and stops everything on exit. The sidecar is
 
 ```text
 page  POST /  (frontend/src/api.ts -> backend/api.py request_message)
+  pin the conversation; atomically admit one foreground reply per conversation
+  a persisted request ID resolves to the saved reply without a new model call
   web access OFF (default): chat.getOutputPackedVoiceFirst()
-    1. store the user turn (memory.py), mirror it to the sidecar (cm_bridge.save_turn)
+    1. store the user turn (memory.py), including its request ID and device
     2. build the prompt (section 3) and make ONE model call -> her line in her
        voice language (AmadeusReply format, guarded and retried in chat.py)
     3. stream event "voice": speech id -> page opens GET /speech/<id>
@@ -39,12 +41,23 @@ page  POST /  (frontend/src/api.ts -> backend/api.py request_message)
     4. background: one short call writes the translation line in the user's
        display language (chat._backfill_english / _translate_reply_en)
        -> stream event "text"
-    5. after the turn: sidecar mirror of her line, background trust check
-       (run_trust_rescore; it also updates concerns), rolling-summary fold
+    5. mirror both turns to the sidecar after the spoken reply is saved
+       background trust check (run_trust_rescore), rolling-summary fold
   web access ON: chat.getOutputPacked() inside api._web_stream
     triage (weather / explicit search / neither) -> tool loop with web_search
     and get_weather -> pages read (webreader.py) -> one AmadeusPack answer
 ```
+
+On reload, reconnect, or a cut stream, the page polls
+`GET /conversations/<id>/reply-status` for its displayed conversation and
+reloads that history. The worker owns the busy state through translation
+or failure. The persisted user request ID and answer linkage survive a backend
+restart, while the busy state is process-local. A request interrupted before
+the answer was stored shows the latest unanswered user row with **Ask again**.
+That action checks the conversation under the reply gate, reads the saved text
+and attachments, and links the new answer to the same user row. If no user row
+was saved, the page keeps a **Not sent** bubble with its text and attachments in
+session storage. Resend reuses its request ID while the text is unchanged.
 
 Other entry points in `chat.py`: `generate_greeting` (startup, tab switch, wake;
 greetings READ the sidecar but never WRITE to it), `regenerateReply`,
@@ -62,7 +75,9 @@ so providers can reuse (and discount) the start of the prompt:
    rules (on/off) -> other-tabs catch-up (`cross_tab.py`) -> this tab's running
    summary.
 2. **Chat history**: this tab's recent turns word for word
-   (`memory.build_prompt_messages`, inside the token budget).
+   (`memory.build_prompt_messages`, inside the token budget). Device metadata
+   is rendered beside user text in the response prompt and on greeting events.
+   Summaries, translation, recall, and the sidecar receive the original text.
 3. **Changing part**: closeness (the current tier's section of the voice file in
    full, one line per lower tier, and one per higher tier she once reached -
    `stats.record_trust_peak`; never a tier she has not reached), feelings,
@@ -102,7 +117,9 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `main.py` | process entry: patches, UTF-8 console, default refresh, starts the Flask app |
-| `api.py` | every HTTP route the page calls (chat, settings, attachments, audio, system) |
+| `api.py` | HTTP routes, conversation-scoped chat admission, saved request replay, Ask again, and reply status |
+| `reply_jobs.py` | per-conversation worker ownership and cooperative reply deadline |
+| `client_context.py` | validated device metadata and response-prompt labels |
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
 | `memory.py` | SQLite store (`memory.db`): messages, tabs, versions, presence, attachments index; most setting readers; `build_prompt_messages`; rolling summary |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels |
@@ -169,7 +186,9 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `App.tsx` | the whole screen: chat, tabs, Settings, status (the biggest file) |
-| `api.ts` | shared backend address (`API_BASE`), chat and settings calls, reply stream |
+| `api.ts` | shared backend address (`API_BASE`), conversation-scoped chat and settings calls, reply stream |
+| `clientContext.ts` | per-browser device preference and default detection |
+| `replyRecovery.ts` | local unsent messages, retry request IDs, unanswered history, and reply-status polling |
 | `audio/SpeechPlayer.ts`, `audio/voicePacing.ts` | playing her voice smoothly |
 | `greetingFlow.ts` | placing greetings and the status bar text (`deriveFooter`) |
 | `attachments.ts`, `useAttachments.ts` | pictures, documents, videos in the composer |

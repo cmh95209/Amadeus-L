@@ -30,6 +30,8 @@ the waiting already happened and not stack another wait on top.
 import random
 import time
 
+import reply_jobs
+
 # =============================================================================
 #  TUNABLES - every knob of this feature lives in this one block
 # =============================================================================
@@ -216,7 +218,7 @@ def call_with_retry(fn, *, profile="foreground", on_wait=None,
             if attempt == total:
                 break  # no more tries may be started: never wait after the last one
             wait = wait_for(attempt, profile, exc)
-            if spent + wait > budget:
+            if spent + wait > budget or wait > reply_jobs.remaining(wait + 1):
                 break  # the budget is spent: give up without waiting more
             if on_wait is not None:
                 try:

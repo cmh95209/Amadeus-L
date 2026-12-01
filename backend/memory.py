@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from dataclasses import dataclass
 
+import client_context
 import context_window as window
 
 DATA_DIR = "data"
@@ -711,7 +712,8 @@ def _collapse_line(text: str, limit: int = 120) -> str:
 
 
 def _last_user_timing(now: datetime | None = None,
-                      before_id: int | None = None) -> Dict[str, object]:
+                      before_id: int | None = None,
+                      conversation_id: int | None = None) -> Dict[str, object]:
     """Shared timing facts about the most recent user message.
 
     Used by load_internal_context() (per-reply timing context) and by the
@@ -726,8 +728,9 @@ def _last_user_timing(now: datetime | None = None,
     one, so the gap is measured from the user message before it.
     """
     now_local = (now or datetime.now().astimezone()).astimezone()
+    history = load_memory_raw(conversation_id) if conversation_id is not None else load_memory_raw()
     previous = next(
-        (m for m in reversed(load_memory_raw()) if m.get("role") == "user"
+        (m for m in reversed(history) if m.get("role") == "user"
          and (before_id is None or int(m.get("id") or 0) < int(before_id))),
         None,
     )
@@ -1713,7 +1716,8 @@ def load_internal_context(now: datetime | None = None, is_greeting=False,
     them (live 2026-09-22).
     """
     now_local = (now or datetime.now().astimezone()).astimezone()
-    facts = _last_user_timing(now, before_id=answering_id)
+    facts = _last_user_timing(now, before_id=answering_id,
+                              conversation_id=conversation_id if answering_id is not None else None)
     cross_lines: List[str] = []
     new_greeting = is_greeting and conversation_id is not None
     if new_greeting:
@@ -2053,6 +2057,11 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     _add_column(c, "messages", "audio", "TEXT")
     _add_column(c, "messages", "conversation_id", "INTEGER DEFAULT 1")
     _add_column(c, "messages", "japanese", "TEXT")
+    _add_column(c, "messages", "client", "TEXT")
+    _add_column(c, "messages", "request_id", "TEXT")
+    _add_column(c, "messages", "reply_to", "INTEGER")
+    c.execute("CREATE UNIQUE INDEX IF NOT EXISTS messages_request_id "
+              "ON messages(conversation_id, request_id) WHERE request_id IS NOT NULL")
     # Versioning: every regenerated reply is kept; active marks the version
     # the user is currently viewing (the only one the model is shown).
     _add_column(c, "messages", "active", "INTEGER DEFAULT 1")
@@ -2705,6 +2714,10 @@ def _message_item(row) -> Dict[str, str]:
     item = {"id": mid, "role": role, "content": content, "created_at": created_at,
             "active": bool((active if active is not None else 1)),
             "conversation_id": conv_id}
+    if len(row) > 14 and row[14] is not None:
+        item["client"] = row[14]
+    if len(row) > 15 and row[15] is not None:
+        item["request_id"] = row[15]
     if greeting:
         item["is_greeting"] = True
         item["greeting_regenerable"] = kind not in (GREETING_KIND_SCRIPTED, GREETING_KIND_ATTACH)
@@ -2755,7 +2768,7 @@ def load_memory_raw(conversation_id=None) -> List[Dict[str, str]]:
 
     c.execute(
         "SELECT id, role, content, created_at, audio, japanese, active, conversation_id, "
-        "greeting, greeting_group, greeting_kind, sources, aside, doc_reads "
+        "greeting, greeting_group, greeting_kind, sources, aside, doc_reads, client, request_id "
         "FROM messages WHERE conversation_id = ? ORDER BY id ASC",
         (conv,),
     )
@@ -2798,7 +2811,8 @@ def load_memory_raw(conversation_id=None) -> List[Dict[str, str]]:
 # post: a new row is inserted into messages with a correct auto-incremented id
 #       every other info e.g., created_at also must be correctly placed
 def append_message(_role: str, _content: str, conversation_id=None, japanese=None,
-                   is_greeting=False, aside=False, created_at=None) -> int:
+                   is_greeting=False, aside=False, created_at=None, *,
+                   client=None, request_id=None, reply_to=None, expected_question=None) -> int:
     # created_at: a stored "YYYY-MM-DD HH:MM" stamp to use instead of the
     # current time (a regenerated reply keeps its original time, 2026-11-16).
     conv = _active_conv_id(None) if conversation_id is None else int(conversation_id)
@@ -2806,11 +2820,21 @@ def append_message(_role: str, _content: str, conversation_id=None, japanese=Non
     c = conn.cursor()
     _ensure_messages_table(c)
 
+    if expected_question is not None:
+        conn.commit()
+        c.execute("BEGIN IMMEDIATE")
+        if _unanswered_content(c, conv, reply_to) != expected_question:
+            conn.rollback()
+            conn.close()
+            raise ValueError("The unanswered message changed while the reply was being written.")
+
     c.execute(
-        "INSERT INTO messages (role, content, conversation_id, japanese, greeting, aside, turn) "
-        "VALUES (?, ?, ?, ?, ?, ?, " + _NEXT_TURN_SQL + ")",
+        "INSERT INTO messages (role, content, conversation_id, japanese, greeting, aside, "
+        "client, request_id, reply_to, turn) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, "
+        + _NEXT_TURN_SQL + ")",
         (_role, _content, conv, japanese, 1 if is_greeting else 0, 1 if aside else 0,
-         1 if _role == "user" else 0, conv)
+         client_context.valid_device(client), request_id if _role == "user" else None,
+         reply_to if _role == "assistant" else None, 1 if _role == "user" else 0, conv)
     )
     new_id = c.lastrowid
     if created_at:
@@ -2837,6 +2861,56 @@ def append_message(_role: str, _content: str, conversation_id=None, japanese=Non
     conn.commit()
     conn.close()
     return new_id
+
+
+def load_request_turn(conversation_id, request_id):
+    """Get the user row ID and its saved reply, if any."""
+    if request_id is None:
+        return None, None
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        conn.commit()
+        row = c.execute(
+            "SELECT u.id, a.id, a.content, a.japanese FROM messages u "
+            "LEFT JOIN messages a ON a.conversation_id = u.conversation_id AND a.reply_to = u.id "
+            "WHERE u.conversation_id = ? AND u.request_id = ? "
+            "ORDER BY a.active DESC, a.id DESC LIMIT 1", (conversation_id, request_id),
+        ).fetchone()
+        return (row[0], row[1:] if row[1] is not None else None) if row else (None, None)
+    finally:
+        conn.close()
+
+
+def _unanswered_content(c, conversation_id, message_id):
+    row = c.execute(
+        """
+        SELECT COALESCE(u.content, '') FROM messages u
+        WHERE u.conversation_id = ? AND u.id = ? AND u.role = 'user'
+          AND NOT EXISTS (
+            SELECT 1 FROM messages newer WHERE newer.conversation_id = u.conversation_id
+              AND newer.role = 'user' AND newer.id > u.id
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM messages a WHERE a.conversation_id = u.conversation_id
+              AND a.role = 'assistant' AND COALESCE(a.greeting, 0) = 0
+              AND COALESCE(a.aside, 0) = 0 AND (a.reply_to = u.id OR a.id > u.id)
+          )
+        """, (conversation_id, message_id),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def load_unanswered_content(conversation_id, message_id):
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        conn.commit()
+        return _unanswered_content(c, conversation_id, message_id)
+    finally:
+        conn.close()
 
 
 def latest_user_message_id(conversation_id: int) -> int:
@@ -2904,7 +2978,7 @@ def append_greeting_if_quiet(conversation_id: int, content: str,
                              after_user_id: int | None,
                              kind: str | None = None,
                              from_conversation_id: int | None = None,
-                             group: int | None = None) -> int | None:
+                             group: int | None = None, client=None) -> int | None:
     conv = int(conversation_id)
     conn = _connect_db()
     try:
@@ -2921,11 +2995,11 @@ def append_greeting_if_quiet(conversation_id: int, content: str,
                 return None
         c.execute(
             "INSERT INTO messages (role, content, conversation_id, japanese, greeting, "
-            "greeting_kind, greeting_from, greeting_group, turn) "
-            "VALUES ('assistant', ?, ?, ?, 1, ?, ?, ?, " + _NEXT_TURN_SQL + ")",
+            "greeting_kind, greeting_from, greeting_group, client, turn) "
+            "VALUES ('assistant', ?, ?, ?, 1, ?, ?, ?, ?, " + _NEXT_TURN_SQL + ")",
             (content, conv, japanese, kind,
              None if from_conversation_id is None else int(from_conversation_id),
-             None if group is None else int(group), 0, conv))
+             None if group is None else int(group), client_context.valid_device(client), 0, conv))
         new_id = c.lastrowid
         c.execute(
             "UPDATE conversations SET updated_at = strftime('%Y-%m-%d %H:%M','now','localtime') "
@@ -2949,11 +3023,11 @@ def load_greeting_row(message_id: int) -> Dict[str, object] | None:
         _ensure_messages_table(c)
         row = c.execute(
             "SELECT id, conversation_id, role, greeting, greeting_kind, "
-            "greeting_from, greeting_group, active, created_at FROM messages "
+            "greeting_from, greeting_group, active, created_at, client FROM messages "
             "WHERE id = ?", (int(message_id),)).fetchone()
         if row is None:
             return None
-        mid, conv, role, greeting, kind, from_id, group, active, created = row
+        mid, conv, role, greeting, kind, from_id, group, active, created, client = row
         (newer,) = c.execute(
             "SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND id > ? "
             "AND COALESCE(active, 1) = 1", (conv, mid)).fetchone()
@@ -2967,6 +3041,7 @@ def load_greeting_row(message_id: int) -> Dict[str, object] | None:
         "active": (active if active is not None else 1) == 1,
         "is_latest": newer == 0,
         "created_at": _parse_local(created),
+        "client": client,
     }
 
 
@@ -4071,7 +4146,7 @@ def _merge_asides(rows):
     """Join a hold-on line to its answer and preserve both stored IDs."""
     out = []
     pending = None
-    for mid, role, content, japanese, created_at, aside, greeting in rows:
+    for mid, role, content, japanese, created_at, aside, greeting, client in rows:
         if role == "assistant" and aside:
             pending = (mid, content, japanese)
             continue
@@ -4084,7 +4159,7 @@ def _merge_asides(rows):
                 japanese = ((a_japanese or a_content or "").strip() + base).strip()
             ids = (aside_id, mid)
         pending = None
-        out.append((mid, role, content, japanese, created_at, greeting, ids))
+        out.append((mid, role, content, japanese, created_at, greeting, ids, client))
     return out
 
 
@@ -4104,7 +4179,7 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
     c.execute("BEGIN")
     state = _read_summary(c, conv)
     rows = c.execute(
-        "SELECT id, role, content, japanese, created_at, aside, greeting FROM messages "
+        "SELECT id, role, content, japanese, created_at, aside, greeting, client FROM messages "
         "WHERE conversation_id = ? AND (role = 'user' OR active = 1) "
         "AND (? IS NULL OR id <= ?) ORDER BY id ASC",
         (conv, answering_id, answering_id),
@@ -4122,7 +4197,7 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
     now_local = (now or datetime.now().astimezone()).astimezone()
     out = []
     prev_created_at = None
-    for mid, role, content, japanese, created_at, _greeting, ids in rows:
+    for mid, role, content, japanese, created_at, _greeting, ids, client in rows:
         base = (japanese if role == "assistant" and japanese else content) or ""
         exchange = exchange_of[mid]
         texts[exchange].append(("user: " if role == "user" else "Amadeus: ") + base)
@@ -4135,6 +4210,8 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
         note = None if mid == last_user else _time_note(created_at, prev_created_at, now_local)
         message = {"role": role, "content": note + " " + base if note else base,
                    "_window_ids": ids}
+        if role == "user" and client:
+            message["_window_client"] = client
         if exchange != mandatory:
             message["_window_exchange"] = exchange
         out.append(message)

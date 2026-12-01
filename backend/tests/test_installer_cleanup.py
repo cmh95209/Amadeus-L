@@ -1843,7 +1843,7 @@ def test_late_cleanup_is_wired_after_move_commits_and_startup_checks():
     assert windows.index("Save-RuntimePaths $proj $amPy") < windows.index("\n    Invoke-OutsideCleanup\n")
     invocation = windows.split("function Invoke-OutsideCleanup", 1)[1].split("function Show-InstallSummary", 1)[0]
     assert "'--legacy-temp', $OriginalInstallTemp" in invocation
-    assert invocation.index("--has-legacy-log") < invocation.index("'--receipts-only'") < invocation.index("Test-CleanupStartup")
+    assert invocation.index("--has-old-amadeus-items") < invocation.index("'--receipts-only'") < invocation.index("Test-CleanupStartup")
     assert invocation.index("Test-CleanupStartup") < invocation.index("'--apply'") < invocation.index("& $amPy -I -B $helper @arguments")
     assert "Test-PrivateDevTools" in invocation
     private_tools = windows.split("function Test-PrivateDevTools", 1)[1].split("function Invoke-OutsideCleanup", 1)[0]

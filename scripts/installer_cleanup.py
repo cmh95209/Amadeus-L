@@ -1047,6 +1047,19 @@ def own_outside_marks(install, home):
             continue
 
 
+def has_old_amadeus_items(install, home):
+    """A fresh install cleans what an earlier Amadeus left: its log in this folder, or Amadeus-named leftovers of
+    this copy's own (its env suffix) when no other Amadeus copy is found (a deleted copy, installed again)."""
+    if has_legacy_install_log(install):
+        return True
+    roots = [path for kind, path, _ in candidates(home, None, None) if kind == "conda"]
+    default = home / "Amadeus"
+    if amadeus_installs(install, home, roots) != {install} or (
+            default != install and (default / "Amadeus-Project" / ".git").exists()):
+        return False
+    return any(date is not None for date in own_outside_marks(install, home))
+
+
 def remember_first_arrival(install, home):
     arrived = first_arrival(install, home)
     if arrived:
@@ -2852,6 +2865,13 @@ def shared_caches_due(args):
     return not metadata(marker) and bool(OLD_ITEMS_FOUND or getattr(args, "keep_outside", False))
 
 
+def clear_shared_caches_once(args, conda_roots, journal, pending):
+    args.clear_shared_caches = True
+    if clear_caches(args, conda_roots, journal, pending) and not getattr(args, "machine_cleanup", False):
+        marker = args.install / "Amadeus-Project" / ".runtime" / SHARED_CACHES_DONE
+        marker.write_text(datetime.now().astimezone().isoformat(), encoding="utf-8")
+
+
 def clear_own_caches(args, journal, pending):
     """Her own download caches inside her folder, after every run. Never her memory model (cache/huggingface/hub),
     her environments or tools: only npm's cache, Hugging Face's download cache and her Conda's package downloads."""
@@ -3245,7 +3265,7 @@ def cleanup(args):
         clear_own_caches(args, journal, pending)
         # Safe in every mode (it only drops lines for her own install, blank lines and dead lines in old Amadeus
         # places): a fresh install's Miniconda installer registers her base in ~/.conda, outside her folder.
-        if not args.apply:
+        if not args.apply and not getattr(args, "keep_outside", False):
             tidy_conda_env_registry(home, install)
     if args.receipts_only:
         return
@@ -3260,6 +3280,14 @@ def cleanup(args):
     installs = amadeus_installs(install, home, (path for path, _ in conda_roots))
     arrived = first_arrival(install, home, installs=installs)
     env_names = conda_env_names(installs)
+    if getattr(args, "keep_outside", False):
+        # The user answered N: nothing Amadeus put outside her folder is moved or removed (programs, envs, tools,
+        # settings). Only junk goes: old installer temp files and the download caches (shared ones once).
+        if not machine_only:
+            retire_legacy_temp(args, arrived, journal, pending)
+            if shared_caches_due(args):
+                clear_shared_caches_once(args, [], journal, pending)
+        return
     keep_lfs = (args.apply and not machine_only and metadata(home / ".gitconfig")
                 and user_has_git_lfs(install, home, arrived, registrations, events))
     # Reconcile portable packages that already lost their original folders.
@@ -3460,10 +3488,7 @@ def cleanup(args):
         # The elevated worker clears the all-users caches only when the user's run found them due.
         shared_due = getattr(args, "clear_shared_caches", False) if machine_only else shared_caches_due(args)
         if shared_due:
-            args.clear_shared_caches = True
-            if clear_caches(args, cache_roots, journal, pending) and not machine_only:
-                marker = project / ".runtime" / SHARED_CACHES_DONE
-                marker.write_text(datetime.now().astimezone().isoformat(), encoding="utf-8")
+            clear_shared_caches_once(args, cache_roots, journal, pending)
         if not machine_only:
             tidy_conda_env_registry(home, args.install, arrived)
             tidy_empty_hf_cache(home)
@@ -3522,6 +3547,14 @@ def main():
         except (OSError, ValueError) as exc:
             print(f"  Could not check old install logs: {exc}", file=sys.stderr)
             return 1
+    if sys.argv[1:2] == ["--has-old-amadeus-items"]:
+        parser = argparse.ArgumentParser(description="Find leftovers of an earlier Amadeus for a fresh install.")
+        parser.add_argument("--has-old-amadeus-items", type=Path, nargs=2, required=True, metavar=("INSTALL", "HOME"))
+        try:
+            return 0 if has_old_amadeus_items(*parser.parse_args().has_old_amadeus_items) else 1
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"  Could not check for an earlier Amadeus: {exc}", file=sys.stderr)
+            return 1
     if sys.argv[1:2] == ["--legacy-conda-roots"]:
         parser = argparse.ArgumentParser(description="Find Conda prefixes eligible for legacy migration.")
         parser.add_argument("--legacy-conda-roots", type=Path, nargs=2, required=True, metavar=("INSTALL", "HOME"))
@@ -3554,6 +3587,8 @@ def main():
     parser.add_argument("--receipts-only", action="store_true")
     parser.add_argument("--machine-cleanup", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--clear-shared-caches", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--keep-outside", action="store_true",
+                        help="the user chose to keep her old tools where they are: remove only junk and caches")
     parser.add_argument("--elevated-report", type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
     try:

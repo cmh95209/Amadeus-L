@@ -2886,6 +2886,7 @@ retire_outside_installs() {
         if [ "$INSTALL_OS" = Darwin ] && private_dev_tools_ready >>"$INSTALL_LOG" 2>&1; then
             args+=(--own-dev-tools-ready)
         fi
+        if [ "$INSTALL_OS" = Darwin ] && ffmpeg_works "$FFMPEG_BIN"; then args+=(--own-ffmpeg-ready); fi
     fi
     if [ -n "${OUTSIDE_MENU_DIR:-}" ]; then args+=(--menu "$OUTSIDE_MENU_DIR"); fi
     if [ -n "${ORIGINAL_INSTALL_TEMP:-}" ]; then args+=(--legacy-temp "$ORIGINAL_INSTALL_TEMP"); fi
@@ -3350,7 +3351,18 @@ ffmpeg_works() {
     "$1/ffmpeg" -hide_banner -version >/dev/null 2>&1 \
         && "$1/ffprobe" -hide_banner -version >/dev/null 2>&1
 }
-if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1; then
+# The Homebrew FFmpeg that installer v1.0-v1.1 put on this Mac is replaced by her own copy on an update that
+# moves her tools in (the outside cleanup then removes Homebrew's when its date shows Amadeus installed it).
+homebrew_ffmpeg_on_path() {
+    local exe root
+    exe="$(command -v ffmpeg 2>/dev/null)" || return 1
+    for root in /opt/homebrew /usr/local; do
+        if [ "$exe" = "$root/bin/ffmpeg" ] && [ -d "$root/Cellar/ffmpeg" ]; then return 0; fi
+    done
+    return 1
+}
+if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 &&
+        ! { [ "${PREFER_PRIVATE_MAC_TOOLS:-0}" = 1 ] && homebrew_ffmpeg_on_path; }; then
     log "  FFmpeg: present on this Mac - videos use it."
 elif ffmpeg_works "$FFMPEG_BIN"; then
     log "  FFmpeg for videos: already set up."

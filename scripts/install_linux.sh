@@ -3218,6 +3218,7 @@ retire_outside_installs() {
         if [ "$INSTALL_OS" = Darwin ] && private_dev_tools_ready >>"$INSTALL_LOG" 2>&1; then
             args+=(--own-dev-tools-ready)
         fi
+        if [ "$INSTALL_OS" = Darwin ] && ffmpeg_works "$FFMPEG_BIN"; then args+=(--own-ffmpeg-ready); fi
     fi
     if [ -n "${OUTSIDE_MENU_DIR:-}" ]; then args+=(--menu "$OUTSIDE_MENU_DIR"); fi
     if [ -n "${ORIGINAL_INSTALL_TEMP:-}" ]; then args+=(--legacy-temp "$ORIGINAL_INSTALL_TEMP"); fi

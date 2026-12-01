@@ -44,7 +44,7 @@ DIRECTORY_ATTRIBUTE = getattr(stat, "FILE_ATTRIBUTE_DIRECTORY", 0x10)
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
 LABELS = {"ffmpeg": "FFmpeg", "conda": "Conda", "embedder": "older copy of her memory model",
           "tools": "old Amadeus tool links", "win-git": "Git", "win-lfs": "Git LFS", "win-node": "Node.js",
-          "brew-node": "Homebrew Node.js", "brew-git-lfs": "Homebrew Git LFS", "clt": "Apple Command Line Tools",
+          "brew-node": "Homebrew Node.js", "brew-git-lfs": "Homebrew Git LFS", "brew-ffmpeg": "Homebrew FFmpeg", "clt": "Apple Command Line Tools",
           "conda-env": "Amadeus Conda environment", "pip-cache": "pip cache", "npm-cache": "npm cache",
           "conda-cache": "Conda package cache", "voice-temp": "old GPT-SoVITS voice-model clone",
           "temp": "old installer temporary files", "tool-part": "legacy Amadeus tool", "settings": "legacy installer settings"}
@@ -68,7 +68,8 @@ WINDOWS_TOOL_FOLDERS = {"win-lfs": "Git LFS", "win-git": "Git", "win-node": "nod
 MAC_BREW_ROOTS = (Path("/opt/homebrew"), Path("/usr/local"))
 MAC_CLT = Path("/Library/Developer/CommandLineTools")
 MAC_CLT_PKG = "com.apple.pkg.CLTools_Executables"
-MAC_BREW_FORMULAE = {"brew-node": "node", "brew-git-lfs": "git-lfs"}
+# Homebrew formulae old macOS installers ran `brew install` for (FFmpeg: installer v1.0-v1.1 only).
+MAC_BREW_FORMULAE = {"brew-node": "node", "brew-git-lfs": "git-lfs", "brew-ffmpeg": "ffmpeg"}
 MAC_LFS_VERSION = "3.8.0"
 MAC_LFS_FOLDER = f"git-lfs-{MAC_LFS_VERSION}"
 UNIX_LOG_BANNER = re.compile(r"AMADEUS INSTALLER for (?:LINUX|MAC OS)\s+(v\d+(?:\.\d+){1,2}(?:-pinned)?)")
@@ -3214,10 +3215,10 @@ def cleanup(args):
                 size = size_of(path)
             if not args.apply:
                 raise ValueError("the final startup check did not pass")
-            if kind in {*WINDOWS_TOOL_IDS, *MAC_BREW_FORMULAE, "clt"} and not getattr(
+            if kind in {*WINDOWS_TOOL_IDS, *MAC_BREW_FORMULAE, "clt"} - {"brew-ffmpeg"} and not getattr(
                     args, "own_dev_tools_ready", False):
                 raise ValueError("Amadeus's own Git, Git LFS and Node.js have not passed their checks")
-            if kind == "ffmpeg" and not args.own_ffmpeg_ready:
+            if kind in {"ffmpeg", "brew-ffmpeg"} and not args.own_ffmpeg_ready:
                 raise ValueError("Amadeus's own FFmpeg has not passed its check")
             if kind == "conda":
                 if not args.active_conda.is_relative_to(runtime):

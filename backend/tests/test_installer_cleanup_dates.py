@@ -4,6 +4,7 @@ Review findings of 2026-12-01 (v3.4 installer reviews): C (programs Amadeus neve
 folder older than Amadeus), E (arrival dated from her own marks outside) and G (unpacked files that look older).
 """
 from datetime import datetime, timedelta
+import json
 import os
 import shutil
 import subprocess
@@ -140,3 +141,33 @@ def test_linux_git_lfs_without_birth_time_is_dated_by_change_not_modification_ti
     os.utime(binary, (built, built))                    # a package's file keeps its build date as modification time
     arrived = pc.event_time - timedelta(days=1)
     assert not cleanup.user_has_git_lfs(pc.install, pc.home, arrived, [])
+
+
+def test_homebrew_ffmpeg_after_macos_installer_v1_1_is_the_users(pc, monkeypatch, capsys):
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    monkeypatch.setattr(cleanup, "MACOS", True)
+    monkeypatch.setattr(cleanup, "LAST_INSTALLED_BY_AMADEUS", REAL_END_DATES)
+    homebrew = pc.home / "homebrew"
+    monkeypatch.setattr(cleanup, "MAC_BREW_ROOTS", (homebrew,))
+    monkeypatch.setattr(cleanup, "MAC_CLT", pc.home / "no Apple tools")
+    (homebrew / "bin").mkdir(parents=True)
+    (homebrew / "bin/brew").touch()
+    keg = homebrew / "Cellar/ffmpeg/8.0"
+    (keg / "bin").mkdir(parents=True)
+    (keg / "bin/ffmpeg").touch()
+    (keg / "INSTALL_RECEIPT.json").write_text(json.dumps({"time": datetime(2026, 11, 20).timestamp()}),
+                                              encoding="utf-8")
+    set_arrival(pc, datetime(2026, 10, 9, 15))
+    with patch.object(cleanup.subprocess, "run") as run:
+        cleanup.cleanup(pc)
+        run.assert_not_called()
+    assert keg.is_dir()
+    assert "Kept: Homebrew FFmpeg" in capsys.readouterr().out
+
+
+def test_macos_update_replaces_homebrew_ffmpeg_with_her_own_and_proves_it_before_cleanup():
+    from pathlib import Path
+    text = (Path(cleanup.__file__).parent / "install_macos.sh").read_text(encoding="utf-8")
+    step = text[text.index("homebrew_ffmpeg_on_path() {"):text.index('log "  FFmpeg: present on this Mac')]
+    assert '[ "${PREFER_PRIVATE_MAC_TOOLS:-0}" = 1 ] && homebrew_ffmpeg_on_path' in step
+    assert 'ffmpeg_works "$FFMPEG_BIN"; then args+=(--own-ffmpeg-ready)' in text

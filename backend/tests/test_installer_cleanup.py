@@ -1502,7 +1502,7 @@ def write_mac_tools_log(pc, *lines):
     os.utime(log, (end.timestamp(), end.timestamp()))
 
 
-@pytest.mark.parametrize("formula", ["node", "git-lfs"])
+@pytest.mark.parametrize("formula", ["node", "git-lfs", "ffmpeg"])
 @pytest.mark.parametrize("case", ["owned", "preclone", "dependency", "predating", "new-receipt", "failed-brew", "missing-marker"])
 def test_legacy_mac_formula_cleanup_uses_receipt_date_and_preserves_dependents(pc, monkeypatch, formula, case):
     monkeypatch.setattr(cleanup, "WINDOWS", False)

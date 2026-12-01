@@ -1050,7 +1050,8 @@ def own_outside_marks(install, home):
 def remember_first_arrival(install, home):
     arrived = first_arrival(install, home)
     if arrived:
-        save_json(install / "Amadeus-Project" / ".runtime" / "first_arrival.json", arrived.isoformat())
+        # With its UTC offset: a later time zone change (travel, a VM) must not shift it against file dates.
+        save_json(install / "Amadeus-Project" / ".runtime" / "first_arrival.json", arrived.astimezone().isoformat())
 
 
 def bounded_by_change_time(birth, changed):
@@ -1169,7 +1170,8 @@ def item_install_date(kind, path, registration):
     except (OSError, ValueError, subprocess.SubprocessError):
         birth = None
     known = oldest_date(registered, dated, birth)
-    if known is not None or kind in {"conda", "clt", *MAC_BREW_FORMULAE}:
+    # A conda with no dated transaction on a file system without birth times still gets its change-time date.
+    if known is not None or kind in {"clt", *MAC_BREW_FORMULAE}:
         return known
     return folder_install_date(path)
 
@@ -1734,7 +1736,7 @@ def cleanup_conda_edits(root, home, arrived, *, removing):
                             break
             if data != after:
                 # A .condarc left with nothing but Amadeus' settings in it is removed, also when the conda stays.
-                edits.append(edit_receipt(settings, data, data, after=after, remove_empty=not WINDOWS))
+                edits.append(edit_receipt(settings, data, data, after=after, remove_empty=True))
     if removing and not WINDOWS:
         for shell in ("bash", "zsh"):
             profile = home / f".{shell}rc"
@@ -2267,7 +2269,7 @@ def apply_config_edits(record, home):
         after = before.replace(fragment, edit.get("replacement", "").encode("utf-8"), 1)
         if fragment not in before or hashlib.sha256(after).hexdigest() != edit["after"]:
             raise ValueError(f"the verified Conda setting could not be located: {path}")
-        if not after.strip() and edit.get("remove_empty") and path.name == ".condarc" and not WINDOWS:
+        if not after.strip() and edit.get("remove_empty") and path.name == ".condarc":
             path.unlink()
             continue
         replace_config(path, before, after)

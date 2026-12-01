@@ -171,3 +171,33 @@ def test_macos_update_replaces_homebrew_ffmpeg_with_her_own_and_proves_it_before
     step = text[text.index("homebrew_ffmpeg_on_path() {"):text.index('log "  FFmpeg: present on this Mac')]
     assert '[ "${PREFER_PRIVATE_MAC_TOOLS:-0}" = 1 ] && homebrew_ffmpeg_on_path' in step
     assert 'ffmpeg_works "$FFMPEG_BIN"; then args+=(--own-ffmpeg-ready)' in text
+
+
+def test_a_linux_conda_with_only_its_installer_entry_gets_a_change_time_date(pc, monkeypatch):
+    # Finding P: no birth time and no real conda transaction used to leave no date at all ("no proof" -> removed).
+    monkeypatch.setattr(cleanup, "WINDOWS", False)
+    monkeypatch.setattr(cleanup, "installation_time", lambda item: None)
+    prefix = make_conda(pc)                      # its history holds only the "constructor" entry
+    years_ago = datetime(2024, 2, 1)
+    monkeypatch.setattr(cleanup, "folder_install_date", lambda item: years_ago if item == prefix else None)
+    assert cleanup.item_install_date("conda", prefix, None) == years_ago
+
+
+def test_first_arrival_is_saved_with_its_utc_offset(pc):
+    # Finding Q: a saved local time without a zone would move against file dates after a time zone change.
+    cleanup.remember_first_arrival(pc.install, pc.home)
+    saved = cleanup.read_json(pc.install / "Amadeus-Project/.runtime/first_arrival.json", None)
+    assert datetime.fromisoformat(saved).tzinfo is not None
+    assert cleanup.parse_date(saved) == cleanup.first_arrival(pc.install, pc.home)
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_a_condarc_left_empty_is_removed_on_every_system(pc, monkeypatch, windows):
+    # Finding R: Windows installers also wrote "notify_outdated_conda: false"; an empty file stayed behind.
+    monkeypatch.setattr(cleanup, "WINDOWS", windows)
+    config = pc.home / ".condarc"
+    config.write_text("notify_outdated_conda: false\n", encoding="utf-8")
+    edits = cleanup.cleanup_conda_edits(pc.home / "miniconda3", pc.home, pc.event_time - timedelta(days=1),
+                                        removing=False)
+    cleanup.apply_config_edits({"edits": edits}, pc.home)
+    assert not config.exists()

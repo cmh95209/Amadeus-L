@@ -363,7 +363,21 @@ if ($InstallDir -and -not (Test-InstallDirOk $InstallDir)) {
     if (-not $FromLauncher) { Read-Host "Press Enter to close this window" | Out-Null }
     exit 1
 }
-if (-not $InstallDir) { $InstallDir = Join-Path $env:USERPROFILE "Amadeus" }
+# Her default folder is in the user folder. Miniconda cannot install into a path with letters outside plain
+# English (C:\Users\Mueller written with a u-umlaut: Sandbox v3.4.0 x8), so such a user gets C:\Amadeus instead (MH 2026-12-02), unless
+# their user folder already holds her. An explicit -InstallDir always wins.
+function Get-DefaultInstallDir($userFolder, $systemDrive){
+    $inUserFolder = Join-Path $userFolder "Amadeus"
+    if ([string]$userFolder -notmatch '[^\x20-\x7E]') { return $inUserFolder }
+    if (Test-Path -LiteralPath (Join-Path $inUserFolder "Amadeus-Project")) { return $inUserFolder }
+    if (-not $systemDrive) { $systemDrive = "C:" }
+    return (Join-Path ($systemDrive.TrimEnd('\') + '\') "Amadeus")
+}
+$script:PlainFolderMoved = $false
+if (-not $InstallDir) {
+    $InstallDir = Get-DefaultInstallDir $env:USERPROFILE $env:SystemDrive
+    $script:PlainFolderMoved = $InstallDir -ne (Join-Path $env:USERPROFILE "Amadeus")
+}
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
 function Test-SamePath($a, $b){
     if (-not $a -or -not $b) { return $false }
@@ -3992,6 +4006,11 @@ try {
     }
     # Only when something is installed (not for -LlmScreensOnly, which shows the first screens only).
     if (-not $LlmScreensOnly) { Show-LongPathWarning $InstallDir | Out-Null }
+    if ($script:PlainFolderMoved) {
+        Log ("  Your user folder (" + $env:USERPROFILE + ") has letters outside plain English (A-Z), and Miniconda, " +
+            "which runs her, cannot work in such a folder. So Amadeus goes in " + $InstallDir + " instead. " +
+            "(To pick another folder, run the installer with -InstallDir followed by a folder.)") "Yellow"
+    }
     if ($Source -and -not ($ForkUrl -and (Test-Path (Join-Path $ForkUrl ".git")))) {
         Die ("-Source must be a git project folder on this PC (with a .git folder inside): " + $Source)
     }
@@ -4119,9 +4138,11 @@ try {
     }
     Log ""
     if (-not $FromLauncher) { Read-Host "Press Enter to begin" | Out-Null }
-    $preferOwnConda = $migratePreviousInstall -and -not $script:KeepOutside
-    $preferOwnFfmpeg = $migratePreviousInstall -and -not $script:KeepOutside
-    $preferOwnDevTools = $migratePreviousInstall -and -not $script:KeepOutside
+    # Fresh installs too (MH 2026-12-02): reusing an earlier, deleted Amadeus's Miniconda or winget FFmpeg made the
+    # "Remove them?" Y unable to remove them (Sandbox FRESHDELY). Only an update answered "N" keeps outside tools.
+    $preferOwnConda = -not $script:KeepOutside
+    $preferOwnFfmpeg = -not $script:KeepOutside
+    $preferOwnDevTools = -not $script:KeepOutside
     $conda = Find-UsableConda @(Get-InstallCondaCandidates)
     $sysNode = Get-Command node -ErrorAction SilentlyContinue
     $NodeNeedsSetup = -not $sysNode -or [bool](Get-NodeProblem $sysNode.Source) -or
@@ -4336,7 +4357,7 @@ try {
             if (-not (Test-ToolPart $ToolsDir 'ffmpeg')) { throw "FFmpeg or FFprobe is missing." }
             Log ("  FFmpeg ready: " + $FfmpegDir) "Green"
         } catch {
-            if ($FromLauncher -or $failedMoves.ffmpeg -or $preferOwnFfmpeg) { throw }
+            if ($FromLauncher -or $failedMoves.ffmpeg -or ($preferOwnFfmpeg -and $migratePreviousInstall)) { throw }
             Log ("  FFmpeg could not be set up: " + $_.Exception.Message) "Yellow"
         }
     }

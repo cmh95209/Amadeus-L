@@ -15,7 +15,7 @@ _LOAD_HELPERS = r"""
 param($Installer, $Fixture, $FixturePython)
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
-$names = @('Test-InstallDirOk', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPath', 'Get-EnvSelector',
+$names = @('Test-InstallDirOk', 'Get-DefaultInstallDir', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPath', 'Get-EnvSelector',
     'Resolve-Exe', 'Refresh-Path', 'Get-CheckoutToolPaths', 'Initialize-ProjectGit',
     'Env-Python', 'Ensure-Env', 'Invoke-CondaCreate', 'Invoke-PipInEnv', 'Get-ToolTail',
     'Get-EnvMoves', 'Read-RuntimePath', 'Find-LegacyEnvPath', 'Find-EnvPathIn', 'Get-SpaceItem',
@@ -99,6 +99,21 @@ class WindowsInstallLayoutTests(unittest.TestCase):
         self.assertEqual(result.returncode, expected_code, result.stderr + result.stdout)
         self.assertTrue(result.stdout.strip(), result.stderr or "PowerShell fixture emitted no JSON")
         return json.loads(result.stdout)
+
+    def test_default_folder_leaves_a_user_folder_miniconda_cannot_use(self):
+        found = self.run_helpers(r"""
+$plain = Join-Path $Fixture 'plain'
+$odd = Join-Path $Fixture ('M' + [char]0xFC + 'ller')
+$kept = Join-Path $Fixture ('K' + [char]0xF6 + 'nig')
+New-Item -ItemType Directory -Force -Path (Join-Path $kept 'Amadeus\Amadeus-Project') | Out-Null
+@{ Plain = (Get-DefaultInstallDir $plain 'C:'); PlainWant = (Join-Path $plain 'Amadeus');
+   Odd = (Get-DefaultInstallDir $odd 'D:'); NoDrive = (Get-DefaultInstallDir $odd $null);
+   Kept = ((Get-DefaultInstallDir $kept 'C:') -eq (Join-Path $kept 'Amadeus')) } | ConvertTo-Json -Compress
+""")
+        self.assertEqual(found["Plain"], found["PlainWant"])
+        self.assertEqual(found["Odd"], "D:\\Amadeus")
+        self.assertEqual(found["NoDrive"], "C:\\Amadeus")
+        self.assertTrue(found["Kept"])        # she already lives in that user folder: updates stay there
 
     def test_dated_install_history_records_interrupted_run_and_keeps_ten_copies(self):
         found = self.run_helpers(r"""
@@ -1257,3 +1272,25 @@ $yes = Test-CleanupStartup
         main = text[text.index("    if ($migratePreviousInstall) {\n        $outsideParts"):]
         self.assertLess(main.index("Use-OutsideTools $moves"), main.index('Read-Host "Press Enter to begin"'))
         self.assertIn("if ($migratePreviousInstall -and -not $script:KeepOutside) {\n        $condaMove", text)
+
+
+def test_fresh_installs_set_up_her_own_tools_and_only_n_keeps_outside_ones():
+    # MH 2026-12-02 (Sandbox FRESHDELY): a fresh install that reused an earlier Amadeus's Miniconda or winget FFmpeg
+    # could not remove them after "Remove them?" Y.
+    text = _INSTALLER.read_text(encoding="utf-8")
+    for name in ("Conda", "Ffmpeg", "DevTools"):
+        assert f"$preferOwn{name} = -not $script:KeepOutside" in text
+    # A failed FFmpeg download stays a warning on a fresh install (nothing of the PC's was retired).
+    assert "($preferOwnFfmpeg -and $migratePreviousInstall)) { throw }" in text
+    mac = (_INSTALLER.parent / "install_macos.sh").read_text(encoding="utf-8")
+    assert "PREFER_PRIVATE_MAC_TOOLS=1\nplan_install_layout" in mac.replace("\r\n", "\n")
+    assert "if migrate_previous_install; then PREFER_PRIVATE_MAC_TOOLS=1; fi" not in mac
+
+
+def test_default_folder_is_chosen_only_without_installdir_and_says_why():
+    text = _INSTALLER.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert ("if (-not $InstallDir) {\n    $InstallDir = Get-DefaultInstallDir $env:USERPROFILE $env:SystemDrive"
+            in text)
+    notice = text[text.index("if ($script:PlainFolderMoved) {"):]
+    assert "letters outside plain English" in notice[:400] and "-InstallDir" in notice[:400]
+    assert text.index("Show-LongPathWarning $InstallDir") < text.index("if ($script:PlainFolderMoved) {")

@@ -3184,8 +3184,9 @@ recover_memory_rebuild || die "Could not restore the memory toolbox after an int
 existing_install=0
 if [ -e "$PROJ/.git" ] || [ -f "$PROJ/backend/main.py" ]; then existing_install=1; fi
 stage_conda_evidence_helper
-PREFER_PRIVATE_MAC_TOOLS=0
-if migrate_previous_install; then PREFER_PRIVATE_MAC_TOOLS=1; fi
+# Fresh installs too (MH 2026-12-02): her own Git-LFS, Node.js and FFmpeg, so a "Remove them?" Y can remove an
+# earlier, deleted Amadeus's Homebrew copies. Only an update answered "N" keeps outside tools (plan_keep_outside).
+PREFER_PRIVATE_MAC_TOOLS=1
 plan_install_layout
 if migrate_previous_install && outside_tools_found; then
     ask_move_tools_in

@@ -2093,3 +2093,22 @@ def test_conda_usage_tokens_and_terms_records_go_unless_they_predate_amadeus(tmp
     monkeypatch.setattr(cleanup, "timestamp_date", lambda value: old)
     cleanup.tidy_conda_env_registry(home, install, arrived)
     assert (conda / "aau_token").is_file() and record.is_file()
+
+
+def test_hf_shared_blob_store_bookkeeping_alone_does_not_keep_the_cache(tmp_path):
+    # Sandbox v3.4.0 q2: huggingface_hub's shared blob store left its layout marker and per-payload `.refs` lists.
+    home = tmp_path / "home"
+    hub = home / ".cache" / "huggingface" / "hub"
+    store = hub / "blobs"
+    payload = "ab" + "c" * 62
+    (store / payload[:2]).mkdir(parents=True)
+    (store / ".huggingface-shared-blobs").write_text("1\n", encoding="utf-8")
+    (store / payload[:2] / f"{payload}.refs").write_text("models--Qwen--x/blobs/e1\n", encoding="utf-8")
+    (store / payload[:2] / f"{payload}.lock").write_bytes(b"")
+    (hub / "CACHEDIR.TAG").write_text("Signature: 8a477f597d28d172789f06886806bc55\n", encoding="utf-8")
+    (store / payload[:2] / payload).write_bytes(b"weights")          # a payload is still there: keep everything
+    cleanup.tidy_empty_hf_cache(home)
+    assert (store / payload[:2] / payload).is_file()
+    (store / payload[:2] / payload).unlink()                          # only bookkeeping left: the shell goes
+    cleanup.tidy_empty_hf_cache(home)
+    assert not (home / ".cache").exists()

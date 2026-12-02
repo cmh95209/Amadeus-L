@@ -2459,6 +2459,18 @@ def kept_hf_cache(hub, why):
     print(f"  Hugging Face cache kept ({hub}): {why}", file=sys.stderr)
 
 
+def hf_store_bookkeeping(hub, file, info):
+    """huggingface_hub's shared blob store (hub/blobs) keeps a small layout marker and a `<hash>.refs` list per
+    payload. With the payload gone they hold no model data (Sandbox v3.4.0 q2: the marker kept the shell)."""
+    store = hub / "blobs"
+    if file.parent == store:
+        return (info.st_size <= 64 and (file.name == ".huggingface-shared-blobs"
+                or re.fullmatch(r"\.huggingface-shared-blobs\.[0-9a-f]{8}\.tmp", file.name) is not None))
+    match = re.fullmatch(r"([0-9a-f]{64})\.refs", file.name)
+    return (match is not None and file.parent.parent == store and file.parent.name == match[1][:2]
+            and not metadata(file.with_name(match[1])))
+
+
 def tidy_empty_hf_cache(home):
     """Remove the default Hugging Face cache when only its empty shell is left (no model of anyone's in it),
     then ~/.cache/huggingface and ~/.cache if they became empty."""
@@ -2477,7 +2489,7 @@ def tidy_empty_hf_cache(home):
                 return kept_hf_cache(hub, f"{entry.name} is a link")
             if entry.is_dir():
                 full = [(file, info) for file, info in tree_files(entry, allow_links=False)
-                        if not stat.S_ISDIR(info.st_mode) and info.st_size]
+                        if not stat.S_ISDIR(info.st_mode) and info.st_size and not hf_store_bookkeeping(hub, file, info)]
                 if full:
                     file, info = full[0]
                     return kept_hf_cache(hub, f"{file.relative_to(hub)} holds {info.st_size} bytes "

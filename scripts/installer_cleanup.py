@@ -1985,6 +1985,8 @@ def retire_shared_model_blobs(hub, record, checkpoint):
             with shared_blob_lock(target) as acquired:
                 if not acquired or info.st_nlink != 1:
                     blob["phase"] = "retained"
+                    print(f"  Shared model blob kept ({target}): "
+                          + ("its lock is held" if not acquired else f"{info.st_nlink} links to it"), file=sys.stderr)
                 else:
                     current = regular_shared_blob(hub, target, mounts)
                     if (instance(target) != blob["key"] or instance(target.parent) != blob["parent"]
@@ -1992,6 +1994,7 @@ def retire_shared_model_blobs(hub, record, checkpoint):
                         raise ValueError("the shared model blob changed after verification")
                     if hub_references(hub, target):
                         blob["phase"] = "retained"
+                        print(f"  Shared model blob kept ({target}): another cached model uses it", file=sys.stderr)
                     else:
                         blob["phase"] = "deleting"
                         checkpoint("shared-blobs")
@@ -2451,6 +2454,11 @@ def tidy_conda_env_registry(home, install=None, arrived=None):
 HF_SHELL = {".locks", "blobs", "refs", "CACHEDIR.TAG", "version.txt"}
 
 
+def kept_hf_cache(hub, why):
+    """Why the default Hugging Face cache was left in place: for the install log only (stderr)."""
+    print(f"  Hugging Face cache kept ({hub}): {why}", file=sys.stderr)
+
+
 def tidy_empty_hf_cache(home):
     """Remove the default Hugging Face cache when only its empty shell is left (no model of anyone's in it),
     then ~/.cache/huggingface and ~/.cache if they became empty."""
@@ -2460,15 +2468,20 @@ def tidy_empty_hf_cache(home):
         if not hub.is_dir():
             return
         entries = list(hub.iterdir())
-        if any(entry.name not in HF_SHELL for entry in entries):
-            return
+        others = sorted(entry.name for entry in entries if entry.name not in HF_SHELL)
+        if others:
+            return kept_hf_cache(hub, "it still holds " + ", ".join(others[:3]))
         for entry in entries:
             ordinary(entry, leaf_link=True)
             if linked(entry.lstat()):
-                return
-            if entry.is_dir() and any(info for _, info in tree_files(entry, allow_links=False) if not stat.S_ISDIR(info.st_mode)
-                                      and info.st_size):
-                return
+                return kept_hf_cache(hub, f"{entry.name} is a link")
+            if entry.is_dir():
+                full = [(file, info) for file, info in tree_files(entry, allow_links=False)
+                        if not stat.S_ISDIR(info.st_mode) and info.st_size]
+                if full:
+                    file, info = full[0]
+                    return kept_hf_cache(hub, f"{file.relative_to(hub)} holds {info.st_size} bytes "
+                                              f"({len(full)} such file(s), {info.st_nlink} link(s) to it)")
         remove_tree(hub)
         for folder in (hub.parent, hub.parent.parent):
             if folder.is_dir() and not any(folder.iterdir()):

@@ -1936,7 +1936,7 @@ def test_dead_conda_registry_lines_go_and_an_empty_registry_folder_is_removed(tm
     assert not (home / ".conda").exists()
 
 
-def test_empty_hf_cache_shell_is_removed_but_never_one_with_a_model(tmp_path):
+def test_empty_hf_cache_shell_is_removed_but_never_one_with_a_model(tmp_path, capsys):
     home = tmp_path / "home"
     hub = home / ".cache" / "huggingface" / "hub"
     (hub / ".locks" / f"{cleanup.MODEL}").mkdir(parents=True)
@@ -1955,6 +1955,9 @@ def test_empty_hf_cache_shell_is_removed_but_never_one_with_a_model(tmp_path):
     (hub / "blobs" / "abc").write_bytes(b"weights")
     cleanup.tidy_empty_hf_cache(home)
     assert (hub / "blobs" / "abc").is_file()
+    # Why it stayed goes to the install log (stderr), so a Sandbox run shows what blocks it.
+    err = capsys.readouterr().err
+    assert "models--someone--else" in err and "holds 7 bytes" in err
 
 
 def test_registry_lines_for_her_own_install_go_too(tmp_path):

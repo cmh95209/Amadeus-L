@@ -1631,11 +1631,20 @@ remember_legacy_conda_root() {
 # set up inside her folder, never outside. The answer is remembered for in-app updates, which cannot ask.
 KEEP_OUTSIDE=0
 KEPT_TOOLS_DIR=""
+# Leftovers outside her folder are removed only after a "yes": this run's Y to the move question, a saved Y when
+# nothing of hers is outside any more, or a Y to "Remove them?" (MH 2026-12-02).
+REMOVE_AGREED=0
 
 # A working env of hers that an earlier version left outside her folder. $1 = role, then the env's names.
 outside_env() {
     local role="$1" recorded name candidate
     shift
+    # Her own working env inside her folder wins: an old copy outside is then only a leftover, never "hers"
+    # (an in-app update after a fresh install's "N" must not switch her to it, MH 2026-12-02).
+    for name in "$@"; do
+        candidate="$RUNTIME_ROOT/envs/$name"
+        [ -x "$candidate/bin/python" ] && "$candidate/bin/python" -c 'import sys' >/dev/null 2>&1 && return 1
+    done
     recorded="$(runtime_value "${role}_python")"
     for name in "$@"; do
         for candidate in "${recorded%/bin/python}" ${LEGACY_RECORDED_CONDA:+"$LEGACY_RECORDED_CONDA/envs/$name"} \
@@ -1663,7 +1672,8 @@ voice_env_names() {
 outside_tools_found() {
     local part
     outside_env app "amadeus$ENV_SUFFIX" >/dev/null || outside_env cm "amadeus-cm$ENV_SUFFIX" >/dev/null ||
-        outside_env voice $(voice_env_names) >/dev/null || [ -n "${LEGACY_EMBED_REPO:-}" ] && return 0
+        outside_env voice $(voice_env_names) >/dev/null ||
+        { [ -n "${LEGACY_EMBED_REPO:-}" ] && ! embedder_repo_cached "$EMBED_HOME/$EMBED_MODEL_DIR"; } && return 0
     # Her own tools folder (recorded after a "Y" move or a fresh install) is not "outside" (WSL v3.4.0 test: the
     # question came back on every later update).
     case "$OLD_TOOLS_DIR/" in "$RUNTIME_ROOT/"*) return 1 ;; esac
@@ -1692,7 +1702,7 @@ ask_move_tools_in() {
     fi
     mkdir -p "$PROJ/.runtime" && if [ "$answer" = Y ]; then printf yes; else printf no; fi >"$PROJ/.runtime/migrate_tools.txt" ||
         log "  (could not save the answer)"
-    [ "$answer" = Y ] || plan_keep_outside
+    if [ "$answer" = Y ]; then REMOVE_AGREED=1; else plan_keep_outside; fi
 }
 
 # A fresh install that finds an earlier, deleted Amadeus's leftovers asks before removing them (MH 2026-12-01).
@@ -3039,10 +3049,11 @@ retire_outside_installs() {
     if [ "$KEEP_OUTSIDE" = 1 ]; then
         # "N": her old tools stay where they are; only junk and caches go.
         args+=(--keep-outside)
-    elif [ "${existing_install:-0}" != 1 ] && ! migrate_previous_install &&
+    elif [ "$REMOVE_AGREED" != 1 ] &&
         { ! "$app_py" -I -B "$helper" --has-old-amadeus-items "$INSTALL_DIR" "$HOME_ROOT" 2>>"$INSTALL_LOG" ||
             ! ask_remove_old_leftovers; }; then
-        # A fresh install removes an earlier, deleted Amadeus's leftovers only when the user says yes.
+        # Leftovers of an earlier, deleted Amadeus (a fresh install, or a later run after its "N") go only when the
+        # user says yes; an in-app update cannot ask and leaves them.
         args+=(--receipts-only)
     elif cleanup_startup_check >>"$INSTALL_LOG" 2>&1; then
         args+=(--apply)
@@ -3190,8 +3201,9 @@ PREFER_PRIVATE_MAC_TOOLS=1
 plan_install_layout
 if migrate_previous_install && outside_tools_found; then
     ask_move_tools_in
-elif migrate_previous_install && [ "$(runtime_value migrate_tools)" = no ]; then
-    plan_keep_outside
+elif migrate_previous_install && [ "$(runtime_value migrate_tools)" = yes ]; then
+    # Nothing of hers is outside any more: nothing to keep or move, and the saved "yes" still holds for leftovers.
+    REMOVE_AGREED=1
 fi
 choose_voice_build
 check_install_space

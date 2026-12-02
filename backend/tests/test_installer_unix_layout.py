@@ -664,6 +664,40 @@ if outside_tools_found; then echo legacy=yes; else echo legacy=no; fi
                 self.assertIn("legacy=yes", lines)
                 self.assertTrue(any(line.startswith("tools=") and line.endswith("/runtime/tools") for line in lines))
 
+    def test_her_own_working_env_inside_makes_an_old_copy_outside_a_leftover(self):
+        # MH 2026-12-02: after a fresh install's "N", an in-app update (which answers N) must not switch her to the
+        # earlier Amadeus's envs, and a later run must not call them "her tools".
+        for installer in INSTALLERS:
+            with self.subTest(installer=installer.name):
+                output = self.run_layout(r"""
+mkdir -p "$PROJ/.runtime"
+plan_install_layout
+for env in "$HOME/miniforge3/envs/amadeus" "$RUNTIME_ROOT/envs/amadeus"; do
+    mkdir -p "$env/bin"; printf '#!/bin/sh\nexit 0\n' >"$env/bin/python"; chmod +x "$env/bin/python"
+done
+if outside_env app amadeus >/dev/null; then echo own=outside; else echo own=inside; fi
+rm "$RUNTIME_ROOT/envs/amadeus/bin/python"
+printf 'broken=%s\n' "$(outside_env app amadeus)"
+""", installer)
+                lines = output.splitlines()
+                self.assertIn("own=inside", lines)
+                self.assertTrue(any(line.startswith("broken=") and line.endswith("/miniforge3/envs/amadeus")
+                                    for line in lines), output)
+
+    def test_leftovers_go_only_after_a_yes_and_an_in_app_update_never_removes_them(self):
+        for installer in INSTALLERS:
+            with self.subTest(installer=installer.name):
+                text = script_text(installer)
+                self.assertIn('if [ "$answer" = Y ]; then REMOVE_AGREED=1; else plan_keep_outside; fi', text)
+                self.assertIn('elif migrate_previous_install && [ "$(runtime_value migrate_tools)" = yes ]; then\n'
+                              '    # Nothing of hers', text)
+                self.assertNotIn('[ "$(runtime_value migrate_tools)" = no ]; then\n    plan_keep_outside', text)
+                retire = text[text.index("retire_outside_installs() {"):]
+                self.assertIn('elif [ "$REMOVE_AGREED" != 1 ] &&', retire[:1500])
+                ask = text[text.index("ask_remove_old_leftovers() {"):text.index("plan_keep_outside() {")]
+                self.assertIn('if [ "${FROM_LAUNCHER:-0}" = 1 ]; then', ask)
+                self.assertIn("Remove them?", ask)
+
     @unittest.skipIf(os.name == "nt", "the tool-path check runs the installer's Python on Unix paths")
     def test_startup_check_accepts_kept_tools_and_conda_only_after_no(self):
         # WSL v3.4.0 test: every "N" update failed this check (kept tools and Conda outside) and rolled back.

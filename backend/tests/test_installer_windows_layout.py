@@ -1195,6 +1195,42 @@ Use-OutsideTools $moves
         self.assertEqual(found["Hf"], str(self.tmp / ".cache" / "huggingface"))
         self.assertEqual(found["Roots"] if isinstance(found["Roots"], list) else [found["Roots"]], [found["Legacy"]])
 
+    def test_her_own_working_env_inside_makes_an_old_copy_outside_a_leftover(self):
+        # MH 2026-12-02: after a fresh install's "N", an in-app update (which answers N) must not switch her to the
+        # earlier Amadeus's envs, and a later run must not call them "her tools".
+        found = self.run_helpers(r"""
+function Test-EnvWorks($path) { return (Test-Path -LiteralPath (Join-Path $path 'python.exe')) }
+$old = Join-Path $Fixture 'miniconda3'
+$candidates = @(Join-Path $old 'Scripts\conda.exe')
+foreach ($name in @($EnvApp, $EnvCm, $EnvVoice)) {
+    foreach ($root in @((Join-Path $old 'envs'), $Layout.Envs)) {
+        New-Item -ItemType Directory -Force -Path (Join-Path $root $name) | Out-Null
+        [IO.File]::WriteAllText((Join-Path (Join-Path $root $name) 'python.exe'), '')
+    }
+}
+Remove-Item -LiteralPath (Join-Path $Layout.Envs "$EnvVoice\python.exe")     # her own voice env is broken
+$parts = Get-OutsideParts @()
+Use-OutsideTools @()
+@{ Parts = @($parts); App = (Get-EnvPrefix $EnvApp); Voice = (Get-EnvPrefix $EnvVoice); Runtime = $Layout.Runtime } |
+    ConvertTo-Json -Compress
+""")
+        self.assertEqual(found["Parts"] if isinstance(found["Parts"], list) else [found["Parts"]], ["voice"])
+        self.assertTrue(found["App"].startswith(found["Runtime"]))
+        self.assertEqual(found["Voice"], str(self.tmp / "miniconda3" / "envs" / "GPTSoVits-test"))
+
+    def test_leftovers_go_only_after_a_yes_and_an_in_app_update_never_removes_them(self):
+        text = _INSTALLER.read_text(encoding="utf-8")
+        main = text[text.index("$outsideParts = @(Get-OutsideParts $moves)"):text.index('Read-Host "Press Enter to begin"')]
+        self.assertIn("$script:RemoveAgreed = -not $keep", main)
+        self.assertIn('else { $script:RemoveAgreed = (Get-SavedMigrateAnswer) -eq "yes" }', main)
+        self.assertNotIn('-eq "no"', main)       # a saved "N" with nothing of hers outside keeps nothing
+        cleanup = text[text.index("function Invoke-OutsideCleanup"):text.index("function Show-InstallSummary")]
+        self.assertIn("} elseif (-not $script:RemoveAgreed) {", cleanup)
+        ask = text[text.index("function Confirm-RemoveOldLeftovers"):text.index("function Use-OutsideTools")]
+        self.assertIn("if ($FromLauncher) {", ask)
+        self.assertIn("return $false", ask[:ask.index("Log \"\"")])
+        self.assertIn("Remove them?", ask)
+
     def test_startup_check_accepts_kept_envs_and_tools_only_after_no(self):
         # Sandbox v3.4.0 test: every "N" update failed Test-CleanupStartup (inside-only paths) and rolled back.
         found = self.run_helpers(r"""

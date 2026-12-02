@@ -2857,6 +2857,9 @@ $script:OutsideEnvs = @{}
 $script:OutsideToolDirs = @{}
 $script:KeptToolRoots = @()
 $script:OutsideHfHome = $null
+# Leftovers outside her folder are removed only after a "yes": this run's Y to the move question, a saved Y when
+# nothing of hers is outside any more, or a Y to "Remove them?" (MH 2026-12-02).
+$script:RemoveAgreed = $false
 
 function Get-SavedMigrateAnswer {
     $file = Join-Path $proj (".runtime\" + $MigrateAnswerFile)
@@ -2880,6 +2883,9 @@ function Save-MigrateAnswer($answer){
 function Get-OutsideEnv($part){
     $records = @{ app = "app_python.txt"; cm = "cm_python.txt"; voice = "voice_python.txt" }
     $name = $EnvNames[$part]
+    # Her own working env inside her folder wins: an old copy outside is then only a leftover, never "hers"
+    # (an in-app update after a fresh install's "N" must not switch her to it, MH 2026-12-02).
+    if (Test-EnvWorks (Join-Path $Layout.Envs $name)) { return }
     $paths = @()
     $recorded = Read-RuntimePath $proj $records[$part]
     if ($recorded -and (Split-Path $recorded -Leaf) -eq "python.exe") { $paths += Split-Path $recorded -Parent }
@@ -3860,8 +3866,9 @@ function Invoke-OutsideCleanup {
         if ($script:KeepOutside) {
             # "N": her old tools stay where they are; only junk and caches go.
             $arguments += '--keep-outside'
-        } elseif (-not $migratePreviousInstall) {
-            # A fresh install removes an earlier, deleted Amadeus's leftovers only when the user says yes.
+        } elseif (-not $script:RemoveAgreed) {
+            # Leftovers of an earlier, deleted Amadeus (a fresh install, or a later run after its "N") go only when
+            # the user says yes; an in-app update cannot ask and leaves them.
             & $amPy -I -B $helper --has-old-amadeus-items $InstallDir $env:USERPROFILE 2>$null | Out-Null
             if ($LASTEXITCODE -ne 0 -or -not (Confirm-RemoveOldLeftovers)) { $arguments += '--receipts-only' }
         }
@@ -4126,7 +4133,11 @@ try {
 
     if ($migratePreviousInstall) {
         $outsideParts = @(Get-OutsideParts $moves)
-        $keep = if ($outsideParts.Count) { -not (Confirm-MoveToolsIn $outsideParts) } else { (Get-SavedMigrateAnswer) -eq "no" }
+        # Nothing of hers outside: nothing to keep or move. Leftovers then go only after a "yes" (a saved one, or
+        # the "Remove them?" question at the end).
+        $keep = $false
+        if ($outsideParts.Count) { $keep = -not (Confirm-MoveToolsIn $outsideParts); $script:RemoveAgreed = -not $keep }
+        else { $script:RemoveAgreed = (Get-SavedMigrateAnswer) -eq "yes" }
         if ($keep) {
             Use-OutsideTools $moves
             $moves = @()

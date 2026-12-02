@@ -622,8 +622,19 @@ class MomentPolicyTests(_Base):
 
 class PromptRecallTests(_Base):
     def _chat(self):
+        # Other test files drop chat/memory from sys.modules and import fresh copies (test_sampling,
+        # test_personality, test_ceremony). When one ran earlier in this worker, `import chat` returned a
+        # chat bound to THAT memory, not this file's store: the patches missed and the messages sat in another
+        # database (GitHub CI, Linux, 2026-12-02). Import chat against this file's own modules instead.
+        loaded = sys.modules.get("chat")
+        if (loaded is not None and getattr(loaded, "store", None) is store
+                and getattr(loaded, "cross_tab", None) is cross_tab
+                and getattr(loaded, "context_window", None) is window):
+            return loaded
         with patch.object(store, "load_api_key", return_value=""), \
-                patch.object(store, "load_llm_model", return_value="test"):
+                patch.object(store, "load_llm_model", return_value="test"), \
+                patch.dict(sys.modules, {"memory": store, "cross_tab": cross_tab, "context_window": window}):
+            sys.modules.pop("chat", None)
             import chat
         return chat
 

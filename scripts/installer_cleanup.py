@@ -2616,6 +2616,15 @@ def show_result(kind, path, size, *, removed=False, reason="", registration=None
         print(f"  Kept: {LABELS[kind]} ({path}) - {reason}")
 
 
+def show_parts_left(root, parts, reason):
+    """A Conda the user keeps could not give up Amadeus's environments: no delete command for the Conda itself."""
+    OLD_ITEMS_FOUND.append("conda-env")
+    print(f"  Left to remove: Amadeus Conda environments inside your Conda ({root}) - {reason}")
+    if parts:
+        print(f"    Still present: {', '.join(str(part) for part in sorted(parts))}")
+    print("    Your own Conda and environments stay. Run the update again to finish.")
+
+
 def record_outside_changes(receipt, changes, links, install, menu):
     for source, target in links.items():
         try:
@@ -3389,6 +3398,8 @@ def cleanup(args):
         record = pending.get(str(path))
         size = record.get("size") if record else None
         needs_admin = WINDOWS and scope == "machine" and not machine_only
+        # Set while only Amadeus's environments are taken out of a Conda that stays (the user's own).
+        kept_base_parts = None
         try:
             predating_base = False
             exists = bool(metadata(path))
@@ -3471,6 +3482,7 @@ def cleanup(args):
                            if Path(name).parent == path / "envs" and Path(name).name.lower() in env_names}
                 user.difference_update(quarantine(env) for env in retired)
                 if user or predating_base:
+                    kept_base_parts = envs | retired
                     if not machine_only and user and not predating_base:
                         show_result(kind, path, size, reason="kept because your own environments "
                                     + ", ".join(sorted(env.name for env in user)) + " are inside")
@@ -3497,6 +3509,10 @@ def cleanup(args):
                 discard_vendor_stage(runtime, record)
             queue[kind, path, scope] = (new_record, registration)
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            if kept_base_parts is not None:
+                # The Conda itself stays: never offer to delete it, name only Amadeus's parts.
+                show_parts_left(path, kept_base_parts, str(exc))
+                continue
             remaining = vendor_remainders(kind, path, scope, record) if record else ()
             waiting = bool(record and is_vendor(record) and record.get("phase") in (None, "removal-in-progress"))
             show_result(kind, path, size, reason=str(exc), registration=registration, scope=scope, incomplete=True,

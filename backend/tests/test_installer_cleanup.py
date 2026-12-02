@@ -744,6 +744,34 @@ def test_predating_conda_retires_recorded_link_and_preserves_predating_environme
     assert prefix.is_dir() and retained.is_dir() and target.is_dir()
 
 
+@pytest.mark.parametrize("windows", [False, True])
+@pytest.mark.parametrize("why_kept", ["predating", "user-env"])
+def test_kept_conda_that_cannot_give_up_amadeus_envs_never_offers_to_delete_itself(pc, monkeypatch, capsys,
+                                                                                    windows, why_kept):
+    # MH 2026-12-02 dry run: a kept Conda whose Amadeus environments could not be taken out was listed as
+    # "Left to remove: Conda (whole size)" with a command that deletes the whole folder.
+    monkeypatch.setattr(cleanup, "WINDOWS", windows)
+    prefix = make_conda(pc)
+    first = pc.event_time - timedelta(days=2)
+    if why_kept == "predating":
+        (prefix / "conda-meta/history").write_text(f"==> {first} <==\n", encoding="utf-8")
+    own = prefix / "envs/my-research"
+    (own / "conda-meta").mkdir(parents=True)
+    (own / "conda-meta/history").write_text(f"==> {first} <==\n", encoding="utf-8")
+    amadeus = prefix / "envs/amadeus"
+    (amadeus / "conda-meta").mkdir(parents=True)
+    (amadeus / "conda-meta/history").write_text(f"==> {pc.event_time} <==\n", encoding="utf-8")
+    # No checked replacement inside her runtime: taking the environment out must stop.
+    cleanup.cleanup(pc)
+    out = capsys.readouterr().out
+    assert f"Left to remove: Amadeus Conda environments inside your Conda ({prefix})" in out
+    assert f"Still present: {amadeus}" in out
+    assert "Your own Conda and environments stay. Run the update again to finish." in out
+    assert f"Left to remove: Conda (" not in out
+    assert "Remove-Item" not in out and "rm -rf" not in out
+    assert prefix.is_dir() and own.is_dir() and amadeus.is_dir()
+
+
 @pytest.mark.parametrize("platform", ["windows", "linux", "macos"])
 def test_legacy_package_caches_are_cleared_and_listed_after_startup(pc, monkeypatch, capsys, platform):
     windows = platform == "windows"

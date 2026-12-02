@@ -4,45 +4,76 @@
 
 **Re-run the installers (or double-click Update Amadeus.bat) to update your app.**
 
+From v3.4.0 on, the app and launcher has a **new update checker built-in!!!** : You can now update with one key in the launcher window, or with one click in Settings > System. No more re-running the installer for every update! 
+
+With revamped Touch Interactions and Action Tagging, you can also **touch her Live2D model** now with natural responses, fully tailored based on your trust tier and chat history. **Tapping or press and hold** her head, cheeks, hands, waist and more. Also, you can now use *asterisk* tags ```(*your text here*)``` to embed an action. More role-playing for everyone!
+
+**IMPORTANT**: 
+1) The app now has an updated default personality file for better Amadeus behaviour. The installer will ask for your permission and backup of your old file if you ever edited it.
+2) The installer now keeps **everything inside the Amadeus folder**. When you update from an older version, press Y (recommended) to migrate the tools, or N to stay with current setup.
+
+Every update also removes old cache and junk files: in our tests, up to approximately 13 GB. 
+
+**Full changelog:**
+
 **NEW: Launcher and In-App Auto Updater**
-- The launcher window tells you when a new version is available. Push U or Enter to update,
-  C to open the change log, or R to get a reminder in 7 days.
-- Settings > System shows your version and the new changes. You can start the update there,
-  and turn off the update check at start.
+1. The app tells you when a new version is available.
+2. When Amadeus starts, the launcher window shows the new version:
+ - Push **U** or **Enter** to update now.
+ - Push **C** to open the change log.
+ - Push **R** to get a reminder in 7 days.
+ - If you do not push a key, Amadeus starts after 35 seconds.
+3. Settings > System shows your version and the changes in the new version. You can also start the update there.
+4. To stop the update check at start, use the switch in Settings > System.
+5. Since this is the first version with the auto updater, it won't show you a new version yet. When the next version is released, you will see the banner and update details in the settings too.
 
 **NEW: Live2D Touch Interactions Revamp and Action Tags**
-- Tap or hold her head, cheeks, shoulders, arms, hands, waist and more. She reacts naturally,
-  based on your trust tier and chat history, with pre-recorded voice lines in each voice language.
-- A touch stops her current line, and she reacts to the touch. Touch areas are easier to hit on phones.
-- Send her a roleplaying action on its own line, wrapped in asterisks: `*your action here*`.
-- The old pre-recorded touch system is in Settings > Preferences > Touch reactions.
+1. You can touch Amadeus. Tap or hold her head, cheeks, shoulders, arms, hands, waist and more. Tapping and holding have different styles of interaction.
+2. Bring her trust to the max and the hidden 110/100 tier and you can maybe have hidden interactions unlocked... 👀
+3. She gives a natural reaction to each touch. Pre-recorded voice lines play in each voice language.
+4. A touch stops her current line, and she reacts to the touch.
+5. On phones, the touch areas are easier to hit, and the screen shows when your touch is received.
+6. You can send her roleplaying actions by wrapping your text in asterisk ```*Your action here*```. make sure to wrap it in a new text line. If you embed in an existing text, she will read it as emphasis on a certain word rather than action.
+7. The old pre-recorded touch system is folded into Settings > Preferences under "Touch reactions".
 
-**NEW: Reply Status, Cancel and Retry**
-- A status line shows what she does while she replies. You can cancel or retry a reply.
+**NEW: UI Reply Status, Cancel and Retry**
+1. A status line shows what Amadeus does while she replies. You can cancel a reply or retry it on busy cloud servers. 
 
 **Personality and Relationship**
-- New default personality: she knows the Steins;Gate and Steins;Gate 0 story is fiction. If you
-  changed her personality, the installer asks before it replaces your version.
-- She knows only the closeness levels that you reached with her. If you drop to a lower tier,
-  she notices and comments on it.
+1. Revamped her default personality: She now recognizes the events and storyline of Steins;Gate and Steins;Gate 0 as fictional. Feel free to talk to her about characters like Okabe, Mayuri, and the other labmems! 
+2. If you changed her personality, the installer asks before it replaces your version.
+ - **Y** saves your version in the `backups` folder, then uses the new default.
+ - **N** keeps your version. You can change to the new default in Settings later.
+3. She knows only the closeness levels that you reached with her. She does not know about higher levels.
+4. New "trust tier reversal system": If you drop in trust tiers, she recognizes it and comments on it. For example, if you dropped from Special back to Trusted, she will probably not allow you to be as clingy as before.
+
+**Other QoL and Bug Fixes:**
+1. Fewer unnecessary web searches. When she decides that a message does not need a search, she does not search.
+2. On phone keyboards, **Enter** adds a new line. It does not send the message.
+3. On Windows, the install failed for user names with non-English letters (for example `Müller`). Now the installer uses `C:\Amadeus` for these users.
+4. If a download fails, the installer tells you to check your internet connection and run the update again. It does not change your app.
+5. Each message shows the device (desktop or remote) that sent it.
+6. Fixed issues with the app sending the same message twice sometimes.
+7. As part of the UI update, if your connection or browser fails to load, your message stays on the screen. Use **Edit**, **Resend** or **Ask again**.
 
 **NEW: Installer: All Tools in the Amadeus Folder**
-- A new install puts all her tools in the Amadeus folder.
-- An update from an older version asks if you want to move the tools in (Y/N). The installer only
-  removes tools that an earlier Amadeus installer put on your PC, and only when you answer Y.
-- Your chats, memory and settings do not change. If an update fails, your old version comes back.
+1. A new install puts all her tools in the Amadeus folder: Python, Git, Node.js, FFmpeg and her memory model.
+2. To remove Amadeus fully, delete the Amadeus folder.
+3. When you update from an older version, the installer asks: **"Move her tools into the Amadeus folder? (Y/N)"**
+ - **Y** moves and migrates the tools into the Amadeus folder.
+ - **N** updates Amadeus and keeps the tools in your user folder. The installer asks again each time you run it.
+4. The update does not change your chats, memory or settings.
+5. If the update fails, the installer puts back your old version.
+Note: The installer only removes/migrates tools that an earlier Amadeus installer put on your PC (Miniconda, Git, Git LFS, Node.js, FFmpeg), and only when you answer Y. If a tool was on your PC before you first installed Amadeus, it stays. A Python that you installed yourself is never touched, and your own Conda environments are kept.
 
 **NEW: Cleanup of Cache and Junk Files**
-- Each update removes old download leftovers, caches and installer files (with Y and with N).
-  The installer shows each item that it removed, with its size.
-
-**Fixes**
-- Fewer unnecessary web searches.
-- On phone keyboards, Enter adds a new line.
-- Each message shows the device that sent it; the app no longer sends a message twice.
-- A message lost to a failed connection stays on screen with Edit, Resend and Ask again.
-- Windows user names with non-English letters now install to `C:\Amadeus`.
-- A failed download tells you to check your internet connection and run the update again.
+1. Each update removes files that Amadeus does not need: old download leftovers, old download caches and old installer files.
+2. This cleanup occurs when you answer Y and when you answer N.
+3. When you answer **Y**, the update also removes the old copies of her tools from your user folder.
+4. At the end, the installer shows each item that it removed, with its size.
+5. In our tests, the update freed this disk space:
+ - Old download leftovers and caches: up to approximately 13 GB.
+ - Old copies of her tools (only with **Y**): up to approximately 6 GB on Windows and 10.5 GB on Linux.
 
 ## v3.3.0 — ChatGPT sign-in and chat improvements — November 2026
 

@@ -2452,6 +2452,8 @@ def tidy_conda_env_registry(home, install=None, arrived=None):
 
 
 HF_SHELL = {".locks", "blobs", "refs", "CACHEDIR.TAG", "version.txt"}
+# huggingface_hub's own small caches next to hub/ (no model, no settings): the AI agent registry it re-fetches daily.
+HF_HOME_CACHES = {".agent_harnesses.json"}
 
 
 def kept_hf_cache(hub, why):
@@ -2478,7 +2480,7 @@ def tidy_empty_hf_cache(home):
     try:
         ordinary(hub)
         if not hub.is_dir():
-            return
+            return tidy_hf_home_caches(hub.parent)
         entries = list(hub.iterdir())
         others = sorted(entry.name for entry in entries if entry.name not in HF_SHELL)
         if others:
@@ -2495,12 +2497,32 @@ def tidy_empty_hf_cache(home):
                     return kept_hf_cache(hub, f"{file.relative_to(hub)} holds {info.st_size} bytes "
                                               f"({len(full)} such file(s), {info.st_nlink} link(s) to it)")
         remove_tree(hub)
-        for folder in (hub.parent, hub.parent.parent):
-            if folder.is_dir() and not any(folder.iterdir()):
-                folder.rmdir()
         show_result("temp", hub, 0.0, removed=True)
+        tidy_hf_home_caches(hub.parent)
     except (OSError, ValueError) as exc:
         show_result("settings", hub, None, reason=str(exc), incomplete=True)
+
+
+def tidy_hf_home_caches(root):
+    """With no hub/ left, ~/.cache/huggingface goes when it holds only huggingface_hub's own small caches (Sandbox
+    v3.4.0 q4: .agent_harnesses.json), then ~/.cache if it became empty. Anything else in it (a token, xet, another
+    tool's folder) keeps it."""
+    ordinary(root)
+    if not root.is_dir() or linked(root.lstat()):
+        return
+    entries = list(root.iterdir())
+    for entry in entries:
+        ordinary(entry, leaf_link=True)
+        info = entry.lstat()
+        if entry.name not in HF_HOME_CACHES or not stat.S_ISREG(info.st_mode):
+            if entry.name != "hub":
+                kept_hf_cache(root, f"it still holds {entry.name}")
+            return
+    for entry in entries:
+        entry.unlink()
+    root.rmdir()
+    if root.parent.is_dir() and not any(root.parent.iterdir()):
+        root.parent.rmdir()
 
 
 def winget_uninstall_args(kind, scope, registration):

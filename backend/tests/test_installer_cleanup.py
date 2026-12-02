@@ -2112,3 +2112,24 @@ def test_hf_shared_blob_store_bookkeeping_alone_does_not_keep_the_cache(tmp_path
     (store / payload[:2] / payload).unlink()                          # only bookkeeping left: the shell goes
     cleanup.tidy_empty_hf_cache(home)
     assert not (home / ".cache").exists()
+
+
+def test_hf_home_goes_with_only_huggingface_hubs_own_registry_cache_left(tmp_path):
+    # Sandbox v3.4.0 q4: huggingface_hub writes .agent_harnesses.json next to hub/ (a daily-refreshed registry).
+    home = tmp_path / "home"
+    root = home / ".cache" / "huggingface"
+    (root / "hub" / ".locks").mkdir(parents=True)
+    (root / ".agent_harnesses.json").write_text("{}", encoding="utf-8")
+    cleanup.tidy_empty_hf_cache(home)
+    assert not (home / ".cache").exists()
+    # A later run whose hub/ is already gone still tidies the registry cache ...
+    root.mkdir(parents=True)
+    (root / ".agent_harnesses.json").write_text("{}", encoding="utf-8")
+    cleanup.tidy_empty_hf_cache(home)
+    assert not root.exists()
+    # ... but never a folder with anything of the user's in it (here a sign-in token).
+    root.mkdir(parents=True)
+    (root / ".agent_harnesses.json").write_text("{}", encoding="utf-8")
+    (root / "token").write_text("hf_x", encoding="utf-8")
+    cleanup.tidy_empty_hf_cache(home)
+    assert (root / "token").is_file() and (root / ".agent_harnesses.json").is_file()

@@ -1,5 +1,49 @@
 # Changelog
 
+## v3.4.0 — App Auto Updater, Revamped Touch Interactions and Trust System Improvements — December 2026
+
+**Re-run the installers (or double-click Update Amadeus.bat) to update your app.**
+
+**NEW: Launcher and In-App Auto Updater**
+- The launcher window tells you when a new version is available. Push U or Enter to update,
+  C to open the change log, or R to get a reminder in 7 days.
+- Settings > System shows your version and the new changes. You can start the update there,
+  and turn off the update check at start.
+
+**NEW: Live2D Touch Interactions Revamp and Action Tags**
+- Tap or hold her head, cheeks, shoulders, arms, hands, waist and more. She reacts naturally,
+  based on your trust tier and chat history, with pre-recorded voice lines in each voice language.
+- A touch stops her current line, and she reacts to the touch. Touch areas are easier to hit on phones.
+- Send her a roleplaying action on its own line, wrapped in asterisks: `*your action here*`.
+- The old pre-recorded touch system is in Settings > Preferences > Touch reactions.
+
+**NEW: Reply Status, Cancel and Retry**
+- A status line shows what she does while she replies. You can cancel or retry a reply.
+
+**Personality and Relationship**
+- New default personality: she knows the Steins;Gate and Steins;Gate 0 story is fiction. If you
+  changed her personality, the installer asks before it replaces your version.
+- She knows only the closeness levels that you reached with her. If you drop to a lower tier,
+  she notices and comments on it.
+
+**NEW: Installer: All Tools in the Amadeus Folder**
+- A new install puts all her tools in the Amadeus folder.
+- An update from an older version asks if you want to move the tools in (Y/N). The installer only
+  removes tools that an earlier Amadeus installer put on your PC, and only when you answer Y.
+- Your chats, memory and settings do not change. If an update fails, your old version comes back.
+
+**NEW: Cleanup of Cache and Junk Files**
+- Each update removes old download leftovers, caches and installer files (with Y and with N).
+  The installer shows each item that it removed, with its size.
+
+**Fixes**
+- Fewer unnecessary web searches.
+- On phone keyboards, Enter adds a new line.
+- Each message shows the device that sent it; the app no longer sends a message twice.
+- A message lost to a failed connection stays on screen with Edit, Resend and Ask again.
+- Windows user names with non-English letters now install to `C:\Amadeus`.
+- A failed download tells you to check your internet connection and run the update again.
+
 ## v3.3.0 — ChatGPT sign-in and chat improvements — November 2026
 
 **Re-run the installers (or double-click Update Amadeus.bat) to update your app.**

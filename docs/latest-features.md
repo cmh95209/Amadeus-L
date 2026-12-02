@@ -1,9 +1,18 @@
-# Latest features (v3.3)
+# Latest features (v3.4)
 
 Everything Amadeus can do today.
 
 
-The current version (v3.3) includes:
+The current version (v3.4) includes:
+
+- **App auto updater** (v3.4): the launcher window and Settings > System tell you when a
+  new version is out and update her with one key or one click
+- **Touch interactions** (v3.4): tap or hold her head, cheeks, shoulders, arms, hands, waist
+  and more; she reacts by trust tier and chat history, with voice lines in each voice language
+- **Action tags** (v3.4): send a roleplaying action on its own line as `*your action*`
+- **Reply status, cancel and retry** (v3.4), and device tags on each message
+- **Everything in one folder** (v3.4): all her tools live inside the Amadeus folder; updates
+  clear old caches and junk
 
 - **Sign in with ChatGPT** (v3.3): use your ChatGPT Plus or Pro plan for her replies,
   from Settings or the installer (option C)
@@ -92,5 +101,3 @@ audio signal sent to the speakers is analyzed to drive `ParamMouthOpenY`.
 Next major work includes:
 
 - More expression and motion control from model responses
-- Richer hit-area and interaction behavior
-- Expanding the prerecorded interaction voice library

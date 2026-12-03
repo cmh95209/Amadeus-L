@@ -52,6 +52,9 @@ DEFAULT_REPLY_ALLOWANCE = 4096
 RECALL_SHARE = 0.08
 BUILTIN_RECALL_CAP = 1200
 CUSTOM_RECALL_CAP = 6000
+MEMORY_RESERVE_BUILTIN = 600   # tokens reserved before verbatim cut when sidecar memory slot is present
+MEMORY_RESERVE_CUSTOM = 1000
+MEMORY_RESERVE_SHARE = 0.08    # cap reservation as a share of ceiling so tiny ceilings still leave room
 LEGACY_ALLOWANCE = 10096
 LEGACY_AUTO_CAP = 40000
 MIN_TOTAL_CAP = 500
@@ -515,6 +518,8 @@ class HistoryDraft(list):
         self.last_history = None
         self.recall_excluded_ids = frozenset(recall_excluded_ids)
         self.reply_recall = None
+        self.reply_memory = None
+        self.recall_diag = None
         self.proactive = proactive
         self.now = now
 
@@ -546,6 +551,9 @@ def _without_optional(message):
     bases = message.get("_window_bases")
     if bases and isinstance(message["content"], str) and message["content"].startswith(bases[0]):
         reduced = {**message, "content": bases[1] + message["content"][len(bases[0]):]}
+        memory = reduced.get("_window_memory")
+        if memory is not None:
+            reduced["_window_memory"] = (message.get("_window_required_memory_offset", memory[0]), memory[1])
         recall = reduced.get("_window_recall")
         if recall is not None:
             reduced["_window_recall"] = (message.get("_window_required_recall_offset", recall[0]), recall[1])
@@ -586,28 +594,85 @@ def recall_budget(ceiling, builtin):
     return min(int(ceiling * RECALL_SHARE), BUILTIN_RECALL_CAP if builtin else CUSTOM_RECALL_CAP)
 
 
-def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin):
+def memory_reserve(ceiling, builtin):
+    """Token room reserved for the long-term memory block before picking the verbatim window."""
+    cap = MEMORY_RESERVE_BUILTIN if builtin else MEMORY_RESERVE_CUSTOM
+    return min(cap, int(ceiling * MEMORY_RESERVE_SHARE))
+
+
+def _splice_at(content, offset, text):
+    """Splice ``text`` into ``content`` at ``offset`` with clean paragraph breaks.
+    Returns ``(new_content, delta)`` where ``delta`` shifts any later slot at >= offset."""
+    before, after = content[:offset], content[offset:]
+    if not before or before.endswith("\n\n"):
+        sep_after = "\n\n" if after and not after.startswith("\n\n") else ""
+        return before + text + sep_after + after, len(text)
+    sep_before = "\n" if before.endswith("\n") else "\n\n"
+    sep_after = "\n\n" if after and not after.startswith("\n") else ""
+    return before + sep_before + text + sep_after + after, len(sep_before) + len(text)
+
+
+def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbatim_since=None):
+    schema_cost = (
+        count_text(json.dumps(schema, ensure_ascii=False), encoding) + MESSAGE_FRAMING
+        if schema else 0
+    )
+    shifts = {}  # index -> (mem_offset, delta)
+
+    # Pass 1: sidecar long-term memory runs FIRST (after verbatim cutoff is fixed
+    # and before chat search so /context's query vector seeds ReplySearch).
+    for index, message in enumerate(selected):
+        mem_slot = message.get("_window_memory")
+        if mem_slot is None:
+            continue
+        offset, render_memory = mem_slot
+        target = wire[index]
+        available = ceiling - REQUEST_FRAMING - schema_cost - sum(
+            message_cost(m, encoding) for i, m in enumerate(wire) if i != index)
+        existing_cost = message_cost(target, encoding)
+
+        def with_memory(text, _target=target, _offset=offset):
+            content, _ = _splice_at(_target["content"], _offset, text)
+            return {**_target, "content": content}
+
+        def mem_fits(text, _avail=available):
+            return message_cost(with_memory(text), encoding) <= _avail
+
+        block = render_memory(
+            ids, verbatim_since, wire,
+            available=available, existing_cost=existing_cost,
+            fits=mem_fits if available > existing_cost else (lambda _t: False),
+            count=lambda text: count_text(text, encoding),
+            builtin=builtin,
+        )
+        if block and available > existing_cost:
+            new_content, delta = _splice_at(target["content"], offset, block["content"])
+            wire[index] = {**target, "content": new_content}
+            shifts[index] = (offset, delta)
+        break
+
+    # Pass 2: chat search runs AFTER /context so it reuses the handed-off vector.
     for index, message in enumerate(selected):
         slot = message.get("_window_recall")
         if slot is None:
             continue
         offset, render = slot
+        if index in shifts and offset >= shifts[index][0]:
+            offset += shifts[index][1]
         target = wire[index]
-        before, after = target["content"][:offset], target["content"][offset:]
-        available = ceiling - REQUEST_FRAMING - sum(
+        available = ceiling - REQUEST_FRAMING - schema_cost - sum(
             message_cost(m, encoding) for i, m in enumerate(wire) if i != index)
-        if schema:
-            available -= count_text(json.dumps(schema, ensure_ascii=False), encoding) + MESSAGE_FRAMING
         existing_cost = message_cost(target, encoding)
         if available <= existing_cost:
             return
         budget = recall_budget(ceiling, builtin)
 
-        def with_recall(text):
-            return {**target, "content": before + "\n\n" + text + after}
+        def with_recall(text, _target=target, _offset=offset):
+            content, _ = _splice_at(_target["content"], _offset, text)
+            return {**_target, "content": content}
 
-        def fits(text):
-            return message_cost(with_recall(text), encoding) <= min(available, existing_cost + budget)
+        def fits(text, _avail=available, _existing=existing_cost, _budget=budget):
+            return message_cost(with_recall(text), encoding) <= min(_avail, _existing + _budget)
 
         block = render(ids, wire, budget=budget, fits=fits,
                        count=lambda text: count_text(text, encoding))
@@ -652,6 +717,9 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
         raise PromptTooLarge()
 
     room = ceiling - fixed
+    has_memory_slot = any(m.get("_window_memory") is not None for m in messages)
+    mem_reserve = min(memory_reserve(ceiling, builtin), room) if has_memory_slot else 0
+    history_room = max(0, room - mem_reserve)
     targets = list(groups)
 
     def suffix(budget):
@@ -667,9 +735,9 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     cutoff = 0
     summary = ""
     summary_cap = 0
-    if sum(costs[i] for indices in groups.values() for i in indices) > room:
-        summary_cap = min(SUMMARY_MAX_TOKENS, int(room * SUMMARY_SHARE))
-        verbatim = min(room - summary_cap, int(room * VERBATIM_SHARE))
+    if sum(costs[i] for indices in groups.values() for i in indices) > history_room:
+        summary_cap = min(SUMMARY_MAX_TOKENS, int(history_room * SUMMARY_SHARE))
+        verbatim = min(history_room - summary_cap, int(history_room * VERBATIM_SHARE))
         cutoff = suffix(verbatim)
         # Keep a little room after overflow so a succession of small turns
         # can reuse the same summary. Reuse the batch boundary when it fits.
@@ -678,11 +746,13 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
                 int(verbatim * (1 - VERBATIM_HEADROOM))), verbatim)
             summary = owner.summary.select(targets[:cutoff], summary_cap, encoding, verbatim)
     elif owner.summary is not None:
-        owner.summary.select((), 0, encoding, room)
+        owner.summary.select((), 0, encoding, history_room)
     kept = set(targets[cutoff:])
     selected = [m for m in messages if m.get("_window_exchange") is None
                 or m["_window_exchange"] in kept]
     ids = tuple(mid for m in selected for mid in m.get("_window_ids", ()))
+    verbatim_times = [m["_window_created_at"] for m in selected if "_window_created_at" in m]
+    verbatim_since = min(verbatim_times) if verbatim_times else None
     wire = provider_messages(selected)
     moved = [part for m in messages if (exchange := m.get("_window_exchange")) is not None
              and exchange not in kept for part in m.get("_window_desk_parts", ())]
@@ -702,7 +772,8 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             newest_user["content"] = parts + moved
     if summary:
         wire[0]["content"] += "\n\n" + summary
-    _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin)
+    _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin,
+                verbatim_since=verbatim_since)
     return PromptHistory(owner.conversation_id, wire, ids)
 
 

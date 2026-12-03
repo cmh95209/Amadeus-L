@@ -299,5 +299,56 @@ class MigrationTests(unittest.TestCase):
                 self.assertIsNone(store.save_context_budget(None))
                 self.assertIsNone(store.load_context_budget())
 
+
+class MemoryReserveAndOrderTests(unittest.TestCase):
+    """Round 1: plan_history reserves room for memory, runs memory before search,
+    passes exact verbatim_since + ids, and caches retries while rechecking changed windows."""
+
+    def test_memory_reserve_runs_before_search_and_passes_verbatim_since(self):
+        order = []
+        seen = {}
+        owner = window.HistoryDraft(16, [], _NoSummary())
+        old_u = {"role": "user", "content": "A" * 2400, "_window_exchange": 1,
+                 "_window_ids": (10,), "_window_created_at": 1700000100.0}
+        old_a = {"role": "assistant", "content": "Reply", "_window_exchange": 1,
+                 "_window_ids": (11,), "_window_created_at": 1700000110.0}
+        cur_u = {"role": "user", "content": "When is my birthday?",
+                 "_window_ids": (20,), "_window_created_at": 1700009000.0}
+
+        def render_mem(ids, verbatim_since, wire, **kwargs):
+            order.append("memory")
+            seen["ids"] = ids
+            seen["verbatim_since"] = verbatim_since
+            return {"role": "system", "content": "LONG-TERM MEMORY: Summary first"}
+
+        def render_search(ids, wire, **kwargs):
+            order.append("search")
+            return {"role": "system", "content": "FROM CHAT HISTORY: Earlier match"}
+
+        note = {
+            "role": "system",
+            "content": "RIGHT NOW (use it freely):\n\nTIMING",
+            "_window_memory": (len("RIGHT NOW (use it freely):\n\n"), render_mem),
+            "_window_recall": (len("RIGHT NOW (use it freely):\n\n"), render_search),
+        }
+        fixed = {"role": "system", "content": "FIXED", "_window_owner": owner}
+        # Without a memory slot, ceiling=1400 fits old_u/old_a (1227 <= ~1318).
+        # With a memory slot, reserving memory room trims old_u/old_a out of verbatim.
+        no_mem_note = {"role": "system", "content": "RIGHT NOW (use it freely):\n\nTIMING"}
+        without_mem = window.plan_history([fixed, old_u, old_a, cur_u, no_mem_note], owner, ceiling=1400, builtin=True)
+        self.assertEqual(without_mem.verbatim_message_ids, (10, 11, 20))
+
+        history = window.plan_history([fixed, old_u, old_a, cur_u, note], owner, ceiling=1400, builtin=True)
+        self.assertEqual(order, ["memory", "search"])
+        self.assertEqual(seen["ids"], (20,))
+        self.assertEqual(seen["verbatim_since"], 1700009000.0)
+        self.assertEqual(history.messages[0]["content"], "FIXED")
+        note_text = history.messages[-1]["content"]
+        self.assertIn("LONG-TERM MEMORY: Summary first", note_text)
+        self.assertIn("FROM CHAT HISTORY: Earlier match", note_text)
+        self.assertLess(note_text.index("LONG-TERM MEMORY"), note_text.index("FROM CHAT HISTORY"))
+        self.assertLess(note_text.index("FROM CHAT HISTORY"), note_text.index("TIMING"))
+        self.assertFalse(any(k.startswith("_window_") for m in history.messages for k in m))
+
     def test_legacy_history_only_migration_adds_old_allowance(self):
         self.assertEqual(window.migrate_total_cap(8192, history_only=True), 18288)

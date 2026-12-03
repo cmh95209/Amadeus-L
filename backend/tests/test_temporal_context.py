@@ -114,6 +114,7 @@ class TemporalContextTests(unittest.TestCase):
                                                     take_turn_reads=lambda: ""),
                      '_after_picture_turn': lambda *a: None,
                      'cm_bridge': SimpleNamespace(save_turn=lambda *a, **k: None),
+                     '_save_memory_turn': lambda *a, **k: None,
                      'action_lines': action_lines}
             exec(compile(ast.Module(body=functions, type_ignores=[]), 'chat.py', 'exec'), scope)
             with patch.object(store, 'load_internal_context', side_effect=lambda **k: original_context(now, **k)):

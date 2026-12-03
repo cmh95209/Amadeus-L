@@ -4461,6 +4461,16 @@ def load_memory_for_prompt(conversation_id=None, exclude_ids=None, now=None):
             for m in _prompt_snapshot(conversation_id, exclude_ids, now)]
 
 
+def _created_at_timestamp(created_at):
+    """Parse a stored local created_at string into a Unix timestamp, or None."""
+    if not created_at:
+        return None
+    try:
+        return datetime.fromisoformat(str(created_at)).astimezone().timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
 def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
                      proactive=False, unstored_user=None):
     conv = _active_conv_id(conversation_id)
@@ -4516,6 +4526,9 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
         note = None if mid == last_user or touch else _time_note(created_at, prev_created_at, now_local)
         message = {"role": role, "content": note + " " + base if note else base,
                    "_window_ids": ids}
+        ts = _created_at_timestamp(created_at)
+        if ts is not None:
+            message["_window_created_at"] = ts
         if role == "user" and client:
             message["_window_client"] = client
         if exchange != mandatory:

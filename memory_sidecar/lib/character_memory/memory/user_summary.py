@@ -1,6 +1,8 @@
 """User summary: a consolidated per-user profile (name, aliases, quick summary)."""
 
 import json
+import math
+import re
 from typing import TYPE_CHECKING, Any, Optional
 
 from .base import ExtractionSpec, MemoryItem
@@ -8,6 +10,101 @@ from .structured import StructuredMemory
 
 if TYPE_CHECKING:  # avoid circular import at runtime
     from .extract import ExtractionContext
+
+# ============================== TUNABLES =====================================
+PROFILE_GROUNDING_MAX_FACTS = 8          # max meaning-deduped facts handed to the profile writer
+PROFILE_GROUNDING_POOL = 24              # candidate top facts scanned before meaning-deduping
+PROFILE_GROUNDING_SIM_THRESHOLD = 0.86   # cosine similarity at/above which two facts count as near-duplicates
+# =============================================================================
+
+_DIGIT_RE = re.compile(r"\d+")
+
+
+def _unit_vectors(embedder: Any, texts: list[str]) -> Optional[list[list[float]]]:
+    """Encode ``texts`` with ``embedder`` into normalized float vectors, or None."""
+    if embedder is None or not texts:
+        return None
+    fn = getattr(embedder, "embed", None) or getattr(embedder, "encode", None)
+    if fn is None:
+        return None
+    try:
+        raw = fn(list(texts))
+        out: list[list[float]] = []
+        for vec in raw:
+            floats = [float(x) for x in vec]
+            norm = math.hypot(*floats)
+            if not norm or not math.isfinite(norm):
+                return None
+            out.append([x / norm for x in floats])
+        return out if len(out) == len(texts) else None
+    except Exception:
+        return None
+
+
+def select_grounding_facts(
+    facts_mem: StructuredMemory,
+    user_id: str,
+    *,
+    max_facts: int = PROFILE_GROUNDING_MAX_FACTS,
+    pool_limit: int = PROFILE_GROUNDING_POOL,
+    sim_threshold: float = PROFILE_GROUNDING_SIM_THRESHOLD,
+) -> list[str]:
+    """Return up to ``max_facts`` top user facts, meaning-deduped with the
+    existing embedder while preserving distinct dates/numbers and preferring
+    higher-importance and newer rows (so corrections win over older rows)."""
+    if max_facts <= 0:
+        return []
+    rows = facts_mem.all_rows(user_id=user_id)
+    if not rows:
+        return []
+    rows.sort(
+        key=lambda r: (
+            float(r.get("importance", 0.0)),
+            float(r.get("created_at", 0.0)),
+            int(r.get("id", 0)),
+        ),
+        reverse=True,
+    )
+    pool: list[str] = []
+    seen_exact: set[str] = set()
+    for r in rows:
+        text = facts_mem.row_text(r).strip()
+        if not text:
+            continue
+        key = " ".join(text.casefold().split())
+        if key in seen_exact:
+            continue
+        seen_exact.add(key)
+        pool.append(text)
+        if len(pool) >= max(pool_limit, max_facts):
+            break
+    if len(pool) <= 1:
+        return pool[:max_facts]
+
+    embedder = getattr(getattr(facts_mem, "hybrid", None), "embedder", None)
+    vecs = _unit_vectors(embedder, pool)
+    if vecs is None:
+        return pool[:max_facts]
+
+    nums = [tuple(_DIGIT_RE.findall(t)) for t in pool]
+    kept_indices: list[int] = []
+    for idx, vec in enumerate(vecs):
+        duplicate = False
+        for kidx in kept_indices:
+            if len(vec) != len(vecs[kidx]):
+                continue
+            cos = sum(a * b for a, b in zip(vec, vecs[kidx]))
+            if cos >= sim_threshold:
+                # Preserve distinct dates/numbers (e.g. two different birthdays).
+                if nums[idx] and nums[kidx] and nums[idx] != nums[kidx]:
+                    continue
+                duplicate = True
+                break
+        if not duplicate:
+            kept_indices.append(idx)
+            if len(kept_indices) >= max_facts:
+                break
+    return [pool[i] for i in kept_indices]
 
 
 class UserSummaryMemory(StructuredMemory):
@@ -140,6 +237,15 @@ class UserSummaryMemory(StructuredMemory):
         )
         return rows[0] if rows else None
 
+    def _additional_relevance(
+        self,
+        query: Any,
+        rows_by_id: dict[int, dict[str, Any]],
+    ) -> dict[int, float]:
+        """Always surface the user's single profile row, even on empty queries
+        or before a new tab's first mirrored turn."""
+        return {rid: 1.0 for rid in rows_by_id}
+
     def row_text(self, row: dict[str, Any]) -> str:
         aliases = ", ".join(self._parse_aliases(row.get("aliases")))
         parts = [f"name: {row.get('name', '')}"]
@@ -198,21 +304,25 @@ class UserSummaryMemory(StructuredMemory):
             },
             instruction=(
                 "- user_summaries: include `name`, established `aliases`, and a "
-                "third-person `summary` of each user. Aim for 100–150 words at most; "
-                "use fewer when little is known. Retain supported identity, enduring "
-                "interests and goals, communication preferences, explicit interpersonal "
-                "boundaries, and established relationship dynamics. Core context may "
-                "overlap with known facts or directives; leave detailed facts and "
-                "individual events to their respective memories. Exclude chronological "
-                "recaps, exam logistics, meals, temporary moods, isolated jokes, "
-                "lesson details, and narrated character reactions. Do not infer "
-                "personality from one incident or treat speculation, teasing, or "
-                "role-play as real-world identity, aliases, or evidence that users "
-                "are the same person. Rewrite stored profiles as complete compact "
-                "replacements: retain supported core information, apply corrections, "
-                "and remove irrelevant detail even if uncontradicted. Compact bloated "
-                "profiles even without new durable information. Return [] if the "
-                "profile already meets these rules and nothing material changed, "
+                "third-person `summary` of each user. Aim for 150–200 words at most; "
+                "use fewer when little is known. Write factual statements only — "
+                "no speaking/style rules or scripted instructions. Retain supported "
+                "identity and lasting personal facts: birthday and important recurring "
+                "dates, close family/loved ones/pets, where they live, work or study, "
+                "enduring interests and goals, and established relationship context. "
+                "Draw on the current stored profile, the known facts above, and the "
+                "conversation; leave granular one-off details and individual events "
+                "to their respective memories. Exclude chronological recaps, exam "
+                "logistics, meals, temporary moods, isolated jokes, lesson details, "
+                "and narrated character reactions. Do not infer personality from one "
+                "incident or treat speculation, teasing, or role-play as real-world "
+                "identity, aliases, or evidence that users are the same person. "
+                "Rewrite stored profiles as complete compact replacements: retain "
+                "supported core facts, apply any corrections or requests to forget/"
+                "remove information immediately (dropping the superseded or forgotten "
+                "detail), and remove irrelevant detail even if uncontradicted. Compact "
+                "bloated profiles even without new durable information. Return [] if "
+                "the profile already meets these rules and nothing material changed, "
                 "or there is insufficient information to create one."
                 f"{baseline_note}"
             ),

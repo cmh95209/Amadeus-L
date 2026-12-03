@@ -14,6 +14,7 @@ import unicodedata
 import time
 import concurrent.futures
 import difflib
+import inspect
 from contextvars import copy_context
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -40,6 +41,7 @@ import prompt_reuse
 import meaning
 import reply_errors
 import reply_jobs
+import recall_diag
 import display_lang
 
 default_LLM_Model = store.DEFAULT_LLM_MODEL
@@ -3209,28 +3211,108 @@ def _optional_context(block):
 
 
 def _prompt_block(blocks, prefix=""):
-    recall = None
-    for index, block in enumerate(blocks):
-        if "_window_recall" in block:
-            prior = blocks[:index]
-            before = prefix + "\n\n".join(m.get("content", "") for m in prior)
-            required_before = prefix + "\n\n".join(
-                m.get("_window_required_content", m.get("content", "")) for m in prior
+    kept = []
+    mem_slot = None
+    recall_slot = None
+    for block in blocks:
+        if "_window_memory" in block and mem_slot is None:
+            before = prefix + "\n\n".join(m.get("content", "") for m in kept)
+            req_before = prefix + "\n\n".join(
+                m.get("_window_required_content", m.get("content", "")) for m in kept
                 if not m.get("_window_optional"))
-            recall = (len(before), block["_window_recall"])
-            blocks = blocks[:index] + blocks[index + 1:]
-            break
-    full = prefix + "\n\n".join(m.get("content", "") for m in blocks)
+            mem_slot = (len(before), len(req_before), block["_window_memory"])
+            continue
+        if "_window_recall" in block and recall_slot is None:
+            before = prefix + "\n\n".join(m.get("content", "") for m in kept)
+            req_before = prefix + "\n\n".join(
+                m.get("_window_required_content", m.get("content", "")) for m in kept
+                if not m.get("_window_optional"))
+            recall_slot = (len(before), len(req_before), block["_window_recall"])
+            continue
+        kept.append(block)
+    full = prefix + "\n\n".join(m.get("content", "") for m in kept)
     required = prefix + "\n\n".join(
-        m.get("_window_required_content", m.get("content", "")) for m in blocks
+        m.get("_window_required_content", m.get("content", "")) for m in kept
         if not m.get("_window_optional"))
     block = {"role": "system", "content": full}
-    if recall is not None:
-        block["_window_recall"] = recall
-        block["_window_required_recall_offset"] = len(required_before)
+    if mem_slot is not None:
+        block["_window_memory"] = (mem_slot[0], mem_slot[2])
+        block["_window_required_memory_offset"] = mem_slot[1]
+    if recall_slot is not None:
+        block["_window_recall"] = (recall_slot[0], recall_slot[2])
+        block["_window_required_recall_offset"] = recall_slot[1]
     if full != required:
         block["_window_bases"] = (full, required)
     return block
+
+
+def _call_with_supported_kwargs(fn, *args, **kwargs):
+    """Forward only keyword arguments accepted by ``fn`` (keeps test stubs with
+    narrower signatures working while passing full kwargs to real helpers)."""
+    if not kwargs:
+        return fn(*args)
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(*args, **kwargs)
+    params = sig.parameters.values()
+    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params):
+        return fn(*args, **kwargs)
+    accepted = {
+        p.name for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
+    }
+    filtered = {k: v for k, v in kwargs.items() if k in accepted}
+    return fn(*args, **filtered) if filtered else fn(*args)
+
+
+def _message_timestamp(message_id):
+    """Unix timestamp of a stored message row, or None."""
+    if message_id is None:
+        return None
+    try:
+        stamp = store.get_message_created_at(message_id)
+    except Exception:
+        return None
+    if not stamp:
+        return None
+    try:
+        return datetime.fromisoformat(str(stamp)).astimezone().timestamp()
+    except (TypeError, ValueError):
+        return None
+
+
+def _save_memory_turn(conv, role, content, message_id=None):
+    """Mirror one persisted turn to CharacterMemory with timestamp and backend ID."""
+    kwargs = {}
+    ts = _message_timestamp(message_id)
+    if ts is not None:
+        kwargs["occurred_at"] = ts
+    if message_id is not None:
+        kwargs["message_id"] = message_id
+    _call_with_supported_kwargs(cm_bridge.save_turn, conv, role, content, **kwargs)
+
+
+def _ensure_recall_diag(draft, conversation_id):
+    if not isinstance(draft, context_window.HistoryDraft):
+        return None
+    if draft.recall_diag is None:
+        draft.recall_diag = recall_diag.ReplyRecallDiag(conversation_id=conversation_id)
+    return draft.recall_diag
+
+
+def _emit_recall_diag(context, conversation_id):
+    if not isinstance(context, context_window.HistoryDraft):
+        return None
+    diag = context.recall_diag
+    if diag is None:
+        return None
+    search = getattr(context, "reply_recall", None)
+    if search is not None and getattr(search, "last_diag", None) is not None:
+        diag.search = dict(search.last_diag)
+    elif diag.search is None:
+        diag.search = {"outcome": "off"}
+    return recall_diag.emit(diag)
 
 
 def _reply_recall(context, last_user, conversation_id):
@@ -3243,16 +3325,90 @@ def _reply_recall(context, last_user, conversation_id):
         context.reply_recall = cross_tab.prepare_search(
             _content_text(last_user), conversation_id, excluded_ids=context.recall_excluded_ids,
             answering_id=answering_id, now=context.now)
-        if context.reply_recall:
-            context.reply_recall.prefetch()
     if context.reply_recall:
         return {"role": "system", "content": "", "_window_recall": context.reply_recall.block}
     return None
 
 
-def _reply_memory_block(conversation_id):
+class _ReplyMemory:
+    """Deferred sidecar recall handle cached per verbatim window on HistoryDraft."""
+
+    def __init__(self, conversation_id, query, draft):
+        self.conversation_id = conversation_id
+        self.query = query
+        self.draft = draft
+        self.cache = {}
+
+    def block(self, ids, verbatim_since, wire, *, available=None, existing_cost=None,
+              fits=None, count=None, builtin=False):
+        key = (tuple(ids), verbatim_since, bool(builtin))
+        if key in self.cache:
+            cached = self.cache[key]
+            if cached is None or fits is None or fits(cached["content"]):
+                return cached
+        meta = {}
+        max_chars = (
+            getattr(cm_bridge, "CM_MAX_CHARS_BUILTIN", 2000)
+            if builtin else getattr(cm_bridge, "CM_MAX_CHARS", 3600)
+        )
+        try:
+            block = _call_with_supported_kwargs(
+                cm_bridge.fetch_memory_block,
+                self.conversation_id,
+                query=self.query,
+                verbatim_since=verbatim_since,
+                visible_message_ids=tuple(ids),
+                max_chars=max_chars,
+                meta_out=meta,
+            )
+        except Exception:
+            block = None
+            meta = {"status": "error", "elapsed_ms": 0}
+        fp = meta.get("embedding_fingerprint")
+        vec = meta.get("query_vector")
+        embedded_text = meta.get("query_embedded_text") or self.query
+        search = getattr(self.draft, "reply_recall", None)
+        if fp and vec and search is not None and hasattr(search, "seed_vector"):
+            if search.seed_vector(fp, vec, query_text=embedded_text):
+                meta["vector_handed_off"] = True
+        diag = _ensure_recall_diag(self.draft, self.conversation_id)
+        if diag is not None and meta:
+            diag.sidecar = {
+                k: v for k, v in meta.items()
+                if k in ("status", "chars", "elapsed_ms", "sections", "vector_handed_off")
+            }
+        if block is not None and fits is not None and not fits(block["content"]):
+            content = block["content"]
+            label = getattr(cm_bridge, "_SECTION_LABEL", "")
+            trunc = getattr(cm_bridge, "_TRUNCATED_NOTE", "")
+            body = content[len(label):] if label and content.startswith(label) else content
+            prefix = label if label and content.startswith(label) else ""
+            low, high = 0, len(body)
+            fitted = None
+            while low < high:
+                mid = (low + high + 1) // 2
+                cut = body.rfind("\n", 0, mid)
+                cand = prefix + body[:cut if cut > 0 else mid] + trunc
+                if fits(cand):
+                    low, fitted = mid, cand
+                else:
+                    high = mid - 1
+            block = {"role": "system", "content": fitted} if fitted else None
+        self.cache[key] = block
+        return block
+
+
+def _reply_memory_block(conversation_id, *, context=None, query=None):
+    if isinstance(context, context_window.HistoryDraft) and not context.proactive:
+        _ensure_recall_diag(context, conversation_id)
+        if context.reply_memory is None:
+            context.reply_memory = _ReplyMemory(conversation_id, query, context)
+        return {"role": "system", "content": "", "_window_memory": context.reply_memory.block}
     try:
-        return cm_bridge.fetch_memory_block(conversation_id)
+        if query is None:
+            return cm_bridge.fetch_memory_block(conversation_id)
+        return _call_with_supported_kwargs(
+            cm_bridge.fetch_memory_block, conversation_id, query=query)
     except Exception:
         return None
 
@@ -5867,7 +6023,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
 
     # CharacterMemory long-term recall (sidecar): ONE labeled, token-capped
     # system section; service absent/empty -> None -> prompt byte-identical.
-    memory_block = _reply_memory_block(picture_conv)
+    memory_block = _reply_memory_block(picture_conv, context=message_context, query=last_user)
 
     # Her earlier lookups in this chat (web ON): a few short lines in the
     # changing part, so the built-in model's reused prompt is untouched.
@@ -5915,139 +6071,142 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         # The client carries the Settings -> Reasoning level (_reply_llm).
         return _structured(client, AmadeusPack, messages)
 
-    if plain:
-        return _out(_two_step_pack(llm, messages, message_context, "Reply"))
-
     try:
-        out: AmadeusPack = _attempt(llm)
-        if out is None:
-            # A clipped or malformed forced tool call can decode to NOTHING -
-            # the structured-output layer hands back None instead of a pack
-            # (observed 2026-09-16, web-off path). Raise a specific error so
-            # the log carries the same actionable "check the max-output-tokens
-            # setting" signal the web path has, not a cryptic AttributeError.
-            raise ValueError("structured reply came back empty - clipped "
-                             "mid-JSON? check the max-output-tokens setting")
-        why = _degenerate_pack(out)
-        if why:
-            if web_on:
-                # Another round would repeat the searches (and the wait);
-                # say plainly that this answer failed.
-                print(f"[Amadeus] Web reply unusable ({why}) - honest fallback.")
-                return _honest_search_failure_pack(detail=why)
-            raise ValueError(f"structured reply unusable ({why})")
-        return _out(out)
-    except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
-        raise
-    except Exception as e:
-        # The server may REJECT a sampling parameter (strict cloud compat
-        # layers answer 400 to unknown fields). Remember it for this host,
-        # rebuild the client without it, and give the normal path ONE clean
-        # retry before the fallback ladder below.
-        if maybe_strip_rejected_params(e, LLM_Model):
-            print("[Amadeus] Sampling parameter rejected by server - retrying with reduced settings.")
-            try:
-                out = _attempt(_reply_llm())
-                return _out(out)
-            except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
-                raise
-            except Exception:
-                pass  # the retry also failed; the ladder below handles it
-        # Fallback: if structured output fails, degrade gracefully
-        print("[Amadeus] Packed response parse failed:", repr(e))
-        # A local server can drop the connection (Unsloth hiccup/restart). The
-        # cached client would keep reusing that dead socket, so force a fresh
-        # one before retrying - a single bad connection then costs one bounded
-        # attempt instead of dragging every fallback below through a dead socket.
-        reset_llm()
-        llm = _reply_llm()
-        # First try forcing the structured reply one more time - only the pack
-        # tool is offered, so she cannot wander off into other behaviour.
-        try:
-            final_llm = llm.bind_tools([convert_to_openai_tool(AmadeusPack)], tool_choice="required")
-            reply = _invoke_forced(final_llm, messages)
-        except reply_jobs.Cancelled:
-            raise
-        except Exception as e2:
-            # The forced-pack call itself failed (timeout / dropped connection).
-            # There is no text to salvage here, so surface a clean, specific error
-            # ("took too long", "can't reach server", ...) rather than fabricating.
-            # getOutputPacked() removes the user turn so her memory stays clean.
-            print("[Amadeus] Forced pack retry failed:", repr(e2))
-            raise
-        calls = getattr(reply, "tool_calls", None) or []
-        if calls and calls[0].get("name") == "AmadeusPack":
-            forced = _pack_from_args(calls[0].get("args"))
-            why = _degenerate_pack(forced)
-            if why:
-                print(f"[Amadeus] Forced pack retry unusable ({why}) - honest fallback.")
-                return _honest_plain_failure_pack(why)
-            return _out(forced)
+        if plain:
+            return _out(_two_step_pack(llm, messages, message_context, "Reply"))
 
-        # The call returned but not as an AmadeusPack (she answered in plain text).
-        # Rather than erroring out, salvage whatever she said into a pack so the user
-        # still gets an answer. _salvage_plain_text only raises if there is literally
-        # no text at all - the honest "nothing came back" case.
-        raw = reply.content if isinstance(reply.content, str) else str(reply.content or "")
-        if _repetition_cut(raw) is not None:
-            # The forced call degenerated into a repetition loop. Cut the loop
-            # out; if that leaves no usable sentence, serve the static honest
-            # line (one more model call would likely just loop again).
-            cleaned = _de_loop(raw)
-            if len(cleaned) >= 40 and _repetition_cut(cleaned) is None:
-                print("[Amadeus] Forced pack call returned a repetition loop - "
-                      "cut out, salvaging the clean part.")
-                return _out(_salvage_plain_text(cleaned, llm))
-            print("[Amadeus] Forced pack call returned a repetition loop - "
-                  "no clean part; honest fallback.")
-            return _honest_plain_failure_pack("repetition loop")
-        # A reply that stalls on a check promise ("Wait, let me check.") is a
-        # mid-action sentence: the model announces a check it cannot perform
-        # (no tool round-trip, no second turn in this app). Finish it with
-        # ONE bounded follow-up - her own half-line fed back plus a nudge -
-        # so the user never sees the dangling promise. Strictly one retry:
-        # if that also stalls or fails, the original line is served.
-        if _is_check_promise(raw):
-            print("[Amadeus] Reply stalled on a check promise - finishing with "
-                  "one bounded follow-up.")
-            owner = context_window.prompt_owner(messages)
-            previous_history = owner.last_history if owner is not None else None
-            finish_convo = list(messages) + [
-                {"role": "assistant",
-                 "content": _strip_thinking(raw).strip()},
-                {"role": "user",
-                 "content": "(Your last message ended before giving an answer. "
-                            "Finish it now: give the complete answer in this "
-                            "reply. There is no follow-up turn - if you do not "
-                            "know something, say so plainly and answer with "
-                            "what you do know.)"},
-            ]
+        try:
+            out: AmadeusPack = _attempt(llm)
+            if out is None:
+                # A clipped or malformed forced tool call can decode to NOTHING -
+                # the structured-output layer hands back None instead of a pack
+                # (observed 2026-09-16, web-off path). Raise a specific error so
+                # the log carries the same actionable "check the max-output-tokens
+                # setting" signal the web path has, not a cryptic AttributeError.
+                raise ValueError("structured reply came back empty - clipped "
+                                 "mid-JSON? check the max-output-tokens setting")
+            why = _degenerate_pack(out)
+            if why:
+                if web_on:
+                    # Another round would repeat the searches (and the wait);
+                    # say plainly that this answer failed.
+                    print(f"[Amadeus] Web reply unusable ({why}) - honest fallback.")
+                    return _honest_search_failure_pack(detail=why)
+                raise ValueError(f"structured reply unusable ({why})")
+            return _out(out)
+        except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
+            raise
+        except Exception as e:
+            # The server may REJECT a sampling parameter (strict cloud compat
+            # layers answer 400 to unknown fields). Remember it for this host,
+            # rebuild the client without it, and give the normal path ONE clean
+            # retry before the fallback ladder below.
+            if maybe_strip_rejected_params(e, LLM_Model):
+                print("[Amadeus] Sampling parameter rejected by server - retrying with reduced settings.")
+                try:
+                    out = _attempt(_reply_llm())
+                    return _out(out)
+                except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
+                    raise
+                except Exception:
+                    pass  # the retry also failed; the ladder below handles it
+            # Fallback: if structured output fails, degrade gracefully
+            print("[Amadeus] Packed response parse failed:", repr(e))
+            # A local server can drop the connection (Unsloth hiccup/restart). The
+            # cached client would keep reusing that dead socket, so force a fresh
+            # one before retrying - a single bad connection then costs one bounded
+            # attempt instead of dragging every fallback below through a dead socket.
+            reset_llm()
+            llm = _reply_llm()
+            # First try forcing the structured reply one more time - only the pack
+            # tool is offered, so she cannot wander off into other behaviour.
             try:
-                finish_llm = llm.bind_tools(
-                    [convert_to_openai_tool(AmadeusPack)],
-                    tool_choice="required")
-                reply2 = _invoke_forced(finish_llm, finish_convo)
-                calls2 = getattr(reply2, "tool_calls", None) or []
-                if calls2 and calls2[0].get("name") == "AmadeusPack":
-                    return _out(_pack_from_args(calls2[0].get("args")))
-                raw2 = reply2.content
-                raw2 = _strip_thinking(raw2 if isinstance(raw2, str)
-                                       else str(raw2 or "")).strip()
-                if raw2 and not _is_check_promise(raw2) and _repetition_cut(raw2) is None:
-                    print("[Amadeus] Follow-up finished the reply as plain "
-                          "text; salvaging.")
-                    return _out(_salvage_plain_text(raw2, llm))
-                print("[Amadeus] Follow-up stalled too - serving the original "
-                      "line.")
-            except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+                final_llm = llm.bind_tools([convert_to_openai_tool(AmadeusPack)], tool_choice="required")
+                reply = _invoke_forced(final_llm, messages)
+            except reply_jobs.Cancelled:
                 raise
-            except Exception as e3:
-                print("[Amadeus] Check-promise follow-up failed; serving the "
-                      "original line:", repr(e3))
-            if owner is not None:
-                owner.last_history = previous_history
-        print("[Amadeus] Forced pack call returned no AmadeusPack; salvaging plain text.")
-        return _out(_salvage_plain_text(raw, llm))
+            except Exception as e2:
+                # The forced-pack call itself failed (timeout / dropped connection).
+                # There is no text to salvage here, so surface a clean, specific error
+                # ("took too long", "can't reach server", ...) rather than fabricating.
+                # getOutputPacked() removes the user turn so her memory stays clean.
+                print("[Amadeus] Forced pack retry failed:", repr(e2))
+                raise
+            calls = getattr(reply, "tool_calls", None) or []
+            if calls and calls[0].get("name") == "AmadeusPack":
+                forced = _pack_from_args(calls[0].get("args"))
+                why = _degenerate_pack(forced)
+                if why:
+                    print(f"[Amadeus] Forced pack retry unusable ({why}) - honest fallback.")
+                    return _honest_plain_failure_pack(why)
+                return _out(forced)
+
+            # The call returned but not as an AmadeusPack (she answered in plain text).
+            # Rather than erroring out, salvage whatever she said into a pack so the user
+            # still gets an answer. _salvage_plain_text only raises if there is literally
+            # no text at all - the honest "nothing came back" case.
+            raw = reply.content if isinstance(reply.content, str) else str(reply.content or "")
+            if _repetition_cut(raw) is not None:
+                # The forced call degenerated into a repetition loop. Cut the loop
+                # out; if that leaves no usable sentence, serve the static honest
+                # line (one more model call would likely just loop again).
+                cleaned = _de_loop(raw)
+                if len(cleaned) >= 40 and _repetition_cut(cleaned) is None:
+                    print("[Amadeus] Forced pack call returned a repetition loop - "
+                          "cut out, salvaging the clean part.")
+                    return _out(_salvage_plain_text(cleaned, llm))
+                print("[Amadeus] Forced pack call returned a repetition loop - "
+                      "no clean part; honest fallback.")
+                return _honest_plain_failure_pack("repetition loop")
+            # A reply that stalls on a check promise ("Wait, let me check.") is a
+            # mid-action sentence: the model announces a check it cannot perform
+            # (no tool round-trip, no second turn in this app). Finish it with
+            # ONE bounded follow-up - her own half-line fed back plus a nudge -
+            # so the user never sees the dangling promise. Strictly one retry:
+            # if that also stalls or fails, the original line is served.
+            if _is_check_promise(raw):
+                print("[Amadeus] Reply stalled on a check promise - finishing with "
+                      "one bounded follow-up.")
+                owner = context_window.prompt_owner(messages)
+                previous_history = owner.last_history if owner is not None else None
+                finish_convo = list(messages) + [
+                    {"role": "assistant",
+                     "content": _strip_thinking(raw).strip()},
+                    {"role": "user",
+                     "content": "(Your last message ended before giving an answer. "
+                                "Finish it now: give the complete answer in this "
+                                "reply. There is no follow-up turn - if you do not "
+                                "know something, say so plainly and answer with "
+                                "what you do know.)"},
+                ]
+                try:
+                    finish_llm = llm.bind_tools(
+                        [convert_to_openai_tool(AmadeusPack)],
+                        tool_choice="required")
+                    reply2 = _invoke_forced(finish_llm, finish_convo)
+                    calls2 = getattr(reply2, "tool_calls", None) or []
+                    if calls2 and calls2[0].get("name") == "AmadeusPack":
+                        return _out(_pack_from_args(calls2[0].get("args")))
+                    raw2 = reply2.content
+                    raw2 = _strip_thinking(raw2 if isinstance(raw2, str)
+                                           else str(raw2 or "")).strip()
+                    if raw2 and not _is_check_promise(raw2) and _repetition_cut(raw2) is None:
+                        print("[Amadeus] Follow-up finished the reply as plain "
+                              "text; salvaging.")
+                        return _out(_salvage_plain_text(raw2, llm))
+                    print("[Amadeus] Follow-up stalled too - serving the original "
+                          "line.")
+                except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+                    raise
+                except Exception as e3:
+                    print("[Amadeus] Check-promise follow-up failed; serving the "
+                          "original line:", repr(e3))
+                if owner is not None:
+                    owner.last_history = previous_history
+            print("[Amadeus] Forced pack call returned no AmadeusPack; salvaging plain text.")
+            return _out(_salvage_plain_text(raw, llm))
+    finally:
+        _emit_recall_diag(message_context, picture_conv)
 
 
 # pre:
@@ -6079,7 +6238,7 @@ def _conversation_reply_prompt(rules, message_context, picture_conv, internal_co
     book_messages = store.load_character_book_messages(last_user)
     found = _reply_recall(message_context, last_user, picture_conv)
     if memory_block is _UNFETCHED_REPLY_MEMORY:
-        memory_block = _reply_memory_block(picture_conv)
+        memory_block = _reply_memory_block(picture_conv, context=message_context, query=last_user)
     picture_index = attachments.picture_index_message(picture_conv)
     messages = _ordered_prompt(
         rules,
@@ -6141,112 +6300,115 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
             AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG=""),
             messages)
 
-    if plain:
-        jps = _plain_reply(llm, messages, "Voice-first")
-        if jps is None:
-            honest = _honest_plain_failure_pack("no usable text")
-            return AmadeusPack(assistant_reply_JPS=honest.assistant_reply_JPS, assistant_reply_ENG="")
-        return _out(jps)
-
     try:
-        out = _attempt(llm)
-        if out is None:
-            # A clipped or malformed forced tool call can decode to NOTHING -
-            # same actionable error as the single-call path.
-            raise ValueError("structured reply came back empty - clipped "
-                             "mid-JSON? check the max-output-tokens setting")
-        why = _degenerate_field(_jps_of(out))
-        if why:
-            raise ValueError(f"structured reply unusable ({why})")
-        return _out(_jps_of(out))
-    except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
-        raise
-    except Exception as e:
-        # Same ladder as the single-call path, with the JA-only twins: one
-        # clean retry after a rejected sampling parameter, one forced
-        # AmadeusReply retry, then salvage / honest fallback.
-        if maybe_strip_rejected_params(e, LLM_Model):
-            print("[Amadeus] Voice-first: sampling parameter rejected by server - retrying with reduced settings.")
-            try:
-                out = _attempt(_reply_llm())
-                if out is not None:
-                    return _out(_jps_of(out))
-            except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
-                raise
-            except Exception:
-                pass  # the retry also failed; the ladder below handles it
-        print("[Amadeus] Voice-first: packed response parse failed:", repr(e))
-        # A local server can drop the connection; force a fresh client before
-        # the fallback attempts (single-call path, same reasoning).
-        reset_llm()
-        llm = _reply_llm()
-        try:
-            final_llm = llm.bind_tools([convert_to_openai_tool(AmadeusReply)], tool_choice="required")
-            reply = _invoke_forced(final_llm, messages)
-        except reply_jobs.Cancelled:
-            raise
-        except Exception as e2:
-            # No text to salvage here: surface a clean, specific error and let
-            # getOutputPackedVoiceFirst remove the user turn.
-            print("[Amadeus] Voice-first: forced retry failed:", repr(e2))
-            raise
-        calls = getattr(reply, "tool_calls", None) or []
-        if calls and calls[0].get("name") == "AmadeusReply":
-            jps = _jps_of(calls[0].get("args"))
-            why = _degenerate_field(jps)
-            if why:
-                print(f"[Amadeus] Voice-first: forced retry unusable ({why}) - honest fallback.")
-                honest = _honest_plain_failure_pack(why)
+        if plain:
+            jps = _plain_reply(llm, messages, "Voice-first")
+            if jps is None:
+                honest = _honest_plain_failure_pack("no usable text")
                 return AmadeusPack(assistant_reply_JPS=honest.assistant_reply_JPS, assistant_reply_ENG="")
             return _out(jps)
 
-        raw = reply.content if isinstance(reply.content, str) else str(reply.content or "")
-        if _repetition_cut(raw) is not None:
-            # Cut the loop out; if that leaves no usable line, serve the same
-            # static honest line the single-call path serves.
-            cleaned = _de_loop(raw)
-            if cleaned and _repetition_cut(cleaned) is None:
-                print("[Amadeus] Voice-first: forced call returned a repetition loop - cut out, salvaging the clean part.")
-                return _out(_salvage_jps_plain_text(cleaned, llm))
-            print("[Amadeus] Voice-first: repetition loop with no clean part - honest fallback.")
-            honest = _honest_plain_failure_pack("repetition loop")
-            return AmadeusPack(assistant_reply_JPS=honest.assistant_reply_JPS, assistant_reply_ENG="")
-        if _is_check_promise(raw):
-            # Same bounded finish-the-line follow-up as the single-call path.
-            print("[Amadeus] Voice-first: reply stalled on a check promise - finishing with one bounded follow-up.")
-            owner = context_window.prompt_owner(messages)
-            previous_history = owner.last_history if owner is not None else None
-            finish_convo = list(messages) + [
-                {"role": "assistant", "content": _strip_thinking(raw).strip()},
-                {"role": "user",
-                 "content": "(Your last message ended before giving an answer. "
-                             "Finish it now: give the complete answer in this "
-                             "reply. There is no follow-up turn - if you do not "
-                             "know something, say so plainly and answer with "
-                             "what you do know.)"},
-            ]
+        try:
+            out = _attempt(llm)
+            if out is None:
+                # A clipped or malformed forced tool call can decode to NOTHING -
+                # same actionable error as the single-call path.
+                raise ValueError("structured reply came back empty - clipped "
+                                 "mid-JSON? check the max-output-tokens setting")
+            why = _degenerate_field(_jps_of(out))
+            if why:
+                raise ValueError(f"structured reply unusable ({why})")
+            return _out(_jps_of(out))
+        except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
+            raise
+        except Exception as e:
+            # Same ladder as the single-call path, with the JA-only twins: one
+            # clean retry after a rejected sampling parameter, one forced
+            # AmadeusReply retry, then salvage / honest fallback.
+            if maybe_strip_rejected_params(e, LLM_Model):
+                print("[Amadeus] Voice-first: sampling parameter rejected by server - retrying with reduced settings.")
+                try:
+                    out = _attempt(_reply_llm())
+                    if out is not None:
+                        return _out(_jps_of(out))
+                except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
+                    raise
+                except Exception:
+                    pass  # the retry also failed; the ladder below handles it
+            print("[Amadeus] Voice-first: packed response parse failed:", repr(e))
+            # A local server can drop the connection; force a fresh client before
+            # the fallback attempts (single-call path, same reasoning).
+            reset_llm()
+            llm = _reply_llm()
             try:
-                finish_llm = llm.bind_tools(
-                    [convert_to_openai_tool(AmadeusReply)],
-                    tool_choice="required")
-                reply2 = _invoke_forced(finish_llm, finish_convo)
-                calls2 = getattr(reply2, "tool_calls", None) or []
-                if calls2 and calls2[0].get("name") == "AmadeusReply":
-                    return _out(_jps_of(calls2[0].get("args")))
-                raw2 = _strip_thinking(reply2.content if isinstance(reply2.content, str)
-                                       else str(reply2.content or "")).strip()
-                if raw2 and not _is_check_promise(raw2) and _repetition_cut(raw2) is None:
-                    print("[Amadeus] Voice-first: follow-up finished the reply as plain text; salvaging.")
-                    return _out(_salvage_jps_plain_text(raw2, llm))
-                print("[Amadeus] Voice-first: follow-up stalled too - serving the original line.")
-            except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+                final_llm = llm.bind_tools([convert_to_openai_tool(AmadeusReply)], tool_choice="required")
+                reply = _invoke_forced(final_llm, messages)
+            except reply_jobs.Cancelled:
                 raise
-            except Exception as e3:
-                print("[Amadeus] Voice-first: check-promise follow-up failed; serving the original line:", repr(e3))
-            if owner is not None:
-                owner.last_history = previous_history
-        print("[Amadeus] Voice-first: forced call returned no AmadeusReply; salvaging plain text.")
-        return _out(_salvage_jps_plain_text(raw, llm))
+            except Exception as e2:
+                # No text to salvage here: surface a clean, specific error and let
+                # getOutputPackedVoiceFirst remove the user turn.
+                print("[Amadeus] Voice-first: forced retry failed:", repr(e2))
+                raise
+            calls = getattr(reply, "tool_calls", None) or []
+            if calls and calls[0].get("name") == "AmadeusReply":
+                jps = _jps_of(calls[0].get("args"))
+                why = _degenerate_field(jps)
+                if why:
+                    print(f"[Amadeus] Voice-first: forced retry unusable ({why}) - honest fallback.")
+                    honest = _honest_plain_failure_pack(why)
+                    return AmadeusPack(assistant_reply_JPS=honest.assistant_reply_JPS, assistant_reply_ENG="")
+                return _out(jps)
+
+            raw = reply.content if isinstance(reply.content, str) else str(reply.content or "")
+            if _repetition_cut(raw) is not None:
+                # Cut the loop out; if that leaves no usable line, serve the same
+                # static honest line the single-call path serves.
+                cleaned = _de_loop(raw)
+                if cleaned and _repetition_cut(cleaned) is None:
+                    print("[Amadeus] Voice-first: forced call returned a repetition loop - cut out, salvaging the clean part.")
+                    return _out(_salvage_jps_plain_text(cleaned, llm))
+                print("[Amadeus] Voice-first: repetition loop with no clean part - honest fallback.")
+                honest = _honest_plain_failure_pack("repetition loop")
+                return AmadeusPack(assistant_reply_JPS=honest.assistant_reply_JPS, assistant_reply_ENG="")
+            if _is_check_promise(raw):
+                # Same bounded finish-the-line follow-up as the single-call path.
+                print("[Amadeus] Voice-first: reply stalled on a check promise - finishing with one bounded follow-up.")
+                owner = context_window.prompt_owner(messages)
+                previous_history = owner.last_history if owner is not None else None
+                finish_convo = list(messages) + [
+                    {"role": "assistant", "content": _strip_thinking(raw).strip()},
+                    {"role": "user",
+                     "content": "(Your last message ended before giving an answer. "
+                                 "Finish it now: give the complete answer in this "
+                                 "reply. There is no follow-up turn - if you do not "
+                                 "know something, say so plainly and answer with "
+                                 "what you do know.)"},
+                ]
+                try:
+                    finish_llm = llm.bind_tools(
+                        [convert_to_openai_tool(AmadeusReply)],
+                        tool_choice="required")
+                    reply2 = _invoke_forced(finish_llm, finish_convo)
+                    calls2 = getattr(reply2, "tool_calls", None) or []
+                    if calls2 and calls2[0].get("name") == "AmadeusReply":
+                        return _out(_jps_of(calls2[0].get("args")))
+                    raw2 = _strip_thinking(reply2.content if isinstance(reply2.content, str)
+                                           else str(reply2.content or "")).strip()
+                    if raw2 and not _is_check_promise(raw2) and _repetition_cut(raw2) is None:
+                        print("[Amadeus] Voice-first: follow-up finished the reply as plain text; salvaging.")
+                        return _out(_salvage_jps_plain_text(raw2, llm))
+                    print("[Amadeus] Voice-first: follow-up stalled too - serving the original line.")
+                except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+                    raise
+                except Exception as e3:
+                    print("[Amadeus] Voice-first: check-promise follow-up failed; serving the original line:", repr(e3))
+                if owner is not None:
+                    owner.last_history = previous_history
+            print("[Amadeus] Voice-first: forced call returned no AmadeusReply; salvaging plain text.")
+            return _out(_salvage_jps_plain_text(raw, llm))
+    finally:
+        _emit_recall_diag(message_context, picture_conv)
 
 
 # pre:
@@ -6336,9 +6498,9 @@ def _after_picture_turn(conv, user_id, user_text, her_line, her_id=None) -> None
             print("[Amadeus] Picture title skipped:", repr(exc))
         spoken = attachments.labelled_line(action_lines.dialogue(user_text), rows)
         if spoken.strip():
-            cm_bridge.save_turn(conv, "user", spoken)
+            _save_memory_turn(conv, "user", spoken, message_id=user_id)
         if spoken.strip() and her_line and not gone(her_id):
-            cm_bridge.save_turn(conv, "assistant", her_line)
+            _save_memory_turn(conv, "assistant", her_line, message_id=her_id)
     threading.Thread(target=work, daemon=True, name="picture-caption").start()
 
 
@@ -6429,8 +6591,8 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
     if pictures:
         _after_picture_turn(conv_now, user_id, user_message, her_line, assistant_id)
     elif spoken.strip():
-        cm_bridge.save_turn(conv_now, "user", spoken)
-        cm_bridge.save_turn(conv_now, "assistant", her_line)
+        _save_memory_turn(conv_now, "user", spoken, message_id=user_id)
+        _save_memory_turn(conv_now, "assistant", her_line, message_id=assistant_id)
     _note_reply_feelings()
     maybe_schedule_trust_rescore()
     return pack, user_id, assistant_id, conv_now
@@ -6814,8 +6976,8 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
         turn.after_english.append(lambda: _after_picture_turn(
             conv_now, user_id, user_message, her_line, assistant_id))
     elif spoken.strip():
-        cm_bridge.save_turn(conv_now, "user", spoken)
-        cm_bridge.save_turn(conv_now, "assistant", her_line)
+        _save_memory_turn(conv_now, "user", spoken, message_id=user_id)
+        _save_memory_turn(conv_now, "assistant", her_line, message_id=assistant_id)
     _note_reply_feelings()
     turn.after_english.append(maybe_schedule_trust_rescore)
 

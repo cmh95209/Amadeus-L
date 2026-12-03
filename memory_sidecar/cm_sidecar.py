@@ -60,6 +60,7 @@ Run: started by the launcher (first run creates venv/ and pip-installs
 requirements.txt); or directly: venv/Scripts/python.exe cm_sidecar.py
 """
 import json, os, random, shutil, sys, threading, time, urllib.request
+from collections import OrderedDict
 from datetime import datetime
 from typing import Optional
 from urllib.error import HTTPError
@@ -72,6 +73,23 @@ EMBED_ADMISSION_MAX_SECONDS = 30.0
 REPLY_BACKGROUND_WAIT_SECONDS = 2.0
 EMBED_MODEL = "Qwen/Qwen3-Embedding-0.6B"
 EMBED_FORMAT = 1  # Bump when the encoding or wire representation changes.
+EMBED_CACHE_SIZE = 64           # bounded LRU of query vectors (~256 KB RAM)
+EMBED_CACHE_MAX_BATCH = 4       # do not evict hot query vectors on large doc batches
+VERBATIM_MARGIN_SECONDS = 120.0 # grace window for legacy active-tab rows matched by time
+PROMPT_SECTION_ORDER = (
+    "user_summary",
+    "user_directives",
+    "user_facts",
+    "episodic",
+    "emotion",
+    "character_info",
+    "conversation_events",
+    "heartbeat",
+    "world",
+    "calendar",
+    "knowledge_graph",
+    "dialogue_style",
+)
 # =============================================================================
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -310,22 +328,87 @@ class STEmbedder(EmbeddingProvider):
         self.wire_fingerprint = (
             f"{EMBED_MODEL}:{revision}:{bits}:{self.dim}:{model.max_seq_length}:{EMBED_FORMAT}"
         )
+        self._cache: OrderedDict = OrderedDict()
+        self._cache_lock = threading.Lock()
+
     @property
     def dim(self):
         return self._model.get_embedding_dimension()
+
+    def _stack_vectors(self, vecs):
+        try:
+            import numpy as np
+            return np.stack([v.copy() for v in vecs], axis=0).astype("float32")
+        except ImportError:
+            return [list(v) for v in vecs]
+
+    def get_cached(self, texts):
+        """Return stacked cached float32 vectors if every text is cached, else None."""
+        if isinstance(texts, str):
+            texts = [texts]
+        else:
+            texts = list(texts)
+        if not texts or EMBED_CACHE_SIZE <= 0:
+            return None
+        with self._cache_lock:
+            hits = []
+            for t in texts:
+                vec = self._cache.get(t)
+                if vec is None:
+                    return None
+                self._cache.move_to_end(t)
+                hits.append(vec)
+        return self._stack_vectors(hits)
+
     def embed(self, texts):
+        cached = self.get_cached(texts)
+        if cached is not None:
+            return cached
         with _embed_admission.encode():
             return self.encode(texts)
 
     def encode(self, texts):
         if isinstance(texts, str):
             texts = [texts]
-        t0 = time.time()
-        try:
-            return self._model.encode(list(texts), normalize_embeddings=True,
+        else:
+            texts = list(texts)
+        if not texts:
+            return self._model.encode([], normalize_embeddings=True,
                                       batch_size=16, show_progress_bar=False).astype("float32")
-        finally:
-            _embed_clock.seconds = getattr(_embed_clock, "seconds", 0.0) + time.time() - t0
+        found = {}
+        missing = []
+        if EMBED_CACHE_SIZE > 0:
+            with self._cache_lock:
+                for t in texts:
+                    if t in found:
+                        continue
+                    vec = self._cache.get(t)
+                    if vec is not None:
+                        self._cache.move_to_end(t)
+                        found[t] = vec
+                    else:
+                        found[t] = None
+                        missing.append(t)
+        else:
+            missing = list(dict.fromkeys(texts))
+        if missing:
+            t0 = time.time()
+            try:
+                encoded = self._model.encode(missing, normalize_embeddings=True,
+                                             batch_size=16, show_progress_bar=False).astype("float32")
+            finally:
+                _embed_clock.seconds = getattr(_embed_clock, "seconds", 0.0) + time.time() - t0
+            for t, vec in zip(missing, encoded):
+                found[t] = vec
+            if EMBED_CACHE_SIZE > 0 and len(missing) <= EMBED_CACHE_MAX_BATCH:
+                with self._cache_lock:
+                    for t, vec in zip(missing, encoded):
+                        if len(t) <= EMBED_MAX_CHARS:
+                            self._cache[t] = vec.copy()
+                            self._cache.move_to_end(t)
+                    while len(self._cache) > EMBED_CACHE_SIZE:
+                        self._cache.popitem(last=False)
+        return self._stack_vectors([found[t] for t in texts])
 
 
 _REASONING_LEVELS = ("off", "low", "medium", "high")
@@ -878,6 +961,7 @@ def _build_engine():
 
             from character_memory.rag.hybrid import HybridSearch
             from character_memory.agent import CharacterAgent
+            from character_memory.prompts import PromptConfig
             from character_memory.memory.character_base import CharacterInfoMemory
             from character_memory.memory.user_facts import UserFactMemory
             from character_memory.memory.episodic import EpisodicMemory
@@ -897,8 +981,11 @@ def _build_engine():
                 EmotionStatus(store),
                 UserDirectiveMemory(store, HybridSearch(_emb)),
             ]
-            agent = CharacterAgent(directory=ASSETS, name="Amadeus", save_directory=DATA_DIR,
-                                   persona=_persona_with_pronouns(), store=store)
+            agent = CharacterAgent(
+                directory=ASSETS, name="Amadeus", save_directory=DATA_DIR,
+                persona=_persona_with_pronouns(), store=store,
+                prompt_config=PromptConfig(section_order=list(PROMPT_SECTION_ORDER)),
+            )
             agent.load(llm=get_llm(), embedder=_emb, memories=memories)
             t1 = time.time()
             agent.build()
@@ -954,6 +1041,7 @@ def _run_learning_worker():
         try:
             if not initialized:
                 _learning_jobs.enqueue_catchup()
+                _learning_jobs.enqueue_profile_refresh()
                 for chat_id in _learning_jobs.unassigned_chats():
                     _start_background_extract(chat_id)
                 initialized = True
@@ -987,44 +1075,110 @@ def _run_learning_worker():
 
 
 # --------------------------------------------------------------------------- #
-# Active-conversation exclusion (two-tier memory, 2026-10-05)
+# Active-conversation pre-ranking filter (verbatim-window aware, thread-safe)
 # --------------------------------------------------------------------------- #
-# The app's prompt already carries the active conversation (recent turns
-# verbatim + rolling summary), so memories learned FROM it must not also be
-# recalled (double injection, and her own words echoed back at her). While
-# the block below is active, every memory recall drops items whose row was
-# stamped with `exclude_chat_id` (user_facts / episodic carry a chat_id
-# column; memories without one - user_summary, emotion, directives - pass
-# through, they cannot be attributed to a single conversation). No library
-# files are modified: each memory's _recall_with_temporal is shadowed on the
-# instance for the duration of the snapshot.
-def _recall_exclude_chat(exclude_chat_id: Optional[str]):
-    import contextlib
-
-    @contextlib.contextmanager
-    def _guard():
-        if not exclude_chat_id:
-            yield
-            return
-        patched = []
-        for mem in agent.memories.values():
-            orig = mem._recall_with_temporal
-
-            def _wrapped(orig=orig):
-                def call(*args, **kwargs):
-                    items = orig(*args, **kwargs)
-                    return [it for it in items
-                            if str(it.metadata.get("chat_id") or "") != exclude_chat_id]
-                return call
-            mem._recall_with_temporal = _wrapped()
-            patched.append((mem, orig))
+# Items from OTHER tabs and global items (user_summary, user_directives,
+# emotion) are always eligible. Items learned from `active_chat_id` are hidden
+# BEFORE top-N ranking and recall-count bumps only while at least one of their
+# source messages is still verbatim in the prompt:
+#   - new mirrors carry `backend_message_id` -> exact match against visible IDs;
+#   - existing legacy rows lack `backend_message_id` -> matched by message time
+#     >= verbatim_since - VERBATIM_MARGIN_SECONDS.
+# Legacy callers passing `exclude_chat_id` without `verbatim_since` or
+# `visible_message_ids` keep the old whole-tab exclusion behaviour.
+def _parse_source_ids(raw) -> list[int]:
+    if not raw:
+        return []
+    if isinstance(raw, str):
         try:
-            yield
-        finally:
-            for mem, orig in patched:
-                mem._recall_with_temporal = orig
+            raw = json.loads(raw)
+        except (ValueError, TypeError):
+            return []
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw:
+        try:
+            out.append(int(item))
+        except (TypeError, ValueError):
+            continue
+    return out
 
-    return _guard()
+
+def _make_active_tab_filter(
+    store_obj,
+    *,
+    active_chat_id: Optional[str] = None,
+    exclude_chat_id: Optional[str] = None,
+    verbatim_since: Optional[float] = None,
+    visible_message_ids: Optional[list[int]] = None,
+    margin_seconds: float = VERBATIM_MARGIN_SECONDS,
+):
+    """Return a pre-ranking predicate ``keep(memory_name, row) -> bool`` or None."""
+    # Legacy whole-tab exclusion (old GET /context callers or no verbatim window given).
+    if exclude_chat_id and verbatim_since is None and visible_message_ids is None:
+        target = str(exclude_chat_id)
+        return lambda _name, row: str(row.get("chat_id") or "") != target
+
+    target_chat = str(active_chat_id) if active_chat_id else None
+    if not target_chat:
+        return None
+    if verbatim_since is None and visible_message_ids is None:
+        return lambda _name, row: str(row.get("chat_id") or "") != target_chat
+
+    visible_set = {int(mid) for mid in (visible_message_ids or ()) if mid is not None}
+    cutoff = (
+        float(verbatim_since) - float(margin_seconds)
+        if verbatim_since is not None
+        else None
+    )
+    msg_info: dict[int, tuple[Optional[int], Optional[float], Optional[float]]] = {}
+    try:
+        cols = set(store_obj.columns("messages"))
+        has_bid = "backend_message_id" in cols
+        sql = (
+            "SELECT id, occurred_at, created_at, backend_message_id FROM messages WHERE chat_id = ?"
+            if has_bid
+            else "SELECT id, occurred_at, created_at FROM messages WHERE chat_id = ?"
+        )
+        for mrow in store_obj.execute(sql, [target_chat]):
+            bid = mrow.get("backend_message_id") if has_bid else None
+            msg_info[int(mrow["id"])] = (
+                int(bid) if bid is not None else None,
+                mrow.get("occurred_at"),
+                mrow.get("created_at"),
+            )
+    except Exception:
+        msg_info = {}
+
+    def _keep(_mem_name: str, row: dict) -> bool:
+        if str(row.get("chat_id") or "") != target_chat:
+            return True
+        source_ids = _parse_source_ids(row.get("source_message_ids"))
+        matched_any = False
+        for smid in source_ids:
+            info = msg_info.get(smid)
+            if info is None:
+                continue
+            matched_any = True
+            backend_id, occurred_at, created_at = info
+            if backend_id is not None:
+                if backend_id in visible_set:
+                    return False
+                continue
+            msg_time = occurred_at if occurred_at is not None else created_at
+            if cutoff is None:
+                return False
+            if msg_time is None or float(msg_time) >= cutoff:
+                return False
+        if matched_any:
+            return True
+        row_time = row.get("occurred_at") if row.get("occurred_at") is not None else row.get("created_at")
+        if cutoff is not None and row_time is not None:
+            return float(row_time) < cutoff
+        return False
+
+    return _keep
 
 
 # --------------------------------------------------------------------------- #
@@ -1040,6 +1194,18 @@ class SaveIn(BaseModel):
     user: str = USER_ID
     title: str = ""
     occurred_at: Optional[float] = None
+    backend_message_id: Optional[int] = None
+
+
+class ContextIn(BaseModel):
+    chat_id: str
+    user: str = USER_ID
+    memories: Optional[str] = None
+    query: Optional[str] = None
+    active_chat_id: Optional[str] = None
+    exclude_chat_id: Optional[str] = None
+    verbatim_since: Optional[float] = None
+    visible_message_ids: Optional[list[int]] = None
 
 
 def _get_or_create_chat(chat_id: str, user: str, title: str):
@@ -1063,7 +1229,12 @@ def _process_save(req) -> "tuple[int, bool]":
         raise ValueError("empty content")
     with _write_lock:
         chat = _get_or_create_chat(req.chat_id, req.user, req.title)
-        chat.add_message(req.role, req.content, occurred_at=req.occurred_at)
+        chat.add_message(
+            req.role,
+            req.content,
+            occurred_at=req.occurred_at,
+            backend_message_id=getattr(req, "backend_message_id", None),
+        )
     un = len(chat.unextracted())
     started = False
     if (req.role == "user" and un >= EXTRACT_INTERVAL
@@ -1132,50 +1303,175 @@ def save(req: SaveIn):
             "unextracted": un, "extraction_started": started}
 
 
+def _run_context(
+    chat_id: str,
+    *,
+    user: str = USER_ID,
+    memories: Optional[str] = None,
+    query: Optional[str] = None,
+    active_chat_id: Optional[str] = None,
+    exclude_chat_id: Optional[str] = None,
+    verbatim_since: Optional[float] = None,
+    visible_message_ids: Optional[list[int]] = None,
+) -> dict:
+    if not _engine_state["ready"]:
+        return {
+            "chat_id": chat_id,
+            "context_text": "",
+            "sections": {},
+            "note": "memory engine still loading - baseline until it is ready",
+            "meta": {"status": "loading"},
+        }
+    from character_memory.memory.structured import recall_row_filter
+
+    t0 = time.time()
+    requested_types = (
+        [m.strip() for m in memories.split(",") if m.strip()]
+        if memories
+        else None
+    )
+    query_text = (query or "").strip()
+    embed_text = query_text[:EMBED_MAX_CHARS] if query_text else ""
+    chat = agent.load_chat(chat_id)
+
+    if embed_text:
+        prior = chat.messages() if chat is not None else []
+        target = prior + [{"role": "user", "content": embed_text, "occurred_at": time.time()}]
+        effective_types = requested_types
+    else:
+        n_user = 0
+        if chat is not None:
+            n_user = agent.store.execute(
+                "SELECT COUNT(*) AS n FROM messages WHERE chat_id = ? AND role = 'user'",
+                [chat_id],
+            )[0]["n"]
+        if chat is not None and n_user > 0:
+            target = chat
+            effective_types = requested_types
+        else:
+            # Brand-new tab (before its first mirrored turn): still serve the
+            # learned user profile if one exists and was requested.
+            summary_mem = agent.memories.get("user_summary")
+            want_summary = requested_types is None or "user_summary" in requested_types
+            if want_summary and summary_mem is not None and summary_mem.get_summary(user) is not None:
+                target = ""
+                effective_types = ["user_summary"]
+            else:
+                return {
+                    "chat_id": chat_id,
+                    "context_text": "",
+                    "sections": {},
+                    "meta": {
+                        "status": "empty",
+                        "sections": {},
+                        "chars": 0,
+                        "elapsed_ms": int((time.time() - t0) * 1000),
+                        "embed_ms": 0,
+                    },
+                }
+
+    opts: dict = {}
+    if effective_types is not None:
+        opts["memory_types"] = effective_types
+    row_filter = _make_active_tab_filter(
+        agent.store,
+        active_chat_id=active_chat_id,
+        exclude_chat_id=exclude_chat_id,
+        verbatim_since=verbatim_since,
+        visible_message_ids=visible_message_ids,
+        margin_seconds=VERBATIM_MARGIN_SECONDS,
+    )
+    learning = bool(_extracting_chats)
+    _embed_clock.seconds = 0.0
+    query_vector = None
+    embedding_fingerprint = None
+    with _embed_admission.foreground():
+        if not _embed_admission.wait_for_background(REPLY_BACKGROUND_WAIT_SECONDS):
+            return {
+                "chat_id": chat_id,
+                "context_text": "",
+                "sections": {},
+                "note": "embedder busy",
+                "meta": {"status": "busy", "elapsed_ms": int((time.time() - t0) * 1000)},
+            }
+        if embed_text and _emb is not None:
+            try:
+                vecs = _emb.embed([embed_text])
+                query_vector = [round(float(x), 5) for x in vecs[0]]
+                embedding_fingerprint = _emb.wire_fingerprint
+            except Exception as exc:
+                log(f"context query embed failed: {type(exc).__name__}")
+        with recall_row_filter(row_filter):
+            snap = agent.build_context_snapshot(target, user_id=user, **opts)
+    text = "\n\n".join(snap.sections.values())
+    meta_sections = {}
+    for sec_name, rec in snap.recalls.items():
+        entries = []
+        for it in rec.items:
+            rid = it.metadata.get("id")
+            entries.append({
+                "id": int(rid) if rid is not None else None,
+                "score": round(float(it.score), 3),
+                "chat_id": (
+                    str(it.metadata.get("chat_id"))
+                    if it.metadata.get("chat_id") is not None
+                    else None
+                ),
+            })
+        meta_sections[sec_name] = entries
+    elapsed_ms = int((time.time() - t0) * 1000)
+    embed_ms = int(_embed_clock.seconds * 1000)
+    meta = {
+        "status": "ok" if text else "empty",
+        "sections": meta_sections,
+        "chars": len(text),
+        "elapsed_ms": elapsed_ms,
+        "embed_ms": embed_ms,
+    }
+    log(f"context chat={chat_id}: {len(text)} chars, {len(snap.sections)} "
+        f"sections, {time.time()-t0:.2f}s (embedder {_embed_clock.seconds:.2f}s"
+        f"{', while learning' if learning else ''})")
+    out = {
+        "chat_id": chat_id,
+        "context_text": text,
+        "sections": snap.sections,
+        "context_order": list(snap.sections),
+        "meta": meta,
+    }
+    if query_vector is not None:
+        out["embedding_fingerprint"] = embedding_fingerprint
+        out["query_vector"] = query_vector
+        out["query_embedded_text"] = embed_text
+    return out
+
+
 @app.get("/context")
 def context(chat_id: str, user: str = USER_ID,
             memories: Optional[str] = None,
             exclude_chat_id: Optional[str] = None):
-    """Rendered memory block for the chat (query = its latest user message).
-    Empty string = nothing to recall -> the caller's prompt stays
-    byte-identical to the no-memory baseline (the answer while the engine
-    is still loading, too).
+    """Legacy GET endpoint kept for backward compatibility with older callers."""
+    return _run_context(
+        chat_id,
+        user=user,
+        memories=memories,
+        exclude_chat_id=exclude_chat_id,
+    )
 
-    exclude_chat_id (two-tier memory, 2026-10-05): the app passes the ACTIVE
-    conversation's id - that conversation is already in its prompt (recent
-    turns verbatim + rolling summary), so memories learned FROM it are dropped
-    here; everything from other conversations / before this one is kept."""
-    if not _engine_state["ready"]:
-        return {"chat_id": chat_id, "context_text": "", "sections": {},
-                "note": "memory engine still loading - baseline until it is ready"}
-    t0 = time.time()
-    chat = agent.load_chat(chat_id)
-    if chat is None:
-        return {"chat_id": chat_id, "context_text": "", "sections": {}}
-    n_user = agent.store.execute(
-        "SELECT COUNT(*) AS n FROM messages WHERE chat_id = ? AND role = 'user'",
-        [chat_id])[0]["n"]
-    if n_user == 0:
-        return {"chat_id": chat_id, "context_text": "", "sections": {}}
-    opts: dict = {}
-    if memories:
-        # Comma-separated memory names, e.g. 'user_facts,episodic,emotion'.
-        # Lets the bridge choose which sections land in the prompt.
-        opts["memory_types"] = [m.strip() for m in memories.split(",") if m.strip()]
-    learning = bool(_extracting_chats)
-    _embed_clock.seconds = 0.0
-    with _embed_admission.foreground():
-        if not _embed_admission.wait_for_background(REPLY_BACKGROUND_WAIT_SECONDS):
-            return {"chat_id": chat_id, "context_text": "", "sections": {},
-                    "note": "embedder busy"}
-        with _recall_exclude_chat(exclude_chat_id):
-            snap = agent.build_context_snapshot(chat, user_id=user, **opts)
-    text = "\n\n".join(snap.sections.values())
-    log(f"context chat={chat_id}: {len(text)} chars, {len(snap.sections)} "
-        f"sections, {time.time()-t0:.2f}s (embedder {_embed_clock.seconds:.2f}s"
-        f"{', while learning' if learning else ''})")
-    return {"chat_id": chat_id, "context_text": text,
-            "sections": snap.sections, "context_order": list(snap.sections)}
+
+@app.post("/context")
+def context_post(req: ContextIn):
+    """JSON /context endpoint: searches with the current user message, applies
+    the verbatim-window pre-ranking filter, and returns the query vector."""
+    return _run_context(
+        req.chat_id,
+        user=req.user,
+        memories=req.memories,
+        query=req.query,
+        active_chat_id=req.active_chat_id,
+        exclude_chat_id=req.exclude_chat_id,
+        verbatim_since=req.verbatim_since,
+        visible_message_ids=req.visible_message_ids,
+    )
 
 
 @app.post("/extract")
@@ -1238,6 +1534,13 @@ def embed_endpoint(req: EmbedIn):
     if not texts:
         return {"ok": True, "vectors": []}
     try:
+        cached = _emb.get_cached(texts)
+        if cached is not None:
+            return {
+                "ok": True,
+                "embedding_fingerprint": _emb.wire_fingerprint,
+                "vectors": [[round(float(x), 5) for x in v] for v in cached],
+            }
         wait = min(EMBED_ADMISSION_MAX_SECONDS, max(0.0, req.wait_seconds))
         with _embed_admission.encode(wait) as admitted:
             if not admitted:

@@ -33,6 +33,7 @@ ENABLED = True
 SIDECAR_URL = os.environ.get("CM_SIDECAR_URL", "http://127.0.0.1:9870").rstrip("/")
 TIMEOUT = 1.5              # seconds for one message; slower -> word rules
 SEARCH_EMBED_TIMEOUT = 1.5 # seconds the search reader may wait for ranking
+EMBED_WAIT_MARGIN = 0.1    # headroom below HTTP timeout so sidecar replies before urllib aborts
 WARM_TIMEOUT = 30.0        # the one-off example fetch (in the background)
 WARM_CHUNK = 16            # bound CPU time per request, including the recall examples
 WARM_RETRY_SECONDS = 60    # sidecar not ready yet -> try again after this
@@ -296,9 +297,10 @@ def _all_examples() -> list:
 
 
 def _http_embed(texts, timeout, *, with_fingerprint=False):
+    wait_seconds = max(0.0, float(timeout) - EMBED_WAIT_MARGIN)
     req = urllib.request.Request(
         SIDECAR_URL + "/embed", data=json.dumps({"texts": list(texts),
-                                                 "wait_seconds": timeout / 2}).encode("utf-8"),
+                                                 "wait_seconds": wait_seconds}).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))

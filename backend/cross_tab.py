@@ -28,6 +28,7 @@ import json
 import math
 import os
 import re
+import time
 import unicodedata
 from dataclasses import dataclass
 from datetime import datetime
@@ -55,7 +56,8 @@ SEARCH_UNIQUE_HITS = 2         # a rare NAME this unique is a match on its own
 SEARCH_TAIL_SHARE = 0.5        # other matches need at least this share of the best one's score
 SEARCH_COMMON_SHARE = 0.08     # a term in more than this share of exchanges = stop word ...
 SEARCH_COMMON_MIN = 12         # ... and in more than this many (small histories)
-SEARCH_MAX_TERMS = 40          # query terms used at most
+SEARCH_MAX_TERMS = 40          # rarest non-common query terms kept at most
+SEARCH_SCAN_TERMS = 256        # bounded scan of unique query terms before dropping common words
 SEARCH_RANK_OFFSET = 5         # reciprocal-rank fusion balances keyword and semantic hits
 SEARCH_RENDER_POOL = 128       # candidates rechecked against the transcript before rendering
 PASSAGE_CHARS = 160
@@ -303,7 +305,7 @@ def _unspaced(ch: str) -> bool:
     return hit
 
 
-def query_terms(text: str) -> List[str]:
+def query_terms(text: str, *, limit: Optional[int] = SEARCH_MAX_TERMS) -> List[str]:
     """Search terms, in any language: whole words where the script uses
     spaces, 2-letter pieces where it does not (a run mixing both is split at
     the change). Single letters are dropped."""
@@ -326,7 +328,9 @@ def query_terms(text: str) -> List[str]:
         if t not in seen:
             seen.add(t)
             out.append(t)
-    return out[:SEARCH_MAX_TERMS]
+            if limit is not None and len(out) >= limit:
+                break
+    return out
 
 
 def name_terms(text: str) -> set:
@@ -372,20 +376,36 @@ def _candidates(ids=None) -> List[dict]:
 
 
 def _keyword_ranks(query, units):
-    terms = query_terms(query)
-    if not terms or not units:
-        return [], {}, set()
+    scanned = query_terms(query, limit=SEARCH_SCAN_TERMS)
+    scanned_count = len(scanned)
+    if not scanned or not units:
+        return [], {}, set(), [], scanned_count
     n = len(units)
-    tests = {t: _matcher(t) for t in terms}
-    hits = {t: [i for i, u in enumerate(units) if tests[t](u["text"])] for t in terms}
-    weights = {}
-    for t, where in hits.items():
-        df = len(where)
-        if df == 0 or df > max(SEARCH_COMMON_MIN, SEARCH_COMMON_SHARE * n):
-            continue                     # never used before, or a stop word here
-        weights[t] = math.log((n + 1) / (df + 0.5))
-    if not weights:
-        return [], {}, set()
+    common_cut = max(SEARCH_COMMON_MIN, SEARCH_COMMON_SHARE * n)
+    surviving = []  # (df, query_pos, term, hit_indices)
+    for pos, t in enumerate(scanned):
+        test = _matcher(t)
+        where = []
+        too_common = False
+        for i, u in enumerate(units):
+            if test(u["text"]):
+                where.append(i)
+                if len(where) > common_cut:
+                    too_common = True
+                    break
+        if too_common or not where:
+            continue  # never used before, or a stop word here
+        surviving.append((len(where), pos, t, where))
+    if not surviving:
+        return [], {}, set(), [], scanned_count
+    # Keep the SEARCH_MAX_TERMS rarest non-common terms (lowest df, tie-broken
+    # by query order), then restore original query order so _cue_group_count
+    # keeps adjacent unspaced bigrams grouped accurately.
+    rarest = sorted(surviving, key=lambda item: (item[0], item[1]))[:SEARCH_MAX_TERMS]
+    rarest.sort(key=lambda item: item[1])
+    kept_terms = [t for _, _, t, _ in rarest]
+    hits = {t: where for _, _, t, where in rarest}
+    weights = {t: math.log((n + 1) / (df + 0.5)) for df, _, t, _ in rarest}
     # The topic is carried by the RARE words of the query (rare in this
     # user's own history - so it works the same in every language). A match
     # must hold one of them, plus a second query word unless that rare word
@@ -395,7 +415,7 @@ def _keyword_ranks(query, units):
     names = name_terms(query)
     rare = {t for t in weights if len(hits[t]) <= rare_cut}
     if not rare:
-        return [], {}, set()
+        return [], {}, set(), kept_terms, scanned_count
     score: Dict[int, float] = {}
     cues: Dict[int, set] = {}
     unique: Dict[int, bool] = {}
@@ -408,11 +428,11 @@ def _keyword_ranks(query, units):
     holders = {i for t in rare for i in hits[t]}
     good = [i for i in holders if _distinct_cues(cues[i]) or unique.get(i)]
     if not good:
-        return [], cues, rare
+        return [], cues, rare, kept_terms, scanned_count
     best = max(score[i] for i in good)
     ranked = sorted((i for i in good if score[i] >= SEARCH_TAIL_SHARE * best),
                     key=lambda i: (score[i], units[i]["first"]["id"]), reverse=True)
-    return ranked, cues, rare
+    return ranked, cues, rare, kept_terms, scanned_count
 
 
 def _distinct_cues(cues):
@@ -514,10 +534,32 @@ class ReplySearch:
         self.now = now
         self.tabs = None
         self.semantic = None
+        self.seeded_embedded = None
+        self.vector_reused = False
         self.ranks = {}
+        self.last_diag = None
+
+    def seed_vector(self, fingerprint, vector, *, query_text=None) -> bool:
+        """Accept a precomputed fingerprinted query vector from /context so chat
+        search skips a second /embed round-trip when the query text matches."""
+        if not fingerprint or not vector:
+            return False
+        expected = vectors._embedding_prefix((self.query or "").strip())
+        if not expected:
+            return False
+        if query_text is not None:
+            actual = (str(query_text) or "").strip()
+            if actual != expected:
+                return False
+        normalized = vectors.normalize_query_vector(fingerprint, vector)
+        if normalized is None:
+            return False
+        self.seeded_embedded = normalized
+        self.vector_reused = True
+        return True
 
     def prefetch(self):
-        if self.answering_id is not None:
+        if self.answering_id is not None and self.seeded_embedded is None:
             self.semantic = vectors.begin_query(self.query, frozenset(), store.PATH_TO_MEMORY,
                                                 prefetch=True)
 
@@ -532,7 +574,15 @@ class ReplySearch:
                 self.excluded.update(r["id"] for r in rows if r["id"] >= self.answering_id)
             self.tabs = moment.exchanges(rows)
             if self.semantic is None:
-                self.semantic = vectors.begin_query(self.query, self.excluded | visible, store.PATH_TO_MEMORY)
+                if self.seeded_embedded is not None:
+                    self.semantic = vectors.begin_query(
+                        self.query, self.excluded | visible, store.PATH_TO_MEMORY,
+                        embedded=self.seeded_embedded,
+                    )
+                else:
+                    self.semantic = vectors.begin_query(
+                        self.query, self.excluded | visible, store.PATH_TO_MEMORY,
+                    )
         masked = self.excluded | visible
         matches = self.semantic.hits(masked) if self.semantic else {}
         units, positions = [], []
@@ -544,7 +594,7 @@ class ReplySearch:
                                      for row in rows)
                     units.append({"first": rows[0], "rows": rows, "text": _normal(text)})
                     positions.append((tab, index))
-        keyword, cues, rare = _keyword_ranks(self.query, units)
+        keyword, cues, rare, kept_terms, scanned_count = _keyword_ranks(self.query, units)
         keyword_set = set(keyword)
         semantic = {}
         all_scores = {}
@@ -583,17 +633,27 @@ class ReplySearch:
                 matched = max(rows, key=lambda row: sum(test(_normal(_her_line(row))) for test in tests))["id"]
             ranked.append(_Anchor(tab, index, rows, matched, semantic.get(i, (0.0,))[0],
                                   fused[i], i in keyword_set, lexical, lexical & rare))
-        self.ranks[cache_key] = ranked, all_scores
-        return ranked, all_scores
+        result = ranked, all_scores, kept_terms, scanned_count
+        self.ranks[cache_key] = result
+        return result
 
-    def _scenes(self, verbatim_message_ids, prompt_messages, direct):
-        anchors, scores = self._rank(verbatim_message_ids, include_direct_fallback=direct is not False)
+    def _scenes(self, verbatim_message_ids, prompt_messages, direct, *, diag_sink=None):
+        anchors, scores, kept_terms, scanned_count = self._rank(
+            verbatim_message_ids, include_direct_fallback=direct is not False)
+        if diag_sink is not None:
+            diag_sink["terms_kept"] = len(kept_terms)
+            diag_sink["terms_scanned"] = scanned_count
+            if scores:
+                top_sorted = sorted(scores.items(), key=lambda kv: (kv[1], kv[0]), reverse=True)
+                diag_sink["top_candidates"] = [(mid, round(cos, 3)) for mid, cos in top_sorted[:3]]
         if not anchors:
             return
-        embedded = getattr(self.semantic, "embedded", None)
+        embedded = getattr(self.semantic, "embedded", None) or self.seeded_embedded
         fingerprint, vector = embedded if embedded else (None, meaning.cached_vector(self.query))
         if direct is None:
             direct = moment.direct_question(vector) is True
+        if diag_sink is not None:
+            diag_sink["direct"] = bool(direct)
         if not direct and self.answering_id is None:
             return
 
@@ -606,7 +666,7 @@ class ReplySearch:
             nearby.update((row["id"], row) for exchange in candidate.tab[lo:hi] for row in exchange.rows)
         fresh = {r["id"]: r for r in _candidates(tuple(nearby))}
         indexed = vectors.scene_vectors(store.PATH_TO_MEMORY, list(fresh.values()), fingerprint)
-        terms = query_terms(self.query)
+        terms = kept_terms or query_terms(self.query)
         term_set = set(terms)
         latest = _latest_users() if not direct else ()
         safe = {}
@@ -695,8 +755,11 @@ class ReplySearch:
     def block(self, verbatim_message_ids=(), prompt_messages=(), *, budget=None, fits=None,
               count=None, direct=None):
         """Render one fresh scene inside the actual call's remaining room."""
+        t0 = time.monotonic()
+        diag = {"outcome": "none", "vector_reused": self.vector_reused}
         try:
             if not search_on():
+                self.last_diag = {"outcome": "off"}
                 return None
             budget = STANDALONE_SEARCH_BUDGET if budget is None else budget
             count = count or _tokens
@@ -705,9 +768,13 @@ class ReplySearch:
                 return count(text) <= budget and (fits is None or fits(text))
 
             if not within_budget(SEARCH_LABEL):
+                diag["outcome"] = "budget_skip"
+                diag["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
+                self.last_diag = diag
                 return None
+            cadence_blocked = False
             for anchor, scene, rows_for, passage, user_led, latest, weak in self._scenes(
-                    verbatim_message_ids, prompt_messages, direct):
+                    verbatim_message_ids, prompt_messages, direct, diag_sink=diag):
                 rendered = moment.render(scene, anchor.exchange, anchor.matched, self.current,
                                          rows_for, _her_line, passage, within_budget,
                                          now=self.now, weak=weak, user_led=user_led)
@@ -718,8 +785,31 @@ class ReplySearch:
                     continue
                 keys = frozenset(exchange.key for exchange in scene)
                 if user_led or moment.cadence.claim(store.PATH_TO_MEMORY, self.answering_id, latest, keys):
+                    diag.update(
+                        outcome="hit",
+                        conv_id=anchor.exchange.first.get("conversation_id"),
+                        anchor_id=anchor.matched,
+                        cosine=round(float(anchor.cosine), 3),
+                        keyword=bool(anchor.keyword),
+                        direct=bool(user_led),
+                        elapsed_ms=int((time.monotonic() - t0) * 1000),
+                    )
+                    self.last_diag = diag
                     return {"role": "system", "content": rendered}
+                cadence_blocked = True
+            sem_status = getattr(self.semantic, "status", None)
+            if cadence_blocked:
+                diag["outcome"] = "cadence_skip"
+            elif sem_status in ("timeout", "busy"):
+                diag["outcome"] = sem_status
+            else:
+                diag["outcome"] = "none"
+            diag["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
+            self.last_diag = diag
         except Exception as exc:
+            diag["outcome"] = "error"
+            diag["elapsed_ms"] = int((time.monotonic() - t0) * 1000)
+            self.last_diag = diag
             print(f"[Amadeus] transcript recall skipped: {type(exc).__name__}")
         return None
 
@@ -736,7 +826,7 @@ def search(query, conversation_id=None, limit=SEARCH_RESULTS, *, verbatim_messag
     reply = prepare_search(query, conversation_id, excluded_ids=excluded_ids)
     if reply is None or limit <= 0:
         return []
-    ranked, _ = reply._rank(verbatim_message_ids)
+    ranked, *_ = reply._rank(verbatim_message_ids)
     fresh = {row["id"]: row for row in _candidates([r["id"] for candidate in ranked for r in candidate.rows])}
     found = []
     for candidate in ranked:

@@ -750,5 +750,126 @@ class BudgetAndLearnTests(_Base):
             self.assertEqual(learn.call_count, 1)
 
 
+class LongMessageTermCapAndDiagTests(_Base):
+    """Items E, F, D: 40-rarest term cap + scene terms, vector handoff + timeout, privacy-safe diag."""
+
+    def _filler_history(self, filler_words):
+        lines = []
+        phrase = " ".join(filler_words)
+        for i in range(25):
+            lines += [("user", f"{phrase} filler{i}"), ("assistant", f"{phrase} ok{i}")]
+        self._tab("Chit-chat", lines, day="2026-11-01 10:00")
+
+    def test_en_long_message_drops_common_words_before_40_term_cap_and_reuses_in_scenes(self):
+        common = [f"commonword{i:02d}" for i in range(45)]
+        self._filler_history(common)
+        self._tab("Birthday", [
+            ("user", "My cobalt telescope birthday lantern is in November"),
+            ("assistant", "Noted.", "覚えたよ。"),
+        ], day="2026-11-05 19:00")
+        # Rare topic words sit AFTER 45 common words (past the old 40-term prefix slice!).
+        query = " ".join(common) + " cobalt telescope birthday lantern"
+        hits = cross_tab.search(query)
+        self.assertTrue(hits)
+        self.assertIn("cobalt telescope", hits[0]["user"])
+        # Scene rendering also uses the kept rarest terms (not raw first-40 query_terms).
+        reply = cross_tab.prepare_search(query, self.current, answering_id=99999)
+        block = reply.block((), (), direct=True)
+        self.assertIsNotNone(block)
+        self.assertIn("cobalt telescope", block["content"])
+        self.assertEqual(reply.last_diag["outcome"], "hit")
+        self.assertLessEqual(reply.last_diag["terms_kept"], cross_tab.SEARCH_MAX_TERMS)
+        self.assertGreater(reply.last_diag["terms_scanned"], cross_tab.SEARCH_MAX_TERMS)
+
+    def test_ja_and_zh_long_messages_find_rare_bigrams_past_position_40(self):
+        ja_common = "今日は天気がとても良くて散歩しながらコーヒーを飲んで映画を見て音楽を聴いてゆっくり過ごしたよ"
+        zh_common = "今天天气真的特别好我们散步喝咖啡看电影听音乐聊了很多日常琐事还去超市买菜做饭觉得非常开心愉快"
+        lines = []
+        for i in range(25):
+            lines += [("user", f"{ja_common} {zh_common} {i}"),
+                      ("assistant", f"{ja_common} {zh_common} {i}")]
+        self._tab("Daily", lines, day="2026-11-01 10:00")
+        self._tab("Special", [
+            ("user", "誕生日の紫陽花マグカップは十月九日だよ"),
+            ("assistant", "覚えておくよ", "覚えておくよ"),
+            ("user", "生日的琥珀灯笼挂在阳台"),
+            ("assistant", "记住了", "覚えてる"),
+        ], day="2026-11-05 12:00")
+        ja_hits = cross_tab.search(ja_common + " 誕生日の紫陽花マグカップ")
+        self.assertTrue(ja_hits)
+        self.assertIn("紫陽花", ja_hits[0]["user"])
+        zh_hits = cross_tab.search(zh_common + " 生日的琥珀灯笼")
+        self.assertTrue(zh_hits)
+        self.assertIn("琥珀灯笼", zh_hits[0]["user"])
+
+    def test_vector_handoff_seeds_search_without_second_embed_and_reports_timeout(self):
+        import meaning
+        import recall_diag
+
+        self._tab("MemoryTab", [("user", "Secret sapphire birthday cake"), ("assistant", "Nice.")],
+                  day="2026-11-05 10:00")
+        reply = cross_tab.prepare_search("When is my birthday?", self.current, answering_id=99999)
+        self.assertTrue(reply.seed_vector("fp-1", [0.6, 0.8], query_text="When is my birthday?"))
+        self.assertTrue(reply.vector_reused)
+        self.assertIsNotNone(reply.seeded_embedded)
+        # Mismatched query text is rejected safely.
+        self.assertFalse(reply.seed_vector("fp-1", [0.6, 0.8], query_text="totally different text"))
+
+        # Verify begin_query receives the seeded embedded vector (no second /embed call).
+        captured = {}
+
+        def fake_begin(text, excluded, transcript, *, prefetch=False, embedded=None):
+            captured["embedded"] = embedded
+            return SimpleNamespace(hits=lambda _m: {}, embedded=embedded, status="timeout")
+
+        with patch.object(vectors, "begin_query", side_effect=fake_begin):
+            self.assertIsNone(reply.block((), (), direct=False))
+        self.assertEqual(captured["embedded"], reply.seeded_embedded)
+        self.assertEqual(reply.last_diag["outcome"], "timeout")
+        self.assertTrue(reply.last_diag["vector_reused"])
+
+        # Privacy check: recall_diag line must NEVER contain user or chat text.
+        diag = recall_diag.ReplyRecallDiag(
+            conversation_id=self.current,
+            sidecar={"status": "ok", "chars": 420, "elapsed_ms": 180,
+                     "sections": {"user_summary": [{"id": 1, "score": 1.0}],
+                                  "user_facts": [{"id": 159, "score": 0.84}]},
+                     "vector_handed_off": True},
+            search=reply.last_diag,
+        )
+        line = recall_diag.emit(diag)
+        self.assertIsNotNone(line)
+        self.assertIn("sidecar=ok", line)
+        self.assertIn("facts=[159:0.84]", line)
+        self.assertIn("search=timeout", line)
+        self.assertNotIn("birthday", line.lower())
+        self.assertNotIn("sapphire", line.lower())
+        # Emits ONCE per reply (retries do not print a second line).
+        self.assertIsNone(recall_diag.emit(diag))
+
+        # Verify meaning._http_embed no longer halves the wait budget.
+        posted = {}
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return b'{"ok": true, "vectors": [[1.0, 0.0]], "embedding_fingerprint": "fp-1"}'
+
+        def fake_urlopen(req, timeout=None):
+            posted["body"] = json.loads(req.data.decode("utf-8"))
+            posted["timeout"] = timeout
+            return _Resp()
+
+        import json
+        with patch.object(meaning.urllib.request, "urlopen", side_effect=fake_urlopen):
+            meaning._http_embed(["hello"], 1.2, with_fingerprint=True)
+        self.assertAlmostEqual(posted["body"]["wait_seconds"], 1.2 - meaning.EMBED_WAIT_MARGIN)
+
+
 if __name__ == "__main__":
     unittest.main()

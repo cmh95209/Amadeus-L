@@ -383,3 +383,344 @@ def test_checkpoint_survives_write_and_index_failures(db, monkeypatch):
     assert db.processed(message_id)
     assert len(client.calls) == 1
     assert len(db.memories["user_facts"].all_rows()) == 1
+
+
+class _SearchFakeIndex(FakeIndex):
+    """Minimal hybrid index stub that records allowed_ids and returns scored hits."""
+
+    def __init__(self, scores_by_id, embedder=None):
+        self.scores_by_id = dict(scores_by_id)
+        self.embedder = embedder
+        self.last_allowed_ids = None
+
+    def search(self, query, k=5, where=None, allowed_ids=None):
+        self.last_allowed_ids = None if allowed_ids is None else set(allowed_ids)
+        out = []
+        for rid, score in sorted(self.scores_by_id.items(), key=lambda kv: kv[1], reverse=True):
+            if allowed_ids is not None and rid not in allowed_ids:
+                continue
+            out.append(SimpleNamespace(score=score, metadata={"id": rid, "normalized_relevance": score}))
+            if len(out) >= k:
+                break
+        return out
+
+
+class _ProfileFakeLLM:
+    """Stub LLM supporting both full extraction schemas and profile-only refresh schemas."""
+
+    def __init__(self, **values):
+        self.values = values
+        self.calls = []
+
+    def chat_structured(self, messages, schema):
+        self.calls.append(messages)
+        props = schema["properties"]
+        out = {}
+        for field, spec in props.items():
+            if field in self.values:
+                out[field] = deepcopy(self.values[field])
+            elif spec.get("type") == "array":
+                out[field] = []
+            elif field == "emotion_deltas":
+                mood = spec["properties"]["current_mood"]
+                out[field] = {
+                    "current_mood": {axis: 0.0 for axis in mood["required"]},
+                    "users": [],
+                }
+        return out
+
+
+def test_pre_limit_filter_preserves_top_slots_and_skips_recall_bump(cm, tmp_path):
+    store = cm.store(str(tmp_path / "filter.sqlite3"))
+    try:
+        cm.chats(store)
+        index = _SearchFakeIndex({})
+        facts = cm.facts(store, index)
+        old_id = facts.add_fact("Ada", "Ada's birthday is October 9.", importance=0.9, chat_id="16")
+        recent_ids = [
+            facts.add_fact("Ada", f"Recent verbatim fact {i}.", importance=0.9, chat_id="16")
+            for i in range(4)
+        ]
+        index.scores_by_id = {old_id: 0.70, **{rid: 0.99 - i * 0.01 for i, rid in enumerate(recent_ids)}}
+
+        structured_mod = import_module("character_memory.memory.structured")
+        with structured_mod.recall_row_filter(lambda _name, row: int(row["id"]) == old_id):
+            items = facts.recall("birthday", "Ada", limit=2, state_changing=True)
+
+        assert [item.metadata["id"] for item in items] == [old_id]
+        assert index.last_allowed_ids == {old_id}
+        assert facts.get_row(old_id)["recall_count"] == 1
+        for rid in recent_ids:
+            assert facts.get_row(rid)["recall_count"] == 0
+    finally:
+        store.close()
+
+
+def test_active_tab_filter_time_id_cutoff_and_legacy_exclude(db):
+    import json
+    from typing import Optional
+    chat = db.chats.create_chat("Ada")
+    old_legacy_mid = db.message(chat, when=NOW - 3600, content="Birthday is October 9")
+    new_legacy_mid = db.message(chat, when=NOW - 30, content="Just said something")
+    chat.add_message("user", "Scrolled out exact", occurred_at=NOW - 10, backend_message_id=10)
+    scrolled_mid = db.store.select("messages", order_by="id DESC", limit=1)[0]["id"]
+    chat.add_message("user", "Still visible exact", occurred_at=NOW - 5000, backend_message_id=20)
+    visible_mid = db.store.select("messages", order_by="id DESC", limit=1)[0]["id"]
+
+    scope = sidecar_functions(
+        ("_parse_source_ids", "_make_active_tab_filter"),
+        json=json, Optional=Optional, VERBATIM_MARGIN_SECONDS=120.0,
+    )
+    filt = scope["_make_active_tab_filter"](
+        db.store,
+        active_chat_id=chat.id,
+        verbatim_since=NOW - 60,
+        visible_message_ids=[20, 21],
+        margin_seconds=120.0,
+    )
+    # Legacy row older than verbatim_since - margin -> kept.
+    assert filt("user_facts", {"chat_id": chat.id, "source_message_ids": json.dumps([old_legacy_mid])})
+    # Legacy row within verbatim_since - margin -> hidden.
+    assert not filt("user_facts", {"chat_id": chat.id, "source_message_ids": json.dumps([new_legacy_mid])})
+    # New mirror with backend_message_id NOT in visible -> kept even if timestamp is recent.
+    assert filt("user_facts", {"chat_id": chat.id, "source_message_ids": json.dumps([scrolled_mid])})
+    # New mirror with backend_message_id IN visible -> hidden even if timestamp is old.
+    assert not filt("user_facts", {"chat_id": chat.id, "source_message_ids": json.dumps([visible_mid])})
+    # Multi-source item with one scrolled + one visible -> hidden.
+    assert not filt("user_facts", {"chat_id": chat.id, "source_message_ids": json.dumps([scrolled_mid, visible_mid])})
+    # Other tab and global items -> always kept.
+    assert filt("user_facts", {"chat_id": "other-tab", "source_message_ids": json.dumps([visible_mid])})
+    assert filt("user_summary", {"chat_id": None})
+
+    # Legacy GET exclude_chat_id without verbatim_since/visible_message_ids hides whole tab.
+    legacy = scope["_make_active_tab_filter"](db.store, exclude_chat_id=chat.id)
+    assert not legacy("user_facts", {"chat_id": chat.id})
+    assert legacy("user_facts", {"chat_id": "other-tab"})
+    assert legacy("user_summary", {"chat_id": None})
+
+
+def test_profile_grounding_dedups_by_meaning_and_preserves_distinct_dates(cm, tmp_path):
+    store = cm.store(str(tmp_path / "grounding.sqlite3"))
+    try:
+        # Fake embedder: birthday sentences share almost identical vectors, work is orthogonal.
+        def fake_embed(texts):
+            out = []
+            for t in texts:
+                if "birthday" in t.lower():
+                    out.append([1.0, 0.0, 0.0])
+                elif "kyoto" in t.lower():
+                    out.append([0.0, 1.0, 0.0])
+                else:
+                    out.append([0.0, 0.0, 1.0])
+            return out
+
+        embedder = SimpleNamespace(embed=fake_embed)
+        facts = cm.facts(store, _SearchFakeIndex({}, embedder=embedder))
+        facts.add_fact("Ada", "Ada's birthday is October 9.", importance=0.95)
+        facts.add_fact("Ada", "Ada celebrates her birthday on October 9.", importance=0.90)
+        facts.add_fact("Ada", "Ada's sister's birthday is May 14.", importance=0.88)
+        facts.add_fact("Ada", "Ada lives in Kyoto.", importance=0.85)
+
+        summary_mod = import_module("character_memory.memory.user_summary")
+        selected = summary_mod.select_grounding_facts(facts, "Ada", max_facts=8)
+        # Paraphrase with same date is deduped; distinct date (May 14) and Kyoto are preserved.
+        assert len(selected) == 3
+        assert any("October 9" in s for s in selected)
+        assert any("May 14" in s for s in selected)
+        assert any("Kyoto" in s for s in selected)
+    finally:
+        store.close()
+
+
+def test_profile_backfill_marker_runs_once_and_respects_corrections(db):
+    db.memories["user_facts"].add_fact("Ada", "Ada's birthday is October 9.", importance=0.95)
+    db.memories["user_summary"].add_or_update("Ada", "Ada", [], "Ada enjoys tea.")
+
+    created = db.jobs.enqueue_profile_refresh()
+    assert len(created) == 1
+    # Running again (and after restart) is a no-op because learning_migrations recorded the marker.
+    assert db.jobs.enqueue_profile_refresh() == []
+    db.restart()
+    assert db.jobs.enqueue_profile_refresh() == []
+
+    # Verify the backfill feeds known lasting facts into the profile extractor and updates user_summary.
+    client = _ProfileFakeLLM(user_summaries=[{
+        "name": "Ada",
+        "aliases": [],
+        "summary": "Ada enjoys tea. Ada's birthday is October 9.",
+    }])
+    job = db.run_due(client)
+    assert job["status"] == "done"
+    assert len(client.calls) == 1
+    assert "October 9" in db.memories["user_summary"].get_summary("Ada")["summary"]
+
+    # Corrections on a later normal learning batch replace the profile.
+    chat = db.chats.create_chat("Ada")
+    db.now += 60
+    mid = db.message(chat, when=db.now, content="Actually my birthday is October 10, forget October 9.")
+    db.jobs.enqueue_chat(chat.id)
+    correction_client = _ProfileFakeLLM(user_summaries=[{
+        "name": "Ada",
+        "aliases": [],
+        "summary": "Ada enjoys tea. Ada's birthday is October 10.",
+    }])
+    assert db.run_due(correction_client)["status"] == "done"
+    updated = db.memories["user_summary"].get_summary("Ada")["summary"]
+    assert "October 10" in updated
+    assert "October 9" not in updated
+    assert db.processed(mid)
+
+
+def test_profile_backfill_stale_guard_preserves_newer_correction(db):
+    db.memories["user_facts"].add_fact("Ada", "Ada's birthday is October 9.", importance=0.95)
+    db.memories["user_summary"].add_or_update("Ada", "Ada", [], "Old summary.")
+    db.jobs.enqueue_profile_refresh()
+
+    # Simulate a concurrent newer correction committing while the backfill LLM call is in flight.
+    def concurrent_extract(collect):
+        result = collect(_ProfileFakeLLM(user_summaries=[{
+            "name": "Ada", "aliases": [], "summary": "Stale backfill summary.",
+        }]))
+        db.now += 30
+        db.memories["user_summary"].add_or_update("Ada", "Ada", [], "Fresher corrected summary.")
+        return result
+
+    job = db.run_due(extract=concurrent_extract)
+    assert job["status"] == "done"
+    assert db.memories["user_summary"].get_summary("Ada")["summary"] == "Fresher corrected summary."
+
+
+def test_st_embedder_lru_cache_reuses_query_vector():
+    import threading
+    from collections import OrderedDict
+
+    path = SIDECAR / "cm_sidecar.py"
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    cls = [n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "STEmbedder"]
+    assert len(cls) == 1
+
+    calls = []
+
+    class _FakeBatch(list):
+        def astype(self, _dtype):
+            return self
+
+    class _FakeModel:
+        max_seq_length = 512
+
+        def __getitem__(self, idx):
+            return SimpleNamespace(auto_model=SimpleNamespace(config=SimpleNamespace(_commit_hash="rev1")))
+
+        def get_embedding_dimension(self):
+            return 2
+
+        def encode(self, texts, **_kwargs):
+            calls.append(list(texts))
+            return _FakeBatch([[float(len(t)), 1.0] for t in texts])
+
+    class _NoopAdmission:
+        def encode(self):
+            import contextlib
+            return contextlib.nullcontext()
+
+    scope = {
+        "EmbeddingProvider": object,
+        "EMBED_MODEL": "Qwen/Qwen3-Embedding-0.6B",
+        "EMBED_FORMAT": 1,
+        "EMBED_CACHE_SIZE": 2,
+        "EMBED_CACHE_MAX_BATCH": 4,
+        "EMBED_MAX_CHARS": 2000,
+        "OrderedDict": OrderedDict,
+        "threading": threading,
+        "time": __import__("time"),
+        "_embed_clock": threading.local(),
+        "_embed_admission": _NoopAdmission(),
+    }
+    exec(compile(ast.Module(body=cls, type_ignores=[]), str(path), "exec"), scope)
+    emb = scope["STEmbedder"](_FakeModel(), 32)
+    v1 = [[float(x) for x in row] for row in emb.embed(["when is my birthday?"])]
+    v2 = [[float(x) for x in row] for row in emb.embed(["when is my birthday?"])]
+    v3 = [[float(x) for x in row] for row in emb.embed(["when is my birthday?"])]
+    assert len(calls) == 1
+    assert v1 == v2 == v3
+    assert emb.get_cached(["when is my birthday?"]) is not None
+    # LRU eviction when cache exceeds size 2.
+    emb.embed(["second query"])
+    emb.embed(["third query"])
+    assert emb.get_cached(["when is my birthday?"]) is None
+    assert emb.get_cached(["second query"]) is not None
+    assert emb.get_cached(["third query"]) is not None
+
+
+def test_run_context_serves_profile_on_new_tab_and_returns_query_vector(cm, tmp_path):
+    import json
+    import time as _time
+    import contextlib
+    from typing import Optional
+
+    store = cm.store(str(tmp_path / "ctx.sqlite3"))
+    try:
+        chats = cm.chats(store)
+        summary_mem = cm.summary(store, _SearchFakeIndex({}))
+        summary_mem.add_or_update("the user", "MH", [], "MH's birthday is October 9.")
+        facts_mem = cm.facts(store, _SearchFakeIndex({}))
+        prompt_cfg = import_module("character_memory.prompts").PromptConfig(
+            section_order=["user_summary", "user_facts"]
+        )
+        character = cm.character("Amadeus", memories=[facts_mem, summary_mem], prompts=prompt_cfg)
+
+        class _FakeAgent:
+            def __init__(self):
+                self.store = store
+                self.memories = {"user_summary": summary_mem, "user_facts": facts_mem}
+
+            def load_chat(self, cid):
+                return chats.load_chat(cid)
+
+            def build_context_snapshot(self, target, user_id="the user", **opts):
+                query = target[-1]["content"] if isinstance(target, list) and target else ""
+                return character.build_context_snapshot(
+                    query, user_id, limits={"user_summary": 1, "user_facts": 5}, **opts
+                )
+
+        class _FakeEmb:
+            wire_fingerprint = "fp-test-1"
+
+            def embed(self, texts):
+                return [[0.6, 0.8] for _ in texts]
+
+        class _FakeAdmission:
+            def foreground(self):
+                return contextlib.nullcontext()
+
+            def wait_for_background(self, _timeout):
+                return True
+
+        scope = sidecar_functions(
+            ("_parse_source_ids", "_make_active_tab_filter", "_run_context"),
+            json=json, time=_time, Optional=Optional, USER_ID="the user",
+            EMBED_MAX_CHARS=2000, REPLY_BACKGROUND_WAIT_SECONDS=2.0,
+            VERBATIM_MARGIN_SECONDS=120.0,
+            _engine_state={"ready": True},
+            agent=_FakeAgent(),
+            _emb=_FakeEmb(),
+            _extracting_chats=set(),
+            _embed_clock=__import__("threading").local(),
+            _embed_admission=_FakeAdmission(),
+            log=lambda _m: None,
+        )
+        # Brand-new tab with GET-style empty query still serves user_summary.
+        get_resp = scope["_run_context"]("brand-new-tab", exclude_chat_id="brand-new-tab")
+        assert "October 9" in get_resp["context_text"]
+        assert get_resp["context_order"][0] == "user_summary"
+        # Brand-new tab with POST-style current query serves profile + query_vector + privacy-safe meta.
+        post_resp = scope["_run_context"](
+            "brand-new-tab", query="when is my birthday?", active_chat_id="brand-new-tab",
+            verbatim_since=NOW, visible_message_ids=[999],
+        )
+        assert "October 9" in post_resp["context_text"]
+        assert post_resp["embedding_fingerprint"] == "fp-test-1"
+        assert post_resp["query_vector"] == [0.6, 0.8]
+        assert "October 9" not in json.dumps(post_resp["meta"])
+    finally:
+        store.close()

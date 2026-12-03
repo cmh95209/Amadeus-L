@@ -205,6 +205,7 @@ memory data in an issue, log paste or test fixture.
 | `builtin_llm.py` | talking to the built-in model (mode, file choice, fixed alias) |
 | `builtin_server.py` | starting/stopping the built-in llama-server on :8091 |
 | `cm_bridge.py` | backend calls to the memory sidecar: `save_turn`, `learn_now`, `fetch_memory_block` |
+| `recall_diag.py` | privacy-safe per-reply recall diagnostics line (sidecar + chat-search IDs, scores, outcomes) |
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
 | `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule |
 | `cross_tab.py` | what she knows about the user's other tabs (catch-up block, search block) |

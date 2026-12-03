@@ -28,8 +28,8 @@ MAX_TEXT_CHARS = 2000
 MAX_TEXT_BYTES = 4000          # Bound work when the same character count encodes to more tokens.
 MAX_ROWS = 50_000
 SHORTLIST = 128
-QUERY_SECONDS = 0.250
-QUERY_PREFETCH_SECONDS = 1.5  # Starts before prompt assembly. The caller still waits at most 250 ms.
+QUERY_SECONDS = 1.2
+QUERY_PREFETCH_SECONDS = 2.0  # Starts before prompt assembly when prefetch is used.
 BATCH_PAUSE = 1.0
 JOB_POLL_SECONDS = 1.0
 JOB_HTTP_TIMEOUT = 1.0
@@ -144,6 +144,16 @@ def _normalized(response, count):
     return hashlib.sha256(config.encode()).hexdigest(), normalized
 
 
+def normalize_query_vector(fingerprint, vector):
+    """Convert a sidecar (embedding_fingerprint, vector) into the worker's
+    (config_hash, unit array('f')) tuple, or None if invalid."""
+    result = _normalized((fingerprint, [vector]), 1)
+    if result is None:
+        return None
+    config_hash, (unit_vec,) = result
+    return config_hash, unit_vec
+
+
 def _job_request(job_id, texts=None):
     url = meaning.SIDECAR_URL + "/embed/transcript"
     if texts is None:
@@ -253,11 +263,14 @@ class _Query:
         self.embedded = embedded
         self.prefetch = prefetch
         self.busy = False
+        self.timed_out = False
+        self.unavailable = False
 
     def hits(self, wait_seconds=QUERY_SECONDS):
         try:
             return self.result.result(timeout=max(0, min(wait_seconds, self.deadline - time.monotonic())))
         except TimeoutError:
+            self.timed_out = True
             return {}
 
 
@@ -267,22 +280,27 @@ class _SemanticSearch:
     def __init__(self, worker, first):
         self.worker = worker
         self.first = first
+        self.last_job = first
         self.wait_left = QUERY_SECONDS
 
     def hits(self, excluded):
         job = self.first
+        self.last_job = job
         started = time.monotonic()
         first_hits = job.hits(self.wait_left)
         self.wait_left -= time.monotonic() - started
         if job.prefetch or job.excluded != excluded:
             retry_busy_prefetch = job.prefetch and job.busy
             if (job.embedded is None and not retry_busy_prefetch) or self.wait_left <= 0:
+                if self.wait_left <= 0 and not job.busy:
+                    job.timed_out = True
                 return {}
             job.busy = False
             job = self.worker.submit(job.text, excluded, embedded=job.embedded,
                                      wait_seconds=self.wait_left)
             if job is None:
                 return {}
+            self.last_job = job
             started = time.monotonic()
             hits = job.hits(self.wait_left)
             self.wait_left -= time.monotonic() - started
@@ -294,6 +312,19 @@ class _SemanticSearch:
     @property
     def embedded(self):
         return self.first.embedded
+
+    @property
+    def status(self):
+        job = self.last_job
+        if job is None:
+            return "none"
+        if job.busy:
+            return "busy"
+        if job.timed_out:
+            return "timeout"
+        if job.unavailable:
+            return "unavailable"
+        return "ok"
 
 
 class _Worker:
@@ -324,7 +355,10 @@ class _Worker:
         hits = {}
         try:
             remaining = job.deadline - time.monotonic()
-            if remaining <= 0 or not self.enabled():
+            if remaining <= 0:
+                job.timed_out = True
+                return
+            if not self.enabled():
                 return
             if job.embedded is None:
                 response = meaning._embed([job.text], remaining, with_fingerprint=True)
@@ -335,6 +369,9 @@ class _Worker:
                 if result is None:
                     if time.monotonic() < job.deadline:
                         self.query_retry_at = time.monotonic() + QUERY_RETRY_SECONDS
+                        job.unavailable = True
+                    else:
+                        job.timed_out = True
                     return
                 fingerprint, (vector,) = result
                 job.embedded = (fingerprint, vector)
@@ -344,11 +381,14 @@ class _Worker:
             else:
                 fingerprint, vector = job.embedded
                 if fingerprint != cache.fingerprint:
+                    if cache.configure(fingerprint):
+                        self.rescan = True
                     return
             if job.prefetch:
                 return
             hits = cache.search(vector, job.excluded, job.deadline)
             if time.monotonic() >= job.deadline:
+                job.timed_out = True
                 hits = {}
             else:
                 job.embedded = (fingerprint, vector)
@@ -506,11 +546,11 @@ def start(transcript, data_dir, enabled):
             threading.Thread(target=_worker.run, name="transcript-vectors", daemon=True).start()
 
 
-def begin_query(text, excluded, transcript, *, prefetch=False):
+def begin_query(text, excluded, transcript, *, prefetch=False, embedded=None):
     worker = _worker
     if worker is None or worker.transcript != Path(transcript).resolve():
         return None
-    first = worker.submit(text, excluded, prefetch=prefetch)
+    first = worker.submit(text, excluded, prefetch=prefetch, embedded=embedded)
     return _SemanticSearch(worker, first) if first is not None else None
 
 

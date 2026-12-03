@@ -84,13 +84,43 @@ UPDATE_REQUEST = RUNTIME_DIR / UPDATE_REQUEST_NAME
 _launcher_log: IO[str] | None = None
 _line_open = False   # a "Starting ...:" line waits for its result
 _last_tail: list[str] = []   # run_tool: the last lines the program printed
+LOG_PREV_SUFFIX = ".prev.log"
+
+
+def _prev_log_path(path: Path) -> Path:
+    """logs/backend.log -> logs/backend.prev.log"""
+    if path.suffix == ".log":
+        return path.with_name(path.stem + LOG_PREV_SUFFIX)
+    return path.with_name(path.name + LOG_PREV_SUFFIX)
+
+
+def _open_rotated_log(path: Path) -> IO[str]:
+    """Keep the previous session's non-empty log as *.prev.log before reopening.
+    If the rename fails (e.g. locked on Windows), open in append mode instead of
+    wiping the existing log."""
+    mode = "w"
+    try:
+        if path.exists() and path.stat().st_size > 0:
+            try:
+                path.replace(_prev_log_path(path))
+            except OSError:
+                mode = "a"
+    except OSError:
+        mode = "a"
+    return path.open(mode, encoding="utf-8")
 
 
 def open_launcher_log() -> None:
     global _launcher_log
+    if _launcher_log is not None:
+        try:
+            _launcher_log.close()
+        except Exception:
+            pass
+        _launcher_log = None
     try:
         LOG_DIR.mkdir(parents=True, exist_ok=True)
-        _launcher_log = LAUNCHER_LOG.open("w", encoding="utf-8")
+        _launcher_log = _open_rotated_log(LAUNCHER_LOG)
     except OSError:
         _launcher_log = None   # no log file is never a reason not to start
 
@@ -1178,7 +1208,7 @@ def open_log(name: str) -> IO[str]:
             previous.close()
         except Exception:
             pass
-    handle = (LOG_DIR / f"{name}.log").open("w", encoding="utf-8")
+    handle = _open_rotated_log(LOG_DIR / f"{name}.log")
     log_handles.append(handle)
     _log_by_name[name] = handle
     return handle

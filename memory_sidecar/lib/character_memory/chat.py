@@ -43,6 +43,9 @@ _MESSAGE_COLUMNS: dict[str, str] = {
     # When the message happened in the source conversation. This is distinct
     # from created_at (when it was written to this store) and may be omitted.
     "occurred_at": "REAL",
+    # Optional ID of this message in the host app's database (exact matching
+    # against the host's verbatim prompt window; NULL on legacy rows).
+    "backend_message_id": "INTEGER",
     "created_at": "REAL NOT NULL",
     "extracted": "INTEGER NOT NULL DEFAULT 0",
 }
@@ -85,6 +88,7 @@ class Chat:
         *,
         user_id: Optional[str] = None,
         occurred_at: Optional[float] = None,
+        backend_message_id: Optional[int] = None,
         extracted: bool = False,
     ) -> dict[str, Any]:
         """Persist one message and return it as an openai-style dict.
@@ -95,7 +99,8 @@ class Chat:
         speaker so extraction can attribute the turn correctly.
 
         `occurred_at` is an optional Unix timestamp for when the source message
-        happened. `created_at` always records when this row was persisted.
+        happened. `backend_message_id` is an optional host-database message ID.
+        `created_at` always records when this row was persisted.
         """
         if user_id is None and role == "user":
             user_id = self.user_id
@@ -105,6 +110,7 @@ class Chat:
             "content": content,
             "user_id": user_id,
             "occurred_at": occurred_at,
+            "backend_message_id": int(backend_message_id) if backend_message_id is not None else None,
             "created_at": time.time(),
             "extracted": 1 if extracted else 0,
         }
@@ -158,6 +164,7 @@ class Chat:
                 "content": r["content"],
                 "user_id": r.get("user_id"),
                 "message_id": r["id"],
+                "backend_message_id": r.get("backend_message_id"),
                 "occurred_at": r.get("occurred_at"),
                 "created_at": r.get("created_at"),
             }

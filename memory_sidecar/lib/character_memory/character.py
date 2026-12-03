@@ -170,27 +170,25 @@ class Character:
         return self._by_name[name].title
 
     def _known_user_facts(
-        self, user_id: str, limit: int = 8, participants: Optional[list[str]] = None
+        self, user_id: str, limit: Optional[int] = None, participants: Optional[list[str]] = None
     ) -> list[str]:
-        """Top known user-fact texts, highest importance first.
+        """Top known user-fact texts, highest importance first (meaning-deduped).
 
-        Used to ground the extractor so it does not re-extract what is already
-        stored. Returns [] when user_facts is absent or empty. In a group chat
-        the facts of every participant are gathered (each capped at `limit`)
-        so the model avoids re-extracting for any of them.
+        Used to ground the extractor (and profile writer) so lasting personal
+        facts stay visible and already-stored facts are not re-extracted.
+        Returns [] when user_facts is absent or empty. In a group chat the
+        facts of every participant are gathered (each capped at `limit`).
         """
         mem = self._by_name.get("user_facts")
         if not isinstance(mem, StructuredMemory):
             return []
+        from .memory.user_summary import PROFILE_GROUNDING_MAX_FACTS, select_grounding_facts
+
+        cap = PROFILE_GROUNDING_MAX_FACTS if limit is None else int(limit)
         users = participants if participants else [user_id]
         facts: list[str] = []
         for uid in users:
-            rows = mem.all_rows(user_id=uid)
-            rows.sort(key=lambda r: float(r.get("importance", 0.0)), reverse=True)
-            for r in rows[:limit]:
-                text = mem.row_text(r).strip()
-                if text:
-                    facts.append(text)
+            facts.extend(select_grounding_facts(mem, uid, max_facts=cap))
         return facts
 
     def _extraction_context(

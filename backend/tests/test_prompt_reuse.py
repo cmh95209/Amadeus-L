@@ -253,3 +253,32 @@ class WebLoopSameToolsTests(unittest.TestCase):
         from tests.test_web_search_resilience import FakeReply, pack_call
         pack, bound = self._run(self._answers(FakeReply(tool_calls=pack_call("Fine."))), False)
         self.assertEqual(bound[-1], ["AmadeusPack"])
+
+
+class RetryMemoryReuseTests(unittest.TestCase):
+    """Round 1 (A): retries with the same verbatim window reuse the cached
+    memory block (keeping NInfer RIGHT NOW anchors identical), while a changed
+    window rechecks eligibility."""
+
+    def test_same_window_reuses_block_and_changed_window_rechecks(self):
+        calls = []
+
+        def fake_fetch(cid, *, query=None, verbatim_since=None, visible_message_ids=None,
+                       max_chars=None, meta_out=None):
+            calls.append((cid, query, verbatim_since, visible_message_ids))
+            if meta_out is not None:
+                meta_out.update({"status": "ok", "chars": 20, "elapsed_ms": 5})
+            return {"role": "system", "content": f"LONG-TERM MEMORY: ids={visible_message_ids}"}
+
+        draft = context_window.HistoryDraft(16, [], None)
+        slot = chat._reply_memory_block(16, context=draft, query="when is my birthday?")
+        render = slot["_window_memory"]
+        with mock.patch.object(chat.cm_bridge, "fetch_memory_block", side_effect=fake_fetch):
+            first = render((10, 11), 1700000100.0, [], builtin=False)
+            retry = render((10, 11), 1700000100.0, [], builtin=False)
+            narrowed = render((11,), 1700000200.0, [], builtin=False)
+        self.assertEqual(first, retry)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0][3], (10, 11))
+        self.assertEqual(calls[1][3], (11,))
+        self.assertNotEqual(first, narrowed)

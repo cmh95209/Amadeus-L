@@ -96,12 +96,13 @@ class UserFactMemory(StructuredMemory):
                 },
             },
             instruction=(
-                f"- facts: stable facts about {user} (occupation, preferences, "
+                f"- facts: stable facts about {user} (birthday, important recurring "
+                f"dates, close family/pets, home, occupation/study, preferences, "
                 f"relationships, goals) or general facts {user} stated. Each "
                 f"`content` must be one self-contained full sentence about {user} "
                 f"(e.g. \"{user} has an exam on the 17th of July\"). importance 0-1 "
-                f"(how much it should shape the character's behaviour), confidence "
-                f"0-1."
+                f"(use 0.85-1.0 for lasting core personal facts such as birthday, "
+                f"close family, home, and occupation/study), confidence 0-1."
             ),
         )
 

@@ -334,5 +334,142 @@ class GreetingScopeGuardTests(unittest.TestCase):
                          inspect.getsource(chat.getOutputPacked))
 
 
+class _PostContextStubHandler(BaseHTTPRequestHandler):
+    """HTTP stub supporting POST /context (new sidecar) and GET /context (old)."""
+    post_status = 200
+    post_payload = {"context_text": ""}
+    get_payload = {"context_text": ""}
+    requests_log = []
+
+    def do_GET(self):
+        _PostContextStubHandler.requests_log.append(("GET", self.path, None))
+        body = json.dumps(self.get_payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        n = int(self.headers.get("Content-Length", 0))
+        raw = self.rfile.read(n).decode("utf-8")
+        _PostContextStubHandler.requests_log.append(("POST", self.path, json.loads(raw) if raw else {}))
+        if self.post_status != 200:
+            self.send_response(self.post_status)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        body = json.dumps(self.post_payload).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class Round1BridgeTests(unittest.TestCase):
+    """Round 1 bridge checks: POST /context, GET fallback, profile first, metadata, save provenance."""
+
+    def setUp(self):
+        self._old_url = cm_bridge.CM_SIDECAR_URL
+        self.server = None
+
+    def tearDown(self):
+        if self.server is not None:
+            self.server.shutdown()
+            self.server.server_close()
+        cm_bridge.CM_SIDECAR_URL = self._old_url
+
+    def _start(self, *, post_status=200, post_payload=None, get_payload=None):
+        _PostContextStubHandler.post_status = post_status
+        _PostContextStubHandler.post_payload = post_payload if post_payload is not None else {"context_text": ""}
+        _PostContextStubHandler.get_payload = get_payload if get_payload is not None else {"context_text": ""}
+        _PostContextStubHandler.requests_log = []
+        self.server = HTTPServer(("127.0.0.1", 0), _PostContextStubHandler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        cm_bridge.CM_SIDECAR_URL = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def test_section_label_reflects_earlier_same_tab_memories(self):
+        self.assertNotIn("NOT in this section", cm_bridge._SECTION_LABEL)
+        self.assertIn("earlier parts of this conversation", cm_bridge._SECTION_LABEL)
+
+    def test_post_context_sends_query_time_and_visible_ids_and_captures_meta(self):
+        self._start(post_payload={
+            "context_text": "## Summary of this user\nBirthday is Oct 9.\n\n## What you remember\n- Birthday is Oct 9.",
+            "sections": {
+                "user_facts": "## What you remember\n- Birthday is Oct 9.",
+                "user_summary": "## Summary of this user\nBirthday is Oct 9.",
+            },
+            "context_order": ["user_facts", "user_summary"],
+            "meta": {"status": "ok", "sections": {"user_summary": [{"id": 1, "score": 1.0}],
+                                                   "user_facts": [{"id": 159, "score": 0.84}]}},
+            "embedding_fingerprint": "fp-qwen3",
+            "query_vector": [0.6, 0.8],
+            "query_embedded_text": "when is my birthday?",
+        })
+        meta = {}
+        block = cm_bridge.fetch_memory_block(
+            16, query="when is my birthday?", verbatim_since=1700000000.0,
+            visible_message_ids=(101, 102), meta_out=meta,
+        )
+        self.assertIsNotNone(block)
+        method, path, body = _PostContextStubHandler.requests_log[0]
+        self.assertEqual((method, path), ("POST", "/context"))
+        self.assertEqual(body["chat_id"], "16")
+        self.assertEqual(body["active_chat_id"], "16")
+        self.assertEqual(body["query"], "when is my birthday?")
+        self.assertEqual(body["verbatim_since"], 1700000000.0)
+        self.assertEqual(body["visible_message_ids"], [101, 102])
+        self.assertEqual(meta["status"], "ok")
+        self.assertEqual(meta["embedding_fingerprint"], "fp-qwen3")
+        self.assertEqual(meta["query_vector"], [0.6, 0.8])
+        # Profile is rendered FIRST even if the server listed user_facts before user_summary.
+        content = block["content"]
+        self.assertLess(content.index("Summary of this user"), content.index("What you remember"))
+
+    def test_profile_first_with_reserved_room_survives_tight_cap(self):
+        summary = "## Summary of this user\nBirthday is October 9. Lives in Kyoto."
+        huge_facts = "## What you remember\n" + "\n".join(f"- fact line {i} " + ("x" * 60) for i in range(60))
+        self._start(post_payload={
+            "context_text": huge_facts + "\n\n" + summary,
+            "sections": {"user_facts": huge_facts, "user_summary": summary},
+            "context_order": ["user_facts", "user_summary"],
+        })
+        block = cm_bridge.fetch_memory_block(16, query="birthday", max_chars=500)
+        self.assertIsNotNone(block)
+        content = block["content"]
+        self.assertIn("Birthday is October 9. Lives in Kyoto.", content)
+        self.assertLess(content.index("Summary of this user"), content.index("What you remember"))
+        self.assertTrue(content.endswith(cm_bridge._TRUNCATED_NOTE))
+
+    def test_post_context_falls_back_to_legacy_get_on_405(self):
+        self._start(post_status=405, get_payload={"context_text": "## Summary\nLegacy profile"})
+        block = cm_bridge.fetch_memory_block(16, query="hello", verbatim_since=1700000000.0)
+        self.assertIsNotNone(block)
+        self.assertIn("Legacy profile", block["content"])
+        methods = [m for m, _, _ in _PostContextStubHandler.requests_log]
+        self.assertEqual(methods, ["POST", "GET"])
+
+    def test_save_turn_passes_occurred_at_and_backend_message_id(self):
+        self._start(post_payload={"ok": True})
+        cm_bridge.save_turn(7, "user", "My birthday is Oct 9", occurred_at=1700001234.5, message_id=42)
+        deadline = time.monotonic() + 3
+        while not _PostContextStubHandler.requests_log and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(len(_PostContextStubHandler.requests_log), 1)
+        method, path, body = _PostContextStubHandler.requests_log[0]
+        self.assertEqual((method, path), ("POST", "/save"))
+        self.assertEqual(body, {
+            "chat_id": "7",
+            "role": "user",
+            "content": "My birthday is Oct 9",
+            "occurred_at": 1700001234.5,
+            "backend_message_id": 42,
+        })
+
+
 if __name__ == "__main__":
     unittest.main()

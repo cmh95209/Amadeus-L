@@ -9,6 +9,8 @@ recall/persist/index plumbing lives here.
 
 from __future__ import annotations
 
+import contextlib
+import threading
 import time
 from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Callable, Optional
@@ -38,6 +40,22 @@ COMMON_COLUMNS: dict[str, str] = {
     "last_recalled": "REAL",
     "recall_count": "INTEGER NOT NULL DEFAULT 0",
 }
+
+# Thread-local pre-ranking row filter used by concurrent /context calls to hide
+# active-tab rows whose source messages are still verbatim in the prompt,
+# BEFORE candidate pooling, top-N selection, and recall_count bumps.
+_recall_row_filter = threading.local()
+
+
+@contextlib.contextmanager
+def recall_row_filter(fn: Optional[Callable[[str, dict[str, Any]], bool]]):
+    """Apply ``fn(memory_name, row) -> bool`` before ranking on this thread."""
+    prev = getattr(_recall_row_filter, "fn", None)
+    _recall_row_filter.fn = fn
+    try:
+        yield
+    finally:
+        _recall_row_filter.fn = prev
 
 
 class StructuredMemory(Memory):
@@ -409,6 +427,12 @@ class StructuredMemory(Memory):
 
         where = self._recall_where(user_id)
         rows = self.store.select(self.table, where)
+        row_filter = getattr(_recall_row_filter, "fn", None)
+        filtered_active = False
+        if row_filter is not None:
+            orig_len = len(rows)
+            rows = [r for r in rows if row_filter(self.name, r)]
+            filtered_active = len(rows) < orig_len
         rows_by_id = {int(r["id"]): r for r in rows}
         if not rows_by_id:
             return []
@@ -417,11 +441,18 @@ class StructuredMemory(Memory):
         # normalized score; third-party RAG backends fall back to normalization
         # against their best hit for this call.
         candidate_pool = int(getattr(self.hybrid, "candidate_pool", max(limit, 30)))
-        hits = self.hybrid.search(
-            query,
-            k=max(limit, candidate_pool),
-            where=where,
-        )
+        search_kwargs: dict[str, Any] = {
+            "k": max(limit, candidate_pool),
+            "where": where,
+        }
+        if filtered_active:
+            allowed = frozenset(rows_by_id)
+            try:
+                hits = self.hybrid.search(query, allowed_ids=allowed, **search_kwargs)
+            except TypeError:
+                hits = self.hybrid.search(query, **search_kwargs)
+        else:
+            hits = self.hybrid.search(query, **search_kwargs)
         relevance_by_id = {
             rid: relevance
             for rid, relevance in self._hit_relevance(hits).items()

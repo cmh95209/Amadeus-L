@@ -473,5 +473,78 @@ exit 0
         self.assert_update_arguments("invalid&branch\tC:\\local source")
 
 
+class LogRotationTests(unittest.TestCase):
+    """Round 1 (D): keep backend/cm-sidecar/launcher *.prev.log; append when locked."""
+
+    def setUp(self):
+        self.launcher = _load_launcher()
+        self.tmp = Path(tempfile.mkdtemp(prefix="amadeus_logrot_"))
+        self.launcher.LOG_DIR = self.tmp / "logs"
+        self.launcher.LAUNCHER_LOG = self.launcher.LOG_DIR / "launcher.log"
+
+    def tearDown(self):
+        if self.launcher._launcher_log is not None:
+            self.launcher._launcher_log.close()
+            self.launcher._launcher_log = None
+        for handle in list(self.launcher.log_handles):
+            try:
+                handle.close()
+            except Exception:
+                pass
+        self.launcher.log_handles.clear()
+        self.launcher._log_by_name.clear()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_rotates_backend_sidecar_and_launcher_logs_to_prev(self):
+        for name in ("backend", "cm-sidecar"):
+            h1 = self.launcher.open_log(name)
+            h1.write(f"first {name} run\n")
+            h1.flush()
+            h2 = self.launcher.open_log(name)
+            h2.write(f"second {name} run\n")
+            h2.flush()
+            self.assertEqual((self.launcher.LOG_DIR / f"{name}.prev.log").read_text(encoding="utf-8"),
+                             f"first {name} run\n")
+            self.assertEqual((self.launcher.LOG_DIR / f"{name}.log").read_text(encoding="utf-8"),
+                             f"second {name} run\n")
+
+        self.launcher.open_launcher_log()
+        self.launcher.note("first launcher run")
+        self.launcher.open_launcher_log()
+        self.launcher.note("second launcher run")
+        self.assertIn("first launcher run",
+                      (self.launcher.LOG_DIR / "launcher.prev.log").read_text(encoding="utf-8"))
+        self.assertIn("second launcher run",
+                      self.launcher.LAUNCHER_LOG.read_text(encoding="utf-8"))
+
+    def test_empty_log_does_not_overwrite_existing_prev(self):
+        h1 = self.launcher.open_log("backend")
+        h1.write("important earlier run\n")
+        h1.flush()
+        h2 = self.launcher.open_log("backend")
+        # Do not write anything to h2 (0-byte log), then reopen again.
+        h2.flush()
+        h3 = self.launcher.open_log("backend")
+        h3.write("third run\n")
+        h3.flush()
+        self.assertEqual((self.launcher.LOG_DIR / "backend.prev.log").read_text(encoding="utf-8"),
+                         "important earlier run\n")
+
+    def test_locked_log_falls_back_to_append_instead_of_overwriting(self):
+        h1 = self.launcher.open_log("backend")
+        h1.write("session one\n")
+        h1.flush()
+        h1.close()
+        self.launcher._log_by_name.pop("backend", None)
+
+        with patch.object(Path, "replace", side_effect=PermissionError("locked by viewer")):
+            h2 = self.launcher.open_log("backend")
+            h2.write("session two\n")
+            h2.flush()
+        combined = (self.launcher.LOG_DIR / "backend.log").read_text(encoding="utf-8")
+        self.assertIn("session one\n", combined)
+        self.assertIn("session two\n", combined)
+
+
 if __name__ == "__main__":
     unittest.main()

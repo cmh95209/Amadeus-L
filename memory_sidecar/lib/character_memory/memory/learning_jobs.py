@@ -15,6 +15,9 @@ BATCH_SIZE = 10
 CATCHUP_SINCE = datetime(2026, 11, 1, tzinfo=timezone.utc)
 CATCHUP_MAX_DAYS = 30
 CATCHUP_MAX_ROWS = 300
+PROFILE_REFRESH_MIGRATION = "profile_lasting_facts_v1"
+PROFILE_REFRESH_JOB_PREFIX = "profile-refresh:"
+PROFILE_REFRESH_MIN_IMPORTANCE = 0.70
 
 
 class LearningUnavailable(Exception):
@@ -104,6 +107,39 @@ class LearningJobs:
                 ids = [row["id"] for row in group]
                 for start in range(0, len(ids), BATCH_SIZE):
                     self._enqueue(chat_id, ids[start:start + BATCH_SIZE], now, catchup=True)
+
+    def enqueue_profile_refresh(self):
+        """One-time background profile refresh so existing lasting facts enter user_summary."""
+        with self.store.atomic_writes():
+            marker = self.store.execute(
+                "INSERT OR IGNORE INTO learning_migrations VALUES (?) RETURNING name",
+                [PROFILE_REFRESH_MIGRATION],
+            )
+            if not marker:
+                return []
+            if not self.store.columns("user_facts"):
+                return []
+            users = self.store.execute(
+                "SELECT DISTINCT user_id FROM user_facts WHERE importance >= ? ORDER BY user_id",
+                [PROFILE_REFRESH_MIN_IMPORTANCE],
+            )
+            now = self.clock()
+            created = []
+            for row in users:
+                user_id = row["user_id"]
+                if not user_id:
+                    continue
+                job_id = (
+                    PROFILE_REFRESH_JOB_PREFIX
+                    + sha256(f"{PROFILE_REFRESH_MIGRATION}:{user_id}".encode()).hexdigest()[:24]
+                )
+                self.store.execute(
+                    "INSERT OR IGNORE INTO learning_jobs (id, chat_id, catchup, next_eligible_at) "
+                    "VALUES (?, ?, 0, ?)",
+                    [job_id, user_id, now],
+                )
+                created.append(job_id)
+            return created
 
     def _enqueue(self, chat_id, ids, now, *, catchup=False):
         job_id = sha256(json.dumps(sorted(ids)).encode()).hexdigest()
@@ -195,6 +231,9 @@ class LearningJobs:
         """, [extracted, job_id])
 
     def _apply(self, job, agent, extract):
+        if job["id"].startswith(PROFILE_REFRESH_JOB_PREFIX):
+            self._apply_profile_refresh(job, agent, extract)
+            return
         if job["index_changes_json"] is not None:
             changes = json.loads(job["index_changes_json"])
         else:
@@ -219,6 +258,89 @@ class LearningJobs:
                     job, collect, apply, extract, rows, chat.user_id
                 ),
             )
+        if changes:
+            for name, ids in changes.items():
+                agent.memories[name].apply_index_changes(updated_ids=ids)
+            agent.persist_structured()
+
+    def _apply_profile_refresh(self, job, agent, extract):
+        """Run one profile-only refresh through the normal checkpoint + stale-guard path."""
+        summary_mem = agent.memories.get("user_summary")
+        if summary_mem is None or not summary_mem.enabled:
+            return
+        if job["index_changes_json"] is not None:
+            changes = json.loads(job["index_changes_json"])
+        else:
+            from ..concurrency import object_lock
+            from .extract import Extractor, build_extraction
+
+            user_id = job["chat_id"]
+            context = agent.character._extraction_context(user_id)
+            if not context.known_facts:
+                return
+            before_row = summary_mem.get_summary(user_id)
+            before_stamp = (
+                (before_row.get("updated_at"), before_row.get("source_at"))
+                if before_row is not None
+                else None
+            )
+            spec = summary_mem.extraction_spec(context)
+            schema, instruction = build_extraction([spec], context=context)
+            turns = [{
+                "role": "user",
+                "content": (
+                    "Refresh the stored user profile from the known lasting facts above, "
+                    "preserving all supported details and corrections."
+                ),
+            }]
+            payload = job["extracted_json"]
+            if payload is None:
+                payload = json.dumps(
+                    extract(lambda client: Extractor(client).extract(
+                        turns, schema, instruction, context=context
+                    )),
+                    allow_nan=False,
+                )
+                self.store.execute(
+                    "UPDATE learning_jobs SET extracted_json = ? WHERE id = ?",
+                    [payload, job["id"]],
+                )
+            with self.store.atomic_writes():
+                current_row = summary_mem.get_summary(user_id)
+                current_stamp = (
+                    (current_row.get("updated_at"), current_row.get("source_at"))
+                    if current_row is not None
+                    else None
+                )
+                changes = {}
+                # Guard against overwriting a fresher profile written by a concurrent
+                # normal learning batch while this backfill was in flight.
+                if current_stamp == before_stamp:
+                    values = json.loads(payload)
+                    with object_lock(summary_mem):
+                        items = summary_mem.apply_extraction(
+                            values.get(spec.field), user_id
+                        )
+                    ids = sorted({
+                        item.metadata["id"] for item in items if "id" in item.metadata
+                    })
+                    if ids:
+                        changes["user_summary"] = ids
+                        prev_source = (
+                            before_row.get("source_at")
+                            if before_row is not None and before_row.get("source_at") is not None
+                            else (before_row.get("updated_at") if before_row is not None else None)
+                        )
+                        if prev_source is not None:
+                            for row_id in ids:
+                                self.store.execute(
+                                    "UPDATE user_summary SET source_at = ? WHERE id = ?",
+                                    [prev_source, row_id],
+                                )
+                self.store.execute(
+                    "UPDATE learning_jobs SET index_changes_json = ? WHERE id = ?",
+                    [json.dumps(changes), job["id"]],
+                )
         if changes:
             for name, ids in changes.items():
                 agent.memories[name].apply_index_changes(updated_ids=ids)

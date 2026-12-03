@@ -148,9 +148,12 @@ class BridgeExclusionTests(unittest.TestCase):
     exclude_chat_id (the sidecar drops memories learned from it)."""
 
     def test_label_names_the_scope_change(self):
-        self.assertIn("OTHER conversations", cm_bridge._SECTION_LABEL)
-        self.assertIn("before this one", cm_bridge._SECTION_LABEL)
-        self.assertNotIn("past conversations", cm_bridge._SECTION_LABEL)
+        # Since the birthday-recall fix, same-tab memories return once their
+        # turns are no longer in view, so the label names both scopes.
+        self.assertIn("other conversations", cm_bridge._SECTION_LABEL)
+        self.assertIn("earlier parts of this conversation no longer shown above",
+                      cm_bridge._SECTION_LABEL)
+        self.assertNotIn("NOT in this section", cm_bridge._SECTION_LABEL)
 
     def test_context_query_carries_exclude_chat_id(self):
         seen = {}

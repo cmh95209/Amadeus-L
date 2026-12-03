@@ -20,16 +20,17 @@ import display_lang
 import memory as store
 import reply_jobs
 import stats
+import touch_menu
 
 # --- TUNABLES ---------------------------------------------------------------
 MAX_BURST_TAPS = 32
 MAX_BURST_MS = 1500
 MAX_BUSY_TAPS = 64
-MAX_BURSTS_PER_REACTION = 17  # one browser window can include every page spot
+MAX_BURSTS_PER_REACTION = 17 + len(touch_menu.MENU_ITEMS)
 MAX_HOLD_MS = 3000
 MAX_SINCE_MS = 24 * 60 * 60 * 1000
 HEAD_TRUST_DELTA = 0.025
-INTIMATE_TRUST_MIN = 110
+INTIMATE_TRUST_MIN = touch_menu.HIDDEN_TRUST
 BLOCK_RETRIES = 1          # ask once more when the provider blocks a reply (safety filter)
 GENERATION_WORKERS = 4
 # A touch reaction is short: one stuck model call must not hold the touch
@@ -188,7 +189,10 @@ def _validate_spot_burst(data):
     if not isinstance(data, dict):
         raise ValueError("Invalid touch burst")
     spot = data.get("spot")
-    if not isinstance(spot, str) or spot not in _SPOT_ACTIONS:
+    if not isinstance(spot, str):
+        raise ValueError("Unknown touch spot")
+    menu_item = touch_menu.item_for_spot(spot)
+    if spot not in _SPOT_ACTIONS and menu_item is None:
         raise ValueError("Unknown touch spot")
     count = _bounded_int(data.get("count"), 1, MAX_BURST_TAPS)
     elapsed = _bounded_int(data.get("elapsed_ms"), 0, MAX_BURST_MS)
@@ -197,7 +201,7 @@ def _validate_spot_burst(data):
     since = data.get("since_ms")
     hold = data.get("hold_ms")
     if hold is not None:
-        if spot not in _HOLD_ACTIONS:
+        if spot not in _HOLD_ACTIONS and menu_item is None:
             raise ValueError("This spot cannot be held")
         hold = _bounded_int(hold, 1, MAX_HOLD_MS)
     return Burst(spot, count, elapsed, None if since is None else _bounded_int(since, 0, MAX_SINCE_MS), hold)
@@ -224,12 +228,23 @@ def validate_burst(data):
     )
 
 
+def has_menu_item(request):
+    return any(touch_menu.item_for_spot(b.spot) is not None for b in request.bursts)
+
+
 def _natural_bursts(request):
     bursts = request.bursts
-    needs_trust = request.chest_burst is not None or any(
+    menu_items = [touch_menu.item_for_spot(b.spot) for b in bursts]
+    floor = max((item.min_trust for item in menu_items if item is not None), default=None)
+    needs_intimate_trust = request.chest_burst is not None or any(
         b.spot in _BREAST_SPOTS or (b.spot == "lips" and b.hold_ms is not None) for b in bursts
     )
-    if not needs_trust or stats.load_stat("trust") >= INTIMATE_TRUST_MIN:
+    if floor is None and not needs_intimate_trust:
+        return bursts
+    trust = stats.load_stat("trust")
+    if floor is not None and trust < floor:
+        raise touch_menu.LockedMenuItem("Unknown touch spot")
+    if not needs_intimate_trust or trust >= INTIMATE_TRUST_MIN:
         return bursts
 
     chest = request.chest_burst
@@ -276,9 +291,11 @@ def _event(bursts, busy_taps, interrupted=False):
 
 
 def _action(burst):
+    item = touch_menu.item_for_spot(burst.spot)
     if burst.hold_ms:
-        return f"{_HOLD_ACTIONS[burst.spot]} for {round(burst.hold_ms / 1000, 1):g} seconds"
-    return _SPOT_ACTIONS[burst.spot]
+        action = item.hold_action if item else _HOLD_ACTIONS[burst.spot]
+        return f"{action} for {round(burst.hold_ms / 1000, 1):g} seconds"
+    return item.quick_action if item else _SPOT_ACTIONS[burst.spot]
 
 
 def _compact_event(bursts):

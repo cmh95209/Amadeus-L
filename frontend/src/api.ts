@@ -7,6 +7,7 @@ import type { SourceEntry } from "./sources";
 import type { PictureInfo } from "./attachments";
 import type { TouchBurst, TouchMode } from "./touchBursts";
 import type { TouchDetail } from "./touchMessages";
+import type { TouchMenuMetadata } from "./touchMenu";
 import { placeTouchOutcomes } from "./touchMessages";
 import type { TouchOutcome } from "./touchMessages";
 
@@ -2085,9 +2086,13 @@ export type StatInfo = {
   tier?: string;
 };
 
-export async function getStats(): Promise<StatInfo[]> {
+export async function getTouchMenuStats(): Promise<{ stats: StatInfo[]; touch_menu?: TouchMenuMetadata }> {
   const data = await parseResponse(await fetch(`${API_BASE}/stats`, { cache: "no-store" }));
-  return Array.isArray(data.stats) ? data.stats : [];
+  return { stats: Array.isArray(data.stats) ? data.stats : [], touch_menu: data.touch_menu };
+}
+
+export async function getStats(): Promise<StatInfo[]> {
+  return (await getTouchMenuStats()).stats;
 }
 
 export type Concern = {

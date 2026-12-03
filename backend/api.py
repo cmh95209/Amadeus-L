@@ -52,6 +52,7 @@ from update_routes import routes as update_routes
 import speech_text
 import stats
 import timing
+import touch_menu
 import touch_reactions
 import voice_diag
 import voice_gate
@@ -1634,7 +1635,7 @@ def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=N
     try:
         if mode == touch_reactions.PRE_RECORDED:
             trace.received(burst.bursts, interrupted=burst.interrupted)
-            if not touch_reactions.has_recording(burst.bursts[0].spot):
+            if touch_reactions.has_menu_item(burst) or not touch_reactions.has_recording(burst.bursts[0].spot):
                 trace("failed", error_type="NoRecording")
                 return {"message": "No recorded line for this spot"}, 400
             payload = _recorded_touch_payload(touch_reactions.recorded_reaction(
@@ -1651,6 +1652,9 @@ def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=N
         if owns_speech:
             reply = {**reply, "speech_id": _mint_speech_id_text(reply["japanese"], reply["response_id"])}
         return {"status": "ok", **reply}, 200
+    except touch_menu.LockedMenuItem as exc:
+        trace("failed", error_type=type(exc).__name__)
+        return {"message": str(exc)}, 400
     except touch_reactions.Superseded as exc:
         trace("superseded", why=str(exc) or "conversation changed")
         return {"superseded": True}, 409
@@ -1743,7 +1747,8 @@ def touch_outcome(conv, outcome_id):
         abort(404)
     # A retry is a new reaction to the same gesture in the current chat.
     burst = touch_reactions.validate_burst({**saved, "after_user_id": memory.latest_user_message_id(conv)})
-    return _touch_stream(conv, burst, touch_reactions.NATURAL, live=True, retry_id=key)
+    mode = touch_reactions.load_mode() if touch_reactions.has_menu_item(burst) else touch_reactions.NATURAL
+    return _touch_stream(conv, burst, mode, live=True, retry_id=key)
 
 
 @application.route("/getWebAccess", methods=["GET"])
@@ -3014,7 +3019,16 @@ def message_audio(relpath):
 # post: hidden relationship stats (trust, and any added later), for the Settings view
 @application.route("/stats", methods=["GET"])
 def get_stats():
-    response = jsonify({"status": "ok", "stats": stats.all_stats()})
+    response = jsonify({
+        "status": "ok",
+        "stats": stats.all_stats(),
+        "touch_menu": {
+            "items": {key: {"min_trust": item.min_trust,
+                            "tier": stats.tier_label("trust", item.min_trust) if item.min_trust else None}
+                      for key, item in touch_menu.MENU_ITEMS.items()},
+            "hidden_trust": touch_menu.HIDDEN_TRUST,
+        },
+    })
     response.headers["Cache-Control"] = "no-store"
     return response
 

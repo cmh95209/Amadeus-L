@@ -1,4 +1,5 @@
 import type { InteractionName } from "./interactions";
+import type { MenuSpot } from "./touchMenu";
 
 // Keep payload bounds in sync with backend/touch_reactions.py.
 export const TOUCH_TUNABLES = {
@@ -15,9 +16,10 @@ export const TOUCH_TUNABLES = {
 };
 
 export type TouchMode = "natural" | "pre-recorded";
+export type TouchSpot = InteractionName | MenuSpot;
 
 export type TouchBurst = {
-  spot: InteractionName;
+  spot: TouchSpot;
   count: number;
   elapsed_ms: number;
   since_ms: number | null;
@@ -79,7 +81,7 @@ export class TouchHold {
 
 type Pending = {
   first: number;
-  spots: Map<InteractionName | typeof CHEST_GROUP, { first: number; burst: TouchBurst }>;
+  spots: Map<TouchSpot | typeof CHEST_GROUP, { first: number; burst: TouchBurst }>;
   timer: Timer;
   deliver: Deliver;
   interrupted: boolean;
@@ -87,13 +89,13 @@ type Pending = {
 
 type Deliver = (bursts: TouchBurst[], chestBurst: TouchBurst | undefined, interrupted: boolean) => void;
 const CHEST_GROUP = Symbol("chest group");
-const CHEST_SPOTS = new Set<InteractionName>(["chest", "left_breast", "right_breast"]);
+const CHEST_SPOTS = new Set<TouchSpot>(["chest", "left_breast", "right_breast"]);
 
 /** A fixed window groups taps on any spot, with separate counts and pacing. */
 export class TouchBursts {
   private pending?: Pending;
-  private readonly lastTap = new Map<InteractionName | typeof CHEST_GROUP, number>();
-  private readonly lastMotion = new Map<InteractionName, number>();
+  private readonly lastTap = new Map<TouchSpot | typeof CHEST_GROUP, number>();
+  private readonly lastMotion = new Map<TouchSpot, number>();
 
   constructor(private readonly time: Clock = clock) {}
 
@@ -106,13 +108,13 @@ export class TouchBursts {
     pending.deliver(Array.from(pending.spots.values(), (spot) => spot.burst), chest, pending.interrupted);
   }
 
-  private remember(spot: InteractionName | typeof CHEST_GROUP, now: number) {
+  private remember(spot: TouchSpot | typeof CHEST_GROUP, now: number) {
     const previous = this.lastTap.get(spot);
     this.lastTap.set(spot, now);
     return previous === undefined ? null : Math.min(TOUCH_TUNABLES.maxSinceMs, Math.round(now - previous));
   }
 
-  private add(spot: InteractionName, deliver: Deliver, interrupted: boolean, holdMs?: number) {
+  private add(spot: TouchSpot, deliver: Deliver, interrupted: boolean, holdMs?: number) {
     const now = this.time.now();
     const since = this.remember(spot, now);
     const chest = CHEST_SPOTS.has(spot);
@@ -136,7 +138,7 @@ export class TouchBursts {
     return opened;
   }
 
-  private addToSpot(pending: Pending, spot: InteractionName | typeof CHEST_GROUP, now: number,
+  private addToSpot(pending: Pending, spot: TouchSpot | typeof CHEST_GROUP, now: number,
                     since: number | null, holdMs?: number) {
     const activeSpot = pending.spots.get(spot);
     if (activeSpot) {
@@ -155,21 +157,21 @@ export class TouchBursts {
     pending.spots.set(spot, { first: now, burst });
   }
 
-  tap(spot: InteractionName, deliver: Deliver, interrupted = false) {
+  tap(spot: TouchSpot, deliver: Deliver, interrupted = false) {
     return this.add(spot, deliver, interrupted);
   }
 
   /** A finished hold (ms, capped) joins the current window like a tap would. */
-  hold(spot: InteractionName, ms: number, deliver: Deliver, interrupted = false) {
+  hold(spot: TouchSpot, ms: number, deliver: Deliver, interrupted = false) {
     const holdMs = Math.max(1, Math.min(TOUCH_TUNABLES.holdCapMs, Math.round(ms)));
     return this.add(spot, deliver, interrupted, holdMs);
   }
 
-  canStartMotion(spot: InteractionName) {
+  canStartMotion(spot: TouchSpot) {
     return this.time.now() - (this.lastMotion.get(spot) ?? -Infinity) >= TOUCH_TUNABLES.motionCooldownMs;
   }
 
-  motionStarted(spot: InteractionName) {
+  motionStarted(spot: TouchSpot) {
     this.lastMotion.set(spot, this.time.now());
   }
 

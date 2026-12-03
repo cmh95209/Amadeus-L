@@ -1,10 +1,12 @@
 import type { MemoryMessage, TouchJob, TouchReply } from "./api";
 import type { InteractionName } from "./interactions";
+import type { TouchSpot } from "./touchBursts";
+import { isMenuSpot, menuItemForSpot } from "./touchMenu";
 import { updateReplyProgress } from "./replyProgress";
 import type { ReplyProgress } from "./replyProgress";
 
-type TouchSpot = InteractionName | "arm";
-export type TouchDetail = { spot: TouchSpot; count: number; hold_ms?: number | null };
+type ScreenSpot = InteractionName | "arm";
+export type TouchDetail = { spot: TouchSpot | "arm"; count: number; hold_ms?: number | null };
 
 // recovered: shown again from the backend's running jobs after a reload or a
 // tab switch (no stream of its own; the page polls its status instead).
@@ -70,7 +72,7 @@ export function pendingTouchReducer(pending: PendingTouch[], action: PendingTouc
   }
 }
 
-const TAP: Record<TouchSpot, string> = {
+const TAP: Record<ScreenSpot, string> = {
   head: "You patted her head",
   chest: "You touched her chest",
   left_breast: "You brushed your hand against her left breast",
@@ -91,7 +93,7 @@ const TAP: Record<TouchSpot, string> = {
   right_waist: "You touched the right side of her waist",
 };
 
-const HOLD: Partial<Record<TouchSpot, string>> = {
+const HOLD: Partial<Record<ScreenSpot, string>> = {
   chest: "You held your hand over her chest for {1} s",
   left_breast: "You touched her left breast for {1} s",
   right_breast: "You touched her right breast for {1} s",
@@ -121,12 +123,14 @@ export function touchLines(detail: TouchDetail[] | undefined,
   if (!Array.isArray(detail) || !detail.length) return [translate(GENERIC)];
   const number = new Intl.NumberFormat(language, { maximumFractionDigits: SECONDS_PRECISION });
   return detail.map((burst) => {
-    const hold = HOLD[burst?.spot];
-    const tap = TAP[burst?.spot];
-    if (typeof tap !== "string") return translate(GENERIC);
-    const line = burst.hold_ms && hold
-      ? translate(hold, { "1": number.format(burst.hold_ms / MS_PER_SECOND) })
-      : translate(tap);
+    const spot = burst?.spot;
+    if (typeof spot !== "string") return translate(GENERIC);
+    const { quickBubble, holdBubble } = isMenuSpot(spot)
+      ? menuItemForSpot(spot) ?? {} : { quickBubble: TAP[spot], holdBubble: HOLD[spot] };
+    if (typeof quickBubble !== "string") return translate(GENERIC);
+    const line = burst.hold_ms && holdBubble
+      ? translate(holdBubble, { "1": number.format(burst.hold_ms / MS_PER_SECOND) })
+      : translate(quickBubble);
     return burst.count > 1 ? translate("{1} (x{2})", { "1": line, "2": number.format(burst.count) }) : line;
   });
 }

@@ -125,6 +125,11 @@ can follow later language changes.
 Japanese WAVs keep their original names. The other recordings add the voice
 code before `.wav` in `backend/assets/reaction_audio/`.
 
+The stage touch menu sends existing screen spots and namespaced Natural gestures
+through the same burst and recovery paths. `/stats` supplies the menu's trust
+floors and the current trust value. The backend checks menu access again when
+receiving a gesture or retry.
+
 ## 3. Her prompt
 
 `chat._ordered_prompt` builds every prompt. Things that stay the same go first,
@@ -225,6 +230,7 @@ memory data in an issue, log paste or test fixture.
 | `greeting_cooldown.py` | no second greeting right after a reopen |
 | `chat_interactions.py` | touch/pat/tap events, display keys and spoken scripts for the recordings |
 | `touch_reactions.py` | touch mode preference, recorded and generated reactions, burst validation, trust rules, queueing, recovery and numbered touch logs |
+| `touch_menu.py` | Natural-only menu gesture IDs, trust floors and prompt actions |
 | `ja_voice.py` | her editable voice rules and the closeness-tier context |
 | `stats.py` | key-value stats (trust and others) in `stats.db` |
 | `feelings.py` | short-term feelings that fade by half-life |
@@ -278,6 +284,7 @@ memory data in an issue, log paste or test fixture.
 | `components/SystemPanel.tsx`, `components/UpdatePanel.tsx`, `components/ReleaseMarkdown.tsx`, `useUpdates.ts` | Settings → System live status and version, update controls, release intro and shared update indicator |
 | `interactions.ts`, `touchBursts.ts`, `touchMessages.ts` | Live2D hit areas, motions, hold cancellation, Natural tap bursts, pending and saved localized touch bubbles |
 | `touchAim.ts`, `components/TouchViewport.tsx` | always-on nearest-spot aiming in viewport pixels for finger and pen, pointer routing, visual feedback and its browser-local switch |
+| `touchMenu.ts`, `components/TouchMenu.tsx` | stage touch menu rows, visibility, gesture choice and browser-local preferences |
 | `touchDelivery.ts` | Natural touch dispatch during typed replies and speech interruption |
 | `linkText.ts`, `components/LinkedText.tsx` | clickable links and single-asterisk italics in chat bubbles |
 | `picker/` | resizable emoji, GIF and sticker picker below the composer, appearance preferences and inline chat media |

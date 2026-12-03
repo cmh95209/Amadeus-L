@@ -11,6 +11,7 @@ import {
 import type { PendingTurn } from "./replyRecovery";
 import Live2DCharacter from "./components/Live2DCharacter";
 import { TouchViewport } from "./components/TouchViewport";
+import { TouchMenu } from "./components/TouchMenu";
 import SamplingSettings from "./components/SamplingSettings";
 import ChatGPTConnection, { REASONING_HELP, useChatGPTConnection } from "./components/ChatGPTConnection";
 import MoodPanel from "./components/MoodPanel";
@@ -202,8 +203,9 @@ const eyeOffIcon = (
 import { interactions, canHold, hasRecording, HOLD_MOTION } from "./interactions";
 import type { InteractionName } from "./interactions";
 import { readTouchFeedback, saveTouchFeedback } from "./touchAim";
+import { isMenuSpot, menuItemForSpot, readShowTouchMenu, saveShowTouchMenu } from "./touchMenu";
 import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "./touchBursts";
-import type { TouchBurst, TouchMode } from "./touchBursts";
+import type { TouchBurst, TouchMode, TouchSpot } from "./touchBursts";
 import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "./touchDelivery";
 import type { TouchReplyGate } from "./touchDelivery";
 import { latestRealUserId, mergeTouchRows, pendingTouchReducer, savedTouchRows, touchLines } from "./touchMessages";
@@ -669,6 +671,7 @@ export default function App() {
   const [reactionChoice, setReactionChoice] = useState<ReactionChoice>("always");
   const [touchMode, setTouchMode] = useState<TouchMode | null>(null);
   const [touchFeedback, setTouchFeedback] = useState(readTouchFeedback);
+  const [showTouchMenu, setShowTouchMenu] = useState(readShowTouchMenu);
   const [touchSettingBusy, setTouchSettingBusy] = useState(false);
   const [touchNotice, setTouchNotice] = useState(false);
   const [pendingTouches, dispatchPendingTouch] = useReducer(pendingTouchReducer, []);
@@ -856,6 +859,11 @@ export default function App() {
   function changeTouchFeedback(enabled: boolean) {
     setTouchFeedback(enabled);
     saveTouchFeedback(enabled);
+  }
+
+  function changeShowTouchMenu(enabled: boolean) {
+    setShowTouchMenu(enabled);
+    saveShowTouchMenu(enabled);
   }
 
   async function changeTouchMode(mode: TouchMode) {
@@ -1172,7 +1180,7 @@ export default function App() {
     if (!settingsOpen) return;
     let cancelled = false;
     void getStats()
-      .then((all) => { if (!cancelled) setStatsInfo(all); })
+      .then((stats) => { if (!cancelled) setStatsInfo(stats); })
       .catch(() => { if (!cancelled) setStatsInfo([]); });
     return () => { cancelled = true; };
   }, [settingsOpen]);
@@ -2813,7 +2821,7 @@ export default function App() {
     if (!touchHold.consumeClick(spot)) handleInteraction(spot, undefined, takeTouchPressInterrupt(spot));
   }
 
-  function handleInteraction(spot: InteractionName, holdMs?: number, pressInterrupted = false) {
+  function handleInteraction(spot: TouchSpot, holdMs?: number, pressInterrupted = false) {
     const convId = displayedConvIdRef.current;
     const mode = touchMode;
     if (convId == null || mode == null || sessionsBusyRef.current || touchSettingBusy) return;
@@ -2821,11 +2829,14 @@ export default function App() {
     setTouchNotice(false);
 
     const recorded = mode === "pre-recorded";
-    const motionOnly = recorded && !hasRecording(spot);
+    const menu = isMenuSpot(spot);
+    if (menu && recorded) return;
+    const motionOnly = recorded && !menu && !hasRecording(spot);
     if (recorded && !motionOnly && loadingRef.current) return;
     const motion = holdMs ? HOLD_MOTION
       : recorded && spot.endsWith("_shoulder")
-      ? "PokeReaction" : interactions[spot].motion;
+      ? "PokeReaction" : menu ? menuItemForSpot(spot)?.motion : interactions[spot].motion;
+    if (!motion) return;
     if ((recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
       const result = characterRef.current?.playMotion(motion) ?? "not-ready";
       if (result === "started") touchBursts.motionStarted(spot);
@@ -3455,6 +3466,9 @@ export default function App() {
     );
   }
 
+  const touchesDisabled = touchMode === null || sessionsBusy || touchSettingBusy ||
+    (touchMode === "natural" && ceremonyPending);
+
   return (
     <main className={`shell${railOpen ? " rail-open" : ""}`}>
       {/* Character Panel */}
@@ -3472,8 +3486,7 @@ export default function App() {
           <div className="scanline" />
 
           <TouchViewport
-            disabled={touchMode === null || sessionsBusy || touchSettingBusy ||
-              (touchMode === "natural" && ceremonyPending)}
+            disabled={touchesDisabled}
             feedback={touchFeedback}
             recorded={touchMode === "pre-recorded"}
             scope={touchScope}
@@ -3491,6 +3504,7 @@ export default function App() {
             />
 
           </TouchViewport>
+          {showTouchMenu && <TouchMenu disabled={touchesDisabled} mode={touchMode} onPick={handleInteraction} />}
         </div>
 
         <footer className="system-footer" role="status" aria-live="polite">
@@ -5059,6 +5073,21 @@ export default function App() {
                   >
                     <span className="settings-toggle-knob" aria-hidden="true" />
                     <span>{touchFeedback ? "On" : "Off"}</span>
+                  </button>
+                </div>
+
+                <div className="settings-toggle-row">
+                  <span className="settings-label" id="show-touch-menu">Show touch menu</span>
+                  <button
+                    type="button"
+                    className={`settings-toggle${showTouchMenu ? " on" : ""}`}
+                    onClick={() => changeShowTouchMenu(!showTouchMenu)}
+                    role="switch"
+                    aria-labelledby="show-touch-menu"
+                    aria-checked={showTouchMenu}
+                  >
+                    <span className="settings-toggle-knob" aria-hidden="true" />
+                    <span>{showTouchMenu ? "On" : "Off"}</span>
                   </button>
                 </div>
 

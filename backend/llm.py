@@ -13,6 +13,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import PrivateAttr
 
 import builtin_llm
+import call_log
 import chatgpt_llm
 import cloud_retry
 import context_window
@@ -232,6 +233,25 @@ def _effort_level(extra_body) -> str:
     return str(effort).lower() if isinstance(effort, str) else ""
 
 
+def _thinking_label(extra_body) -> str:
+    """Short thinking label ('off', 'low', 'medium', 'high', 'on') for call_log."""
+    effort = _effort_level(extra_body)
+    if effort:
+        return effort
+    if isinstance(extra_body, dict):
+        ctk = extra_body.get("chat_template_kwargs")
+        if isinstance(ctk, dict) and "enable_thinking" in ctk:
+            return "on" if ctk.get("enable_thinking") else "off"
+    return "off"
+
+
+def _peek_last_report(before_len: int):
+    reports = getattr(timing._local, "reports", None)
+    if isinstance(reports, list) and len(reports) > before_len:
+        return reports[-1]
+    return None
+
+
 def _cloud_patience(messages, effort) -> float:
     """Seconds to wait for a CLOUD model server before the request is sent
     again (local / LAN servers never wait - see the note above). 0 = the
@@ -404,20 +424,45 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         # Called once directly (local / LAN / built-in servers - patience
         # stays 0: exactly today's one attempt in the calling thread) or
         # once per retry by cloud_retry.call_with_retry (cloud servers).
+        t0 = time.monotonic()
+        prov = call_log.provider_name(
+            getattr(self, "openai_api_base", None),
+            builtin=bool(getattr(self, "_amadeus_builtin", False)),
+            model=getattr(self, "model_name", None),
+        )
+        job_name = call_log.current_job()
+        if job_name == "other" and not self._busy_retry:
+            job_name = "settings_test"
+        think_lbl = _thinking_label(getattr(self, "extra_body", None))
+
         if patience <= 0:
             # A local / LAN server - or AMADEUS_CLOUD_PATIENCE is 0/negative
             # and the re-send is switched off for support. Exactly today's
             # behaviour: one attempt in this thread, no waiting (the client
             # is not shared, so the fallback may mutate it as it always has).
             committed = {}
+            before_reports = len(getattr(timing._local, "reports", None) or ())
+            err_kind = None
             try:
                 result = self._generate_once(messages, stop, run_manager, committed,
                                              share_client=True, **kwargs)
-            except reply_jobs.Cancelled:
+            except reply_jobs.Cancelled as exc:
+                err_kind = type(exc).__name__
                 raise
-            except Exception:
+            except Exception as exc:
+                err_kind = type(exc).__name__
                 self._apply_extra_body(committed)   # a refused setting sticks, as before
                 raise
+            finally:
+                call_log.emit(
+                    job=job_name,
+                    provider=prov,
+                    report=_peek_last_report(before_reports),
+                    thinking=think_lbl,
+                    elapsed_s=time.monotonic() - t0,
+                    resent=False,
+                    error_kind=err_kind,
+                )
             self._apply_extra_body(committed)
             return result
 
@@ -426,20 +471,6 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             committed = {}
 
             def worker():
-                # One attempt, in its own daemon thread: if it loses the race
-                # it is left to finish on its own and its result is dropped.
-                # Two things must not leak out of the thread:
-                # - the timing reports (timing keeps them per thread): the
-                #   worker hands them back with its outcome, and _generate
-                #   re-attaches the WINNING attempt's to this thread, so the
-                #   stage's "[Timing] ... sent N pieces" line keeps them;
-                # - the reasoning fallback's session change (self.extra_body,
-                #   a shared value): _generate_once only REPORTS it through
-                #   `committed`; _generate applies it, on this thread, for
-                #   the winning attempt only. That is the choice: a late
-                #   loser can never corrupt the shared client (a lock-guarded
-                #   mutation would still let two interleaved fallbacks settle
-                #   on the wrong value).
                 try:
                     box["result"] = self._generate_once(messages, stop, run_manager,
                                                         committed, **kwargs)
@@ -470,9 +501,20 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             # The first attempt finished inside the patience: exactly
             # today's outcome (its answer, or its error) - no re-send.
             self._apply_extra_body(first_box.get("committed"))
-            timing.add_reports(first_box.get("reports"))
-            if "error" in first_box:
-                raise first_box["error"]
+            reps = first_box.get("reports") or []
+            timing.add_reports(reps)
+            err = first_box.get("error")
+            call_log.emit(
+                job=job_name,
+                provider=prov,
+                report=reps[-1] if reps else None,
+                thinking=think_lbl,
+                elapsed_s=time.monotonic() - t0,
+                resent=False,
+                error_kind=type(err).__name__ if err is not None else None,
+            )
+            if err is not None:
+                raise err
             return first_box["result"]
 
         # It has not answered in time: send the same request again.
@@ -510,10 +552,29 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 # caller sees, and its fallback (if any) sticks - exactly
                 # what one failed call does to the client today.
                 self._apply_extra_body(first_box.get("committed"))
-                timing.add_reports(first_box.get("reports"))
+                reps = first_box.get("reports") or []
+                timing.add_reports(reps)
+                call_log.emit(
+                    job=job_name,
+                    provider=prov,
+                    report=reps[-1] if reps else None,
+                    thinking=think_lbl,
+                    elapsed_s=time.monotonic() - t0,
+                    resent=True,
+                    error_kind=type(first_box["error"]).__name__,
+                )
                 raise first_box["error"]
         self._apply_extra_body(winner.get("committed"))
-        timing.add_reports(winner.get("reports"))
+        reps = winner.get("reports") or []
+        timing.add_reports(reps)
+        call_log.emit(
+            job=job_name,
+            provider=prov,
+            report=reps[-1] if reps else None,
+            thinking=think_lbl,
+            elapsed_s=time.monotonic() - t0,
+            resent=True,
+        )
         return winner["result"]
 
     def _timed_generate(self, messages, stop, run_manager, **kwargs):
@@ -664,9 +725,34 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
     """A strict one-call client for generated touch reactions."""
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        t0 = time.monotonic()
+        prov = call_log.provider_name(
+            getattr(self, "openai_api_base", None),
+            builtin=bool(getattr(self, "_amadeus_builtin", False)),
+            model=getattr(self, "model_name", None),
+        )
+        job_name = call_log.current_job()
+        if job_name == "other":
+            job_name = "touch_reaction"
+        before_reports = len(getattr(timing._local, "reports", None) or ())
+        err_kind = None
         if not _is_local_host(str(self.openai_api_base or "")):
             messages = _right_now_note_as_user(messages)
-        return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
+        try:
+            return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
+        except Exception as exc:
+            err_kind = type(exc).__name__
+            raise
+        finally:
+            call_log.emit(
+                job=job_name,
+                provider=prov,
+                report=_peek_last_report(before_reports),
+                thinking=_thinking_label(getattr(self, "extra_body", None)),
+                elapsed_s=time.monotonic() - t0,
+                resent=False,
+                error_kind=err_kind,
+            )
 
     def _create_chat_result(self, response, generation_info=None):
         # Vertex can return HTTP 200 with a null message in a filtered

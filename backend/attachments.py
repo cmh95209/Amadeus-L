@@ -2475,7 +2475,8 @@ def newest_has_pictures(messages) -> bool:
 # ============================== TUNABLES =====================================
 CAPTION_MAX_CHARS = 480           # richer captions keeping visible text/dates/object
 CAPTION_RECALL_MAX_CHARS = 600    # max combined turn caption text passed into recall
-PRE_REPLY_CAPTION_WAIT_S = 4.0    # bounded wait after Send before recall proceeds
+PRE_REPLY_CAPTION_WAIT_S = 4.0    # bounded wait after Send for local models (Ninfer ~0.6 s)
+PRE_REPLY_CAPTION_WAIT_CLOUD_S = 12.0  # bounded wait after Send for cloud vision models (Vertex)
 CAPTION_QUERY_WEIGHT = 0.6        # lower recall weight for photo caption vs typed text
 # =============================================================================
 
@@ -2495,9 +2496,11 @@ def write_caption(llm, row) -> str:
         return ""
     media = store.picker_media_label(row)
     prompt = CAPTION_PROMPT + (f"\nAttachment label: {media}" if media else "")
-    reply = llm.invoke([{"role": "user", "content": [
-        {"type": "text", "text": prompt},
-        {"type": "image_url", "image_url": {"url": url}}]}])
+    import call_log
+    with call_log.tag("caption"):
+        reply = llm.invoke([{"role": "user", "content": [
+            {"type": "text", "text": prompt},
+            {"type": "image_url", "image_url": {"url": url}}]}])
     text = reply.content if isinstance(reply.content, str) else _text(reply.content)
     text = re.sub(r"<[^>]*>", " ", text or "")
     text = re.sub(r"\s+", " ", text).strip().strip('"').strip()
@@ -2525,8 +2528,10 @@ def write_summary(llm, row) -> str:
     part = read_part(row)[:SUMMARY_CHARS]
     if not part:
         return ""
-    reply = llm.invoke([{"role": "user", "content": (
-        SUMMARY_PROMPT + f'\n\nDocument "{row.get("name") or "document"}":\n' + part)}])
+    import call_log
+    with call_log.tag("doc_summary"):
+        reply = llm.invoke([{"role": "user", "content": (
+            SUMMARY_PROMPT + f'\n\nDocument "{row.get("name") or "document"}":\n' + part)}])
     text = reply.content if isinstance(reply.content, str) else _text(reply.content)
     text = re.sub(r"<[^>]*>", " ", text or "")
     text = re.sub(r"\s+", " ", text).strip().strip('"').strip()

@@ -61,6 +61,7 @@ requirements.txt); or directly: venv/Scripts/python.exe cm_sidecar.py
 """
 import json, math, os, random, shutil, sys, threading, time, urllib.request
 from collections import OrderedDict
+from contextvars import ContextVar
 from datetime import datetime
 from typing import Optional
 from urllib.error import HTTPError
@@ -598,6 +599,71 @@ def _sidecar_priority_headers(server: str) -> dict:
     return dict(_SIDECAR_PRIORITY_HEADERS) if _sidecar_priority_on() else {}
 
 
+_SIDECAR_JOB: ContextVar[str] = ContextVar("amadeus_sidecar_job", default="sidecar_extract")
+
+
+def _sidecar_provider_name(server: str, mode: str = "custom", local_budget_field: str = "") -> str:
+    if mode == "chatgpt":
+        return "chatgpt"
+    if mode == "builtin":
+        return "builtin"
+    s = str(server or "").lower()
+    if "aiplatform.googleapis.com" in s:
+        return "vertex"
+    if "generativelanguage.googleapis.com" in s:
+        return "gemini"
+    if "openrouter.ai" in s:
+        return "openrouter"
+    if "api.openai.com" in s:
+        return "openai"
+    if _is_local_host(server):
+        return "ninfer" if local_budget_field == "thinking_budget" else "local"
+    return "custom"
+
+
+def _sidecar_usage_counts(resp) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    """Extract (in_tokens, reused_tokens, out_tokens) from OpenAI or llama-server response."""
+    try:
+        data = resp if isinstance(resp, dict) else resp.model_dump()
+    except Exception:
+        data = {}
+    if isinstance(data, dict):
+        t = data.get("timings")
+        if isinstance(t, dict) and "prompt_n" in t:
+            new = t.get("prompt_n")
+            reused = t.get("cache_n")
+            wrote = t.get("predicted_n")
+            if new is not None and reused is not None:
+                return int(new) + int(reused), int(reused), (int(wrote) if wrote is not None else None)
+        u = data.get("usage")
+        if isinstance(u, dict) and "prompt_tokens" in u:
+            details = u.get("prompt_tokens_details") or {}
+            cached = details.get("cached_tokens") if isinstance(details, dict) else None
+            return (
+                int(u["prompt_tokens"]) if u.get("prompt_tokens") is not None else None,
+                int(cached) if cached is not None else None,
+                int(u["completion_tokens"]) if u.get("completion_tokens") is not None else None,
+            )
+    return None, None, None
+
+
+def _log_sidecar_call(*, job: str, provider: str, in_tok, reused_tok, out_tok,
+                      thinking: str, elapsed_s: float, error_kind: Optional[str] = None) -> None:
+    try:
+        in_s = str(in_tok) if in_tok is not None else "-"
+        reused_s = str(reused_tok) if reused_tok is not None else "-"
+        out_s = str(out_tok) if out_tok is not None else "-"
+        line = (
+            f"LLM call: job={job} provider={provider} in={in_s} reused={reused_s} "
+            f"out={out_s} think={thinking or 'off'} time={max(0.0, float(elapsed_s)):.2f}s resent=0"
+        )
+        if error_kind:
+            line += f" err={error_kind}"
+        log(line)
+    except Exception:
+        pass
+
+
 class NonThinkingLLM(OpenAICompatibleLLM):
     """Their client + Amadeus's reasoning extra_body (the app's Translations
     level, default off). Thinking off matters where the server accepts it
@@ -683,13 +749,41 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 ensure_current_provider()
                 return self._client.chat.completions.create(**kw)
 
-        if _is_local_host(server):
-            # Local / LAN / built-in: exactly the old behaviour - one
-            # attempt, no retry (a second copy would only slow the GPU).
-            resp = attempt()
-        else:
-            resp = _sidecar_call_with_backoff(attempt)
-        return resp.choices[0].message.content or ""
+        t0 = time.monotonic()
+        mode_now = _learning_mode()[0]
+        job_var = globals().get("_SIDECAR_JOB")
+        job_name = job_var.get() if job_var is not None else "sidecar_extract"
+        err_kind = None
+        resp = None
+        try:
+            if _is_local_host(server):
+                # Local / LAN / built-in: exactly the old behaviour - one
+                # attempt, no retry (a second copy would only slow the GPU).
+                resp = attempt()
+            else:
+                resp = _sidecar_call_with_backoff(attempt)
+            return resp.choices[0].message.content or ""
+        except Exception as exc:
+            err_kind = type(exc).__name__
+            raise
+        finally:
+            log_call = globals().get("_log_sidecar_call")
+            if log_call is not None:
+                counts_fn = globals().get("_sidecar_usage_counts")
+                prov_fn = globals().get("_sidecar_provider_name")
+                in_tok, reused_tok, out_tok = (
+                    counts_fn(resp) if (resp is not None and counts_fn is not None) else (None, None, None)
+                )
+                prov = (
+                    prov_fn(server, mode_now, getattr(self, "_budget_field", "") or "")
+                    if prov_fn is not None
+                    else "custom"
+                )
+                log_call(
+                    job=job_name, provider=prov, in_tok=in_tok, reused_tok=reused_tok,
+                    out_tok=out_tok, thinking=level, elapsed_s=time.monotonic() - t0,
+                    error_kind=err_kind,
+                )
 
 
 class _NoBridgeRedirect(urllib.request.HTTPRedirectHandler):
@@ -758,6 +852,11 @@ class PlanBridgeLLM(NonThinkingLLM):
         log(f"ChatGPT memory bridge error ({kind})")
 
     def chat(self, messages, *, temperature=None, max_tokens=None) -> str:
+        clock = globals().get("time")
+        t0 = clock.monotonic() if clock is not None else 0.0
+        job_var = globals().get("_SIDECAR_JOB")
+        job_name = job_var.get() if job_var is not None else "sidecar_extract"
+        err_kind = None
         try:
             text_messages = [{"role": item["role"], "content": str(item["content"])}
                              for item in messages]
@@ -766,11 +865,22 @@ class PlanBridgeLLM(NonThinkingLLM):
                 raise ValueError("invalid reply")
             return reply
         except PlanBridgeError as exc:
+            err_kind = type(exc).__name__
             self._record_failure(f"HTTP {exc.status_code}" if exc.status_code else "unavailable")
             raise
-        except Exception:
+        except Exception as exc:
+            err_kind = type(exc).__name__
             self._record_failure("request error")
             raise PlanBridgeError(None, "Memory bridge request failed.") from None
+        finally:
+            log_call = globals().get("_log_sidecar_call")
+            if log_call is not None:
+                elapsed = (clock.monotonic() - t0) if clock is not None else 0.0
+                log_call(
+                    job=job_name, provider="chatgpt", in_tok=None, reused_tok=None,
+                    out_tok=None, thinking=_learning_reasoning(),
+                    elapsed_s=elapsed, error_kind=err_kind,
+                )
 
     def chat_structured(self, messages, schema, *, temperature=None):
         try:
@@ -1058,9 +1168,20 @@ def _run_learning_worker():
             if job is not None:
                 with _extract_condition:
                     _extracting_chats.add(job["chat_id"])
+                job_var = globals().get("_SIDECAR_JOB")
+                tok = None
+                if job_var is not None:
+                    job_tag = (
+                        "sidecar_profile_refresh"
+                        if str(job.get("id") or "").startswith("profile-refresh:")
+                        else "sidecar_extract"
+                    )
+                    tok = job_var.set(job_tag)
                 try:
                     _learning_jobs.run(job, agent, _extract_for_learning_job, log)
                 finally:
+                    if job_var is not None and tok is not None:
+                        job_var.reset(tok)
                     with _extract_condition:
                         _extracting_chats.discard(job["chat_id"])
                 continue

@@ -229,6 +229,7 @@ memory data in an issue, log paste or test fixture.
 | `feelings.py` | short-term feelings that fade by half-life |
 | `concerns.py` | things on her mind about the user, with dates |
 | `timing.py` | "[Timing]" log lines per reply stage (measure only) |
+| `call_log.py` | privacy-safe one-line per-model-call telemetry (job, provider, tokens, thinking, duration, re-sent) |
 | `source_tags.py` | labels saying where each prompt item came from |
 | `live_lookup.py` | her `get_weather` tool and the "nothing looked up yet" note |
 | `weather.py` | live weather and air quality from Open-Meteo |

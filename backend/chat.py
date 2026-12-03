@@ -42,6 +42,7 @@ import meaning
 import reply_errors
 import reply_jobs
 import recall_diag
+import call_log
 import display_lang
 
 default_LLM_Model = store.DEFAULT_LLM_MODEL
@@ -2880,7 +2881,11 @@ def _is_local(client) -> bool:
 def _invoke_reply_model(client, messages):
     """Discard a model response or error that arrives after cancellation."""
     reply_jobs.check_cancelled()
+    cl = globals().get("call_log")
     try:
+        if cl is not None and cl.current_job() == "other":
+            with cl.tag("reply"):
+                return client.invoke(messages)
         return client.invoke(messages)
     finally:
         reply_jobs.check_cancelled()
@@ -5805,7 +5810,8 @@ def generate_greeting(mode: str = "startup",
 
     llm = _reply_llm()
     try:
-        pack = _greeting_call(llm, arrival)
+        with call_log.tag("greeting"):
+            pack = _greeting_call(llm, arrival)
     except (context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
         raise
     except Exception as e:
@@ -5817,7 +5823,8 @@ def generate_greeting(mode: str = "startup",
         reset_llm()
         llm = _reply_llm()
         try:
-            pack = _greeting_call(llm, arrival)
+            with call_log.tag("greeting"):
+                pack = _greeting_call(llm, arrival)
         except Exception as e2:
             print("[Amadeus] Greeting retry failed:", repr(e2))
             raise
@@ -6005,7 +6012,8 @@ def _attach_line(conv, ctx, event_line, instruction, *, device=None):
         [instruction, store.load_internal_context(conversation_id=conv)], ctx,
         right_now=_right_now_note(), conversation_id=conv, label_clients=True)
     if local:
-        jps = _plain_jps(client, messages)
+        with call_log.tag("attach_reaction"):
+            jps = _plain_jps(client, messages)
         en = ""
         try:
             en = _translate_reply_en(_translation_llm(), jps, _voice_first_context_lines(ctx))
@@ -6013,7 +6021,8 @@ def _attach_line(conv, ctx, event_line, instruction, *, device=None):
             print("[Amadeus] Attach reaction: English line failed:", repr(exc))
         pack = AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=en or jps)
     else:
-        pack = _structured(client, AmadeusPack, messages)
+        with call_log.tag("attach_reaction"):
+            pack = _structured(client, AmadeusPack, messages)
         if pack is None or _degenerate_pack(pack):
             raise ValueError("attach reaction came back unusable")
     pack = _with_prompt_ids(_finalize(pack, client), messages)
@@ -6531,9 +6540,14 @@ def _prepare_turn_captions_for_recall(context, user_id, pictures) -> None:
     if client is None:
         return
     attachments.ensure_captions_started(client, user_id)
+    wait_cap = (
+        attachments.PRE_REPLY_CAPTION_WAIT_S
+        if _is_local(client)
+        else getattr(attachments, "PRE_REPLY_CAPTION_WAIT_CLOUD_S", attachments.PRE_REPLY_CAPTION_WAIT_S)
+    )
     rows, timed_out = attachments.wait_captions(
         user_id,
-        timeout=attachments.PRE_REPLY_CAPTION_WAIT_S,
+        timeout=wait_cap,
         check_cancel=reply_jobs.check_cancelled,
     )
     cap_text = attachments.rows_caption_text(rows)
@@ -6873,7 +6887,8 @@ def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> s
     lines.append("Japanese line she spoke:")
     lines.append((jps or "").strip()[:1500])
     lines.append(f"{name} line:")
-    reply = _invoke_reply_model(llm, [{"role": "user", "content": "\n".join(lines)}])
+    with call_log.tag("translation"):
+        reply = _invoke_reply_model(llm, [{"role": "user", "content": "\n".join(lines)}])
     content = reply.content if isinstance(reply.content, str) else str(reply.content)
     en = _strip_thinking(content).strip().strip(chr(34)).strip()
     if not en:
@@ -7400,7 +7415,8 @@ def run_trust_rescore() -> None:
             "CONVERSATION:",
             transcript,
         ])
-        reply = llm.invoke([{"role": "user", "content": prompt}])
+        with call_log.tag("trust_feelings"):
+            reply = llm.invoke([{"role": "user", "content": prompt}])
         content = reply.content if isinstance(reply.content, str) else str(reply.content)
         delta, changes = _parse_check(content)
         if delta is None:
@@ -7479,7 +7495,8 @@ def _voice_line_for_reply(llm, english_reply: str, previous_user) -> str:
     lines.append(english_reply[:1500])
     lines.append("Output ONLY the Japanese line.")
     prompt = chr(10).join(lines)
-    reply = llm.invoke([{"role": "user", "content": prompt}])
+    with call_log.tag("voice_backfill"):
+        reply = llm.invoke([{"role": "user", "content": prompt}])
     content = reply.content if isinstance(reply.content, str) else str(reply.content)
     return _strip_thinking(content).strip().strip(chr(34)).strip()
 
@@ -7513,10 +7530,11 @@ def suggest_name_reading(name: str) -> str:
         return rule
     def _ask():
         llm = get_llm(API_KEY, LLM_Model)
-        return llm.invoke([{"role": "user", "content": (
-            "How is this person's name written in Japanese katakana, as it "
-            "is actually pronounced (for a voice to say it)? Output ONLY the "
-            "katakana, nothing else.\n\nName: " + name.strip()[:60])}])
+        with call_log.tag("name_reading"):
+            return llm.invoke([{"role": "user", "content": (
+                "How is this person's name written in Japanese katakana, as it "
+                "is actually pronounced (for a voice to say it)? Output ONLY the "
+                "katakana, nothing else.\n\nName: " + name.strip()[:60])}])
     # The client's own timeout is a long generation ceiling; a Settings box
     # must not wait that long, so the call is capped here.
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
@@ -7570,7 +7588,8 @@ def seed_concerns_once() -> None:
             "",
             material,
         ])
-        reply = get_llm(API_KEY, LLM_Model).invoke([{"role": "user", "content": prompt}])
+        with call_log.tag("concerns_seed"):
+            reply = get_llm(API_KEY, LLM_Model).invoke([{"role": "user", "content": prompt}])
         content = reply.content if isinstance(reply.content, str) else str(reply.content)
         text = _strip_thinking(content)
         concerns.save([], path=path)
@@ -7669,7 +7688,8 @@ def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int) 
     if (context_window.message_cost({"content": prompt}, encoding) + context_window.REQUEST_FRAMING
             > context_window.input_ceiling(limits, total, cap)):
         raise context_window.PromptTooLarge()
-    reply = llm.bind(max_tokens=cap).invoke([{"role": "user", "content": prompt}])
+    with call_log.tag("summary"):
+        reply = llm.bind(max_tokens=cap).invoke([{"role": "user", "content": prompt}])
     content = reply.content if isinstance(reply.content, str) else str(reply.content)
     text = _strip_thinking(content).strip().strip(chr(34)).strip()
     if not text:

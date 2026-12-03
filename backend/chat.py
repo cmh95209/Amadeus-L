@@ -2770,6 +2770,70 @@ def _forced_tool_choice_rejected(exc) -> bool:
             or "cannot guarantee" in text)
 
 
+# --- TUNABLES: a server that won't force her reply form while she thinks -----
+# NInfer answers HTTP 400 "a forced tool_choice cannot be combined with
+# reasoning that the request enables" when Settings -> Reasoning is above Off
+# (checked live on Gemma 4 31B, 2026-12-03). Thinking OFF, the forced form
+# works. What to do then:
+#   "thinking_first": ask once more with thinking on and the form not forced
+#       (she often still uses it); only when she answers in plain text, ask
+#       again with the form forced and thinking off - her own words in the
+#       form, instead of a plain-text salvage + translation.
+#   "form_first": go straight to the forced form with thinking off (one call,
+#       no thinking on such servers).
+FORCED_FORM_WITH_REASONING = "thinking_first"
+
+
+def _forced_refused_for_reasoning(exc) -> bool:
+    """The forced-tool refusal names reasoning/thinking as the reason."""
+    if not _forced_tool_choice_rejected(exc):
+        return False
+    text = str(exc).lower()
+    return "reasoning" in text or "thinking" in text
+
+
+def _without_thinking(bound_llm):
+    """The same binding with the local thinking switch off and its budget
+    dropped, or None when the request has no local thinking switch on (cloud
+    reasoning fields are left to their own fallbacks)."""
+    core, bound = context_window._binding(bound_llm)
+    extra = {**(getattr(core, "extra_body", None) or {}),
+             **(bound.get("extra_body") or {})}
+    switch = extra.get("chat_template_kwargs")
+    if not isinstance(switch, dict) or switch.get("enable_thinking") is not True:
+        return None
+    extra["chat_template_kwargs"] = {**switch, "enable_thinking": False}
+    extra.pop("thinking_budget_tokens", None)
+    extra.pop("thinking_budget", None)
+    return bound_llm.bind(extra_body=extra)
+
+
+def _forced_without_reasoning(bound_llm, convo):
+    """After a "no forced form while thinking" refusal (see the TUNABLES
+    above): a reply in her form whenever the server can give one."""
+    no_think = _without_thinking(bound_llm)
+    if FORCED_FORM_WITH_REASONING == "form_first" and no_think is not None:
+        print("[Amadeus] Server won't force her reply form while thinking; "
+              "asking with the form forced and thinking off.")
+        return _invoke_prompt(no_think, convo)
+    print("[Amadeus] Server won't force her reply form while thinking; "
+          "asking with thinking on and the form not forced.")
+    reply = _invoke_prompt(bound_llm.bind(tool_choice="auto"), convo)
+    if getattr(reply, "tool_calls", None) or no_think is None:
+        return reply
+    print("[Amadeus] She answered in plain text; asking again with the form "
+          "forced and thinking off.")
+    try:
+        forced = _invoke_prompt(no_think, convo)
+    except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
+        raise
+    except Exception as exc:
+        print("[Amadeus] The thinking-off retry failed; keeping her plain text:",
+              type(exc).__name__)
+        return reply
+    return forced if getattr(forced, "tool_calls", None) else reply
+
+
 def _reasoning_level(kind):
     """Settings -> Reasoning level for "replies" / "translations"; None when
     the llm module is a test stand-in without the helper (old behaviour)."""
@@ -3000,6 +3064,8 @@ def _invoke_forced(bound_llm, convo):
     except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
+        if _forced_refused_for_reasoning(exc):
+            return _forced_without_reasoning(bound_llm, convo)
         if _forced_tool_choice_rejected(exc):
             print("[Amadeus] Server rejected forced tool choice; retrying with tool_choice=auto:",
                   type(exc).__name__)

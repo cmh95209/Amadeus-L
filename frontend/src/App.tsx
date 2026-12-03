@@ -66,6 +66,8 @@ import type { Live2DCharacterHandle } from "./components/Live2DCharacter";
 import ComposerBox, { readDraft } from "./components/ComposerBox";
 import { MESSAGE_WINDOW, firstShownIndex } from "./messageWindow";
 import type { ComposerBoxHandle } from "./components/ComposerBox";
+import type { PendingSpeech } from "./audio/SpeechPlayer";
+import { runReplayVoice } from "./audio/replayVoice";
 import {
   VOICE_PLAYBACK_CHOICES,
   loadVoicePlayback,
@@ -351,6 +353,9 @@ export default function App() {
   const voiceEarly = voiceStartsEarly(voicePlayback);
   // 0..1 while her voice is being prepared before it plays (footer bar).
   const [voicePreparing, setVoicePreparing] = useState<number | null>(null);
+  // Non-null when AudioContext stayed paused and the line waits for a tap.
+  const [pendingSpeech, setPendingSpeech] = useState<PendingSpeech | null>(null);
+  const replaySeqRef = useRef(0);
   const japaneseShown = showJapanese || voiceEarly;
   const [editSaving, setEditSaving] = useState(false);
   const [voiceRetention, setVoiceRetentionState] = useState<number>(100);
@@ -709,9 +714,10 @@ export default function App() {
     }]);
     if (reply.speechUrl) {
       const url = reply.speechUrl;
-      void characterRef.current?.prepareSpeech()
-        .then(() => characterRef.current?.playSpeech(url))
-        .catch(() => undefined);
+      void characterRef.current?.playSpeech(url, {
+        replyId: reply.assistantId,
+        source: "attach",
+      }).catch(() => undefined);
       rememberVoiceLine(reply.assistantId);
     }
   }
@@ -1180,20 +1186,29 @@ export default function App() {
     window.addEventListener("beforeunload", warnBeforeLeaving);
     return () => window.removeEventListener("beforeunload", warnBeforeLeaving);
   }, [settingsOpen, personalityDirty]);
-  // Browsers suspend audio until a user gesture (the launcher's Chromium
-  // flag makes this a no-op there; this is the silent fallback for Firefox
-  // and other browsers): unlock Web Audio on the first click/keypress, once.
+  // Keep Web Audio awake across long waits, backgrounding and screen locks:
+  // wake on any pointer/key gesture and whenever the page becomes visible again.
   useEffect(() => {
-    const unlock = () => {
-      void characterRef.current?.prepareSpeech();
-      window.removeEventListener("pointerdown", unlock);
-      window.removeEventListener("keydown", unlock);
+    const onGesture = () => {
+      characterRef.current?.wakeSpeech("gesture");
     };
-    window.addEventListener("pointerdown", unlock);
-    window.addEventListener("keydown", unlock);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        characterRef.current?.wakeSpeech("visibility");
+      }
+    };
+    const onPageHide = () => {
+      characterRef.current?.reportPageHide();
+    };
+    window.addEventListener("pointerdown", onGesture, { capture: true, passive: true });
+    window.addEventListener("keydown", onGesture, { capture: true });
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
     return () => {
-      window.removeEventListener("pointerdown", unlock);
-      window.removeEventListener("keydown", unlock);
+      window.removeEventListener("pointerdown", onGesture, { capture: true });
+      window.removeEventListener("keydown", onGesture, { capture: true });
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
     };
   }, []);
 
@@ -1312,7 +1327,10 @@ export default function App() {
       // She animates even when the browser blocks audio on a fresh load.
       characterRef.current?.playMotion("TapReaction");
       if (g.speechUrl) {
-        void characterRef.current?.playSpeech(g.speechUrl).catch(() => undefined);
+        void characterRef.current?.playSpeech(g.speechUrl, {
+          replyId: g.assistantId,
+          source: "greeting",
+        }).catch(() => undefined);
       }
     } catch {
       // A greeting failure never shows as an error popup; the footer says
@@ -1357,7 +1375,10 @@ export default function App() {
       if (userSpokeSeq.current !== spokeBefore) return; // her reply speaks
       characterRef.current?.playMotion("TapReaction");
       if (g.speechUrl) {
-        void characterRef.current?.playSpeech(g.speechUrl).catch(() => undefined);
+        void characterRef.current?.playSpeech(g.speechUrl, {
+          replyId: g.assistantId,
+          source: "greeting",
+        }).catch(() => undefined);
       }
     } catch {
       // A switch-greeting failure is silent by design - never breaks the switch.
@@ -2053,7 +2074,7 @@ export default function App() {
   }
 
   function prepareReplyAudio() {
-    return characterRef.current?.prepareSpeech().then(() => true, () => false);
+    return characterRef.current?.prepareSpeech().catch(() => false);
   }
 
   function startPageReply() {
@@ -2111,7 +2132,7 @@ export default function App() {
     }
 
     // Unlock Web Audio while this function still runs from a real user gesture.
-    characterRef.current?.stopSpeech();
+    characterRef.current?.stopSpeech("new_message");
     const speechReady = preparedAudio ?? picked?.speechReady ?? prepareReplyAudio();
 
     sendInFlight.current = true;
@@ -2215,13 +2236,15 @@ export default function App() {
           });
           if (aside.speechUrl) {
             asideSpoken = true;
-            void speechReady?.then((ok) => {
-              if (ok && aside.speechUrl) {
-                if (cancelled || displayedConvIdRef.current !== conv ||
-                    (jobId && cancelRequests.current.has(jobId))) return;
-                void characterRef.current?.playSpeech(aside.speechUrl).catch(() => undefined);
-                rememberVoiceLine(aside.assistantId);
-              }
+            const url = aside.speechUrl;
+            void (speechReady ?? Promise.resolve(false)).then(() => {
+              if (cancelled || displayedConvIdRef.current !== conv ||
+                  (jobId && cancelRequests.current.has(jobId))) return;
+              void characterRef.current?.playSpeech(url, {
+                replyId: aside.assistantId,
+                source: "aside",
+              }).catch(() => undefined);
+              rememberVoiceLine(aside.assistantId);
             });
           }
         },
@@ -2314,19 +2337,21 @@ export default function App() {
       // A real reply proves the line works: an unsettled or failed startup
       // greeting no longer needs to be reported.
       settleGreetPhase("done");
-      if (reply.speechUrl && await speechReady) {
+      if (reply.speechUrl) {
+        await speechReady;
         if (asideSpoken) {
           // Let her finish the hold-on line first (it may still be loading).
           await new Promise((r) => setTimeout(r, 300));
           await waitUntilQuiet(() => characterRef.current?.isSpeechBusy() ?? false,
             { quietMs: 250, pollMs: 100, maxMs: 30_000 });
         }
-        void characterRef.current?.playSpeech(reply.speechUrl).catch((error) => {
+        void characterRef.current?.playSpeech(reply.speechUrl, {
+          replyId: reply.assistantId,
+          source: "reply",
+        }).catch((error) => {
           setStatus(error instanceof Error ? error.message : "Speech playback failed");
         });
         rememberVoiceLine(reply.assistantId);
-      } else if (reply.speechUrl) {
-        setStatus("Audio could not start. Check browser audio permissions.");
       }
 
       // The English display line. For web-ON replies it already landed with
@@ -2367,7 +2392,7 @@ export default function App() {
     } catch (error) {
       characterRef.current?.setLooking(false);
       cancelled = error instanceof ReplyCancelled;
-      if (cancelled && asideSpoken) characterRef.current?.stopSpeech();
+      if (cancelled && asideSpoken) characterRef.current?.stopSpeech("superseded");
       if (pending && error instanceof ReplyConflict && error.code === "reply_interrupted") {
         acknowledged = true;
         removePendingTurn(conv, pending.id);
@@ -2894,7 +2919,8 @@ export default function App() {
         queue.done = queue.done.then(async () => {
           const expectedRevision = voiceAfter ? await voiceAfter : playbackBefore;
           const character = characterRef.current;
-          if (!canReact() || !character || !(await speechReady) || id <= (queue.id ?? 0)) return;
+          await speechReady;
+          if (!canReact() || !character || id <= (queue.id ?? 0)) return;
           const revision = character.speechRevision();
           if (revision !== expectedRevision && revision !== queue.revision) return;
           if (voiceAfter || (revision === queue.revision && character.isSpeechBusy())) {
@@ -2902,18 +2928,23 @@ export default function App() {
               character.isSpeechBusy());
           }
           if (!canReact() || character.speechRevision() !== revision || character.isSpeechBusy()) return;
-          const started = character.playSpeech(url);
+          const started = character.playSpeech(url, { replyId: id, source: "touch" });
           queue.id = id;
           queue.revision = character.speechRevision();
           await started;
         }).catch((error) => {
           if (stillCurrent()) setStatus(error instanceof Error ? error.message : "Interaction audio failed");
         });
-      } else if (mode === "pre-recorded" && reply.speechUrl && await speechReady && canReact() &&
-                 characterRef.current?.speechRevision() === playbackBefore) {
-        void characterRef.current?.playSpeech(reply.speechUrl).catch((error) => {
-          if (stillCurrent()) setStatus(error instanceof Error ? error.message : "Interaction audio failed");
-        });
+      } else if (mode === "pre-recorded" && reply.speechUrl) {
+        await speechReady;
+        if (canReact() && characterRef.current?.speechRevision() === playbackBefore) {
+          void characterRef.current?.playSpeech(reply.speechUrl, {
+            replyId: id,
+            source: "touch",
+          }).catch((error) => {
+            if (stillCurrent()) setStatus(error instanceof Error ? error.message : "Interaction audio failed");
+          });
+        }
       }
     } catch (error) {
       const restored = mode === "natural" && await restoreOutcome();
@@ -2992,7 +3023,7 @@ export default function App() {
   async function newChat() {
     if (sessionsBusy || loading) return;
     resetTouchScope();
-    characterRef.current?.stopSpeech();
+    characterRef.current?.stopSpeech("chat_switch");
     setSessionsBusy(true);
     try {
       const id = await createConversation();
@@ -3013,7 +3044,7 @@ export default function App() {
     // Captured BEFORE the switch: once the target is activated the backend
     // can no longer tell which tab the user came from.
     const previousId = activeConvId;
-    characterRef.current?.stopSpeech();
+    characterRef.current?.stopSpeech("chat_switch");
     setSessionsBusy(true);
     setStatus("Switching conversation...");
     try {
@@ -3064,7 +3095,7 @@ export default function App() {
     if (sessionsBusy || loading) return;
     if (!window.confirm(`Delete “${conv.title}” and all of its messages?`)) return;
     if (conv.id === displayedConvIdRef.current) resetTouchScope();
-    characterRef.current?.stopSpeech();
+    characterRef.current?.stopSpeech("chat_switch");
     setSessionsBusy(true);
     try {
       const newActive = await deleteConversationApi(conv.id);
@@ -3104,33 +3135,41 @@ export default function App() {
   }
 
   async function replayVoice(message: MemoryMessage) {
-    if (!message.id || loading) return;
-    characterRef.current?.stopSpeech();
-    const ready = await characterRef.current?.prepareSpeech().then(
-      () => true,
-      () => false
-    );
-    if (!ready) {
-      setStatus("Audio could not start. Check browser audio permissions.");
+    const seq = ++replaySeqRef.current;
+    await runReplayVoice(message, {
+      player: characterRef.current,
+      speak: speakMessage,
+      apiBase: API_BASE,
+      setStatus,
+      onAudioUrl: (id, audioUrl) =>
+        setMessages((current) =>
+          current.map((m) => (m.id === id ? { ...m, audio_url: audioUrl } : m)),
+        ),
+      onRememberVoiceLine: rememberVoiceLine,
+      isCurrent: () => replaySeqRef.current === seq,
+    });
+  }
+
+  async function handleTapToHear() {
+    const held = pendingSpeech;
+    if (!held || !characterRef.current) return;
+    if (held.stalled && held.replyId != null) {
+      // The clock froze mid-stream: the one-use voice stream is spent, so voice
+      // the line fresh (the tap's pointerdown already restarted the clock).
+      await replayVoice({ id: held.replyId, role: "assistant", content: "" });
       return;
     }
     try {
-      // Resolve the current voice clip and dialogue at the same boundary as live speech.
-      const replay = await speakMessage(message.id);
-      if (replay.audioUrl) {
-        const audioUrl = replay.audioUrl;
-        setMessages((current) =>
-          current.map((m) => (m.id === message.id ? { ...m, audio_url: audioUrl } : m))
-        );
-        await characterRef.current?.playSpeech(API_BASE + audioUrl);
-      } else if (replay.speechUrl) {
-        setStatus("Voicing her line...");
-        await characterRef.current?.playSpeech(replay.speechUrl);
-        setStatus("Online");
-        rememberVoiceLine(message.id);
+      const result = await characterRef.current.playPendingSpeech();
+      if (result === "blocked") {
+        setStatus("Audio could not start. Check browser audio permissions.");
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Replay failed");
+      if (held.replyId != null) {
+        await replayVoice({ id: held.replyId, role: "assistant", content: "" });
+      } else {
+        setStatus(error instanceof Error ? error.message : "Speech playback failed");
+      }
     }
   }
 
@@ -3305,11 +3344,8 @@ export default function App() {
   async function handleRegenerate() {
     const conv = displayedConvIdRef.current;
     if (loading || conv == null) return;
-    characterRef.current?.stopSpeech();
-    const speechReady = characterRef.current?.prepareSpeech().then(
-      () => true,
-      () => false
-    );
+    characterRef.current?.stopSpeech("new_message");
+    const speechReady = characterRef.current?.prepareSpeech().catch(() => false);
     const touchGate = startPageReply();
     setStatus("Amadeus is rethinking...");
     try {
@@ -3320,8 +3356,12 @@ export default function App() {
       setMessages(await getMemory(conv));
       touchGate.arrive();
       setStatus("Online");
-      if (reply.speechUrl && (await speechReady)) {
-        void characterRef.current?.playSpeech(reply.speechUrl).catch(() => undefined);
+      if (reply.speechUrl) {
+        await speechReady;
+        void characterRef.current?.playSpeech(reply.speechUrl, {
+          replyId: reply.assistantId,
+          source: "regenerate",
+        }).catch(() => undefined);
         rememberVoiceLine(reply.assistantId);
       }
     } catch (error) {
@@ -3339,11 +3379,8 @@ export default function App() {
   async function handleRegenerateGreeting(messageId: number) {
     const conv = displayedConvIdRef.current;
     if (loading || conv == null) return;
-    characterRef.current?.stopSpeech();
-    const speechReady = characterRef.current?.prepareSpeech().then(
-      () => true,
-      () => false
-    );
+    characterRef.current?.stopSpeech("new_message");
+    const speechReady = characterRef.current?.prepareSpeech().catch(() => false);
     const touchGate = startPageReply();
     setStatus("Amadeus is rethinking her greeting...");
     try {
@@ -3351,8 +3388,12 @@ export default function App() {
       setMessages(await getMemory(conv));
       touchGate.arrive();
       setStatus("Online");
-      if (g.ready && g.speechUrl && (await speechReady)) {
-        void characterRef.current?.playSpeech(g.speechUrl).catch(() => undefined);
+      if (g.ready && g.speechUrl) {
+        await speechReady;
+        void characterRef.current?.playSpeech(g.speechUrl, {
+          replyId: g.assistantId,
+          source: "regenerate",
+        }).catch(() => undefined);
         rememberVoiceLine(g.assistantId);
       }
     } catch (error) {
@@ -3370,12 +3411,9 @@ export default function App() {
   async function handlePoke() {
     const convId = displayedConvIdRef.current;
     if (loading || convId == null) return;
-    characterRef.current?.stopSpeech();
+    characterRef.current?.stopSpeech("new_message");
     characterRef.current?.playMotion("TapReaction");
-    const speechReady = characterRef.current?.prepareSpeech().then(
-      () => true,
-      () => false
-    );
+    const speechReady = characterRef.current?.prepareSpeech().catch(() => false);
     const touchGate = startPageReply();
     setStatus("Amadeus is thinking...");
     try {
@@ -3393,8 +3431,12 @@ export default function App() {
       }));
       touchGate.arrive();
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
-      if (g.speechUrl && (await speechReady)) {
-        void characterRef.current?.playSpeech(g.speechUrl).catch(() => undefined);
+      if (g.speechUrl) {
+        await speechReady;
+        void characterRef.current?.playSpeech(g.speechUrl, {
+          replyId: g.assistantId,
+          source: "poke",
+        }).catch(() => undefined);
       }
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Poke failed");
@@ -3445,6 +3487,7 @@ export default function App() {
               onSpeechError={setStatus}
               voicePlayback={voicePlayback}
               onVoicePreparing={setVoicePreparing}
+              onPendingSpeech={setPendingSpeech}
             />
 
           </TouchViewport>
@@ -3466,6 +3509,15 @@ export default function App() {
             {(!backendDown && !missingKey && replyProgressText(footerProgress)) || footer.text}
           </span>
           {footerProgress?.slow && !backendDown && <span>Taking longer than usual…</span>}
+          {pendingSpeech && (
+            <button
+              type="button"
+              className="ghost-button tap-to-hear"
+              onClick={() => void handleTapToHear()}
+            >
+              <span aria-hidden="true">🔊</span> Tap to hear her
+            </button>
+          )}
           {voicePreparing !== null && (
             <span className="voice-preparing" aria-label="Preparing her voice">
               <span className="voice-preparing-label">Preparing her voice…</span>
@@ -3690,8 +3742,8 @@ export default function App() {
 
                 <span className="message-actions">
                   {message.role !== "user" &&
-                    (message.has_japanese || message.audio_url) &&
-                    !loading && (
+                    message.id != null &&
+                    (message.has_japanese || message.audio_url) && (
                       <button
                         type="button"
                         title={

@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "उसे सुनने के लिए टैप करें",
+  "Loading her voice...": "उसकी आवाज़ लोड हो रही है...",
+  "This line isn't ready to replay yet.": "यह पंक्ति अभी फिर से चलाने के लिए तैयार नहीं है।",
+  "Voice player isn't ready yet.": "वॉइस प्लेयर अभी तैयार नहीं है।",
+  "This line has no spoken audio.": "इस पंक्ति में कोई बोला गया ऑडियो नहीं है।",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "अपडेट उपलब्ध है: {1}",
   "Read the full change log": "बदलावों की पूरी सूची पढ़ें",

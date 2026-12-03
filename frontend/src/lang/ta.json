@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "அவள் குரலைக் கேட்கத் தட்டவும்",
+  "Loading her voice...": "அவள் குரல் ஏற்றப்படுகிறது...",
+  "This line isn't ready to replay yet.": "இந்த வரி இன்னும் மீண்டும் இயக்கத் தயாராக இல்லை.",
+  "Voice player isn't ready yet.": "குரல் இயக்கி இன்னும் தயாராக இல்லை.",
+  "This line has no spoken audio.": "இந்த வரியில் பேசப்பட்ட ஒலி இல்லை.",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "புதுப்பிப்பு கிடைக்கிறது: {1}",
   "Read the full change log": "முழு மாற்றப் பதிவைப் படிக்கவும்",

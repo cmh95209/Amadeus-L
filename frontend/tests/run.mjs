@@ -37,6 +37,7 @@ try {
   await server.ssrLoadModule("/tests/touchRecovery.test.ts");
   await server.ssrLoadModule("/tests/motions.test.ts");
   await server.ssrLoadModule("/tests/speech.test.ts");
+  await server.ssrLoadModule("/tests/voiceWake.test.ts");
   await server.ssrLoadModule("/tests/languageRetry.test.ts");
   await server.ssrLoadModule("/tests/composerEnter.test.ts");
 } finally {

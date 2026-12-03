@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "탭해서 목소리 듣기",
+  "Loading her voice...": "목소리를 불러오는 중...",
+  "This line isn't ready to replay yet.": "이 대사는 아직 다시 재생할 수 없습니다.",
+  "Voice player isn't ready yet.": "음성 플레이어가 아직 준비되지 않았습니다.",
+  "This line has no spoken audio.": "이 대사에는 음성이 없습니다.",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "업데이트가 있습니다: {1}",
   "Read the full change log": "전체 변경 내역 읽기",

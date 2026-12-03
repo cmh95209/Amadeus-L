@@ -235,6 +235,7 @@ memory data in an issue, log paste or test fixture.
 | `webdates.py` | dates in web text relative to today |
 | `tts.py` | voice client for GPT-SoVITS: streaming to the page, saved files |
 | `speech_text.py` | rewriting text into speakable form (numbers, names, English words) |
+| `voice_diag.py` | browser "[Voice]" playback diagnostics: whitelist, clamping, rate-limiting and log formatting |
 | `voice_gate.py` | lets background model work wait while her voice is made |
 | `voice_lang.py` | the "Voice language" setting, dialogue cleanup for live voice and replay, and selection of saved clips |
 | `display_lang.py` | the "Your language" setting |
@@ -258,7 +259,7 @@ memory data in an issue, log paste or test fixture.
 | `replyRecovery.ts` | local unsent messages, retry request IDs, unanswered history, and reply-status polling |
 | `replyProgress.ts` | live reply status labels and the edit-and-retry save flow |
 | `components/ReplyRecoveryActions.tsx` | Retry, Edit before retrying and Delete on recovery bubbles, with Retry and Delete for touches |
-| `audio/SpeechPlayer.ts`, `audio/voicePacing.ts` | playing her voice smoothly |
+| `audio/SpeechPlayer.ts`, `audio/voicePacing.ts`, `audio/voiceDiagnostics.ts`, `audio/replayVoice.ts` | playing her voice smoothly, waking Web Audio, Tap-to-hear fallback, Replay handling and playback diagnostics |
 | `greetingFlow.ts` | placing greetings and the status bar text (`deriveFooter`) |
 | `attachments.ts`, `useAttachments.ts` | pictures, documents, videos in the composer |
 | `sources.ts`, `components/SourcesBar.tsx` | the "where this came from" chips |

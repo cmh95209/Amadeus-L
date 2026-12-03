@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "Tap to hear her",
+  "Loading her voice...": "Loading her voice...",
+  "This line isn't ready to replay yet.": "This line isn't ready to replay yet.",
+  "Voice player isn't ready yet.": "Voice player isn't ready yet.",
+  "This line has no spoken audio.": "This line has no spoken audio.",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "Update available: {1}",
   "Read the full change log": "Read the full change log",

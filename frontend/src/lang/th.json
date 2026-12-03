@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "แตะเพื่อฟังเสียงเธอ",
+  "Loading her voice...": "กำลังโหลดเสียงของเธอ...",
+  "This line isn't ready to replay yet.": "ประโยคนี้ยังไม่พร้อมเล่นซ้ำ",
+  "Voice player isn't ready yet.": "เครื่องเล่นเสียงยังไม่พร้อม",
+  "This line has no spoken audio.": "ประโยคนี้ไม่มีเสียงพูด",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "มีอัปเดตใหม่: {1}",
   "Read the full change log": "อ่านบันทึกการเปลี่ยนแปลงฉบับเต็ม",

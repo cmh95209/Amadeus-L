@@ -306,6 +306,22 @@ button {
   transition: width 0.25s ease-out;
 }
 
+/* Sound engine stayed paused after a wait: one tap resumes and plays her line. */
+.ghost-button.tap-to-hear {
+  margin-left: auto;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  color: #e6edf6;
+  border-color: rgba(121, 168, 137, 0.55);
+  background: rgba(121, 168, 137, 0.14);
+  white-space: nowrap;
+}
+
+.ghost-button.tap-to-hear:hover {
+  border-color: rgba(121, 168, 137, 0.85);
+  background: rgba(121, 168, 137, 0.24);
+}
+
 @media (max-width: 520px) {
   .voice-preparing-track { width: 64px; }
 }
@@ -1815,6 +1831,14 @@ button {
 .message-actions button:hover {
   color: #e6edf6;
   border-color: rgba(255, 255, 255, 0.3);
+}
+
+/* On touchscreens there is no hover: keep Replay and message actions visible
+   so the very first tap activates the button instead of only toggling hover. */
+@media (hover: none), (pointer: coarse) {
+  .message-actions button {
+    opacity: 0.85;
+  }
 }
 
 /* ---- Model connection status (Settings) ---- */

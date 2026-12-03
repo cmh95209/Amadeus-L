@@ -53,6 +53,7 @@ import speech_text
 import stats
 import timing
 import touch_reactions
+import voice_diag
 import voice_gate
 import providers
 import reply_errors
@@ -1437,6 +1438,18 @@ def speech(speech_id):
         voice_gate.finished(speech_id)
     response.call_on_close(closed)
     return response
+
+
+@application.route("/voice/diag", methods=["POST"])
+def voice_diag_route():
+    if request.content_length is not None and request.content_length > voice_diag.MAX_BODY_BYTES:
+        return "", 413
+    raw = request.get_data(cache=False, as_text=False)
+    parsed, status = voice_diag.parse_body(raw)
+    if parsed is None:
+        return "", status
+    _, rec_status = voice_diag.record(parsed)
+    return "", rec_status
 
 
 @application.route("/reaction_audio/<path:filename>", methods=["GET"])

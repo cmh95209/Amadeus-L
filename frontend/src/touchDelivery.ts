@@ -1,14 +1,15 @@
+import type { VoiceStopReason } from "./audio/voiceDiagnostics";
 import type { TouchMode } from "./touchBursts";
 
 type Speaker = {
   isSpeechBusy: () => boolean;
-  stopSpeech: () => void;
+  stopSpeech: (reason?: VoiceStopReason) => void;
   speechRevision: () => number;
 };
 
 export function interruptTouchSpeech(mode: TouchMode, thinking: boolean, speaker: Speaker | null) {
   if (mode !== "natural" || thinking || !speaker?.isSpeechBusy()) return false;
-  speaker.stopSpeech();
+  speaker.stopSpeech("touch");
   return true;
 }
 

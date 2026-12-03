@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "اضغط لسماعها",
+  "Loading her voice...": "جارٍ تحميل صوتها...",
+  "This line isn't ready to replay yet.": "هذه العبارة غير جاهزة لإعادة التشغيل بعد.",
+  "Voice player isn't ready yet.": "مشغل الصوت غير جاهز بعد.",
+  "This line has no spoken audio.": "لا تحتوي هذه العبارة على صوت منطوق.",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "يتوفر تحديث: {1}",
   "Read the full change log": "اقرأ سجل التغييرات الكامل",

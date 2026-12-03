@@ -6,7 +6,13 @@ import {
   useState,
 } from "react";
 
-import { SpeechPlayer } from "../audio/SpeechPlayer";
+import {
+  SpeechPlayer,
+  type PendingSpeech,
+  type PlayMeta,
+  type PlayResult,
+} from "../audio/SpeechPlayer";
+import type { AudioStateLabel, VoiceStopReason } from "../audio/voiceDiagnostics";
 import type { VoicePlayback } from "../audio/voicePacing";
 import { KurisuController } from "../live2d/KurisuController";
 
@@ -14,9 +20,13 @@ import type { PlayMotionResult } from "../live2d/MotionPlayer";
 
 export type Live2DCharacterHandle = {
   playMotion: (group: string) => PlayMotionResult;
-  prepareSpeech: () => Promise<void>;
-  playSpeech: (url: string) => Promise<void>;
-  stopSpeech: () => void;
+  prepareSpeech: () => Promise<boolean>;
+  wakeSpeech: (trigger: "visibility" | "gesture") => void;
+  playSpeech: (url: string, meta?: PlayMeta) => Promise<PlayResult>;
+  playPendingSpeech: () => Promise<PlayResult>;
+  stopSpeech: (reason?: VoiceStopReason) => void;
+  reportPageHide: () => void;
+  contextState: () => AudioStateLabel;
   /** A line is loading or still being spoken. */
   isSpeechBusy: () => boolean;
   speechRevision: () => number;
@@ -35,14 +45,21 @@ type Live2DCharacterProps = {
   voicePlayback?: VoicePlayback;
   /** 0..1 while her voice is prepared before it plays; null when not waiting. */
   onVoicePreparing?: (progress: number | null) => void;
+  /** Non-null while a line waits for a "Tap to hear her" gesture. */
+  onPendingSpeech?: (pending: PendingSpeech | null) => void;
 };
 
 const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
-  function Live2DCharacter({ onSpeechError, voicePlayback = "smooth", onVoicePreparing }, ref) {
+  function Live2DCharacter(
+    { onSpeechError, voicePlayback = "smooth", onVoicePreparing, onPendingSpeech },
+    ref,
+  ) {
     const onErrorRef = useRef(onSpeechError);
     onErrorRef.current = onSpeechError;
     const onPreparingRef = useRef(onVoicePreparing);
     onPreparingRef.current = onVoicePreparing;
+    const onPendingRef = useRef(onPendingSpeech);
+    onPendingRef.current = onPendingSpeech;
     const playbackRef = useRef(voicePlayback);
     playbackRef.current = voicePlayback;
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -59,13 +76,25 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         return controllerRef.current?.playMotion(group) ?? "not-ready";
       },
       async prepareSpeech() {
-        await speechPlayerRef.current?.prepare();
+        return (await speechPlayerRef.current?.prepare()) ?? false;
       },
-      async playSpeech(url: string) {
-        await speechPlayerRef.current?.play(url);
+      wakeSpeech(trigger: "visibility" | "gesture") {
+        speechPlayerRef.current?.wake(trigger);
       },
-      stopSpeech() {
-        speechPlayerRef.current?.stop();
+      async playSpeech(url: string, meta?: PlayMeta) {
+        return (await speechPlayerRef.current?.play(url, meta)) ?? "stopped";
+      },
+      async playPendingSpeech() {
+        return (await speechPlayerRef.current?.playPending()) ?? "stopped";
+      },
+      stopSpeech(reason?: VoiceStopReason) {
+        speechPlayerRef.current?.stop(reason);
+      },
+      reportPageHide() {
+        speechPlayerRef.current?.reportPageHide();
+      },
+      contextState() {
+        return speechPlayerRef.current?.contextState() ?? "none";
       },
       isSpeechBusy() {
         return speechPlayerRef.current?.isBusy() ?? false;
@@ -86,6 +115,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         onAmplitude: (value) => controllerRef.current?.setLipSyncValue(value),
         onError: (message) => onErrorRef.current?.(message),
         onPreparing: (progress) => onPreparingRef.current?.(progress),
+        onPendingChange: (pending) => onPendingRef.current?.(pending),
       });
       speechPlayer.setPlayback(playbackRef.current);
       speechPlayerRef.current = speechPlayer;

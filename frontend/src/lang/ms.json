@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "Ketik untuk mendengarnya",
+  "Loading her voice...": "Memuatkan suaranya...",
+  "This line isn't ready to replay yet.": "Baris ini belum sedia untuk dimainkan semula.",
+  "Voice player isn't ready yet.": "Pemain suara belum sedia lagi.",
+  "This line has no spoken audio.": "Baris ini tiada audio pertuturan.",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "Kemas kini tersedia: {1}",
   "Read the full change log": "Baca log perubahan penuh",

@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "Appuyez pour l'entendre",
+  "Loading her voice...": "Chargement de sa voix...",
+  "This line isn't ready to replay yet.": "Cette réplique n'est pas encore prête à être rejouée.",
+  "Voice player isn't ready yet.": "Le lecteur vocal n'est pas encore prêt.",
+  "This line has no spoken audio.": "Cette réplique n'a pas d'audio parlé.",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "Mise à jour disponible : {1}",
   "Read the full change log": "Lire le journal complet des modifications",

@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "轻触听她说话",
+  "Loading her voice...": "正在加载她的声音...",
+  "This line isn't ready to replay yet.": "这句话还没准备好重播。",
+  "Voice player isn't ready yet.": "语音播放器尚未就绪。",
+  "This line has no spoken audio.": "这句话没有语音内容。",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "有可用更新：{1}",
   "Read the full change log": "阅读完整更新日志",

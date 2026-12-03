@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "タップして声を聞く",
+  "Loading her voice...": "声を読み込み中...",
+  "This line isn't ready to replay yet.": "このセリフはまだ再生できません。",
+  "Voice player isn't ready yet.": "音声プレーヤーの準備がまだできていません。",
+  "This line has no spoken audio.": "このセリフには音声がありません。",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "アップデートがあります：{1}",
   "Read the full change log": "変更履歴の全文を読む",

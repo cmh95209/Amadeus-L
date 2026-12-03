@@ -1,5 +1,10 @@
 {
  "page": {
+  "Tap to hear her": "Chạm để nghe cô ấy nói",
+  "Loading her voice...": "Đang tải giọng cô ấy...",
+  "This line isn't ready to replay yet.": "Câu này chưa sẵn sàng để phát lại.",
+  "Voice player isn't ready yet.": "Trình phát giọng nói chưa sẵn sàng.",
+  "This line has no spoken audio.": "Câu này không có âm thanh thoại.",
   "Amadeus {1}": "Amadeus {1}",
   "Update available: {1}": "Có bản cập nhật: {1}",
   "Read the full change log": "Đọc toàn bộ nhật ký thay đổi",

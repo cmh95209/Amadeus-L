@@ -373,12 +373,104 @@ function Get-DefaultInstallDir($userFolder, $systemDrive){
     if (-not $systemDrive) { $systemDrive = "C:" }
     return (Join-Path ($systemDrive.TrimEnd('\') + '\') "Amadeus")
 }
+# The Amadeus help channel (one constant per script): every failure
+# message ends with this line + the exact file to send.
+$DiscordHelpUrl = "https://discord.gg/YxYkZPSVf3"
+# The install drive must be a real disk that is there and takes files: a letter with nothing behind it (an
+# empty DVD drive or card reader, an unplugged USB drive) stopped a tester with only "The device is not ready"
+# (v3.4.0 report #1). Checked once before anything is written; the problem says which drive and what to do.
+# Plain words for each kind of drive Windows reports.
+$DriveKindWords = @{
+    Fixed = "a hard drive"; Removable = "a USB stick or memory-card drive"; CDRom = "a CD/DVD drive"
+    Network = "a network drive"; Ram = "a RAM drive"; NoRootDirectory = "not a drive on this PC"
+    Unknown = "an unknown kind of drive"
+}
+# What Windows says about the drive that holds $dir (a UNC path \\server\share counts as a network drive).
+function Get-InstallDriveFacts($dir){
+    $root = [IO.Path]::GetPathRoot([string]$dir)
+    if ($root -like '\\*') { return [pscustomobject]@{ Name = $root.TrimEnd('\'); Exists = $true; IsReady = $true; DriveType = "Network" } }
+    try {
+        $info = New-Object IO.DriveInfo $root
+        return [pscustomobject]@{ Name = $info.Name.TrimEnd('\'); Exists = ($info.DriveType.ToString() -ne "NoRootDirectory")
+            IsReady = $info.IsReady; DriveType = $info.DriveType.ToString() }
+    } catch {
+        return [pscustomobject]@{ Name = $root.TrimEnd('\'); Exists = $false; IsReady = $false; DriveType = "NoRootDirectory" }
+    }
+}
+# Writes and deletes a tiny file in $dir (made if missing; removed again when the test fails and it was empty).
+# Opened the same way as the install lock, so a drive that refuses that lock is caught here. "" = it worked.
+function Test-InstallDriveWrite($dir){
+    $made = -not (Test-Path -LiteralPath $dir)
+    try {
+        New-Item -ItemType Directory -Force -Path $dir -ErrorAction Stop | Out-Null
+        $probe = Join-Path $dir (".amadeus-drive-check-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+        $stream = [IO.FileStream]::new($probe, [IO.FileMode]::CreateNew, [IO.FileAccess]::ReadWrite,
+            [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
+        try { $stream.WriteByte(65); $stream.Flush() } finally { $stream.Dispose() }
+        if (Test-Path -LiteralPath $probe) { Remove-Item -LiteralPath $probe -Force -ErrorAction Stop }
+        return ""
+    } catch {
+        $why = $_.Exception.Message
+        if ($_.Exception.InnerException) { $why = $_.Exception.InnerException.Message }
+        if ($made -and (Test-Path -LiteralPath $dir) -and -not (Get-ChildItem -LiteralPath $dir -Force -ErrorAction SilentlyContinue)) {
+            Remove-Item -LiteralPath $dir -Force -ErrorAction SilentlyContinue
+        }
+        return ([string]$why).Trim()
+    }
+}
+# The problem with this drive in plain words, or "" when it is fine. $drive = Get-InstallDriveFacts' answer;
+# $hasInstall = she already lives in this folder (an update: a network/RAM drive she already runs from only
+# gets a warning, so updates keep working); $writeError = Test-InstallDriveWrite's answer ($null = not run yet).
+function Get-InstallDriveProblem($drive, $hasInstall, $writeError){
+    $name = $drive.Name
+    $kind = $DriveKindWords[[string]$drive.DriveType]
+    if (-not $kind) { $kind = $DriveKindWords.Unknown }
+    if (-not $drive.Exists) { return ("Drive " + $name + " does not exist on this PC.") }
+    if (-not $drive.IsReady) {
+        return ("Drive " + $name + " is not ready. Windows says it is " + $kind + ", but there is no disk in it " +
+            "or it is not connected (an empty DVD drive or card reader often has a letter like this).")
+    }
+    if ($drive.DriveType -eq "CDRom") { return ("Drive " + $name + " is " + $kind + ". Amadeus can't be installed on a CD or DVD.") }
+    if (-not $hasInstall -and $drive.DriveType -in @("Network", "Ram", "Unknown", "NoRootDirectory")) {
+        return ($name + " is " + $kind + ". Amadeus needs a drive inside this PC or plugged into it " +
+            "(a hard drive or a USB drive), not a network, RAM or cloud drive.")
+    }
+    if ($writeError) {
+        return ("The installer could not save a small test file on drive " + $name + " (" + $kind + "): " + $writeError +
+            " The drive may be read-only or full, or it may be a cloud/virtual drive that can't hold Amadeus.")
+    }
+    return ""
+}
+# Stops the install with the drive problem, how to fix it and the help line (no install log exists yet).
+function Stop-InstallDrive($problem){
+    $systemDrive = if ($env:SystemDrive) { $env:SystemDrive.TrimEnd('\') } else { "C:" }
+    Write-Host ""
+    Write-Host ("INSTALL STOPPED: " + $problem) -ForegroundColor Red
+    Write-Host ("To fix it: check the drive letter in File Explorer (This PC), or install on this PC's own disk: " +
+        "run the same command again with -InstallDir " + $systemDrive + "\Amadeus at the end (or leave -InstallDir out).") -ForegroundColor Yellow
+    Write-Host ("Need help? Ask on our Discord: " + $DiscordHelpUrl + " - and send a screenshot of this window.") -ForegroundColor Yellow
+    if (-not $FromLauncher) { Read-Host "Press Enter to close this window" | Out-Null }
+    exit 1
+}
+# $writeTest = $false: only ask Windows about the drive (writes nothing; runs as soon as the folder is known).
+function Assert-InstallDrive($dir, $writeTest){
+    $drive = Get-InstallDriveFacts $dir
+    $hasInstall = $drive.Exists -and $drive.IsReady -and (Test-Path -LiteralPath ([IO.Path]::Combine($dir, "Amadeus-Project")))
+    $problem = Get-InstallDriveProblem $drive $hasInstall $null
+    if (-not $problem -and $writeTest) { $problem = Get-InstallDriveProblem $drive $hasInstall (Test-InstallDriveWrite $dir) }
+    if ($problem) { Stop-InstallDrive $problem }
+    if ($writeTest -and $drive.DriveType -in @("Network", "Ram", "Unknown")) {
+        Write-Host ("  Note: Amadeus is on " + $DriveKindWords[[string]$drive.DriveType] + " (" + $drive.Name + "). " +
+            "A drive inside this PC is safer.") -ForegroundColor Yellow
+    }
+}
 $script:PlainFolderMoved = $false
 if (-not $InstallDir) {
     $InstallDir = Get-DefaultInstallDir $env:USERPROFILE $env:SystemDrive
     $script:PlainFolderMoved = $InstallDir -ne (Join-Path $env:USERPROFILE "Amadeus")
 }
 $InstallDir = [IO.Path]::GetFullPath($InstallDir)
+Assert-InstallDrive $InstallDir $false
 function Test-SamePath($a, $b){
     if (-not $a -or -not $b) { return $false }
     return [IO.Path]::GetFullPath($a).TrimEnd('\') -eq [IO.Path]::GetFullPath($b).TrimEnd('\')
@@ -402,9 +494,6 @@ function Get-InstallLayout($dir, $profile){
     }
 }
 $LogPath    = Join-Path $InstallDir "install_log.txt"
-# The Amadeus help channel (one constant per script): every failure
-# message ends with this line + the exact file to send.
-$DiscordHelpUrl = "https://discord.gg/YxYkZPSVf3"
 # Set once step 6 has written voice_pip.log: a failure in the voice-package
 # steps then sends that log with the install log too.
 $VoicePipLog = $null
@@ -3964,6 +4053,8 @@ if ($HardwareCheckOnly) {
 }
 
 if ($LlmScreensOnly) { $SkipLlmDownload = $true }
+# First write of the run: the drive must also take files (nothing above writes to the disk).
+Assert-InstallDrive $InstallDir $true
 $Layout = Get-InstallLayout $InstallDir $env:USERPROFILE
 $ToolsDir = $Layout.Tools
 $LegacyCondaDir = Join-Path $Layout.LegacyTools "miniconda3"
@@ -3981,9 +4072,13 @@ if (-not $LlmScreensOnly) {
         $installLock = [IO.FileStream]::new($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
             [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
     } catch {
-        Write-Host ("INSTALL STOPPED: Could not lock the runtime folder. " + $_.Exception.Message) -ForegroundColor Red
-        if (-not $FromLauncher) { Read-Host "Press Enter to close this window" | Out-Null }
-        exit 1
+        $why = $_.Exception.Message
+        if ($_.Exception.InnerException) { $why = $_.Exception.InnerException.Message }
+        $drive = Get-InstallDriveFacts $InstallDir
+        $kind = $DriveKindWords[[string]$drive.DriveType]
+        if (-not $kind) { $kind = $DriveKindWords.Unknown }
+        Stop-InstallDrive ("Could not lock the folder " + $Layout.Runtime + " on drive " + $drive.Name + " (" + $kind +
+            "): " + ([string]$why).Trim() + " Another installer or update may be running there; if not, the drive may not be usable.")
     }
 }
 

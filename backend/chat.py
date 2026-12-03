@@ -36,6 +36,7 @@ import cross_tab
 import attachments
 import source_tags
 import live_lookup
+import prompt_reuse
 import meaning
 import reply_errors
 import reply_jobs
@@ -2919,7 +2920,11 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
             break
         messages = updated
     reply_jobs.remaining()
-    reply = _invoke_reply_model(client, history.messages)
+    wire = history.messages
+    if not builtin and prompt_reuse.needs_append_only(
+            str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
+        wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
+    reply = _invoke_reply_model(client, wire)
     reply_jobs.remaining()
     owner.last_history = history
     return reply
@@ -3170,7 +3175,13 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
         dropped = False
     closeness = (ja_voice.build_closeness_context(trust, peak) if dropped
                  else ja_voice.build_closeness_context(trust))
-    changing = ([closeness]
+    # On an append-only server (NInfer) every reply's note stays in the
+    # prompt, so the long closeness text - it changes only with her trust
+    # tier - stays in the instructions instead of repeating in each note.
+    keep_closeness = right_now and _append_only_server()
+    if keep_closeness:
+        fixed = fixed + [closeness]
+    changing = (([] if keep_closeness else [closeness])
                 + [{"role": "system", "content": line} for line in (mood, mind) if line]
                 + list(changing))
     history = [
@@ -3246,10 +3257,26 @@ def _reply_memory_block(conversation_id):
         return None
 
 
+def _append_only_server() -> bool:
+    """The configured server reuses only whole earlier requests (NInfer):
+    her prompt grows only at the end (prompt_reuse)."""
+    server = getattr(_llm_module, "_configured_server_url", None)
+    is_local = getattr(_llm_module, "_is_local_host", None)
+    try:
+        url = server() if server else ""
+        return bool(url and is_local and is_local(url)
+                    and prompt_reuse.needs_append_only(url, LLM_Model))
+    except Exception:
+        return False
+
+
 def _right_now_note() -> bool:
-    """Order B on her built-in model and on every cloud provider; order A on a
-    user's own local / LAN server (looked up at call time - several tests
-    stand in a fake `llm` module)."""
+    """Order B on her built-in model, on every cloud provider and on a local
+    server that needs append-only prompts (NInfer - prompt_reuse); order A on
+    a user's other local / LAN servers (looked up at call time - several
+    tests stand in a fake `llm` module)."""
+    if _append_only_server():
+        return True
     builtin = getattr(_llm_module, "builtin_llm", None)
     try:
         if builtin and builtin.active():
@@ -4745,7 +4772,19 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         })
     
     final_llm = llm.bind_tools([pack_tool], tool_choice="required")
-    reply = _invoke_forced(final_llm, convo)
+    if _append_only_server():
+        # NInfer reads the tool list at the very start of the prompt: the
+        # same list as the search step lets this call reuse that request
+        # (prompt_reuse). She is still asked for AmadeusPack; another tool
+        # here falls back to the pack-only call below.
+        reply = _invoke_forced(llm.bind_tools(tools, tool_choice="required"), convo)
+        calls = getattr(reply, "tool_calls", None) or []
+        if calls and calls[0].get("name") != "AmadeusPack":
+            print("[Amadeus] Web loop: final step called", calls[0].get("name"),
+                  "- asking again with only AmadeusPack.")
+            reply = _invoke_forced(final_llm, convo)
+    else:
+        reply = _invoke_forced(final_llm, convo)
     calls = getattr(reply, "tool_calls", None) or []
     if calls and calls[0].get("name") == "AmadeusPack":
         return _pack_from_args(calls[0].get("args"))

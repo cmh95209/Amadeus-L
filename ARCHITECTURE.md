@@ -152,7 +152,10 @@ so providers can reuse (and discount) the start of the prompt:
    - Built-in model or any cloud provider: placed after the newest user message
      as one "RIGHT NOW" note (`chat._right_now_note`; sent as a **user** message
      to cloud providers by `llm._right_now_note_as_user`).
-   - The user's own local or LAN server: inside the fixed system message.
+   - A local NInfer server (found by its `/props`): the same note, kept in the
+     chat after the message it answered (`prompt_reuse.py`; NInfer reuses only
+     a whole earlier request); closeness stays in the fixed part there.
+   - The user's other local or LAN servers: inside the fixed system message.
 
 Pictures are added after building (`attachments.with_pictures`). Stored history uses
 text labels. With consent, ChatGPT attachment reactions can also use media previews.
@@ -193,6 +196,7 @@ memory data in an issue, log paste or test fixture.
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out and consent |
 | `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels and background usage limits |
 | `origin_guard.py` | browser origin, host and route checks |
+| `prompt_reuse.py` | append-only prompts for NInfer: each reply's RIGHT NOW note stays where it was sent, so the server reuses the earlier request |
 | `providers.py` | the provider list in Settings and per-provider keys |
 | `vertex_auth.py` | Google Vertex AI sign-in (service-account JSON -> short-lived token) |
 | `vertex_priority.py` | the Vertex "Priority" switch (request headers) |

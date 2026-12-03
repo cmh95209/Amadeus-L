@@ -101,6 +101,7 @@ class TemporalContextTests(unittest.TestCase):
             # machine must not ingest test turns.
             scope = {'store': store, 'AmadeusPack': object, 'getResponsePacked': respond,
                      'context_window': store.window, '_llm_module': SimpleNamespace(),
+                     'prompt_reuse': SimpleNamespace(needs_append_only=lambda *a: False),
                      'reply_jobs': reply_jobs,
                      '_is_local': lambda client: False,
                      'maybe_schedule_trust_rescore': lambda: None,

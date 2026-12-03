@@ -29,6 +29,7 @@ MARGIN_SHARE = 0.05
 VERBATIM_HEADROOM = 0.10
 METADATA_TTL = 3600
 METADATA_TIMEOUT = (1, 2)
+LOCAL_METADATA_RETRY = 5
 TOKENIZE_TIMEOUT = 0.2
 TOKENIZE_BUDGET_SECONDS = 1.0
 TOKEN_COUNT_CACHE_SIZE = 1024
@@ -167,7 +168,7 @@ _metadata = {}
 _metadata_lock = threading.Lock()
 
 
-def _cached_metadata(key, fetch, *, wait=False):
+def _cached_metadata(key, fetch, *, wait=False, retry_after=METADATA_TTL):
     """Refresh outside the reply path. A settings read may wait briefly."""
     with _metadata_lock:
         expiry, value, pending = _metadata.get(key, (0, None, None))
@@ -183,7 +184,8 @@ def _cached_metadata(key, fetch, *, wait=False):
                 except Exception:
                     result = None
                 with _metadata_lock:
-                    _metadata[key] = time.monotonic() + METADATA_TTL, result, None
+                    ttl = retry_after if result is None else METADATA_TTL
+                    _metadata[key] = time.monotonic() + ttl, result, None
                 pending.set()
 
             threading.Thread(target=refresh, daemon=True, name="context-metadata").start()
@@ -280,17 +282,29 @@ def _server_root(base_url):
     return base_url.rstrip("/").removesuffix("/v1")
 
 
-def _local_metadata(base_url, model, wait):
+def _local_metadata_key(base_url, model):
+    return "local", _server_root(base_url), model.strip().lower()
+
+
+def local_server_properties(base_url, model, *, wait=False):
+    """Reuse the local server's /props response for context and request compatibility."""
     def fetch():
-        # /props reports the per-request n_ctx, including when slots share KV.
         response = requests.get(_server_root(base_url) + "/props",
                                 timeout=METADATA_TIMEOUT, allow_redirects=False)
+        if response.status_code in (401, 403, 404, 405):
+            return {}
         response.raise_for_status()
-        settings = response.json().get("default_generation_settings") or {}
-        context = _positive(settings.get("n_ctx"))
-        return ModelLimits(context) if context else None
+        props = response.json()
+        return props if isinstance(props, dict) else {}
 
-    return _cached_metadata(("local", base_url, model), fetch, wait=wait) or LOCAL_UNKNOWN_LIMITS
+    return _cached_metadata(_local_metadata_key(base_url, model), fetch, wait=wait,
+                            retry_after=LOCAL_METADATA_RETRY)
+
+
+def _local_context(props):
+    # /props reports the context per request, including when slots share KV.
+    settings = (props or {}).get("default_generation_settings")
+    return _positive(settings.get("n_ctx")) if isinstance(settings, dict) else 0
 
 
 def resolve_limits(base_url, model, *, local=False, builtin_window=None,
@@ -330,7 +344,8 @@ def resolve_limits(base_url, model, *, local=False, builtin_window=None,
         if not base_url:
             return LOCAL_UNKNOWN_LIMITS
         context = _positive(options.get("n_ctx") or os.environ.get("AMADEUS_LLAMA_N_CTX"))
-        return ModelLimits(context) if context else _local_metadata(base_url, model, wait)
+        context = context or _local_context(local_server_properties(base_url, model, wait=wait))
+        return ModelLimits(context) if context else LOCAL_UNKNOWN_LIMITS
     return _catalog_metadata(model, wait) if host and model else UNKNOWN_LIMITS
 
 
@@ -708,7 +723,7 @@ def encoding_for(client):
         return _LocalTokenizer(_server_root(base), (model, state.get("file"), state.get("since")))
     # Only configured llama-server instances get raw prompt text at /tokenize.
     with _metadata_lock:
-        expiry, props, _ = _metadata.get(("local", base, model), (0, None, None))
-    if props and expiry > time.monotonic():
+        expiry, props, _ = _metadata.get(_local_metadata_key(base, model), (0, None, None))
+    if expiry > time.monotonic() and _local_context(props):
         return _LocalTokenizer(_server_root(base), (model, expiry))
     return None

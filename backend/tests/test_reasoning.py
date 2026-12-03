@@ -19,7 +19,7 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 BACKEND = Path(__file__).resolve().parents[1]
 for _p in (BACKEND, Path(__file__).resolve().parent):
@@ -102,6 +102,45 @@ class RequestTests(unittest.TestCase):
         self.assertEqual(low.extra_body, {"chat_template_kwargs": {"enable_thinking": True},
                                           "thinking_budget_tokens": 512})
         self.assertEqual(low.max_tokens, llm.BUILTIN_MAX_TOKENS + 512)
+
+    def test_local_reasoning_budget_uses_server_dialect(self):
+        window = llm.context_window
+        base = "http://127.0.0.1:1234/v1"
+        thinking = {"chat_template_kwargs": {"enable_thinking": True}}
+        for build, field in (("ninfer 2026-12-03.1+1df7897", "thinking_budget"),
+                             ("b11400", "thinking_budget_tokens"),
+                             (None, "thinking_budget_tokens")):
+            with self.subTest(build=build), patch.object(window, "_metadata", {}):
+                response = Mock(status_code=200)
+                response.json.return_value = {"build_info": build,
+                                              "default_generation_settings": {"n_ctx": 262144}}
+                with patch.object(window.requests, "get", return_value=response) as get:
+                    client = self._client(base, "low")
+                    payload = client._get_request_payload("Hello")
+                    self.assertEqual(payload["extra_body"], {**thinking, field: 512})
+                    self.assertEqual(client.extra_body, {**thinking, "thinking_budget_tokens": 512})
+                    limits = window.resolve_limits(base, "m", local=True, wait=True)
+                    self.assertEqual(limits.total, 262144)
+                    get.assert_called_once_with("http://127.0.0.1:1234/props",
+                                                timeout=window.METADATA_TIMEOUT,
+                                                allow_redirects=False)
+
+    def test_local_reasoning_budget_recovers_after_server_startup(self):
+        window = llm.context_window
+        base = "http://127.0.0.1:1234/v1"
+        response = Mock(status_code=200)
+        response.json.return_value = {"build_info": "ninfer 2026-12-03.1+1df7897"}
+        with patch.object(window, "_metadata", {}), patch.object(
+                window.requests, "get", side_effect=[window.requests.ConnectionError(), response]):
+            client = self._client(base, "low")
+            first = client._get_request_payload("Hello")["extra_body"]
+            self.assertEqual(first["thinking_budget_tokens"], 512)
+            with window._metadata_lock:
+                key = window._local_metadata_key(base, "m")
+                window._metadata[key] = (0, None, None)
+            later = client._get_request_payload("Hello")["extra_body"]
+            self.assertEqual(later["thinking_budget"], 512)
+            self.assertNotIn("thinking_budget_tokens", later)
 
     def test_openrouter(self):
         self.assertEqual(self._client("https://openrouter.ai/api/v1", "off").extra_body,

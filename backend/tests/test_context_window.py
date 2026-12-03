@@ -273,7 +273,7 @@ class LocalTokenizerTests(unittest.TestCase):
                 window.requests, "get", return_value=response), patch.object(
                 window.requests, "post", return_value=tokens) as post:
             self.assertIsNone(window.encoding_for(client))
-            window._local_metadata(client.openai_api_base, "gemma", wait=True)
+            window.resolve_limits(client.openai_api_base, "gemma", local=True, wait=True)
             encoding = window.encoding_for(client)
             frame = window.RenderedVideoFrame("data:image/jpeg;base64,AA")
             message = {"content": [{"type": "text", "text": "frame"}, frame]}

@@ -330,6 +330,24 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
     _busy_retry: ClassVar[bool] = True
     _amadeus_builtin: bool = PrivateAttr(default=False)
 
+    def _get_request_payload(self, input_, *, stop=None, **kwargs):
+        payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        extra = payload.get("extra_body")
+        base_url = str(self.openai_api_base or "")
+        if (self._amadeus_builtin or not isinstance(extra, dict)
+                or "thinking_budget_tokens" not in extra or not _is_local_host(base_url)):
+            return payload
+
+        # Select the field when sending, so a cached client can recover when
+        # the local server finishes starting. Leave its shared options intact.
+        props = context_window.local_server_properties(base_url, self.model_name, wait=True)
+        build = (props or {}).get("build_info")
+        if isinstance(build, str) and build.lower().startswith("ninfer "):
+            extra = dict(extra)
+            extra.setdefault("thinking_budget", extra.pop("thinking_budget_tokens"))
+            payload["extra_body"] = extra
+        return payload
+
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         # Cloud servers: her "right now" note goes out as a user message, so
         # the prompt start stays the same between replies (prompt cache -
@@ -1140,6 +1158,7 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
         # llama.cpp / Qwen3-style chat-template flag + a per-request thinking
         # budget (llama-server b11400 honours thinking_budget_tokens; the
         # thoughts come back apart from the reply - --reasoning-format).
+        # Ninfer's field is selected from /props when the request is sent.
         extra_body["chat_template_kwargs"] = {"enable_thinking": thinking}
         if thinking:
             extra_body["thinking_budget_tokens"] = thinking_budget

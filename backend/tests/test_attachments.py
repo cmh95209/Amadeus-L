@@ -1226,8 +1226,13 @@ class ReplyFlowTests(TempStore):
     def test_image_rejection_answers_without_pictures(self):
         a = self.upload()
         self.fake.fail_first = Exception("Error code: 400 - this model does not support image input")
-        with patch.object(attachments, "can_see_pictures", side_effect=[True, False]), \
-             patch.object(attachments, "mark_cannot_see") as mark, \
+        can_see = [True]
+
+        def _mark():
+            can_see[0] = False
+
+        with patch.object(attachments, "can_see_pictures", side_effect=lambda: can_see[0]), \
+             patch.object(attachments, "mark_cannot_see", side_effect=_mark) as mark, \
              patch.object(chat, "_invoke_forced", side_effect=Exception(
                  "Error code: 400 - this model does not support image input")):
             pack, uid, aid, conv = chat.getOutputPacked("look", [a["id"]])

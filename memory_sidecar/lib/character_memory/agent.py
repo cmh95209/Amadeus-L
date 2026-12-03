@@ -1022,12 +1022,28 @@ class CharacterAgent:
         self, target: Target, *, user_id: str = "default",
         budget: Budget = UNSET, reranker: Optional[MemoryReranker] = None,
         memory_types: Optional[Sequence[str]] = None,
+        extra_queries: Optional[Sequence[tuple[str, float]]] = None,
     ) -> ContextSnapshot:
         """Build context once and expose the exact recalls used to build it."""
         self._require_loaded()
         assert self.character is not None
         last_user_msg, uid, prior, participants, reference = self._resolve_target(target, user_id)
         query = self._weighted_query(last_user_msg, prior)
+        if extra_queries:
+            extras = [
+                (str(text).strip(), float(weight))
+                for text, weight in extra_queries
+                if str(text or "").strip() and float(weight) > 0.0
+            ]
+            if extras:
+                if isinstance(query, list):
+                    weighted = [(t, float(w)) for t, w in query if str(t or "").strip()]
+                elif isinstance(query, str) and query.strip():
+                    weighted = [(query.strip(), 1.0)]
+                else:
+                    weighted = []
+                weighted.extend(extras)
+                query = weighted
         temporal = self._resolve_temporal(query, reference)
         return self.character.build_context_snapshot(
             query,

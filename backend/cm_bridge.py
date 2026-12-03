@@ -205,12 +205,19 @@ def _record_meta(meta_out: dict | None, status: str, elapsed_ms: int, data: dict
             meta_out["embedding_fingerprint"] = data["embedding_fingerprint"]
             meta_out["query_vector"] = data["query_vector"]
             meta_out["query_embedded_text"] = data.get("query_embedded_text")
+            if data.get("caption_embedded_text"):
+                meta_out["caption_embedded_text"] = data.get("caption_embedded_text")
+                meta_out["caption_weight"] = data.get("caption_weight")
+            if data.get("typed_query_vector"):
+                meta_out["typed_query_vector"] = data.get("typed_query_vector")
 
 
 def fetch_memory_block(
     chat_id,
     *,
     query: str | None = None,
+    caption_query: str | None = None,
+    caption_weight: float | None = None,
     verbatim_since: float | None = None,
     visible_message_ids: tuple[int, ...] | list[int] | None = None,
     max_chars: int | None = None,
@@ -223,8 +230,10 @@ def fetch_memory_block(
         return None
     t0 = time.monotonic()
     cap = CM_MAX_CHARS if max_chars is None else int(max_chars)
+    cap_query = str(caption_query).strip() if caption_query else ""
     use_post = (
         query is not None
+        or bool(cap_query)
         or verbatim_since is not None
         or visible_message_ids is not None
     )
@@ -246,6 +255,10 @@ def fetch_memory_block(
             }
             if query is not None and str(query).strip():
                 payload["query"] = str(query).strip()
+            if cap_query:
+                payload["caption_query"] = cap_query
+                if caption_weight is not None:
+                    payload["caption_weight"] = float(caption_weight)
             if verbatim_since is not None:
                 payload["verbatim_since"] = float(verbatim_since)
             if visible_message_ids is not None:

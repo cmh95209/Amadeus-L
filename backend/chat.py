@@ -3322,9 +3322,18 @@ def _reply_recall(context, last_user, conversation_id):
     if context.reply_recall is None:
         latest_user = next((m for m in reversed(context) if m["role"] == "user"), {})
         answering_id = (latest_user.get("_window_ids") or (None,))[-1]
-        context.reply_recall = cross_tab.prepare_search(
-            _content_text(last_user), conversation_id, excluded_ids=context.recall_excluded_ids,
-            answering_id=answering_id, now=context.now)
+        cap_text = getattr(context, "turn_caption", "") or ""
+        kwargs = dict(
+            excluded_ids=context.recall_excluded_ids,
+            answering_id=answering_id,
+            now=context.now,
+        )
+        if cap_text:
+            kwargs["caption_text"] = cap_text
+            kwargs["caption_weight"] = getattr(attachments, "CAPTION_QUERY_WEIGHT", 0.6)
+        context.reply_recall = _call_with_supported_kwargs(
+            cross_tab.prepare_search, _content_text(last_user), conversation_id, **kwargs
+        )
     if context.reply_recall:
         return {"role": "system", "content": "", "_window_recall": context.reply_recall.block}
     return None
@@ -3351,32 +3360,52 @@ class _ReplyMemory:
             getattr(cm_bridge, "CM_MAX_CHARS_BUILTIN", 2000)
             if builtin else getattr(cm_bridge, "CM_MAX_CHARS", 3600)
         )
+        cap_query = getattr(self.draft, "turn_caption", "") or ""
+        cap_status = getattr(self.draft, "turn_caption_status", "") or ""
+        cap_weight = getattr(attachments, "CAPTION_QUERY_WEIGHT", 0.6)
         try:
-            block = _call_with_supported_kwargs(
-                cm_bridge.fetch_memory_block,
-                self.conversation_id,
+            fetch_kwargs = dict(
                 query=self.query,
                 verbatim_since=verbatim_since,
                 visible_message_ids=tuple(ids),
                 max_chars=max_chars,
                 meta_out=meta,
             )
+            if cap_query:
+                fetch_kwargs["caption_query"] = cap_query
+                fetch_kwargs["caption_weight"] = cap_weight
+            block = _call_with_supported_kwargs(
+                cm_bridge.fetch_memory_block,
+                self.conversation_id,
+                **fetch_kwargs,
+            )
         except Exception:
             block = None
             meta = {"status": "error", "elapsed_ms": 0}
         fp = meta.get("embedding_fingerprint")
         vec = meta.get("query_vector")
-        embedded_text = meta.get("query_embedded_text") or self.query
+        embedded_text = meta.get("query_embedded_text")
+        if embedded_text is None:
+            embedded_text = self.query
         search = getattr(self.draft, "reply_recall", None)
         if fp and vec and search is not None and hasattr(search, "seed_vector"):
-            if search.seed_vector(fp, vec, query_text=embedded_text):
+            seed_kwargs = {"query_text": embedded_text}
+            if meta.get("caption_embedded_text"):
+                seed_kwargs["caption_text"] = meta.get("caption_embedded_text")
+                seed_kwargs["caption_weight"] = meta.get("caption_weight")
+            if meta.get("typed_query_vector"):
+                seed_kwargs["typed_vector"] = meta.get("typed_query_vector")
+            if _call_with_supported_kwargs(search.seed_vector, fp, vec, **seed_kwargs):
                 meta["vector_handed_off"] = True
         diag = _ensure_recall_diag(self.draft, self.conversation_id)
         if diag is not None and meta:
-            diag.sidecar = {
+            sidecar_diag = {
                 k: v for k, v in meta.items()
                 if k in ("status", "chars", "elapsed_ms", "sections", "vector_handed_off")
             }
+            if cap_status in ("ok", "timeout"):
+                sidecar_diag["caption_status"] = cap_status
+            diag.sidecar = sidecar_diag
         if block is not None and fits is not None and not fits(block["content"]):
             content = block["content"]
             label = getattr(cm_bridge, "_SECTION_LABEL", "")
@@ -6470,11 +6499,52 @@ def _with_picture_retry(reply, cleanup=None):
         return reply()
 
 
+def _prepare_turn_captions_for_recall(context, user_id, pictures) -> None:
+    """After Send on a picture turn, start the single shared caption job and wait
+    up to PRE_REPLY_CAPTION_WAIT_S so visual evidence can join recall on this turn.
+
+    Text-only turns return immediately (0 ms). If the caption takes longer than
+    the wait cap, recall proceeds with typed text only while the same background
+    job finishes for post-reply learning.
+    """
+    if not pictures or user_id is None or not isinstance(context, context_window.HistoryDraft):
+        return
+    pic_rows = [r for r in pictures if (r.get("kind") or "picture") == "picture"]
+    if not pic_rows:
+        return
+    existing = attachments.rows_caption_text(pic_rows)
+    if existing and all(r.get("caption") for r in pic_rows):
+        context.turn_caption = existing
+        context.turn_caption_status = "ok"
+        return
+    if not chatgpt_llm.background_allowed():
+        return
+    if attachments.can_see_pictures() is False:
+        return
+    try:
+        client = _translation_llm()
+    except reply_jobs.Cancelled:
+        raise
+    except Exception as exc:
+        print("[Amadeus] Pre-reply picture caption skipped:", repr(exc))
+        return
+    if client is None:
+        return
+    attachments.ensure_captions_started(client, user_id)
+    rows, timed_out = attachments.wait_captions(
+        user_id,
+        timeout=attachments.PRE_REPLY_CAPTION_WAIT_S,
+        check_cancel=reply_jobs.check_cancelled,
+    )
+    cap_text = attachments.rows_caption_text(rows)
+    context.turn_caption = cap_text
+    context.turn_caption_status = "ok" if cap_text else ("timeout" if timed_out else "none")
+
+
 def _after_picture_turn(conv, user_id, user_text, her_line, her_id=None) -> None:
-    """A turn with pictures, in the background after her reply: one short
-    call writes each picture's caption (her later prompts and her memory use
-    it), then the turn goes to her long-term memory WITH the captions (so
-    both lines are mirrored here, in order, instead of before the reply).
+    """A turn with pictures, in the background after her reply: reuse the shared
+    caption job (or write captions if none ran yet), then mirror both lines to
+    her long-term memory WITH the captions (in order).
     A message deleted meanwhile (the caption takes a few seconds) is never
     sent to her long-term memory and never names the chat (MH L3)."""
     def gone(message_id) -> bool:
@@ -6487,7 +6557,7 @@ def _after_picture_turn(conv, user_id, user_text, her_line, her_id=None) -> None
         except Exception as exc:
             print("[Amadeus] Picture caption: model server unreachable:", repr(exc))
             client = None
-        rows = attachments.caption_message(client, user_id)
+        rows = attachments.join_or_caption_message(client, user_id)
         if gone(user_id):
             print("[Amadeus] Picture message deleted while its caption was written - "
                   "not saved to her long-term memory.")
@@ -6561,6 +6631,7 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
     try:
         pictures = _pictures_for_reply(conv_now, user_id, attachment_ids, existing_user_id)
         context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
+        _prepare_turn_captions_for_recall(context, user_id, pictures)
         pack = _with_picture_retry(
             lambda: getResponsePacked(context, internal_context=internal_context),
             cleanup=_drop_aside)
@@ -6947,6 +7018,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
     try:
         pictures = _pictures_for_reply(conv_now, user_id, attachment_ids, existing_user_id)
         context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
+        _prepare_turn_captions_for_recall(context, user_id, pictures)
         pack = _with_picture_retry(
             lambda: getResponsePackedVoiceFirst(context, internal_context=internal_context))
         reply_jobs.remaining()

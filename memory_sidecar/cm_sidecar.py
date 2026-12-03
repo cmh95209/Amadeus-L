@@ -59,7 +59,7 @@ Endpoints:
 Run: started by the launcher (first run creates venv/ and pip-installs
 requirements.txt); or directly: venv/Scripts/python.exe cm_sidecar.py
 """
-import json, os, random, shutil, sys, threading, time, urllib.request
+import json, math, os, random, shutil, sys, threading, time, urllib.request
 from collections import OrderedDict
 from datetime import datetime
 from typing import Optional
@@ -76,6 +76,7 @@ EMBED_FORMAT = 1  # Bump when the encoding or wire representation changes.
 EMBED_CACHE_SIZE = 64           # bounded LRU of query vectors (~256 KB RAM)
 EMBED_CACHE_MAX_BATCH = 4       # do not evict hot query vectors on large doc batches
 VERBATIM_MARGIN_SECONDS = 120.0 # grace window for legacy active-tab rows matched by time
+CAPTION_QUERY_WEIGHT_DEFAULT = 0.6  # lower weight for visual caption vs typed query
 PROMPT_SECTION_ORDER = (
     "user_summary",
     "user_directives",
@@ -1202,6 +1203,8 @@ class ContextIn(BaseModel):
     user: str = USER_ID
     memories: Optional[str] = None
     query: Optional[str] = None
+    caption_query: Optional[str] = None
+    caption_weight: Optional[float] = None
     active_chat_id: Optional[str] = None
     exclude_chat_id: Optional[str] = None
     verbatim_since: Optional[float] = None
@@ -1303,12 +1306,29 @@ def save(req: SaveIn):
             "unextracted": un, "extraction_started": started}
 
 
+def _blend_vectors(primary, secondary, weight: float):
+    """Unit-normalized weighted combination of two equal-length vectors."""
+    if primary is None:
+        return secondary
+    if secondary is None or weight <= 0.0:
+        return primary
+    if len(primary) != len(secondary):
+        return primary
+    raw = [float(a) + float(weight) * float(b) for a, b in zip(primary, secondary)]
+    norm = math.sqrt(math.fsum(x * x for x in raw))
+    if not math.isfinite(norm) or norm <= 0.0:
+        return primary
+    return [x / norm for x in raw]
+
+
 def _run_context(
     chat_id: str,
     *,
     user: str = USER_ID,
     memories: Optional[str] = None,
     query: Optional[str] = None,
+    caption_query: Optional[str] = None,
+    caption_weight: Optional[float] = None,
     active_chat_id: Optional[str] = None,
     exclude_chat_id: Optional[str] = None,
     verbatim_since: Optional[float] = None,
@@ -1332,9 +1352,17 @@ def _run_context(
     )
     query_text = (query or "").strip()
     embed_text = query_text[:EMBED_MAX_CHARS] if query_text else ""
+    default_cap_w = globals().get("CAPTION_QUERY_WEIGHT_DEFAULT", 0.6)
+    try:
+        cap_w = float(default_cap_w if caption_weight is None else caption_weight)
+    except (TypeError, ValueError):
+        cap_w = float(default_cap_w)
+    cap_w = max(0.0, min(1.0, cap_w))
+    raw_cap = (caption_query or "").strip()
+    caption_embed_text = raw_cap[:EMBED_MAX_CHARS] if (raw_cap and cap_w > 0.0) else ""
     chat = agent.load_chat(chat_id)
 
-    if embed_text:
+    if embed_text or caption_embed_text:
         prior = chat.messages() if chat is not None else []
         target = prior + [{"role": "user", "content": embed_text, "occurred_at": time.time()}]
         effective_types = requested_types
@@ -1373,6 +1401,8 @@ def _run_context(
     opts: dict = {}
     if effective_types is not None:
         opts["memory_types"] = effective_types
+    if caption_embed_text:
+        opts["extra_queries"] = [(caption_embed_text, cap_w)]
     row_filter = _make_active_tab_filter(
         agent.store,
         active_chat_id=active_chat_id,
@@ -1384,6 +1414,7 @@ def _run_context(
     learning = bool(_extracting_chats)
     _embed_clock.seconds = 0.0
     query_vector = None
+    typed_query_vector = None
     embedding_fingerprint = None
     with _embed_admission.foreground():
         if not _embed_admission.wait_for_background(REPLY_BACKGROUND_WAIT_SECONDS):
@@ -1394,11 +1425,23 @@ def _run_context(
                 "note": "embedder busy",
                 "meta": {"status": "busy", "elapsed_ms": int((time.time() - t0) * 1000)},
             }
-        if embed_text and _emb is not None:
+        to_embed = [t for t in (embed_text, caption_embed_text) if t]
+        if to_embed and _emb is not None:
             try:
-                vecs = _emb.embed([embed_text])
-                query_vector = [round(float(x), 5) for x in vecs[0]]
-                embedding_fingerprint = _emb.wire_fingerprint
+                vecs = _emb.embed(to_embed)
+                by_text = dict(zip(to_embed, vecs))
+                v_typed = by_text.get(embed_text) if embed_text else None
+                v_cap = by_text.get(caption_embed_text) if caption_embed_text else None
+                blend_fn = globals().get("_blend_vectors")
+                if v_typed is not None and v_cap is not None and blend_fn is not None:
+                    blended = blend_fn(v_typed, v_cap, cap_w)
+                else:
+                    blended = v_typed if v_typed is not None else v_cap
+                if blended is not None:
+                    query_vector = [round(float(x), 5) for x in blended]
+                    embedding_fingerprint = _emb.wire_fingerprint
+                if v_typed is not None and caption_embed_text:
+                    typed_query_vector = [round(float(x), 5) for x in v_typed]
             except Exception as exc:
                 log(f"context query embed failed: {type(exc).__name__}")
         with recall_row_filter(row_filter):
@@ -1442,6 +1485,11 @@ def _run_context(
         out["embedding_fingerprint"] = embedding_fingerprint
         out["query_vector"] = query_vector
         out["query_embedded_text"] = embed_text
+        if caption_embed_text:
+            out["caption_embedded_text"] = caption_embed_text
+            out["caption_weight"] = cap_w
+        if typed_query_vector is not None:
+            out["typed_query_vector"] = typed_query_vector
     return out
 
 
@@ -1467,6 +1515,8 @@ def context_post(req: ContextIn):
         user=req.user,
         memories=req.memories,
         query=req.query,
+        caption_query=req.caption_query,
+        caption_weight=req.caption_weight,
         active_chat_id=req.active_chat_id,
         exclude_chat_id=req.exclude_chat_id,
         verbatim_since=req.verbatim_since,

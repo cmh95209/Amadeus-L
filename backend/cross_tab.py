@@ -58,6 +58,7 @@ SEARCH_COMMON_SHARE = 0.08     # a term in more than this share of exchanges = s
 SEARCH_COMMON_MIN = 12         # ... and in more than this many (small histories)
 SEARCH_MAX_TERMS = 40          # rarest non-common query terms kept at most
 SEARCH_SCAN_TERMS = 256        # bounded scan of unique query terms before dropping common words
+CAPTION_QUERY_WEIGHT = 0.6     # lower recall weight for photo caption vs typed query
 SEARCH_RANK_OFFSET = 5         # reciprocal-rank fusion balances keyword and semantic hits
 SEARCH_RENDER_POOL = 128       # candidates rechecked against the transcript before rendering
 PASSAGE_CHARS = 160
@@ -375,8 +376,22 @@ def _candidates(ids=None) -> List[dict]:
         conn.close()
 
 
-def _keyword_ranks(query, units):
-    scanned = query_terms(query, limit=SEARCH_SCAN_TERMS)
+def _keyword_ranks(query, units, *, caption_text="", caption_weight=CAPTION_QUERY_WEIGHT):
+    typed_scanned = query_terms(query, limit=SEARCH_SCAN_TERMS)
+    cap_w = max(0.0, min(1.0, float(caption_weight))) if caption_text else 0.0
+    term_mult = {t: 1.0 for t in typed_scanned}
+    scanned = list(typed_scanned)
+    if caption_text and cap_w > 0.0:
+        seen = set(typed_scanned)
+        cap_room = max(0, SEARCH_SCAN_TERMS - len(scanned))
+        if cap_room:
+            for t in query_terms(caption_text, limit=SEARCH_SCAN_TERMS):
+                if t not in seen:
+                    seen.add(t)
+                    scanned.append(t)
+                    term_mult[t] = cap_w
+                    if len(scanned) >= SEARCH_SCAN_TERMS:
+                        break
     scanned_count = len(scanned)
     if not scanned or not units:
         return [], {}, set(), [], scanned_count
@@ -405,7 +420,7 @@ def _keyword_ranks(query, units):
     rarest.sort(key=lambda item: item[1])
     kept_terms = [t for _, _, t, _ in rarest]
     hits = {t: where for _, _, t, where in rarest}
-    weights = {t: math.log((n + 1) / (df + 0.5)) for df, _, t, _ in rarest}
+    weights = {t: term_mult.get(t, 1.0) * math.log((n + 1) / (df + 0.5)) for df, _, t, _ in rarest}
     # The topic is carried by the RARE words of the query (rare in this
     # user's own history - so it works the same in every language). A match
     # must hold one of them, plus a second query word unless that rare word
@@ -413,6 +428,8 @@ def _keyword_ranks(query, units):
     # the bar for the rest.
     rare_cut = max(SEARCH_RARE_MIN, SEARCH_RARE_SHARE * n)
     names = name_terms(query)
+    if caption_text and cap_w > 0.0:
+        names = names | name_terms(caption_text)
     rare = {t for t in weights if len(hits[t]) <= rare_cut}
     if not rare:
         return [], {}, set(), kept_terms, scanned_count
@@ -526,8 +543,14 @@ class _Anchor:
 class ReplySearch:
     """A reply's transcript snapshot and one semantic query, shared by retries."""
 
-    def __init__(self, query, conversation_id, *, excluded_ids=(), answering_id=None, now=None):
-        self.query = query
+    def __init__(self, query, conversation_id, *, excluded_ids=(), answering_id=None, now=None,
+                 caption_text="", caption_weight=CAPTION_QUERY_WEIGHT):
+        self.query = query or ""
+        self.caption_text = (caption_text or "").strip()
+        try:
+            self.caption_weight = max(0.0, min(1.0, float(caption_weight)))
+        except (TypeError, ValueError):
+            self.caption_weight = CAPTION_QUERY_WEIGHT
         self.current = conversation_id
         self.excluded = set(excluded_ids)
         self.answering_id = answering_id
@@ -535,33 +558,60 @@ class ReplySearch:
         self.tabs = None
         self.semantic = None
         self.seeded_embedded = None
+        self.typed_vector = None
         self.vector_reused = False
         self.ranks = {}
         self.last_diag = None
 
-    def seed_vector(self, fingerprint, vector, *, query_text=None) -> bool:
+    def seed_vector(self, fingerprint, vector, *, query_text=None, typed_vector=None,
+                    caption_text=None, caption_weight=None) -> bool:
         """Accept a precomputed fingerprinted query vector from /context so chat
         search skips a second /embed round-trip when the query text matches."""
         if not fingerprint or not vector:
             return False
-        expected = vectors._embedding_prefix((self.query or "").strip())
-        if not expected:
+        expected_typed = vectors._embedding_prefix((self.query or "").strip())
+        expected_cap = (
+            vectors._embedding_prefix(self.caption_text)
+            if (self.caption_text and self.caption_weight > 0.0)
+            else ""
+        )
+        if not expected_typed and not expected_cap:
             return False
         if query_text is not None:
             actual = (str(query_text) or "").strip()
-            if actual != expected:
+            if actual != expected_typed:
                 return False
+        elif expected_cap and not caption_text:
+            return False
+        if expected_cap:
+            actual_cap = (str(caption_text) or "").strip() if caption_text is not None else ""
+            if actual_cap != expected_cap:
+                return False
+            if caption_weight is not None:
+                try:
+                    if abs(float(caption_weight) - self.caption_weight) > 1e-6:
+                        return False
+                except (TypeError, ValueError):
+                    return False
+        elif caption_text:
+            return False
         normalized = vectors.normalize_query_vector(fingerprint, vector)
         if normalized is None:
             return False
         self.seeded_embedded = normalized
+        if typed_vector is not None and expected_typed:
+            norm_typed = vectors.normalize_query_vector(fingerprint, typed_vector)
+            if norm_typed is not None:
+                self.typed_vector = norm_typed[1]
         self.vector_reused = True
         return True
 
     def prefetch(self):
         if self.answering_id is not None and self.seeded_embedded is None:
-            self.semantic = vectors.begin_query(self.query, frozenset(), store.PATH_TO_MEMORY,
-                                                prefetch=True)
+            sem_query = (self.query or "").strip() or self.caption_text
+            if sem_query:
+                self.semantic = vectors.begin_query(sem_query, frozenset(), store.PATH_TO_MEMORY,
+                                                    prefetch=True)
 
     def _rank(self, verbatim_message_ids, *, include_direct_fallback=False):
         visible = frozenset(verbatim_message_ids)
@@ -574,14 +624,15 @@ class ReplySearch:
                 self.excluded.update(r["id"] for r in rows if r["id"] >= self.answering_id)
             self.tabs = moment.exchanges(rows)
             if self.semantic is None:
+                sem_query = (self.query or "").strip() or self.caption_text
                 if self.seeded_embedded is not None:
                     self.semantic = vectors.begin_query(
-                        self.query, self.excluded | visible, store.PATH_TO_MEMORY,
+                        sem_query, self.excluded | visible, store.PATH_TO_MEMORY,
                         embedded=self.seeded_embedded,
                     )
-                else:
+                elif sem_query:
                     self.semantic = vectors.begin_query(
-                        self.query, self.excluded | visible, store.PATH_TO_MEMORY,
+                        sem_query, self.excluded | visible, store.PATH_TO_MEMORY,
                     )
         masked = self.excluded | visible
         matches = self.semantic.hits(masked) if self.semantic else {}
@@ -594,7 +645,8 @@ class ReplySearch:
                                      for row in rows)
                     units.append({"first": rows[0], "rows": rows, "text": _normal(text)})
                     positions.append((tab, index))
-        keyword, cues, rare, kept_terms, scanned_count = _keyword_ranks(self.query, units)
+        keyword, cues, rare, kept_terms, scanned_count = _keyword_ranks(
+            self.query, units, caption_text=self.caption_text, caption_weight=self.caption_weight)
         keyword_set = set(keyword)
         semantic = {}
         all_scores = {}
@@ -651,7 +703,21 @@ class ReplySearch:
         embedded = getattr(self.semantic, "embedded", None) or self.seeded_embedded
         fingerprint, vector = embedded if embedded else (None, meaning.cached_vector(self.query))
         if direct is None:
-            direct = moment.direct_question(vector) is True
+            typed_text = (self.query or "").strip()
+            if not typed_text:
+                # Photo-only turn: visual captions never trigger direct recall.
+                direct = False
+            elif self.caption_text:
+                # Direct recall intent stays strictly based on typed text only,
+                # never on photo captions or the blended recall vector.
+                typed_vec = (
+                    self.typed_vector
+                    if self.typed_vector is not None
+                    else meaning.cached_vector(typed_text)
+                )
+                direct = moment.direct_question(typed_vec) is True
+            else:
+                direct = moment.direct_question(vector) is True
         if diag_sink is not None:
             diag_sink["direct"] = bool(direct)
         if not direct and self.answering_id is None:
@@ -666,7 +732,7 @@ class ReplySearch:
             nearby.update((row["id"], row) for exchange in candidate.tab[lo:hi] for row in exchange.rows)
         fresh = {r["id"]: r for r in _candidates(tuple(nearby))}
         indexed = vectors.scene_vectors(store.PATH_TO_MEMORY, list(fresh.values()), fingerprint)
-        terms = kept_terms or query_terms(self.query)
+        terms = kept_terms or query_terms(self.query) or (query_terms(self.caption_text) if self.caption_text else [])
         term_set = set(terms)
         latest = _latest_users() if not direct else ()
         safe = {}
@@ -815,9 +881,12 @@ class ReplySearch:
 
 
 def prepare_search(query, conversation_id, **kwargs):
-    if isinstance(query, str) and query.strip() and search_on():
+    has_query = isinstance(query, str) and bool(query.strip())
+    cap = kwargs.get("caption_text")
+    has_cap = isinstance(cap, str) and bool(cap.strip())
+    if (has_query or has_cap) and search_on():
         current = store.load_active_conversation() if conversation_id is None else int(conversation_id)
-        return ReplySearch(query, current, **kwargs)
+        return ReplySearch(query if isinstance(query, str) else "", current, **kwargs)
     return None
 
 

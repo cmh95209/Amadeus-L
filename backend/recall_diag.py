@@ -90,6 +90,11 @@ def _format_sidecar(info: Optional[dict[str, Any]]) -> str:
                         parts.append(f"{label}=[{','.join(formatted)}]")
         if info.get("vector_handed_off"):
             parts.append("vec=1")
+    cap_status = info.get("caption_status")
+    if cap_status == "ok":
+        parts.append("cap=1")
+    elif cap_status == "timeout":
+        parts.append("cap=timeout")
     if elapsed_ms is not None:
         parts.append(f"{elapsed_ms / 1000.0:.2f}s")
     return f"sidecar={status}({', '.join(parts)})" if parts else f"sidecar={status}"

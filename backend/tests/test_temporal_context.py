@@ -113,6 +113,7 @@ class TemporalContextTests(unittest.TestCase):
                      'attachments': SimpleNamespace(claim=lambda *a: [], release=lambda *a: None,
                                                     take_turn_reads=lambda: ""),
                      '_after_picture_turn': lambda *a: None,
+                     '_prepare_turn_captions_for_recall': lambda *a, **k: None,
                      'cm_bridge': SimpleNamespace(save_turn=lambda *a, **k: None),
                      '_save_memory_turn': lambda *a, **k: None,
                      'action_lines': action_lines}

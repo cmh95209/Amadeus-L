@@ -520,6 +520,8 @@ class HistoryDraft(list):
         self.reply_recall = None
         self.reply_memory = None
         self.recall_diag = None
+        self.turn_caption = ""
+        self.turn_caption_status = ""
         self.proactive = proactive
         self.now = now
 

@@ -3613,7 +3613,7 @@ def text_context_budget(conversation_id=None) -> int:
     return max(MIN_CONTEXT_BUDGET, budget - reserve) if reserve else budget
 
 
-_LABEL_CAPTION_MAX = 200
+_LABEL_CAPTION_MAX = 480
 
 
 def picker_media_label(row) -> str:

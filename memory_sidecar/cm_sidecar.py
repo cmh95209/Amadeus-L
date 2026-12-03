@@ -330,6 +330,9 @@ class STEmbedder(EmbeddingProvider):
 
 _REASONING_LEVELS = ("off", "low", "medium", "high")
 _THINKING_BUDGETS = {"low": 512, "medium": 1024, "high": 2048}
+_LOCAL_PROPS_TIMEOUT = 2.0
+_LOCAL_PROPS_TTL = 60.0
+_LOCAL_PROPS_RETRY = 5.0
 
 
 def _learning_reasoning() -> str:
@@ -530,6 +533,31 @@ class NonThinkingLLM(OpenAICompatibleLLM):
         # max_retries=0: the SDK retries nothing; the 429 backoff above is
         # Amadeus's (a shallow copy - the base class' client is untouched).
         self._client = self._client.with_options(max_retries=0)
+        self._budget_field = "thinking_budget_tokens"
+        self._budget_field_expires = 0.0
+
+    def _local_budget_field(self) -> str:
+        if time.monotonic() < self._budget_field_expires:
+            return self._budget_field
+        root = self.config.base_url.rstrip("/").removesuffix("/v1")
+        try:
+            # The same local-only, no-redirect transport used by the bridge.
+            # /props contains the build identifier and needs no credentials.
+            with _bridge_http.open(root + "/props", timeout=_LOCAL_PROPS_TIMEOUT) as response:
+                props = json.load(response)
+        except Exception as exc:
+            if isinstance(exc, HTTPError) and exc.code in (401, 403, 404, 405):
+                props = {}
+            else:
+                self._budget_field_expires = time.monotonic() + _LOCAL_PROPS_RETRY
+                return self._budget_field
+        build = props.get("build_info") if isinstance(props, dict) else None
+        if isinstance(build, str) and build.lower().startswith("ninfer "):
+            self._budget_field = "thinking_budget"
+        else:
+            self._budget_field = "thinking_budget_tokens"
+        self._budget_field_expires = time.monotonic() + _LOCAL_PROPS_TTL
+        return self._budget_field
 
     def chat(self, messages, *, temperature=None, max_tokens=None):
         level = _learning_reasoning()
@@ -555,6 +583,12 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 raise LearningUnavailable()
 
         def attempt():
+            if ("thinking_budget_tokens" in body and _is_local_host(server)
+                    and _learning_mode()[0] == "custom"):
+                field = self._local_budget_field()
+                if field != "thinking_budget_tokens":
+                    body[field] = body.pop("thinking_budget_tokens")
+            # A connection can change while the capability probe is waiting.
             ensure_current_provider()
             try:
                 return self._client.chat.completions.create(

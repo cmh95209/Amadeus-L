@@ -17,9 +17,11 @@ import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from http.client import IncompleteRead
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 BACKEND = Path(__file__).resolve().parents[1]
 for _p in (BACKEND, Path(__file__).resolve().parent):
@@ -283,6 +285,78 @@ class OtherPartsTests(unittest.TestCase):
         self.assertEqual(body("http://127.0.0.1:8091/v1", "low"),
                          {"chat_template_kwargs": {"enable_thinking": True}, "thinking_budget_tokens": 512})
         self.assertEqual(body("http://127.0.0.1:8091/v1", "off"), {"chat_template_kwargs": {"enable_thinking": False}})
+
+    def test_memory_learning_ninfer_budget_and_props_retry(self):
+        source = (BACKEND.parent / "memory_sidecar" / "cm_sidecar.py").read_text(encoding="utf-8")
+        names = {"_reasoning_body", "NonThinkingLLM", "_THINKING_BUDGETS",
+                 "_LOCAL_PROPS_TIMEOUT", "_LOCAL_PROPS_TTL", "_LOCAL_PROPS_RETRY"}
+        nodes = [node for node in ast.parse(source).body if getattr(node, "name", "") in names
+                 or (isinstance(node, ast.Assign) and getattr(node.targets[0], "id", "") in names)]
+        server = "http://127.0.0.1:1234/v1"
+        clock = SimpleNamespace(now=100.0, monotonic=lambda: clock.now)
+        http = Mock()
+        http.open.side_effect = [TimeoutError(), io.BytesIO(b'{"build_info":"ninfer 2026-12-03.1"}'),
+                                 IncompleteRead(b"{"), HTTPError(server + "/props", 404, "missing", None, None)]
+        sdk = Mock()
+        sdk.with_options.return_value = sdk
+        sdk.chat.completions.create.return_value.choices = [SimpleNamespace(message=SimpleNamespace(content="{}"))]
+
+        class FakeLLM:
+            def __init__(self, config):
+                self.config = config
+                self._client = sdk
+
+        level = Mock(return_value="off")
+        mode = Mock(return_value=("custom", {}))
+        scope = {"OpenAICompatibleLLM": FakeLLM, "time": clock, "json": json, "HTTPError": HTTPError,
+                 "_bridge_http": http, "_learning_reasoning": level, "_learning_mode": mode,
+                 "_is_local_host": lambda _: True, "_sidecar_priority_headers": lambda _: {},
+                 "_learning_provider": lambda: (server, "m", "")}
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), "cm_sidecar.py", "exec"), scope)
+        client = scope["NonThinkingLLM"](SimpleNamespace(base_url=server, model="m", api_key="unsloth",
+                                                         temperature=0, max_tokens=100))
+
+        def body():
+            self.assertEqual(client.chat([]), "{}")
+            return sdk.chat.completions.create.call_args.kwargs["extra_body"]
+
+        self.assertEqual(body(), {"chat_template_kwargs": {"enable_thinking": False}})
+        level.return_value = "low"
+        mode.return_value = ("builtin", {})
+        self.assertEqual(body()["thinking_budget_tokens"], 512)
+        http.open.assert_not_called()
+
+        mode.return_value = ("custom", {})
+        self.assertEqual(body()["thinking_budget_tokens"], 512)
+        clock.now = 104.0
+        self.assertEqual(body()["thinking_budget_tokens"], 512)
+        http.open.assert_called_once_with("http://127.0.0.1:1234/props", timeout=2)
+
+        clock.now = 105.0
+        self.assertEqual(body(), {"chat_template_kwargs": {"enable_thinking": True}, "thinking_budget": 512})
+        clock.now = 164.0
+        self.assertEqual(body()["thinking_budget"], 512)
+        self.assertEqual(http.open.call_count, 2)
+        clock.now = 165.0
+        self.assertEqual(body()["thinking_budget"], 512)
+        clock.now = 170.0
+        self.assertEqual(body()["thinking_budget_tokens"], 512)
+        clock.now = 229.0
+        self.assertEqual(body()["thinking_budget_tokens"], 512)
+        self.assertEqual(http.open.call_count, 4)
+
+        # A provider switch while /props is in flight must stop extraction.
+        def switch_provider(*args, **kwargs):
+            scope["_learning_provider"] = lambda: ("http://127.0.0.1:8091/v1", "m", "")
+            return io.BytesIO(b'{"build_info":"ninfer 2026-12-03.1"}')
+
+        scope["LearningUnavailable"] = type("LearningUnavailable", (Exception,), {})
+        http.open.side_effect = switch_provider
+        sdk.chat.completions.create.reset_mock()
+        clock.now = 230.0
+        with self.assertRaises(scope["LearningUnavailable"]):
+            client.chat([])
+        sdk.chat.completions.create.assert_not_called()
 
 
 if __name__ == "__main__":

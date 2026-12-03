@@ -29,6 +29,7 @@ if BACKEND not in sys.path:
     sys.path.insert(0, BACKEND)
 
 import llm
+import resend_policy
 import timing
 import vertex_auth  # noqa: F401  (the app code under test)
 
@@ -127,39 +128,39 @@ class PatienceTableTests(unittest.TestCase):
     LARGE = [HumanMessage("x" * 9000)]
 
     def test_small_prompt_by_effort(self):
-        self.assertEqual(llm._cloud_patience(self.SMALL, "off"), 12.0)
-        self.assertEqual(llm._cloud_patience(self.SMALL, "minimal"), 12.0)
-        self.assertEqual(llm._cloud_patience(self.SMALL, "low"), 12.0)
-        self.assertEqual(llm._cloud_patience(self.SMALL, "medium"), 24.0)
-        self.assertEqual(llm._cloud_patience(self.SMALL, "high"), 36.0)
+        self.assertEqual(llm._cloud_patience(self.SMALL, "off"), 20.0)
+        self.assertEqual(llm._cloud_patience(self.SMALL, "minimal"), 20.0)
+        self.assertEqual(llm._cloud_patience(self.SMALL, "low"), 20.0)
+        self.assertEqual(llm._cloud_patience(self.SMALL, "medium"), 40.0)
+        self.assertEqual(llm._cloud_patience(self.SMALL, "high"), 60.0)
 
     def test_large_prompt_by_effort(self):
-        self.assertEqual(llm._cloud_patience(self.LARGE, "off"), 30.0)
-        self.assertEqual(llm._cloud_patience(self.LARGE, "minimal"), 30.0)
-        self.assertEqual(llm._cloud_patience(self.LARGE, "low"), 30.0)
-        self.assertEqual(llm._cloud_patience(self.LARGE, "medium"), 60.0)
-        self.assertEqual(llm._cloud_patience(self.LARGE, "high"), 90.0)
+        self.assertEqual(llm._cloud_patience(self.LARGE, "off"), 45.0)
+        self.assertEqual(llm._cloud_patience(self.LARGE, "minimal"), 45.0)
+        self.assertEqual(llm._cloud_patience(self.LARGE, "low"), 45.0)
+        self.assertEqual(llm._cloud_patience(self.LARGE, "medium"), 90.0)
+        self.assertEqual(llm._cloud_patience(self.LARGE, "high"), 135.0)
 
     def test_the_split_is_exactly_eight_thousand_characters(self):
-        self.assertEqual(llm._cloud_patience([HumanMessage("x" * 7999)], "low"), 12.0)
-        self.assertEqual(llm._cloud_patience([HumanMessage("x" * 8000)], "low"), 30.0)
+        self.assertEqual(llm._cloud_patience([HumanMessage("x" * 7999)], "low"), 20.0)
+        self.assertEqual(llm._cloud_patience([HumanMessage("x" * 8000)], "low"), 45.0)
 
     def test_unknown_or_missing_effort_waits_like_off(self):
-        self.assertEqual(llm._cloud_patience(self.SMALL, None), 12.0)
-        self.assertEqual(llm._cloud_patience(self.SMALL, ""), 12.0)
-        self.assertEqual(llm._cloud_patience(self.SMALL, "crazy"), 12.0)
-        self.assertEqual(llm._cloud_patience(self.LARGE, "CRAZY"), 30.0)
+        self.assertEqual(llm._cloud_patience(self.SMALL, None), 20.0)
+        self.assertEqual(llm._cloud_patience(self.SMALL, ""), 20.0)
+        self.assertEqual(llm._cloud_patience(self.SMALL, "crazy"), 20.0)
+        self.assertEqual(llm._cloud_patience(self.LARGE, "CRAZY"), 45.0)
 
     def test_multimodal_content_lists_count_their_text_parts(self):
         message = HumanMessage(content=[{"type": "text", "text": "hello"},
                                         {"type": "image_url",
                                          "image_url": {"url": "x" * 9000}}])
         # 5 chars of text (the image part has no text) -> small prompt.
-        self.assertEqual(llm._cloud_patience([message], "low"), 12.0)
+        self.assertEqual(llm._cloud_patience([message], "low"), 20.0)
 
     def test_plain_string_and_dict_messages_count_too(self):
-        self.assertEqual(llm._cloud_patience(["x" * 9000], "low"), 30.0)
-        self.assertEqual(llm._cloud_patience([{"content": "x" * 9000}], "low"), 30.0)
+        self.assertEqual(llm._cloud_patience(["x" * 9000], "low"), 45.0)
+        self.assertEqual(llm._cloud_patience([{"content": "x" * 9000}], "low"), 45.0)
 
     def test_env_override_wins_over_the_table(self):
         os.environ["AMADEUS_CLOUD_PATIENCE"] = "0.25"
@@ -206,15 +207,15 @@ class EffortShapeTests(unittest.TestCase):
         # minimal/off/low x1 - the OpenRouter "enabled": False client waits
         # like "off".
         self.assertEqual(
-            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["openrouter-high"])), 36.0)
+            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["openrouter-high"])), 60.0)
         self.assertEqual(
-            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["gemini-api"])), 12.0)
+            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["gemini-api"])), 20.0)
         self.assertEqual(
-            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["openrouter-off"])), 12.0)
+            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["openrouter-off"])), 20.0)
         self.assertEqual(
-            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["vertex"])), 12.0)
+            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["vertex"])), 20.0)
         self.assertEqual(
-            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["openai"])), 36.0)
+            llm._cloud_patience(small, llm._effort_level(EFFORT_SHAPES["openai"])), 60.0)
 
 
 class RaceBase(unittest.TestCase):
@@ -226,6 +227,7 @@ class RaceBase(unittest.TestCase):
     PATIENCE = "0.2"
 
     def setUp(self):
+        resend_policy.reset_state()
         self._had = os.environ.get("AMADEUS_CLOUD_PATIENCE")
         os.environ["AMADEUS_CLOUD_PATIENCE"] = self.PATIENCE
         self.addCleanup(self._restore)

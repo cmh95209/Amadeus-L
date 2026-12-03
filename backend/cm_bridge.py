@@ -218,6 +218,8 @@ def fetch_memory_block(
     query: str | None = None,
     caption_query: str | None = None,
     caption_weight: float | None = None,
+    followup_query: str | None = None,
+    followup_weight: float | None = None,
     verbatim_since: float | None = None,
     visible_message_ids: tuple[int, ...] | list[int] | None = None,
     max_chars: int | None = None,
@@ -231,9 +233,11 @@ def fetch_memory_block(
     t0 = time.monotonic()
     cap = CM_MAX_CHARS if max_chars is None else int(max_chars)
     cap_query = str(caption_query).strip() if caption_query else ""
+    fu_query = str(followup_query).strip() if followup_query else ""
     use_post = (
         query is not None
         or bool(cap_query)
+        or bool(fu_query)
         or verbatim_since is not None
         or visible_message_ids is not None
     )
@@ -259,6 +263,10 @@ def fetch_memory_block(
                 payload["caption_query"] = cap_query
                 if caption_weight is not None:
                     payload["caption_weight"] = float(caption_weight)
+            if fu_query:
+                payload["followup_query"] = fu_query
+                if followup_weight is not None:
+                    payload["followup_weight"] = float(followup_weight)
             if verbatim_since is not None:
                 payload["verbatim_since"] = float(verbatim_since)
             if visible_message_ids is not None:

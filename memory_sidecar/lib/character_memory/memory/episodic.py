@@ -12,6 +12,7 @@ from ..emotion_vectors import (
     encode_emotion_vector,
 )
 from .decay import decay_score, age_seconds, intrinsic_score
+from . import recall_policy
 from .base import ExtractionSpec, MemoryItem
 from .structured import StructuredMemory
 
@@ -38,6 +39,7 @@ class EpisodicMemory(StructuredMemory):
         "occurred_at": "REAL",
     }
     text_column = "summary"
+    reserve_sticky_slot: bool = recall_policy.EPISODIC_STICKY_RESERVE
 
     def __init__(
         self,
@@ -154,13 +156,13 @@ class EpisodicMemory(StructuredMemory):
             half_life=self.half_life,
             emotion_impact=impact,
         )
-        return base * (1.0 + similarity)
+        return base * (1.0 + float(recall_policy.EPISODIC_MOOD_WEIGHT) * similarity)
 
     def _intrinsic(self, row: dict[str, Any]) -> float:
         vector = self._vector(row)
         return intrinsic_score(
             float(row["importance"]), emotional_impact(vector)
-        ) * (1.0 + emotion_similarity(vector, self._current_mood()))
+        ) * (1.0 + float(recall_policy.EPISODIC_MOOD_WEIGHT) * emotion_similarity(vector, self._current_mood()))
 
     def contradiction_policy(self) -> ContradictionPolicy:
         # Episodic summaries are looser than bare facts; lower bar so the gate

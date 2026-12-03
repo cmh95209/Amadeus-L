@@ -209,6 +209,7 @@ memory data in an issue, log paste or test fixture.
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
 | `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule |
 | `cross_tab.py` | what she knows about the user's other tabs (catch-up block, search block) |
+| `recall_policy.py` | tunables for single-rare-term direct recall, follow-up subject carry-over, and multi-scene transcript search |
 | `moment_recall.py` | scene boundaries, recall evidence, cadence and excerpt rendering |
 | `transcript_vector_index.py` | disposable transcript embeddings and the background index worker |
 | `cross_files.py` | finding a file the user sent in another chat |
@@ -230,6 +231,8 @@ memory data in an issue, log paste or test fixture.
 | `concerns.py` | things on her mind about the user, with dates |
 | `timing.py` | "[Timing]" log lines per reply stage (measure only) |
 | `call_log.py` | privacy-safe one-line per-model-call telemetry (job, provider, tokens, thinking, duration, re-sent) |
+| `resend_policy.py` | cloud stalled-request resend policy (interactive jobs only, adaptive patience, rolling budget) |
+| `summary_policy.py` | rolling-summary pacing, estimated-token chunking, in-memory progress, and error-pause policy |
 | `source_tags.py` | labels saying where each prompt item came from |
 | `live_lookup.py` | her `get_weather` tool and the "nothing looked up yet" note |
 | `weather.py` | live weather and air quality from Open-Meteo |

@@ -14,6 +14,7 @@ from contextlib import contextmanager
 import client_context
 import action_lines
 import context_window as window
+import summary_policy
 from chat_interactions import LEGACY_TOUCH_EVENTS
 
 DATA_DIR = "data"
@@ -2431,7 +2432,26 @@ class _SummaryJob:
     cap: int
     budget: int
     seed: str
-    exchanges: tuple[str, ...]
+    exchanges: tuple[tuple[int, str], ...]
+    covered_pairs: tuple[tuple[int, str], ...] = ()
+    shrink_seed: bool = False
+    db_fingerprint: str = ""
+    is_rebuild: bool = False
+
+
+def _covered_db_fingerprint(conn, conversation_id: int, cutoff: int) -> str:
+    """Stable hash of active non-touch dialogue rows up to ``cutoff``."""
+    if cutoff <= 0:
+        return ""
+    rows = conn.execute(
+        "SELECT id, role, COALESCE(NULLIF(japanese, ''), content) "
+        "FROM messages WHERE conversation_id = ? AND id <= ? AND touch IS NULL "
+        "AND (role = 'user' OR active = 1) ORDER BY id ASC",
+        (conversation_id, cutoff),
+    ).fetchall()
+    return summary_policy.covered_fingerprint(
+        (int(r[0]), f"{r[1]}:{r[2] or ''}") for r in rows
+    )
 
 
 class _SummarySnapshot:
@@ -2485,15 +2505,59 @@ class _SummarySnapshot:
     def _schedule(self, omitted, cutoff, cap, rendered, budget):
         key = self.key
         text_cap = max(0, cap - window.byte_tokens(_SUMMARY_HEADER) - 2)
-        start = omitted.index(self.covers) + 1 if rendered else 0
-        # A tokenizer may fit a summary that is larger in bytes. A worker
-        # always has a bounded, provider-independent input and output.
-        if rendered and window.byte_tokens(self.text) > text_cap:
-            start = 0
+        if _summary_merger is not None and summary_policy.is_paused():
+            return
+
+        covered_pairs = tuple((mid, self.texts[mid]) for mid in omitted if self.texts.get(mid))
+        seed = ""
+        start = 0
+        shrink_seed = False
+        is_rebuild = False
+
+        # Prefer validated in-memory chunk progress from an interrupted batch
+        # before falling back to the persisted summary or a fresh rebuild.
+        progress = summary_policy.load_progress(key)
+        resumed = False
+        if (progress is not None and progress.covered_mid in omitted
+                and progress.covered_mid <= cutoff
+                and window.byte_tokens(progress.text) <= text_cap):
+            prog_idx = omitted.index(progress.covered_mid)
+            prog_pairs = tuple(
+                (mid, self.texts[mid]) for mid in omitted[:prog_idx + 1] if self.texts.get(mid)
+            )
+            if progress.fingerprint == summary_policy.covered_fingerprint(prog_pairs):
+                if (not rendered) or progress.covered_mid >= self.covers:
+                    seed = progress.text
+                    start = prog_idx + 1
+                    resumed = True
+
+        if not resumed:
+            valid_db = self.covers in omitted and bool(self.text) and not any(
+                mid <= self.covers for mid in self.exclude_ids
+            )
+            if rendered and window.byte_tokens(self.text) <= text_cap:
+                seed = self.text
+                start = omitted.index(self.covers) + 1
+            elif (valid_db and window.byte_tokens(self.text) > text_cap
+                  and summary_policy.SHRINK_ON_CAP_CHANGE and _summary_merger is not None):
+                # Cap shrank (e.g. Vertex -> Ninfer): shrink the existing valid
+                # summary in ONE call instead of rebuilding from message #1.
+                seed = self.text
+                start = omitted.index(self.covers) + 1
+                shrink_seed = True
+            else:
+                seed = ""
+                start = 0
+                is_rebuild = cutoff > 0 and text_cap > 0
+
+        exchanges = tuple((mid, self.texts[mid]) for mid in omitted[start:] if self.texts.get(mid))
         job = _SummaryJob(
             self.revision, cutoff, text_cap, budget,
-            self.text if start else "",
-            tuple(self.texts[mid] for mid in omitted[start:] if self.texts[mid]),
+            seed,
+            exchanges,
+            covered_pairs=covered_pairs,
+            shrink_seed=shrink_seed,
+            is_rebuild=is_rebuild,
         )
         with _roll_lock:
             previous = _roll_latest.get(key)
@@ -2522,19 +2586,15 @@ def _enqueue_roll(key, job):
 
 
 def _summary_chunks(exchanges):
-    """Pack chronological text in bounded UTF-8 chunks, even for a huge row."""
-    chunk = []
-    size = 0
-    for exchange in exchanges:
-        for char in exchange + "\n":
-            cost = window.byte_tokens(char)
-            if size + cost > window.SUMMARY_CHUNK_TOKENS:
-                yield "".join(chunk).strip()
-                chunk, size = [], 0
-            chunk.append(char)
-            size += cost
-    if chunk:
-        yield "".join(chunk).strip()
+    """Pack chronological text in bounded estimated-token chunks."""
+    if not exchanges:
+        return
+    if isinstance(exchanges[0], tuple):
+        for _, chunk in summary_policy.chunk_exchanges(exchanges):
+            yield chunk
+    else:
+        for _, chunk in summary_policy.chunk_exchanges(enumerate(exchanges, start=1)):
+            yield chunk
 
 
 def _clip_summary(text, cap, *, tail=False):
@@ -2547,15 +2607,20 @@ def _clip_summary(text, cap, *, tail=False):
     return data.decode("utf-8", errors="ignore").strip()
 
 
-def _merge_summary_text(current, chunk, cap):
+def _merge_summary_text(current, chunk, cap, *, shrink=False):
     merger = _summary_merger
-    if merger is not None and chunk:
-        try:
+    if merger is not None and (chunk or (shrink and current)):
+        if shrink:
+            try:
+                merged = (merger(current, "", cap, shrink=True) or "").strip()
+            except TypeError:
+                merged = (merger(current, "", cap) or "").strip()
+        else:
             merged = (merger(current, chunk, cap) or "").strip()
-            if merged:
-                return _clip_summary(merged, cap)
-        except Exception as exc:
-            print("[Amadeus] Rolling summary merge failed:", type(exc).__name__)
+        if merged:
+            return _clip_summary(merged, cap)
+        # Deliberate empty return (e.g. ChatGPT background disallowed): fall
+        # through to plain text fold. Real exceptions propagate to abort cleanly.
     return _clip_summary((current + "\n" + chunk).strip(), cap, tail=True)
 
 
@@ -2563,22 +2628,54 @@ def _job_is_current(key, job):
     return _roll_latest.get(key) is job and key[0] == PATH_TO_MEMORY
 
 
-def _publish_summary(key, job, text):
+def _publish_summary(key, job, text, *, db_fingerprint=""):
     # Use the captured path. Two requests can supersede each other while the
-    # model works, and SQLite's revision guard covers edits in other threads.
+    # model works, and SQLite's revision guard (plus covered-row fingerprint
+    # when only newer messages > cutoff changed) covers edits in other threads.
     conn = sqlite3.connect(key[0], timeout=30.0)
     try:
         conn.execute("BEGIN IMMEDIATE")
         with _roll_lock:
-            if _job_is_current(key, job):
+            if not _job_is_current(key, job):
+                return
+            row = conn.execute(
+                "SELECT history_revision FROM conversations WHERE id = ?",
+                (key[1],),
+            ).fetchone()
+            if not row:
+                return
+            live_rev = row[0]
+            can_write = (live_rev == job.revision)
+            if not can_write and db_fingerprint and job.cutoff > 0:
+                can_write = (_covered_db_fingerprint(conn, key[1], job.cutoff) == db_fingerprint)
+            if can_write:
                 conn.execute(
                     "UPDATE conversations SET rolling_summary = ?, summary_covers = ?, "
                     "summary_budget = ? WHERE id = ? AND history_revision = ?",
-                    (text, job.cutoff if text else 0, job.budget, key[1], job.revision),
+                    (text, job.cutoff if text else 0, job.budget, key[1], live_rev),
                 )
                 conn.commit()
+                summary_policy.clear_progress(key)
     finally:
         conn.close()
+
+
+def _wait_idle_debounce(key, job) -> bool:
+    """Wait briefly before calling the live LLM so active replies go first."""
+    merger = _summary_merger
+    if merger is None or not getattr(merger, "_amadeus_live_merger", False):
+        return True
+    wait_s = summary_policy.debounce_seconds()
+    if wait_s <= 0:
+        return True
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        with _roll_lock:
+            if not _job_is_current(key, job):
+                return False
+        time.sleep(min(0.25, max(0.01, deadline - time.monotonic())))
+    with _roll_lock:
+        return _job_is_current(key, job)
 
 
 def _roll_worker_loop():
@@ -2591,19 +2688,82 @@ def _roll_worker_loop():
             key = next(iter(_roll_queue))
             job = _roll_queue.pop(key)
         try:
+            if _summary_merger is not None and summary_policy.is_paused():
+                continue
+            if not _wait_idle_debounce(key, job):
+                continue
+
+            db_fp = ""
+            if job.cutoff > 0 and key[0] == PATH_TO_MEMORY:
+                try:
+                    c_fp = sqlite3.connect(key[0], timeout=10.0)
+                    try:
+                        db_fp = _covered_db_fingerprint(c_fp, key[1], job.cutoff)
+                    finally:
+                        c_fp.close()
+                except Exception:
+                    db_fp = ""
+
             text = job.seed
+            completed_all = True
             if job.cap and job.cutoff:
                 import voice_gate
-                for chunk in _summary_chunks(job.exchanges):
+                live_merger = bool(getattr(_summary_merger, "_amadeus_live_merger", False))
+                chunks = summary_policy.chunk_exchanges(job.exchanges)
+                if job.is_rebuild and _summary_merger is not None and len(chunks) > summary_policy.REBUILD_MAX_CHUNKS:
+                    chunks = chunks[-summary_policy.REBUILD_MAX_CHUNKS:]
+
+                if job.shrink_seed and text:
                     with _roll_lock:
                         if not _job_is_current(key, job):
+                            completed_all = False
+                    if completed_all:
+                        if _summary_merger is not None:
+                            voice_gate.wait_quiet()
+                        text = _merge_summary_text(text, "", job.cap, shrink=True)
+                        if _summary_merger is not None:
+                            summary_policy.record_success()
+
+                burst_cap = summary_policy.max_chunks_per_burst() if live_merger else None
+                processed = 0
+                for chunk_last_mid, chunk_text in chunks:
+                    with _roll_lock:
+                        if not _job_is_current(key, job):
+                            completed_all = False
                             break
+                    if burst_cap is not None and processed >= burst_cap:
+                        completed_all = False
+                        break
                     if _summary_merger is not None:
                         voice_gate.wait_quiet()
-                    text = _merge_summary_text(text, chunk, job.cap)
-            _publish_summary(key, job, text)
+                    text = _merge_summary_text(text, chunk_text, job.cap)
+                    if _summary_merger is not None:
+                        summary_policy.record_success()
+                    processed += 1
+                    # Save validated chunk progress so a superseding turn never
+                    # discards completed chunks and never publishes mid-batch.
+                    if job.covered_pairs and chunk_last_mid > 0:
+                        upto = [p for p in job.covered_pairs if p[0] <= chunk_last_mid]
+                        if upto:
+                            summary_policy.save_progress(
+                                key,
+                                chunk_last_mid,
+                                summary_policy.covered_fingerprint(upto),
+                                text,
+                                job.cap,
+                                job.budget,
+                            )
+            if completed_all:
+                _publish_summary(key, job, text, db_fingerprint=db_fp)
         except Exception as exc:
-            print("[Amadeus] Rolling summary failed:", type(exc).__name__)
+            if _summary_merger is not None:
+                perm, cooldown = summary_policy.record_error(exc)
+                if perm:
+                    print(f"[Amadeus] Rolling summary paused until settings change: {type(exc).__name__}")
+                else:
+                    print(f"[Amadeus] Rolling summary backed off for {int(cooldown)}s: {type(exc).__name__}")
+            else:
+                print("[Amadeus] Rolling summary failed:", type(exc).__name__)
         finally:
             with _roll_lock:
                 if _roll_latest.get(key) is job:

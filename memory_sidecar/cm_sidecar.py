@@ -1326,6 +1326,8 @@ class ContextIn(BaseModel):
     query: Optional[str] = None
     caption_query: Optional[str] = None
     caption_weight: Optional[float] = None
+    followup_query: Optional[str] = None
+    followup_weight: Optional[float] = None
     active_chat_id: Optional[str] = None
     exclude_chat_id: Optional[str] = None
     verbatim_since: Optional[float] = None
@@ -1450,6 +1452,8 @@ def _run_context(
     query: Optional[str] = None,
     caption_query: Optional[str] = None,
     caption_weight: Optional[float] = None,
+    followup_query: Optional[str] = None,
+    followup_weight: Optional[float] = None,
     active_chat_id: Optional[str] = None,
     exclude_chat_id: Optional[str] = None,
     verbatim_since: Optional[float] = None,
@@ -1481,6 +1485,13 @@ def _run_context(
     cap_w = max(0.0, min(1.0, cap_w))
     raw_cap = (caption_query or "").strip()
     caption_embed_text = raw_cap[:EMBED_MAX_CHARS] if (raw_cap and cap_w > 0.0) else ""
+    try:
+        fu_w = float(0.65 if followup_weight is None else followup_weight)
+    except (TypeError, ValueError):
+        fu_w = 0.65
+    fu_w = max(0.0, min(1.0, fu_w))
+    raw_fu = (followup_query or "").strip()
+    followup_embed_text = raw_fu[:EMBED_MAX_CHARS] if (raw_fu and fu_w > 0.0) else ""
     chat = agent.load_chat(chat_id)
 
     if embed_text or caption_embed_text:
@@ -1522,8 +1533,13 @@ def _run_context(
     opts: dict = {}
     if effective_types is not None:
         opts["memory_types"] = effective_types
+    extra_q = []
     if caption_embed_text:
-        opts["extra_queries"] = [(caption_embed_text, cap_w)]
+        extra_q.append((caption_embed_text, cap_w))
+    if followup_embed_text:
+        extra_q.append((followup_embed_text, fu_w))
+    if extra_q:
+        opts["extra_queries"] = extra_q
     row_filter = _make_active_tab_filter(
         agent.store,
         active_chat_id=active_chat_id,
@@ -1546,7 +1562,7 @@ def _run_context(
                 "note": "embedder busy",
                 "meta": {"status": "busy", "elapsed_ms": int((time.time() - t0) * 1000)},
             }
-        to_embed = [t for t in (embed_text, caption_embed_text) if t]
+        to_embed = [t for t in (embed_text, caption_embed_text, followup_embed_text) if t]
         if to_embed and _emb is not None:
             try:
                 vecs = _emb.embed(to_embed)
@@ -1638,6 +1654,8 @@ def context_post(req: ContextIn):
         query=req.query,
         caption_query=req.caption_query,
         caption_weight=req.caption_weight,
+        followup_query=req.followup_query,
+        followup_weight=req.followup_weight,
         active_chat_id=req.active_chat_id,
         exclude_chat_id=req.exclude_chat_id,
         verbatim_since=req.verbatim_since,

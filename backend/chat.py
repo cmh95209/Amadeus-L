@@ -42,7 +42,9 @@ import meaning
 import reply_errors
 import reply_jobs
 import recall_diag
+import recall_policy
 import call_log
+import summary_policy
 import display_lang
 
 default_LLM_Model = store.DEFAULT_LLM_MODEL
@@ -3055,14 +3057,43 @@ def _structured(client, schema, messages):
     return None
 
 
+_FORCED_TOOL_REFUSED: set[tuple[str, str, bool]] = set()
+_FORCED_TOOL_LOCK = threading.Lock()
+
+
+def clear_forced_tool_cache() -> None:
+    with _FORCED_TOOL_LOCK:
+        _FORCED_TOOL_REFUSED.clear()
+
+
+if hasattr(_llm_module, "register_reset_hook"):
+    _llm_module.register_reset_hook(clear_forced_tool_cache)
+
+
+def _forced_tool_cache_key(bound_llm) -> Optional[tuple[str, str, bool]]:
+    """Key ``(base_url, model, thinking_on)`` for caching forced-tool refusals."""
+    try:
+        core, _ = context_window.client_options(bound_llm)
+        base = str(getattr(core, "openai_api_base", "") or "").strip()
+        model = str(getattr(core, "model_name", "") or getattr(core, "model", "") or "").strip()
+        if not base or not model:
+            return None
+        extra = getattr(core, "extra_body", None)
+        think_lbl = _llm_module._thinking_label(extra) if hasattr(_llm_module, "_thinking_label") else "off"
+        return (base, model, think_lbl != "off")
+    except Exception:
+        return None
+
+
 def _invoke_forced(bound_llm, convo):
     """Invoke a tool_choice="required" binding; if the server rejects the forced
     choice (see _forced_tool_choice_rejected), retry once with tool_choice="auto"
-    - the same tools, no guarantee. Her system prompt still instructs the right
-    tool, and _salvage_plain_text covers a plain-text answer. A rate limit
-    (429 - free cloud tiers) triggers ONE bounded wait and retry (see
-    _is_rate_limited). Other exceptions (timeouts, connection drops, real schema
-    400s) propagate unchanged.
+    - the same tools, no guarantee - and remember the refusal for this
+    (server, model, thinking_on) until settings change. Her system prompt still
+    instructs the right tool, and _salvage_plain_text covers a plain-text answer.
+    A rate limit (429 - free cloud tiers) triggers ONE bounded wait and retry
+    (see _is_rate_limited). Other exceptions (timeouts, connection drops, real
+    schema 400s) propagate unchanged.
 
     A 429 that already came back marked ``amadeus_retried`` (cloud_retry: the
     cloud client retried it with backoff, up to its total wait budget) fails
@@ -3071,6 +3102,12 @@ def _invoke_forced(bound_llm, convo):
     (local / LAN servers are never retried by cloud_retry) keep the old
     one-wait-then-retry behaviour.
     """
+    cache_key = _forced_tool_cache_key(bound_llm)
+    if cache_key is not None:
+        with _FORCED_TOOL_LOCK:
+            refused_before = cache_key in _FORCED_TOOL_REFUSED
+        if refused_before:
+            return _invoke_prompt(bound_llm.bind(tool_choice="auto"), convo)
     try:
         return _invoke_prompt(bound_llm, convo)
     except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
@@ -3079,6 +3116,9 @@ def _invoke_forced(bound_llm, convo):
         if _forced_refused_for_reasoning(exc):
             return _forced_without_reasoning(bound_llm, convo)
         if _forced_tool_choice_rejected(exc):
+            if cache_key is not None:
+                with _FORCED_TOOL_LOCK:
+                    _FORCED_TOOL_REFUSED.add(cache_key)
             print("[Amadeus] Server rejected forced tool choice; retrying with tool_choice=auto:",
                   type(exc).__name__)
             return _invoke_prompt(bound_llm.bind(tool_choice="auto"), convo)
@@ -3320,6 +3360,27 @@ def _emit_recall_diag(context, conversation_id):
     return recall_diag.emit(diag)
 
 
+def _prior_user_texts(context, limit: Optional[int] = None) -> tuple[str, ...]:
+    """Newest-first prior user texts from ``context`` (excluding the newest user turn)."""
+    cap = int(recall_policy.FOLLOWUP_TURNS if limit is None else limit)
+    if cap <= 0 or not context:
+        return ()
+    out = []
+    skipped_latest = False
+    for msg in reversed(context):
+        if msg.get("role") != "user":
+            continue
+        txt = _content_text(msg.get("content")).strip()
+        if not skipped_latest:
+            skipped_latest = True
+            continue
+        if txt:
+            out.append(txt)
+            if len(out) >= cap:
+                break
+    return tuple(out)
+
+
 def _reply_recall(context, last_user, conversation_id):
     """The shared search slot for packed, voice-first and regenerated replies."""
     if not isinstance(context, context_window.HistoryDraft) or context.proactive:
@@ -3328,6 +3389,7 @@ def _reply_recall(context, last_user, conversation_id):
         latest_user = next((m for m in reversed(context) if m["role"] == "user"), {})
         answering_id = (latest_user.get("_window_ids") or (None,))[-1]
         cap_text = getattr(context, "turn_caption", "") or ""
+        prior_texts = _prior_user_texts(context)
         kwargs = dict(
             excluded_ids=context.recall_excluded_ids,
             answering_id=answering_id,
@@ -3336,6 +3398,8 @@ def _reply_recall(context, last_user, conversation_id):
         if cap_text:
             kwargs["caption_text"] = cap_text
             kwargs["caption_weight"] = getattr(attachments, "CAPTION_QUERY_WEIGHT", 0.6)
+        if prior_texts:
+            kwargs["prior_user_texts"] = prior_texts
         context.reply_recall = _call_with_supported_kwargs(
             cross_tab.prepare_search, _content_text(last_user), conversation_id, **kwargs
         )
@@ -3368,6 +3432,13 @@ class _ReplyMemory:
         cap_query = getattr(self.draft, "turn_caption", "") or ""
         cap_status = getattr(self.draft, "turn_caption_status", "") or ""
         cap_weight = getattr(attachments, "CAPTION_QUERY_WEIGHT", 0.6)
+        search = getattr(self.draft, "reply_recall", None)
+        fu_query = None
+        if search is not None and hasattr(search, "followup_subject"):
+            try:
+                fu_query = search.followup_subject(ids)
+            except Exception:
+                fu_query = None
         try:
             fetch_kwargs = dict(
                 query=self.query,
@@ -3379,6 +3450,9 @@ class _ReplyMemory:
             if cap_query:
                 fetch_kwargs["caption_query"] = cap_query
                 fetch_kwargs["caption_weight"] = cap_weight
+            if fu_query:
+                fetch_kwargs["followup_query"] = fu_query
+                fetch_kwargs["followup_weight"] = getattr(recall_policy, "FOLLOWUP_WEIGHT", 0.65)
             block = _call_with_supported_kwargs(
                 cm_bridge.fetch_memory_block,
                 self.conversation_id,
@@ -7659,37 +7733,50 @@ def backfill_japanese_voice() -> None:
 # text fold, so the window always closes.
 
 @chatgpt_llm.background_task
-def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int) -> str:
+def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
+                       *, shrink: bool = False) -> str:
     if not chatgpt_llm.background_allowed():
         return ""  # memory.py can fold the exchange without a model
     llm = get_llm(API_KEY, LLM_Model)
-    prompt = (
-        "You maintain a running summary of a chat conversation so its older "
-        "parts can be dropped from context without being forgotten. "
-        "CURRENT SUMMARY:\n" + (current_summary or "(none yet)") +
-        "\n\nNEW EXCHANGE TO FOLD IN:\n" + new_exchange +
-        "\n\nMerge the new exchange into the summary: keep durable facts, "
-        "decisions, names, plans, and open questions; drop small talk and "
-        "incidental gestures, touches, and anything already covered; write in the language the conversation "
-        "uses; plain prose, no headers, no quotes. Output ONLY the updated "
-        f"summary, aiming for at most {token_cap} tokens."
-    )
+    out_cap = max(64, min(int(token_cap), int(summary_policy.OUTPUT_CAP_TOKENS)))
+    if shrink:
+        prompt = (
+            "You maintain a running summary of a chat conversation so its older "
+            "parts can be dropped from context without being forgotten. "
+            "CURRENT SUMMARY:\n" + (current_summary or "(none yet)") +
+            "\n\nTighten this summary to fit a smaller window: keep durable facts, "
+            "decisions, names, relationships, plans, and open questions; drop "
+            "small talk and repetitive phrasing; keep the language the conversation "
+            "uses; plain prose, no headers, no quotes. Output ONLY the tightened "
+            f"summary, aiming for at most {out_cap} tokens."
+        )
+    else:
+        prompt = (
+            "You maintain a running summary of a chat conversation so its older "
+            "parts can be dropped from context without being forgotten. "
+            "CURRENT SUMMARY:\n" + (current_summary or "(none yet)") +
+            "\n\nNEW EXCHANGE TO FOLD IN:\n" + new_exchange +
+            "\n\nMerge the new exchange into the summary: keep durable facts, "
+            "decisions, names, plans, and open questions; drop small talk and "
+            "incidental gestures, touches, and anything already covered; write in the language the conversation "
+            "uses; plain prose, no headers, no quotes. Output ONLY the updated "
+            f"summary, aiming for at most {out_cap} tokens."
+        )
     pronouns = store.pronoun_sentence()
     if pronouns:
         prompt += " " + pronouns + " Use them when the summary refers to the user."
     core, options = context_window.client_options(llm)
     limits_for = getattr(_llm_module, "context_limits", None)
     limits = limits_for(core, options) if limits_for else context_window.UNKNOWN_LIMITS
-    cap = min(token_cap, context_window.SUMMARY_CHUNK_TOKENS)
     total = limits.total
     if total is None:
         total = store.load_context_budget() or context_window.DEFAULT_TOTAL_CAP_CLOUD
     encoding = context_window.encoding_for(core)
     if (context_window.message_cost({"content": prompt}, encoding) + context_window.REQUEST_FRAMING
-            > context_window.input_ceiling(limits, total, cap)):
+            > context_window.input_ceiling(limits, total, out_cap)):
         raise context_window.PromptTooLarge()
     with call_log.tag("summary"):
-        reply = llm.bind(max_tokens=cap).invoke([{"role": "user", "content": prompt}])
+        reply = llm.bind(max_tokens=out_cap).invoke([{"role": "user", "content": prompt}])
     content = reply.content if isinstance(reply.content, str) else str(reply.content)
     text = _strip_thinking(content).strip().strip(chr(34)).strip()
     if not text:
@@ -7697,4 +7784,5 @@ def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int) 
     return text
 
 
+_merge_summary_llm._amadeus_live_merger = True
 store.set_summary_merger(_merge_summary_llm)

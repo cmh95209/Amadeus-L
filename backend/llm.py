@@ -14,6 +14,8 @@ from pydantic import PrivateAttr
 
 import builtin_llm
 import call_log
+import resend_policy
+import summary_policy
 import chatgpt_llm
 import cloud_retry
 import context_window
@@ -252,30 +254,32 @@ def _peek_last_report(before_len: int):
     return None
 
 
-def _cloud_patience(messages, effort) -> float:
+def _cloud_patience(messages, effort, *, job=None, provider="", model="") -> float:
     """Seconds to wait for a CLOUD model server before the request is sent
     again (local / LAN servers never wait - see the note above). 0 = the
     re-send is off (the call behaves exactly as before).
-    Small prompt (under 8,000 characters of message content - her English
-    line, a helper call): 12 s; a large prompt (her full reply): 30 s.
-    Thinking takes longer: off/minimal/low x1, medium x2, high x3 (the
-    client's own reasoning level, from Settings -> Reasoning - read from
-    whatever shape the host uses, _effort_level; a level the table does not
-    know waits like "off"). A thinking client is built with its own 240 s
-    timeout, but every cloud thinking client carries its level in its
-    extra_body (each per-host field in _build_client), so no separate
-    handling is needed. AMADEUS_CLOUD_PATIENCE (seconds) overrides the whole
-    table; 0 or less (or junk) = off."""
+    Background jobs (summary, trust_feelings, caption, etc.) NEVER resend.
+    Interactive jobs: small prompt (<8,000 chars) 20 s; large prompt (full
+    reply) 45 s; medium x2, high x3; adaptive floor 1.5x recent p90.
+    AMADEUS_CLOUD_PATIENCE (seconds) overrides the table; 0 or less = off."""
     override = os.environ.get("AMADEUS_CLOUD_PATIENCE")
-    if override is not None:
-        try:
-            seconds = float(override)
-        except ValueError:
-            seconds = 0.0
-        return seconds if seconds > 0 else 0.0
-    base = 12.0 if _prompt_chars(messages) < 8000 else 30.0
-    mult = {"medium": 2, "high": 3}.get(str(effort or "").lower(), 1)
-    return base * mult
+    if job is None:
+        # Direct pure-table lookup (e.g. unit tests calling _cloud_patience(msgs, effort))
+        if override is not None:
+            try:
+                seconds = float(override)
+            except ValueError:
+                seconds = 0.0
+            return seconds if seconds > 0 else 0.0
+        return resend_policy.base_patience(_prompt_chars(messages), effort)
+    return resend_policy.patience_for(
+        job=job,
+        prompt_chars=_prompt_chars(messages),
+        effort=effort,
+        provider=provider,
+        model=model,
+        env_override=override,
+    )
 
 
 # The label of her "right now" note (chat.py prompt order B: the blocks that
@@ -396,7 +400,21 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             # never re-sends a stalled copy while the provider is refusing.
             if cloud_retry.recently_busy(cloud_retry.NO_RESEND_AFTER_429_S):
                 return 0.0
-            return _cloud_patience(messages, _effort_level(self.extra_body))
+            job_name = call_log.current_job()
+            if job_name == "other" and not self._busy_retry:
+                job_name = "settings_test"
+            prov = call_log.provider_name(
+                getattr(self, "openai_api_base", None),
+                builtin=bool(getattr(self, "_amadeus_builtin", False)),
+                model=getattr(self, "model_name", None),
+            )
+            return _cloud_patience(
+                messages,
+                _effort_level(self.extra_body),
+                job=job_name,
+                provider=prov,
+                model=str(getattr(self, "model_name", "") or ""),
+            )
         if cloud and not self._busy_retry:
             # The Settings "Test" client: a quick, honest answer, no waiting
             # (a 429 there reports "rate limited" at once, as before).
@@ -494,6 +512,8 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 can_retry = reply_jobs.remaining(patience) >= patience
             except reply_jobs.Deadline:
                 can_retry = False
+            if can_retry and not resend_policy.consume_resend_budget(prov):
+                can_retry = False
             if not can_retry:
                 first_thread.join()
         reply_jobs.check_cancelled()
@@ -504,13 +524,17 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             reps = first_box.get("reports") or []
             timing.add_reports(reps)
             err = first_box.get("error")
+            elapsed = time.monotonic() - t0
+            if err is None:
+                resend_policy.record_success(prov, str(getattr(self, "model_name", "") or ""), job_name, elapsed)
             call_log.emit(
                 job=job_name,
                 provider=prov,
                 report=reps[-1] if reps else None,
                 thinking=think_lbl,
-                elapsed_s=time.monotonic() - t0,
+                elapsed_s=elapsed,
                 resent=False,
+                sends=1,
                 error_kind=type(err).__name__ if err is not None else None,
             )
             if err is not None:
@@ -561,19 +585,23 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                     thinking=think_lbl,
                     elapsed_s=time.monotonic() - t0,
                     resent=True,
+                    sends=2,
                     error_kind=type(first_box["error"]).__name__,
                 )
                 raise first_box["error"]
         self._apply_extra_body(winner.get("committed"))
         reps = winner.get("reports") or []
         timing.add_reports(reps)
+        elapsed = time.monotonic() - t0
+        resend_policy.record_success(prov, str(getattr(self, "model_name", "") or ""), job_name, elapsed)
         call_log.emit(
             job=job_name,
             provider=prov,
             report=reps[-1] if reps else None,
             thinking=think_lbl,
-            elapsed_s=time.monotonic() - t0,
+            elapsed_s=elapsed,
             resent=True,
+            sends=2,
         )
         return winner["result"]
 
@@ -863,11 +891,26 @@ def _keep_reasoning_text(response, result) -> None:
         pass
 
 
+_RESET_HOOKS = []
+
+
+def register_reset_hook(fn) -> None:
+    if fn not in _RESET_HOOKS:
+        _RESET_HOOKS.append(fn)
+
+
 def reset_llm():
     """Force Amadeus to rebuild its connections (e.g. after a model/key change)."""
     _LLM_CACHE.clear()
     _LLM_CACHE_URL.clear()
     _LLM_CACHE_PARAMS.clear()
+    summary_policy.clear_pause()
+    resend_policy.reset_state()
+    for fn in list(_RESET_HOOKS):
+        try:
+            fn()
+        except Exception:
+            pass
 
 
 def _is_local_host(base_url: str) -> bool:
@@ -1219,7 +1262,7 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
             "api_key": resolved_key,
             "base_url": base_url,
             "timeout": THINKING_REPLY_TIMEOUT,
-            "max_retries": 1,
+            "max_retries": 0,
         }
     else:
         kwargs = {

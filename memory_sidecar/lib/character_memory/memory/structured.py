@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from ..chunking.base import Chunk
 from ..config import ContradictionPolicy
-from ..rag.base import Query
+from ..rag.base import Query, as_queries
 from ..rag.base import RAGSystem
 from .base import Memory, MemoryItem
 from .decay import (
@@ -26,6 +26,7 @@ from .decay import (
     intrinsic_score,
     relevance_repaired_score,
 )
+from . import recall_policy
 from .store_base import Store
 
 if TYPE_CHECKING:
@@ -70,6 +71,8 @@ class StructuredMemory(Memory):
     supports_temporal_resolution: bool = True
     # Current-state memories opt in; dated episodes remain independently recallable.
     supports_state_transitions: bool = False
+    # Whether to reserve 1 slot for high-importance sticky rows regardless of query.
+    reserve_sticky_slot: bool = True
 
     def __init__(
         self,
@@ -298,10 +301,16 @@ class StructuredMemory(Memory):
         """Salience before decay/familiarity (override with `_effective`)."""
         return intrinsic_score(float(row["importance"]))
 
-    def _rank_score(self, row: dict[str, Any], relevance: float) -> float:
-        """Final candidate score after bounded relevance repair."""
-        return relevance_repaired_score(
-            self._intrinsic(row), self._effective(row), relevance
+    def _rank_score(self, row: dict[str, Any], relevance: float, *,
+                    salience: Optional[float] = None,
+                    max_salience: Optional[float] = None) -> float:
+        """Final candidate score: relevance-primary with bounded salience tie-breaking."""
+        sal = self._effective(row) if salience is None else float(salience)
+        cap = max(1.0, self._intrinsic(row), sal) if max_salience is None else float(max_salience)
+        return recall_policy.rank_score(
+            relevance=relevance,
+            salience=sal,
+            max_salience=cap,
         )
 
     def _recall_where(self, user_id: str) -> dict[str, Any] | None:
@@ -321,8 +330,14 @@ class StructuredMemory(Memory):
         query: Query,
         rows_by_id: dict[int, dict[str, Any]],
     ) -> dict[int, float]:
-        """Subclass hook for non-RAG triggers such as directive keywords."""
-        return {}
+        """Non-RAG lexical triggers (language-agnostic rare-entity matches;
+        subclasses such as directives can extend this)."""
+        return recall_policy.rare_entity_relevance(
+            as_queries(query),
+            rows_by_id,
+            self.row_text,
+            store=self.store,
+        )
 
     def temporal_interval(
         self, row: dict[str, Any]
@@ -473,11 +488,19 @@ class StructuredMemory(Memory):
 
         sticky = self._sticky_rows(rows)
         sticky_ids = {int(row["id"]) for row in sticky}
-        reserve_sticky = limit > 1 and sticky_limit > 0 and bool(sticky_ids)
+        reserve_sticky = (
+            bool(getattr(self, "reserve_sticky_slot", True))
+            and limit > 1
+            and sticky_limit > 0
+            and bool(sticky_ids)
+        )
         candidate_ids = set(relevance_by_id)
         candidate_ids.update(temporal_by_id)
         if reserve_sticky:
             candidate_ids.update(sticky_ids)
+
+        salience_by_id = {rid: self._effective(rows_by_id[rid]) for rid in candidate_ids}
+        max_salience = max(salience_by_id.values(), default=1.0)
 
         scored: list[
             tuple[float, int, dict[str, Any], float, float, float, Optional["TemporalMatch"]]
@@ -492,8 +515,13 @@ class StructuredMemory(Memory):
             # semantic hit, while two partial signals reinforce one another.
             combined = 1.0 - (1.0 - semantic) * (1.0 - weighted_temporal)
             scored.append((
-                self._rank_score(row, combined), rid, row, semantic,
-                temporal, combined, temporal_match,
+                self._rank_score(
+                    row,
+                    combined,
+                    salience=salience_by_id[rid],
+                    max_salience=max_salience,
+                ),
+                rid, row, semantic, temporal, combined, temporal_match,
             ))
         scored.sort(key=lambda entry: (entry[0], entry[5], entry[4], entry[3], -entry[1]), reverse=True)
         if reserve_sticky:

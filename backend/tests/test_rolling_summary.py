@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 import cm_bridge
 import context_window as window
 import memory as store
+import summary_policy
 import voice_gate
 
 
@@ -129,7 +130,7 @@ class RollingSummaryTests(unittest.TestCase):
         self.release.set()
         self.assertEqual(self._wait_for_cutoff(first[-1]), "latest valid summary")
         self.assertTrue(any("Corrected detail" in chunk for chunk in inputs))
-        self.assertTrue(all(window.byte_tokens(chunk) <= window.SUMMARY_CHUNK_TOKENS
+        self.assertTrue(all(window._estimate_text(chunk) <= summary_policy.INPUT_CHUNK_TOKENS
                             for chunk in inputs))
         store.delete_message(first[-1])
         self.assertEqual(store._rolling_summary_state(1), ("", 0))

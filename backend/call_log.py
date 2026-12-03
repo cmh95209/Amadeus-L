@@ -126,6 +126,7 @@ def format_line(
     thinking: str = "off",
     elapsed_s: float = 0.0,
     resent: bool = False,
+    sends: int = 1,
     error_kind: Optional[str] = None,
 ) -> str:
     """Format one privacy-safe, single-line LLM call summary."""
@@ -143,6 +144,12 @@ def format_line(
         f"in={in_s} reused={reused_s} out={out_s} "
         f"think={think_clean} time={secs:.2f}s resent={1 if resent else 0}"
     )
+    try:
+        send_n = int(sends)
+    except (TypeError, ValueError):
+        send_n = 1
+    if send_n > 1:
+        line += f" sends={send_n}"
     if error_kind:
         err_clean = "".join(ch for ch in str(error_kind) if ch.isalnum() or ch in "_-")[:40] or "Error"
         line += f" err={err_clean}"
@@ -160,6 +167,7 @@ def emit(
     thinking: str = "off",
     elapsed_s: float = 0.0,
     resent: bool = False,
+    sends: int = 1,
     error_kind: Optional[str] = None,
 ) -> Optional[str]:
     """Print one compact per-call telemetry line; never raises."""
@@ -177,6 +185,7 @@ def emit(
             thinking=thinking,
             elapsed_s=elapsed_s,
             resent=resent,
+            sends=sends,
             error_kind=error_kind,
         )
         print(line, flush=True)

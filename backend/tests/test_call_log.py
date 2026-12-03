@@ -89,6 +89,8 @@ class CallLogUnitTests(unittest.TestCase):
         self.assertIn("job=summary provider=vertex in=- reused=- out=- think=off time=12.00s resent=1 err=TimeoutError", line_err)
 
     def test_llm_generate_body_emits_resent_flag_and_job_tag(self):
+        import resend_policy
+        resend_policy.reset_state()
         client = llm._ThoughtFreeChatOpenAI(
             openai_api_base="https://aiplatform.googleapis.com/v1/projects/p/endpoints/openapi",
             openai_api_key="fake-key",

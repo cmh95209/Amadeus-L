@@ -37,6 +37,7 @@ from typing import Dict, List, Optional
 import memory as store
 import meaning
 import moment_recall as moment
+import recall_policy
 import transcript_vector_index as vectors
 
 # ============================== TUNABLES =====================================
@@ -287,8 +288,29 @@ def catch_up_block(conversation_id=None, budget: Optional[int] = None) -> Option
 
 # ------------------------------------------------------------------ search --
 
-_RUN = re.compile(r"\w+", re.UNICODE)
 _unspaced_cache: Dict[str, bool] = {}
+
+
+def _is_word_char(ch: str) -> bool:
+    """Word character including Unicode combining marks (Mn/Mc/Me) so Hindi,
+    Tamil, and other Indic/accented scripts stay whole instead of splitting."""
+    if ch == "_" or ch.isalnum():
+        return True
+    return unicodedata.category(ch) in ("Mn", "Mc", "Me")
+
+
+def _iter_word_runs(text: str):
+    """Yield ``(start, end, word)`` runs preserving Unicode combining marks."""
+    start = -1
+    for i, ch in enumerate(text):
+        if _is_word_char(ch):
+            if start < 0:
+                start = i
+        elif start >= 0:
+            yield start, i, text[start:i]
+            start = -1
+    if start >= 0:
+        yield start, len(text), text[start:]
 
 
 def _normal(text: str) -> str:
@@ -311,7 +333,7 @@ def query_terms(text: str, *, limit: Optional[int] = SEARCH_MAX_TERMS) -> List[s
     spaces, 2-letter pieces where it does not (a run mixing both is split at
     the change). Single letters are dropped."""
     terms: List[str] = []
-    for run in _RUN.findall(_normal(text)):
+    for _, _, run in _iter_word_runs(_normal(text)):
         piece, kind = "", None
         for ch in run + "\0":
             k = None if ch == "\0" else _unspaced(ch)
@@ -337,17 +359,43 @@ def query_terms(text: str, *, limit: Optional[int] = SEARCH_MAX_TERMS) -> List[s
 def name_terms(text: str) -> set:
     """Words that look like names in the user's own writing: capitalised
     after the start of a sentence, or holding a digit (Gaviscon, Genshin,
-    RTX5090). Only cased scripts have capitals, so elsewhere this is empty -
-    those words then need a second matching word like any other."""
+    RTX5090). Only cased scripts have capitals, so elsewhere this is empty."""
     out = set()
     text = unicodedata.normalize("NFKC", text or "")
-    for m in _RUN.finditer(text):
-        word = m.group()
-        before = text[:m.start()].rstrip()
+    for start, _, word in _iter_word_runs(text):
+        before = text[:start].rstrip()
         sentence_start = not before or before[-1] in ".!?。！？\n"
         if any(ch.isdigit() for ch in word) or (word[:1].isupper() and not sentence_start):
             out.add(word.casefold())
     return out
+
+
+def _match_word(text: str, needle: str, *, exact: bool) -> bool:
+    """Boundary-aware match that treats Unicode combining marks as word chars."""
+    pos = text.find(needle)
+    nlen = len(needle)
+    tlen = len(text)
+    while pos != -1:
+        left_ok = (pos == 0) or (not _is_word_char(text[pos - 1]))
+        if left_ok:
+            if not exact:
+                return True
+            end = pos + nlen
+            if end == tlen or not _is_word_char(text[end]):
+                return True
+        pos = text.find(needle, pos + 1)
+    return False
+
+
+def _solo_matcher(term: str):
+    """Full-word-prefix matcher for single-term entity recall: 'bridget'
+    matches 'bridget', 'bridgets', 'bridget-chan', 'bridgette', but NEVER
+    chops 2 letters off to match unrelated words like 'bridge'."""
+    if any(_unspaced(ch) for ch in term):
+        return lambda text: term in text
+    if len(term) >= STEM_FROM:
+        return lambda text: term in text and _match_word(text, term, exact=False)
+    return lambda text: term in text and _match_word(text, term, exact=True)
 
 
 def _matcher(term: str):
@@ -358,12 +406,14 @@ def _matcher(term: str):
     shorter words must match whole ('cat' never hits 'category')."""
     if any(_unspaced(ch) for ch in term):
         return lambda text: term in text
+    # Avoid splitting a trailing combining mark when stemming Indic words.
     if len(term) >= STEM_FROM:
-        stem = term[:max(STEM_MIN, len(term) - STEM_CUT)]
-        pattern = re.compile(r"(?<!\w)" + re.escape(stem))
-        return lambda text: stem in text and pattern.search(text) is not None
-    pattern = re.compile(r"(?<!\w)" + re.escape(term) + r"(?!\w)")
-    return lambda text: term in text and pattern.search(text) is not None
+        cut = max(STEM_MIN, len(term) - STEM_CUT)
+        while cut < len(term) and unicodedata.category(term[cut]) in ("Mn", "Mc", "Me"):
+            cut += 1
+        stem = term[:cut]
+        return lambda text: stem in text and _match_word(text, stem, exact=False)
+    return lambda text: term in text and _match_word(text, term, exact=True)
 
 
 def _candidates(ids=None) -> List[dict]:
@@ -376,13 +426,36 @@ def _candidates(ids=None) -> List[dict]:
         conn.close()
 
 
-def _keyword_ranks(query, units, *, caption_text="", caption_weight=CAPTION_QUERY_WEIGHT):
+def _solo_cut_for(n: int) -> int:
+    """Maximum exchange frequency for a single term to count as rare on direct asks.
+    Always stays <= 25% of corpus size so tiny 1-3 exchange histories never treat
+    everyday words ('the', 'about') as unique entities."""
+    if n < 4:
+        return 0
+    return min(int(n * 0.25), max(int(recall_policy.SOLO_TERM_MIN_HITS), int(recall_policy.SOLO_TERM_MAX_SHARE * n)))
+
+
+def _is_solo_candidate(term: str, df: int, solo_cut: float) -> bool:
+    if solo_cut <= 0 or df <= 0 or df > solo_cut:
+        return False
+    if any(_unspaced(ch) for ch in term):
+        return True
+    return len(term) >= int(recall_policy.SOLO_TERM_MIN_CHARS)
+
+
+def _keyword_ranks(query, units, *, caption_text="", caption_weight=CAPTION_QUERY_WEIGHT,
+                   followup_texts=(), followup_weight=None, direct=False):
     typed_scanned = query_terms(query, limit=SEARCH_SCAN_TERMS)
     cap_w = max(0.0, min(1.0, float(caption_weight))) if caption_text else 0.0
-    term_mult = {t: 1.0 for t in typed_scanned}
+    fu_w = float(recall_policy.FOLLOWUP_WEIGHT if followup_weight is None else followup_weight)
+    fu_w = max(0.0, min(1.0, fu_w))
+
+    term_mult: Dict[str, float] = {t: 1.0 for t in typed_scanned}
+    typed_set = set(typed_scanned)
+    followup_set: set = set()
     scanned = list(typed_scanned)
     if caption_text and cap_w > 0.0:
-        seen = set(typed_scanned)
+        seen = set(scanned)
         cap_room = max(0, SEARCH_SCAN_TERMS - len(scanned))
         if cap_room:
             for t in query_terms(caption_text, limit=SEARCH_SCAN_TERMS):
@@ -393,24 +466,86 @@ def _keyword_ranks(query, units, *, caption_text="", caption_weight=CAPTION_QUER
                     if len(scanned) >= SEARCH_SCAN_TERMS:
                         break
     scanned_count = len(scanned)
-    if not scanned or not units:
+    if not units or (not scanned and not followup_texts):
         return [], {}, set(), [], scanned_count
     n = len(units)
     common_cut = max(SEARCH_COMMON_MIN, SEARCH_COMMON_SHARE * n)
-    surviving = []  # (df, query_pos, term, hit_indices)
-    for pos, t in enumerate(scanned):
-        test = _matcher(t)
-        where = []
-        too_common = False
-        for i, u in enumerate(units):
-            if test(u["text"]):
-                where.append(i)
-                if len(where) > common_cut:
-                    too_common = True
-                    break
-        if too_common or not where:
-            continue  # never used before, or a stop word here
-        surviving.append((len(where), pos, t, where))
+    solo_cut = _solo_cut_for(n)
+
+    def _scan_terms(terms_list, start_pos=0):
+        found = []
+        unseen = []
+        for offset, t in enumerate(terms_list):
+            stem_test = _matcher(t)
+            stem_where = []
+            too_common = False
+            for i, u in enumerate(units):
+                if stem_test(u["text"]):
+                    stem_where.append(i)
+                    if len(stem_where) > common_cut:
+                        too_common = True
+                        break
+            if too_common:
+                continue  # stop word in this user's own history
+            if not stem_where:
+                unseen.append(t)
+                continue
+            # Use the stemmed document frequency (`len(stem_where)`) to judge
+            # rarity (so plural "conversations" still sees all 31 uses of
+            # "conversation"), while using the full-word-prefix `_solo_matcher`
+            # on direct asks so "bridget" never matches "bridge"!
+            if direct and _is_solo_candidate(t, len(stem_where), solo_cut):
+                exact_test = _solo_matcher(t)
+                where = [i for i in stem_where if exact_test(units[i]["text"])]
+                if not where:
+                    unseen.append(t)
+                    continue
+                df_for_rank = len(stem_where)
+            else:
+                where = stem_where
+                df_for_rank = len(stem_where)
+            found.append((df_for_rank, start_pos + offset, t, where))
+        return found, unseen
+
+    surviving, unseen_scanned = _scan_terms(scanned, start_pos=0)
+
+    # Follow-up subject carry-over ("what do you know about her?"):
+    # only if the current typed turn has NO solo-rare subject of its own AND
+    # introduces NO brand-new unseen topic word (which signals a topic change),
+    # pull rare subject terms from the most recent prior user turn that has one.
+    has_typed_subject = any(
+        t in typed_set and _is_solo_candidate(t, df, solo_cut)
+        for df, _, t, _ in surviving
+    )
+    typed_names = name_terms(query)
+    has_new_topic = any(
+        t in typed_set and (
+            t in typed_names
+            or (not any(_unspaced(ch) for ch in t) and len(t) >= 7)
+        )
+        for t in unseen_scanned
+    )
+    if (not has_typed_subject and not has_new_topic and followup_texts
+            and fu_w > 0.0 and (direct or len(typed_scanned) <= 8)):
+        seen = set(scanned)
+        next_pos = len(scanned)
+        for prior_text in followup_texts:
+            prior_terms = [t for t in query_terms(prior_text, limit=SEARCH_SCAN_TERMS) if t not in seen]
+            if not prior_terms:
+                continue
+            prior_hits, _ = _scan_terms(prior_terms, start_pos=next_pos)
+            prior_subjects = [item for item in prior_hits if _is_solo_candidate(item[2], item[0], solo_cut)]
+            if prior_subjects:
+                for item in prior_subjects:
+                    _, _, t, _ = item
+                    seen.add(t)
+                    term_mult[t] = fu_w
+                    followup_set.add(t)
+                surviving.extend(prior_subjects)
+                scanned_count += len(prior_subjects)
+                break
+            next_pos += len(prior_terms)
+
     if not surviving:
         return [], {}, set(), [], scanned_count
     # Keep the SEARCH_MAX_TERMS rarest non-common terms (lowest df, tie-broken
@@ -420,30 +555,61 @@ def _keyword_ranks(query, units, *, caption_text="", caption_weight=CAPTION_QUER
     rarest.sort(key=lambda item: item[1])
     kept_terms = [t for _, _, t, _ in rarest]
     hits = {t: where for _, _, t, where in rarest}
-    weights = {t: term_mult.get(t, 1.0) * math.log((n + 1) / (df + 0.5)) for df, _, t, _ in rarest}
-    # The topic is carried by the RARE words of the query (rare in this
-    # user's own history - so it works the same in every language). A match
-    # must hold one of them, plus a second query word unless that rare word
-    # is a name (name_terms) found almost nowhere else; the best match sets
-    # the bar for the rest.
-    rare_cut = max(SEARCH_RARE_MIN, SEARCH_RARE_SHARE * n)
     names = name_terms(query)
     if caption_text and cap_w > 0.0:
         names = names | name_terms(caption_text)
-    rare = {t for t in weights if len(hits[t]) <= rare_cut}
+    norm_query = _normal(query)
+    if direct:
+        idf_pow = float(recall_policy.DIRECT_IDF_POWER)
+        name_boost = float(recall_policy.DIRECT_NAME_BOOST)
+        rep_boost = float(recall_policy.DIRECT_REPEAT_BOOST)
+        weights = {}
+        for df, _, t, _ in rarest:
+            idf = math.log((n + 1) / (df + 0.5))
+            w = term_mult.get(t, 1.0) * (idf ** idf_pow)
+            if t in names:
+                w *= name_boost
+            if t in typed_set and len(t) >= 3 and norm_query.count(t) >= 2:
+                w *= rep_boost
+            weights[t] = w
+    else:
+        weights = {t: term_mult.get(t, 1.0) * math.log((n + 1) / (df + 0.5)) for df, _, t, _ in rarest}
+    # The topic is carried by the RARE words of the query (rare in this
+    # user's own history - so it works the same in every language).
+    # On non-direct turns: a match needs a rare word plus a second cue (or a
+    # capitalised/digit name seen <= SEARCH_UNIQUE_HITS times).
+    # On DIRECT recall asks: any single rare typed/follow-up term (any case,
+    # any script, up to solo_cut exchanges) qualifies on its own.
+    rare_cut = max(SEARCH_RARE_MIN, SEARCH_RARE_SHARE * n)
+    if direct:
+        rare = {
+            t for t in weights
+            if len(hits[t]) <= rare_cut
+            or ((t in typed_set or t in followup_set) and _is_solo_candidate(t, len(hits[t]), solo_cut))
+        }
+    else:
+        rare = {t for t in weights if len(hits[t]) <= rare_cut}
     if not rare:
         return [], {}, set(), kept_terms, scanned_count
     score: Dict[int, float] = {}
     cues: Dict[int, set] = {}
     unique: Dict[int, bool] = {}
+    solo: Dict[int, bool] = {}
     for t, w in weights.items():
+        is_solo_term = (
+            direct
+            and (t in typed_set or t in followup_set)
+            and _is_solo_candidate(t, len(hits[t]), solo_cut)
+        )
         for i in hits[t]:
             score[i] = score.get(i, 0.0) + w
             cues.setdefault(i, set()).add(t)
             if t in rare and t in names and len(hits[t]) <= SEARCH_UNIQUE_HITS:
                 unique[i] = True
+            if is_solo_term:
+                solo[i] = True
     holders = {i for t in rare for i in hits[t]}
-    good = [i for i in holders if _distinct_cues(cues[i]) or unique.get(i)]
+    good = [i for i in holders if _distinct_cues(cues[i]) or unique.get(i) or solo.get(i)]
     if not good:
         return [], cues, rare, kept_terms, scanned_count
     best = max(score[i] for i in good)
@@ -499,7 +665,7 @@ def _passage(text, terms):
 
 
 def _quote_key(text):
-    return " ".join(_RUN.findall(_normal(text)))
+    return " ".join(word for _, _, word in _iter_word_runs(_normal(text)))
 
 
 def _prompt_texts(messages):
@@ -544,13 +710,17 @@ class ReplySearch:
     """A reply's transcript snapshot and one semantic query, shared by retries."""
 
     def __init__(self, query, conversation_id, *, excluded_ids=(), answering_id=None, now=None,
-                 caption_text="", caption_weight=CAPTION_QUERY_WEIGHT):
+                 caption_text="", caption_weight=CAPTION_QUERY_WEIGHT,
+                 prior_user_texts=()):
         self.query = query or ""
         self.caption_text = (caption_text or "").strip()
         try:
             self.caption_weight = max(0.0, min(1.0, float(caption_weight)))
         except (TypeError, ValueError):
             self.caption_weight = CAPTION_QUERY_WEIGHT
+        self.prior_user_texts = tuple(
+            str(t).strip() for t in (prior_user_texts or ()) if str(t or "").strip()
+        )[:int(recall_policy.FOLLOWUP_TURNS)]
         self.current = conversation_id
         self.excluded = set(excluded_ids)
         self.answering_id = answering_id
@@ -562,6 +732,7 @@ class ReplySearch:
         self.vector_reused = False
         self.ranks = {}
         self.last_diag = None
+        self._followup_cache: Dict[frozenset, Optional[str]] = {}
 
     def seed_vector(self, fingerprint, vector, *, query_text=None, typed_vector=None,
                     caption_text=None, caption_weight=None) -> bool:
@@ -613,29 +784,27 @@ class ReplySearch:
                 self.semantic = vectors.begin_query(sem_query, frozenset(), store.PATH_TO_MEMORY,
                                                     prefetch=True)
 
-    def _rank(self, verbatim_message_ids, *, include_direct_fallback=False):
-        visible = frozenset(verbatim_message_ids)
-        cache_key = visible, include_direct_fallback
-        if cache_key in self.ranks:
-            return self.ranks[cache_key]
+    def _ensure_tabs(self):
         if self.tabs is None:
             rows = _candidates()
             if self.answering_id is not None:
                 self.excluded.update(r["id"] for r in rows if r["id"] >= self.answering_id)
             self.tabs = moment.exchanges(rows)
-            if self.semantic is None:
-                sem_query = (self.query or "").strip() or self.caption_text
-                if self.seeded_embedded is not None:
-                    self.semantic = vectors.begin_query(
-                        sem_query, self.excluded | visible, store.PATH_TO_MEMORY,
-                        embedded=self.seeded_embedded,
-                    )
-                elif sem_query:
-                    self.semantic = vectors.begin_query(
-                        sem_query, self.excluded | visible, store.PATH_TO_MEMORY,
-                    )
-        masked = self.excluded | visible
-        matches = self.semantic.hits(masked) if self.semantic else {}
+
+    def _ensure_semantic(self, visible):
+        if self.semantic is None:
+            sem_query = (self.query or "").strip() or self.caption_text
+            if self.seeded_embedded is not None:
+                self.semantic = vectors.begin_query(
+                    sem_query, self.excluded | visible, store.PATH_TO_MEMORY,
+                    embedded=self.seeded_embedded,
+                )
+            elif sem_query:
+                self.semantic = vectors.begin_query(
+                    sem_query, self.excluded | visible, store.PATH_TO_MEMORY,
+                )
+
+    def _build_units(self, masked):
         units, positions = [], []
         for tab in self.tabs.values():
             for index, exchange in enumerate(tab):
@@ -645,8 +814,101 @@ class ReplySearch:
                                      for row in rows)
                     units.append({"first": rows[0], "rows": rows, "text": _normal(text)})
                     positions.append((tab, index))
+        return units, positions
+
+    def followup_subject(self, verbatim_message_ids=()) -> Optional[str]:
+        """Return a carried-over prior user turn text for sidecar recall when
+        the current message has no standalone subject of its own (e.g. 'what
+        do you know about her?'), or None on a self-contained turn / topic change."""
+        if not self.prior_user_texts:
+            return None
+        visible = frozenset(verbatim_message_ids)
+        if visible in self._followup_cache:
+            return self._followup_cache[visible]
+        self._ensure_tabs()
+        units, _ = self._build_units(self.excluded | visible)
+        if not units:
+            self._followup_cache[visible] = None
+            return None
+        n = len(units)
+        common_cut = max(SEARCH_COMMON_MIN, SEARCH_COMMON_SHARE * n)
+        solo_cut = _solo_cut_for(n)
+        typed_terms = query_terms(self.query, limit=SEARCH_SCAN_TERMS)
+
+        def _term_df(t):
+            # Judge rarity by stemmed df so plural/inflected everyday words
+            # ("conversations", "tried") are recognized as common.
+            test = _matcher(t)
+            cnt = 0
+            for u in units:
+                if test(u["text"]):
+                    cnt += 1
+                    if cnt > common_cut:
+                        return -1  # too common
+            return cnt
+
+        typed_names = name_terms(self.query)
+        for t in typed_terms:
+            df = _term_df(t)
+            if df == -1:
+                continue
+            if _is_solo_candidate(t, df, solo_cut):
+                self._followup_cache[visible] = None
+                return None
+            if df == 0 and (
+                t in typed_names
+                or (not any(_unspaced(ch) for ch in t) and len(t) >= 7)
+            ):
+                # Brand-new unseen entity/topic word -> do not carry over prior subject.
+                self._followup_cache[visible] = None
+                return None
+
+        for prior_text in self.prior_user_texts:
+            for t in query_terms(prior_text, limit=SEARCH_SCAN_TERMS):
+                df = _term_df(t)
+                if df > 0 and _is_solo_candidate(t, df, solo_cut):
+                    result = prior_text[:int(recall_policy.FOLLOWUP_MAX_CHARS)].strip()
+                    self._followup_cache[visible] = result or None
+                    return self._followup_cache[visible]
+        self._followup_cache[visible] = None
+        return None
+
+    def _resolve_direct(self, direct):
+        if direct is not None:
+            return bool(direct)
+        typed_text = (self.query or "").strip()
+        if not typed_text:
+            # Photo-only turn: visual captions never trigger direct recall.
+            return False
+        embedded = getattr(self.semantic, "embedded", None) or self.seeded_embedded
+        _, vector = embedded if embedded else (None, meaning.cached_vector(self.query))
+        if self.caption_text:
+            typed_vec = (
+                self.typed_vector
+                if self.typed_vector is not None
+                else meaning.cached_vector(typed_text)
+            )
+            return moment.direct_question(typed_vec) is True
+        return moment.direct_question(vector) is True
+
+    def _rank(self, verbatim_message_ids, *, include_direct_fallback=False, direct=False):
+        visible = frozenset(verbatim_message_ids)
+        cache_key = visible, bool(include_direct_fallback), bool(direct)
+        if cache_key in self.ranks:
+            return self.ranks[cache_key]
+        self._ensure_tabs()
+        self._ensure_semantic(visible)
+        masked = self.excluded | visible
+        matches = self.semantic.hits(masked) if self.semantic else {}
+        units, positions = self._build_units(masked)
         keyword, cues, rare, kept_terms, scanned_count = _keyword_ranks(
-            self.query, units, caption_text=self.caption_text, caption_weight=self.caption_weight)
+            self.query,
+            units,
+            caption_text=self.caption_text,
+            caption_weight=self.caption_weight,
+            followup_texts=self.prior_user_texts,
+            direct=bool(direct),
+        )
         keyword_set = set(keyword)
         semantic = {}
         all_scores = {}
@@ -662,6 +924,15 @@ class ReplySearch:
             semantic,
             key=lambda i: (semantic[i][0], units[i]["first"]["id"]), reverse=True)
         semantic_rank = [i for i in semantic_order if semantic[i][0] >= moment.DIRECT_COSINE]
+        if direct and keyword_set:
+            # On direct memory asks where rare-term keyword matches exist, drop
+            # mediocre semantic-only matches (e.g. "from our old conversations")
+            # so they cannot outrank actual entity matches.
+            sem_floor = float(recall_policy.DIRECT_KEYWORD_OVERRIDES_COSINE)
+            semantic_rank = [
+                i for i in semantic_rank
+                if i in keyword_set or semantic[i][0] >= sem_floor
+            ]
         # Keep a single well-separated match for a direct request when both ranks are empty.
         if include_direct_fallback and not (keyword or semantic_rank) and semantic_order:
             best = semantic_order[0]
@@ -670,9 +941,11 @@ class ReplySearch:
             if cosine >= moment.DIRECT_FALLBACK_COSINE and cosine >= rival + moment.SCENE_LEAD:
                 semantic_rank.append(best)
         fused = {}
-        for ranking in (keyword, semantic_rank):
-            for rank, i in enumerate(ranking, start=1):
-                fused[i] = fused.get(i, 0) + 1 / (SEARCH_RANK_OFFSET + rank)
+        kw_boost = float(recall_policy.DIRECT_KEYWORD_RRF_BOOST) if direct else 1.0
+        for rank, i in enumerate(keyword, start=1):
+            fused[i] = fused.get(i, 0.0) + kw_boost / (SEARCH_RANK_OFFSET + rank)
+        for rank, i in enumerate(semantic_rank, start=1):
+            fused[i] = fused.get(i, 0.0) + 1.0 / (SEARCH_RANK_OFFSET + rank)
         order = sorted(fused, key=lambda i: (fused[i], units[i]["first"]["id"]), reverse=True)
         ranked = []
         for i in order[:SEARCH_RENDER_POOL]:
@@ -690,8 +963,17 @@ class ReplySearch:
         return result
 
     def _scenes(self, verbatim_message_ids, prompt_messages, direct, *, diag_sink=None):
+        visible = frozenset(verbatim_message_ids)
+        self._ensure_tabs()
+        self._ensure_semantic(visible)
+        resolved_direct = self._resolve_direct(direct)
+        if diag_sink is not None:
+            diag_sink["direct"] = bool(resolved_direct)
         anchors, scores, kept_terms, scanned_count = self._rank(
-            verbatim_message_ids, include_direct_fallback=direct is not False)
+            visible,
+            include_direct_fallback=resolved_direct or direct is not False,
+            direct=resolved_direct,
+        )
         if diag_sink is not None:
             diag_sink["terms_kept"] = len(kept_terms)
             diag_sink["terms_scanned"] = scanned_count
@@ -701,25 +983,8 @@ class ReplySearch:
         if not anchors:
             return
         embedded = getattr(self.semantic, "embedded", None) or self.seeded_embedded
-        fingerprint, vector = embedded if embedded else (None, meaning.cached_vector(self.query))
-        if direct is None:
-            typed_text = (self.query or "").strip()
-            if not typed_text:
-                # Photo-only turn: visual captions never trigger direct recall.
-                direct = False
-            elif self.caption_text:
-                # Direct recall intent stays strictly based on typed text only,
-                # never on photo captions or the blended recall vector.
-                typed_vec = (
-                    self.typed_vector
-                    if self.typed_vector is not None
-                    else meaning.cached_vector(typed_text)
-                )
-                direct = moment.direct_question(typed_vec) is True
-            else:
-                direct = moment.direct_question(vector) is True
-        if diag_sink is not None:
-            diag_sink["direct"] = bool(direct)
+        fingerprint = embedded[0] if embedded else None
+        direct = resolved_direct
         if not direct and self.answering_id is None:
             return
 
@@ -820,7 +1085,7 @@ class ReplySearch:
 
     def block(self, verbatim_message_ids=(), prompt_messages=(), *, budget=None, fits=None,
               count=None, direct=None):
-        """Render one fresh scene inside the actual call's remaining room."""
+        """Render up to DIRECT_SCENES fresh scenes (1 on non-direct) inside room."""
         t0 = time.monotonic()
         diag = {"outcome": "none", "vector_reused": self.vector_reused}
         try:
@@ -839,30 +1104,118 @@ class ReplySearch:
                 self.last_diag = diag
                 return None
             cadence_blocked = False
-            for anchor, scene, rows_for, passage, user_led, latest, weak in self._scenes(
+            chosen_parts: List[str] = []
+            chosen_keys: set = set()
+            chosen_rows: set = set()
+            chosen_quotes: set = set()
+            first_anchor = None
+            first_user_led = False
+            first_stamp = None
+            secondary_candidates = []
+
+            def _strip_header(text: str) -> str:
+                if text.startswith(SEARCH_LABEL):
+                    return text[len(SEARCH_LABEL):].lstrip("\n")
+                return text
+
+            def _scene_quotes(scene, rows_for):
+                return {
+                    _quote_key(_her_line(r))
+                    for ex in scene
+                    for r in rows_for(ex)
+                    if _quote_key(_her_line(r))
+                }
+
+            for item in self._scenes(
                     verbatim_message_ids, prompt_messages, direct, diag_sink=diag):
-                rendered = moment.render(scene, anchor.exchange, anchor.matched, self.current,
-                                         rows_for, _her_line, passage, within_budget,
-                                         now=self.now, weak=weak, user_led=user_led)
-                if not rendered:
-                    continue
-                expected = {row["id"]: row for exchange in scene for row in exchange.rows}
-                if not search_on() or {row["id"]: row for row in _candidates(tuple(expected))} != expected:
-                    continue
-                keys = frozenset(exchange.key for exchange in scene)
-                if user_led or moment.cadence.claim(store.PATH_TO_MEMORY, self.answering_id, latest, keys):
-                    diag.update(
-                        outcome="hit",
-                        conv_id=anchor.exchange.first.get("conversation_id"),
-                        anchor_id=anchor.matched,
-                        cosine=round(float(anchor.cosine), 3),
-                        keyword=bool(anchor.keyword),
-                        direct=bool(user_led),
-                        elapsed_ms=int((time.monotonic() - t0) * 1000),
+                anchor, scene, rows_for, passage, user_led, latest, weak = item
+                scene_keys = frozenset(exchange.key for exchange in scene)
+                scene_row_ids = {row["id"] for exchange in scene for row in exchange.rows}
+                scene_q = _scene_quotes(scene, rows_for)
+                if not chosen_parts:
+                    rendered = moment.render(scene, anchor.exchange, anchor.matched, self.current,
+                                             rows_for, _her_line, passage, within_budget,
+                                             now=self.now, weak=weak, user_led=user_led)
+                    if not rendered:
+                        continue
+                    expected = {row["id"]: row for exchange in scene for row in exchange.rows}
+                    if not search_on() or {row["id"]: row for row in _candidates(tuple(expected))} != expected:
+                        continue
+                    if not (user_led or moment.cadence.claim(store.PATH_TO_MEMORY, self.answering_id, latest, scene_keys)):
+                        cadence_blocked = True
+                        continue
+                    chosen_parts.append(rendered)
+                    chosen_keys.update(scene_keys)
+                    chosen_rows.update(scene_row_ids)
+                    chosen_quotes.update(scene_q)
+                    first_anchor = anchor
+                    first_user_led = bool(user_led)
+                    first_stamp = moment._stamp(anchor.exchange.first)
+                    # Add a 2nd scene ONLY for direct single-entity asks (e.g.
+                    # "who's bridget?") so a newer mention does not hide the
+                    # earlier introduction; multi-cue fact updates ("where did
+                    # I leave the violet telescope?") keep the single latest
+                    # scene so stale facts never contradict newer ones.
+                    allow_second = (
+                        bool(user_led)
+                        and int(recall_policy.DIRECT_SCENES) > 1
+                        and bool(anchor.keyword)
+                        and len(anchor.rare_cues) == 1
                     )
-                    self.last_diag = diag
-                    return {"role": "system", "content": rendered}
-                cadence_blocked = True
+                    if not allow_second:
+                        break
+                else:
+                    if (scene_keys & chosen_keys or scene_row_ids & chosen_rows
+                            or (scene_q and scene_q <= chosen_quotes)):
+                        continue
+                    cand_stamp = moment._stamp(anchor.exchange.first)
+                    if (first_stamp is not None and cand_stamp is not None
+                            and abs((first_stamp - cand_stamp).total_seconds()) < moment.GAP_MINUTES * 60):
+                        continue
+                    secondary_candidates.append(item)
+
+            # For a multi-mention entity (e.g. Bridget on Nov 27, Nov 28, Dec 1),
+            # pair the most recent scene with the EARLIEST distinct scene (where
+            # the entity was first introduced!).
+            if chosen_parts and secondary_candidates:
+                secondary_candidates.sort(key=lambda it: it[0].exchange.first["id"])
+                for anchor, scene, rows_for, passage, user_led, latest, weak in secondary_candidates:
+                    if len(chosen_parts) >= int(recall_policy.DIRECT_SCENES):
+                        break
+                    scene_keys = frozenset(exchange.key for exchange in scene)
+                    scene_row_ids = {row["id"] for exchange in scene for row in exchange.rows}
+                    scene_q = _scene_quotes(scene, rows_for)
+                    if (scene_keys & chosen_keys or scene_row_ids & chosen_rows
+                            or (scene_q and scene_q <= chosen_quotes)):
+                        continue
+                    prefix = "\n\n".join(chosen_parts) + "\n\n"
+                    fits_fn = lambda text, _p=prefix: within_budget(_p + _strip_header(text))
+                    rendered = moment.render(scene, anchor.exchange, anchor.matched, self.current,
+                                             rows_for, _her_line, passage, fits_fn,
+                                             now=self.now, weak=weak, user_led=user_led)
+                    if not rendered:
+                        continue
+                    expected = {row["id"]: row for exchange in scene for row in exchange.rows}
+                    if not search_on() or {row["id"]: row for row in _candidates(tuple(expected))} != expected:
+                        continue
+                    chosen_parts.append(_strip_header(rendered))
+                    chosen_keys.update(scene_keys)
+                    chosen_rows.update(scene_row_ids)
+                    chosen_quotes.update(scene_q)
+
+            if chosen_parts and first_anchor is not None:
+                diag.update(
+                    outcome="hit",
+                    conv_id=first_anchor.exchange.first.get("conversation_id"),
+                    anchor_id=first_anchor.matched,
+                    cosine=round(float(first_anchor.cosine), 3),
+                    keyword=bool(first_anchor.keyword),
+                    direct=bool(first_user_led),
+                    scenes=len(chosen_parts),
+                    elapsed_ms=int((time.monotonic() - t0) * 1000),
+                )
+                self.last_diag = diag
+                return {"role": "system", "content": "\n\n".join(chosen_parts)}
             sem_status = getattr(self.semantic, "status", None)
             if cadence_blocked:
                 diag["outcome"] = "cadence_skip"

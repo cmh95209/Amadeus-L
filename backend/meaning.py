@@ -212,6 +212,8 @@ RECALL_ASK = [
     "Do you remember my trip? What did I tell you about it?",
     "Tell me what you remember about that day.",
     "What did we decide when we last talked about it?",
+    "Who is Sarah? Do you know who she is?",
+    "Tell me what you know about her from our old chats.",
 ]
 SENSITIVE_MOMENT = [
     "I was assaulted and I'm afraid to tell anyone.",

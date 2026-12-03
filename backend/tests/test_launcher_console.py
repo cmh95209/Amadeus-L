@@ -99,6 +99,40 @@ class ConsoleTests(unittest.TestCase):
         self.assertIn("exit 3", log)
         self.assertEqual(self.launcher._last_tail[-1], "Successfully installed numpy-2.5.3")
 
+    @staticmethod
+    def _screen(text):
+        """What a console window shows: '\\r' goes back to the start of the
+        line and later characters overwrite earlier ones."""
+        shown = []
+        for raw in text.split("\n"):
+            cells, pos = [], 0
+            for ch in raw:
+                if ch == "\r":
+                    pos = 0
+                    continue
+                if pos < len(cells):
+                    cells[pos] = ch
+                else:
+                    cells.append(ch)
+                pos += 1
+            shown.append("".join(cells).rstrip())
+        return [line for line in shown if line]
+
+    def test_ready_keeps_its_label_after_a_setup_tool(self):
+        # "The web page" builds the page (run_tool) between its label and
+        # its time: the progress line used to wipe the label, leaving only
+        # "ready (13 s)" in the window.
+        code = "print('Collecting vite'); print('Progress 1 of 2')"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.launcher.begin("The web page")
+            rc = self.launcher.run_tool("Preparing the web page", self._child(code))
+            self.launcher.end("ready (13 s)")
+            self.launcher.say("  Done")
+        self.assertEqual(rc, 0)
+        self.assertEqual(self._screen(out.getvalue()),
+                         ["  The web page ... ready (13 s)", "  Done"])
+
     def test_run_tool_passthrough_prints_everything(self):
         code = "print('Collecting faiss-cpu'); print('Progress 1 of 2')"
         out = io.StringIO()

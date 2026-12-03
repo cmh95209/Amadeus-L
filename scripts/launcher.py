@@ -83,6 +83,7 @@ UPDATE_REQUEST = RUNTIME_DIR / UPDATE_REQUEST_NAME
 # ---------------------------------------------------------------------------
 _launcher_log: IO[str] | None = None
 _line_open = False   # a "Starting ...:" line waits for its result
+_line_text = ""      # that line's own text ("  The web page ..."), see run_tool
 _last_tail: list[str] = []   # run_tool: the last lines the program printed
 LOG_PREV_SUFFIX = ".prev.log"
 
@@ -152,9 +153,10 @@ def say(text: str = "", file=None) -> None:
 
 def begin(text: str) -> None:
     """Start a status line ("  Her voice ..."); end() finishes it."""
-    global _line_open
+    global _line_open, _line_text
     _close_line()
-    print(f"  {text} ...", end="", flush=True)
+    _line_text = f"  {text} ..."
+    print(_line_text, end="", flush=True)
     _line_open = True
     note(text + " ...")
 
@@ -358,6 +360,11 @@ def run_tool(label: str, command: list[str], cwd: Path | None = None,
     _last_tail[:] = tail
     if not passthrough:
         print("\r" + " " * width + "\r", end="", flush=True)
+        if _line_open:
+            # The progress line overwrote an open status line ("  The web
+            # page ..."): write it back, so its end() result ("ready (13 s)")
+            # lands next to its label again.
+            print(_line_text, end="", flush=True)
     note(f"<<< {label}: exit {code} ({int(time.monotonic() - started)} s)")
     return code
 

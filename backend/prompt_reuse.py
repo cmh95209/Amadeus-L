@@ -23,7 +23,8 @@ import context_window
 
 # --- TUNABLES ----------------------------------------------------------------
 # On/off for servers that need it (today: NInfer, found by /props build_info).
-ENABLED = True
+# Off in v3.4.1: NInfer's own fixes and tests are not finished yet.
+ENABLED = False
 # Old notes kept in her prompt, in pieces; past it she starts afresh (one
 # slower reply). Each note is ~1,000-1,500 pieces (time, memories, mood).
 NOTE_BUDGET_TOKENS = 16000

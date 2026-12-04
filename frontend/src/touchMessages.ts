@@ -170,16 +170,18 @@ export function placeTouchOutcomes(messages: MemoryMessage[], outcomes: TouchOut
   return [...out, ...anchored.slice(next).map(({ message }) => message)];
 }
 
-export function savedTouchRows(conversationId: number, { reply, detail }: TouchReply) {
+export function savedTouchRows(conversationId: number, { reply, detail, translationFailed }: TouchReply) {
   return [
     {
       role: "user", content: "", id: reply.userId, conversation_id: conversationId,
       is_touch: true, touch_detail: detail,
     },
     {
-      role: "assistant", content: reply.response, id: reply.assistantId, conversation_id: conversationId,
+      role: "assistant", content: translationFailed ? "" : reply.response,
+      id: reply.assistantId, conversation_id: conversationId,
       japanese: reply.japanese, has_japanese: !!reply.japanese,
       audio_url: reply.audioRelUrl, is_touch: true,
+      ...(translationFailed ? { translation_failed: true } : {}),
     },
   ];
 }

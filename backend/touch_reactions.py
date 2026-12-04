@@ -33,8 +33,8 @@ HEAD_TRUST_DELTA = 0.025
 INTIMATE_TRUST_MIN = touch_menu.HIDDEN_TRUST
 BLOCK_RETRIES = 1          # ask once more when the provider blocks a reply (safety filter)
 GENERATION_WORKERS = 4
-# A touch reaction is short: one stuck model call must not hold the touch
-# queue for minutes (typed replies keep chat.reply_timeout()).
+# Cloud reactions keep their original ceiling. Local reactions use the typed
+# reply deadline and let the HTTP request time out in the generation call.
 TOUCH_TIMEOUT_S = 90.0
 # ---------------------------------------------------------------------------
 
@@ -177,6 +177,7 @@ class _PendingReaction:
     turn_ready: Event = field(default_factory=Event)
     generated: Event = field(default_factory=Event)
     result: Future = field(default_factory=Future)
+    cancel_listeners: list = field(default_factory=list)
 
 
 def _bounded_int(value, minimum, maximum):
@@ -323,7 +324,9 @@ def _save(conversation_id, bursts, display, japanese, *, audio=None,
             raise Superseded("conversation changed before save")
         return ids
 
-    ids = reply_jobs.commit(save_pair)
+    # An expired translation still leaves a complete Japanese line. Save it
+    # under the cancellation lock, with the ordinary SQLite write timeout.
+    ids = reply_jobs.commit(save_pair, allow_expired=not display)
     event_id, response_id = ids
     if any(burst.spot == "head" for burst in bursts):
         try:
@@ -334,24 +337,27 @@ def _save(conversation_id, bursts, display, japanese, *, audio=None,
             # The conversation has already committed. A stats file I/O
             # failure must not turn a saved reaction into an apparent failure.
             reply_jobs.trace("trust update failed", error_type=type(exc).__name__)
-    return {"response": display, "japanese": japanese, "audio_url": audio,
+    return {"response": display or japanese, "japanese": japanese, "audio_url": audio,
             "event_id": event_id, "response_id": response_id, "conversation_id": conversation_id,
-            "touch_detail": detail}
+            "touch_detail": detail, **({"translation_failed": True} if not display else {})}
 
 
 def has_recording(spot):
     return spot in RECORDED_BY_SPOT
 
 
-def recorded_reaction(conversation_id, spot, *, after_user_id=None, burst=None):
+def recorded_reaction(conversation_id, spot, *, after_user_id=None, burst=None, retry_id=None):
     variant = random.choice(INTERACTION_RESPONSES[RECORDED_BY_SPOT[spot]])
     japanese = variant["japanese"]
     accepted = (burst,) if burst is not None else (Burst(spot, 1, 0, None),)
-    return _save(conversation_id, accepted, display_lang.fixed(variant["text"], japanese),
-                 japanese, audio=variant["audio_url"], after_user_id=after_user_id)
+    with _flight_lock if retry_id else nullcontext():
+        if retry_id and _retrying(conversation_id, retry_id):
+            raise Superseded("retry already running")
+        return _save(conversation_id, accepted, display_lang.fixed(variant["text"], japanese),
+                     japanese, audio=variant["audio_url"], after_user_id=after_user_id, retry_id=retry_id)
 
 
-def _generate(conversation_id, pending, deadline):
+def _generate(conversation_id, pending, deadline, *, client=None):
     if time.monotonic() >= deadline:
         raise TimeoutError("Touch reaction expired")
     if not store.conversation_exists(conversation_id):
@@ -370,6 +376,8 @@ def _generate(conversation_id, pending, deadline):
             bursts, busy, interrupted = tuple(pending.bursts), pending.busy_taps, pending.interrupted
         return revision, _event(bursts, busy, interrupted)
 
+    if client is not None:
+        return chat.generate_touch_pack(conversation_id, read_event, deadline, BLOCK_RETRIES, client=client)
     return chat.generate_touch_pack(conversation_id, read_event, deadline, BLOCK_RETRIES)
 
 
@@ -415,7 +423,7 @@ def active_touches(conversation_id):
     return jobs
 
 
-def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=None, trace=None,
+def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=None, on_cancel=None, trace=None,
                      retry_id=None, model_available=True):
     trace = trace or TouchLog()
     bursts = _natural_bursts(request)
@@ -461,16 +469,25 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
                     pending.ready.set()
                     pending.turn_ready.set()
                     pending.generated.set()
+                    if pending.job.interrupt_model:
+                        for notify in pending.cancel_listeners:
+                            notify()
                 reply_jobs.cancellable(job, lambda state: _record_outcome(conversation_id, pending, state),
                                        wake_cancelled)
             job = pending.job
             trace.received(bursts, joined=joined, queued=queue[0] is not pending
                            or (typed is not None and typed.state == "busy"),
                            interrupted=request.interrupted)
-            if on_accepted is not None:
-                on_accepted(_touch_detail(bursts), joined, job.id)
-            if on_status is not None:
-                job.listen(on_status)
+            with job.lock:
+                if on_accepted is not None:
+                    on_accepted(_touch_detail(bursts), joined, job.id)
+                if on_status is not None:
+                    job.listen(on_status)
+                if on_cancel is not None:
+                    if job.state == "cancelled":
+                        on_cancel()
+                    else:
+                        pending.cancel_listeners.append(on_cancel)
 
     if joined:
         return pending.result.result(), False
@@ -483,6 +500,17 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
             else:
                 del _queues[conversation_id]
 
+    def fail(exc):
+        with _flight_lock:
+            pending.accepting = False
+        try:
+            if reply_jobs.fail(job) == "cancelled":
+                exc = reply_jobs.Cancelled()
+        except Exception as outcome_error:
+            exc = outcome_error
+        pending.result.set_exception(exc)
+        raise exc
+
     future = None
     with reply_jobs.work(job, trace=trace):
         try:
@@ -493,23 +521,32 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
             reply_jobs.remaining()
             if not model_available:
                 raise TouchUnavailable()
-            job.deadline = time.monotonic() + TOUCH_TIMEOUT_S
+            started = time.monotonic()
+            client = chat._reply_llm()
+            local = chat._is_local(client)
+            job.deadline = started + (reply_jobs.REPLY_DEADLINE_S if local else TOUCH_TIMEOUT_S)
+            job.interrupt_model = local
             job.publish("thinking")
 
-            def generate():
-                with reply_jobs.work(job, trace=trace):
-                    reply_jobs.remaining()
-                    return _generate(conversation_id, pending, job.deadline)
+            if local:
+                pack, _ = _generate(conversation_id, pending, job.deadline, client=client)
+            else:
+                def generate():
+                    with reply_jobs.work(job, trace=trace):
+                        reply_jobs.remaining()
+                        return _generate(conversation_id, pending, job.deadline)
 
-            future = _generation.submit(generate)
-            future.add_done_callback(lambda _: pending.generated.set())
-            if not pending.generated.wait(reply_jobs.remaining()):
-                raise TimeoutError("Touch reaction timed out")
-            reply_jobs.remaining()
-            pack, _ = future.result()
+                future = _generation.submit(generate)
+                future.add_done_callback(lambda _: pending.generated.set())
+                if not pending.generated.wait(reply_jobs.remaining()):
+                    raise TimeoutError("Touch reaction timed out")
+                pack, _ = future.result()
+            translation_failed = local and not pack.assistant_reply_ENG
+            if not translation_failed:
+                reply_jobs.remaining()
             reply = _save(conversation_id, pending.bursts, pack.assistant_reply_ENG,
                           pack.assistant_reply_JPS, after_user_id=pending.after_user_id,
-                          deadline=job.deadline, retry_id=retry_id)
+                          deadline=None if translation_failed else job.deadline, retry_id=retry_id)
             trace("saved", duration_s=f"{time.monotonic() - trace.started:.2f}")
             job.publish("preparing_voice")
             pending.result.set_result(reply)
@@ -519,22 +556,13 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
                 pending.accepting = False
             pending.result.set_exception(exc)
             raise
+        except reply_jobs.Deadline:
+            fail(TimeoutError("Touch reaction timed out"))
         except Exception as exc:
-            if isinstance(exc, reply_jobs.Deadline):
-                exc = TimeoutError("Touch reaction timed out")
-            with _flight_lock:
-                pending.accepting = False
-            try:
-                if reply_jobs.fail(job) == "cancelled":
-                    exc = reply_jobs.Cancelled()
-            except Exception as outcome_error:
-                exc = outcome_error
-            pending.result.set_exception(exc)
-            raise exc
+            fail(exc)
         finally:
             reply_jobs.finish(job)
-            # The queue moves on at once, also after a time-out: a model call
-            # still hanging can only produce a late result, which is never saved.
+            # Cloud work that outlasts its wait cannot save a late result.
             if future is not None and not future.done():
                 future.cancel()
             release()

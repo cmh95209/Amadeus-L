@@ -3269,6 +3269,8 @@ def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=
                 continue
         item = _message_item(row)
         if touch_outcomes is not None:
+            if row[1] == "assistant" and row[16] is not None and row[5] and not row[2]:
+                item["translation_failed"] = True
             if row[18] is not None:
                 item["reply_outcome"] = row[18]
             if row[19] is not None:
@@ -3391,6 +3393,8 @@ def append_touch_reaction(conversation_id: int, spot: str, event: str, content: 
             return None
         if after_user_id is not None and _latest_real_user(c, conversation_id) != after_user_id:
             return None
+        if retry_id is not None and not _delete_touch_outcomes(c, conversation_id, retry_id):
+            return None
         c.execute(
             "INSERT INTO messages (role, content, conversation_id, touch, touch_detail, turn) "
             "VALUES ('user', ?, ?, ?, ?, " + _NEXT_TURN_SQL + ")",
@@ -3403,8 +3407,6 @@ def append_touch_reaction(conversation_id: int, spot: str, event: str, content: 
             (content, conversation_id, japanese, audio, spot, 0, conversation_id),
         )
         response_id = c.lastrowid
-        if retry_id is not None:
-            _delete_touch_outcomes(c, conversation_id, retry_id)
         c.execute(
             "UPDATE conversations SET updated_at = strftime('%Y-%m-%d %H:%M','now','localtime') WHERE id = ?",
             (conversation_id,),

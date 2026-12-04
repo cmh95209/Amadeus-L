@@ -1,15 +1,20 @@
 """Offline route and persistence coverage for both Live2D touch modes."""
 
+import asyncio
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime
 import json
 from pathlib import Path
 import sys
 from threading import Event
+from types import SimpleNamespace
 import time
 from unittest import TestCase
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
+
+import httpx
+import openai
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_greeting_regenerate import _Base, _FakeLLM  # noqa: E402
@@ -43,6 +48,200 @@ class TouchReactionTests(_Base):
 
     def cancel(self, job_id):
         return self.client.post(f"/conversations/{self.tab_a}/reply-jobs/{job_id}/cancel").json["state"]
+
+    @contextmanager
+    def local_model(self, *lines, language="en"):
+        dispatch = Mock(side_effect=[line if isinstance(line, Exception) else SimpleNamespace(content=line)
+                                     for line in lines])
+        model = SimpleNamespace(
+            invoke=dispatch, ainvoke=AsyncMock(side_effect=dispatch),
+            bind_tools=Mock(side_effect=AssertionError("Local touch offered a reply form")),
+        )
+        translator = SimpleNamespace(invoke=Mock(return_value=SimpleNamespace(content="That tickles.")))
+        translator.ainvoke = AsyncMock(side_effect=translator.invoke)
+        with self.patched(model), patch.object(self.chat, "_is_local", return_value=True), \
+                patch.object(self.chat.display_lang, "get", return_value=language), \
+                patch.object(self.chat, "_translation_llm", return_value=translator) as translation:
+            yield model, translator, translation
+
+    def test_local_touch_reuses_typed_system_prefix_and_translates_in_the_job(self):
+        spoken = "ちょっと、くすぐったいよ。"
+        jobs = self.api.reply_jobs
+        with self.local_model(spoken, spoken) as (model, translator, translation), \
+                patch.object(self.touch, "TOUCH_TIMEOUT_S", 0), \
+                patch.object(self.touch._generation, "submit") as submit, \
+                patch.object(self.chat, "_web_off_honesty_net", side_effect=lambda pack: pack):
+            context = self.memory.build_prompt_messages(conversation_id=self.tab_a)
+            self.chat.getResponsePackedVoiceFirst(context)
+
+            def translate(messages, *, timeout):
+                self.assertGreater(jobs.remaining(), 90)
+                self.assertGreater(timeout, 90)
+                self.assertLessEqual(timeout, 600)
+                self.assertIn(spoken, messages[0]["content"])
+                return SimpleNamespace(content="That tickles.")
+
+            translator.invoke.side_effect = translate
+            with closing(self.post(stream=True, live_reply=True, spot="neck")) as response:
+                frames = iter(response.response)
+                self.assertEqual(self.stream_event(frames)["phase"], "accepted")
+                events = [json.loads(frame[6:]) for frame in frames if frame.startswith(b"data: ")]
+            self.assertIn("writing_english", [event.get("step") for event in events])
+            self.assertEqual((events[-1]["phase"], events[-1]["response"]), ("reply", "That tickles."))
+            submit.assert_not_called()
+            translation.assert_called_once_with()
+            model.bind_tools.assert_not_called()
+            typed, touch = (call.args[0][0]["content"] for call in model.invoke.call_args_list)
+            rules = self.chat._lang_rules(self.chat._PLAIN_RULES_JA)["content"]
+            self.assertIn(rules, typed)
+            self.assertIn(rules, touch)
+            self.assertEqual(typed.partition(rules)[:2], touch.partition(rules)[:2])
+            self.assertNotIn("assistant_reply_JPS", touch)
+
+    def test_local_touch_skips_translation_for_japanese(self):
+        spoken = "ちょっと、くすぐったいよ。"
+        with self.local_model(spoken, language="ja") as (model, _, translation):
+            response = self.post(spot="neck")
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertEqual(response.json["response"], spoken)
+        model.invoke.assert_called_once()
+        translation.assert_not_called()
+
+    def test_local_touch_retries_unusable_line_then_records_failure(self):
+        original = self.rows()
+        with self.local_model("", "") as (model, _, translation):
+            with closing(self.post(spot="neck", stream=True, live_reply=True)) as response:
+                events = [json.loads(line[6:]) for line in response.get_data().splitlines()
+                          if line.startswith(b"data: ")]
+        self.assertEqual(events[-1]["status_code"], 502)
+        self.assertIn("asking_again", [event.get("step") for event in events])
+        self.assertEqual(model.invoke.call_count, 2)
+        translation.assert_not_called()
+        self.assertEqual(self.rows(), original)
+        outcome, = self.live_history()["touch_outcomes"]
+        self.assertEqual(outcome["outcome"], "failed")
+
+    def test_local_touch_sdk_timeout_reports_504_without_retry(self):
+        request = httpx.Request("POST", "https://model.example/v1/chat/completions")
+        for timeout in (openai.APITimeoutError(request=request), httpx.ReadTimeout("model timed out")):
+            with self.subTest(timeout=type(timeout).__name__), self.local_model(timeout) as (model, _, translation):
+                response = self.post(spot="neck")
+                self.assertEqual(response.status_code, 504, response.json)
+                self.assertEqual(response.json["message"], "Touch reaction timed out")
+                model.ainvoke.assert_awaited_once()
+                translation.assert_not_called()
+
+    def test_local_cancel_closes_the_model_request_and_unblocks_joined_and_queued_taps(self):
+        planning, planned, invoked, closed = Event(), Event(), Event(), Event()
+        plan_history = self.chat.context_window.plan_history
+        original = self.rows()
+        spoken = "ちょっと、くすぐったいよ。"
+        second_spoken = "はい、聞いてるわ。"
+
+        def plan(*args, **kwargs):
+            if not planning.is_set():
+                planning.set()
+                self.assertTrue(planned.wait(5))
+            return plan_history(*args, **kwargs)
+
+        async def invoke(messages, *, timeout):
+            if invoked.is_set():
+                self.assertTrue(closed.is_set(), "The queue advanced before the cancelled HTTP call closed")
+                return SimpleNamespace(content=second_spoken)
+            self.assertTrue(90 < timeout <= 600)
+            invoked.set()
+            try:
+                await asyncio.sleep(5)
+                return SimpleNamespace(content=spoken)
+            finally:
+                closed.set()
+
+        with self.local_model(language="ja") as (model, _, _), \
+                patch.object(self.chat.context_window, "plan_history", side_effect=plan), \
+                closing(self.post(stream=True, live_reply=True, spot="neck")) as first:
+            model.ainvoke.side_effect = invoke
+            first_frames = iter(first.response)
+            job = self.stream_event(first_frames)["job_id"]
+            self.assertTrue(planning.wait(3))
+            try:
+                with closing(self.post(stream=True, live_reply=True, spot="belly")) as joined:
+                    joined_frames = iter(joined.response)
+                    accepted = self.stream_event(joined_frames)
+                    self.assertTrue(accepted["joined"])
+                    self.assertEqual(accepted["job_id"], job)
+                    planned.set()
+                    self.assertTrue(invoked.wait(3))
+                    with closing(self.post(stream=True, live_reply=True, spot="neck")) as queued:
+                        queued_frames = iter(queued.response)
+                        self.assertFalse(self.stream_event(queued_frames)["joined"])
+                        self.assertEqual(self.cancel(job), "cancelled")
+                        self.assertTrue(closed.wait(2))
+                        self.assertTrue(any(b'"phase": "cancelled"' in frame for frame in first_frames))
+                        self.assertTrue(any(b'"phase": "cancelled"' in frame for frame in joined_frames))
+                        self.assertTrue(any(b'"phase": "reply"' in frame for frame in queued_frames))
+            finally:
+                planned.set()
+        self.assertEqual(len(self.rows()), len(original) + 2)
+        history = self.live_history()
+        self.assertEqual(history["messages"][-1]["japanese"], second_spoken)
+        self.assertEqual(history["touch_outcomes"][0]["outcome"], "cancelled")
+
+    def test_local_touch_translation_timeout_persists_and_can_translate_again(self):
+        spoken = "ちょっと、くすぐったいよ。"
+        jobs = self.api.reply_jobs
+
+        async def timeout(messages, **options):
+            jobs.active_job().deadline = time.monotonic() - 1
+            raise httpx.ReadTimeout("translation timed out")
+
+        with self.local_model(spoken) as (model, translator, _):
+            translator.ainvoke.side_effect = timeout
+            response = self.post(spot="neck")
+            self.assertEqual(response.status_code, 200, response.json)
+            self.assertEqual(response.json["japanese"], spoken)
+            self.assertTrue(response.json["speech_id"])
+            self.assertTrue(response.json["translation_failed"])
+            history = self.live_history()
+            self.assertEqual(history["touch_outcomes"], [])
+            self.assertTrue(history["messages"][-1]["translation_failed"])
+            assistant_id = response.json["response_id"]
+            fixed = self.client.post(f"/messages/{assistant_id}/translate")
+            self.assertEqual(fixed.json["response"], "That tickles.")
+            row = self.live_history()["messages"][-1]
+            self.assertNotIn("translation_failed", row)
+            self.assertEqual(row["japanese"], spoken)
+            model.ainvoke.assert_awaited_once()
+
+    def test_local_touch_cancellation_between_japanese_and_translation(self):
+        original = self.rows()
+        jobs = self.api.reply_jobs
+        write = self.chat._plain_reply
+
+        def write_then_cancel(*args, **kwargs):
+            line = write(*args, **kwargs)
+            self.assertEqual(jobs.cancel(self.tab_a, jobs.active_job().id), "cancelled")
+            return line
+
+        with self.local_model("ちょっと、くすぐったいよ。") as (_, _, translation), \
+                patch.object(self.chat, "_plain_reply", side_effect=write_then_cancel), \
+                closing(self.post(stream=True, live_reply=True, spot="neck")) as response:
+            self.assertIn(b'"phase": "cancelled"', response.get_data())
+        translation.assert_not_called()
+        self.assertEqual(self.rows(), original)
+
+    def test_retry_uses_recorded_mode_and_clears_the_outcome(self):
+        with self.local_model("", ""):
+            self.assertEqual(self.post().status_code, 502)
+        outcome, = self.live_history()["touch_outcomes"]
+        self.touch.save_mode("pre-recorded")
+        url = f"/conversations/{self.tab_a}/touch-outcomes/{outcome['id']}"
+        with patch.object(self.chat, "generate_touch_pack") as generate:
+            body = self.client.post(url).get_data()
+        generate.assert_not_called()
+        self.assertIn(b'"phase": "reply"', body)
+        self.assertIn(b'"audio_url": "/reaction_audio/', body)
+        self.assertEqual(self.live_history()["touch_outcomes"], [])
+        self.assertEqual(self.client.post(url).status_code, 404)
 
     def test_cancel_queued_touch_and_retry_the_saved_gesture(self):
         dispatched, release = Event(), Event()
@@ -1041,6 +1240,35 @@ class TouchReactionTests(_Base):
 
 
 class SingleCallClientTests(TestCase):
+    def test_async_single_request_closes_its_sdk_transport_on_timeout(self):
+        import llm
+        import reply_jobs
+
+        sdk = AsyncMock()
+        sdk.__aenter__.return_value = sdk
+        transport = object()
+        began = Event()
+
+        async def slow(*args, **kwargs):
+            began.set()
+            await asyncio.sleep(5)
+
+        core = SimpleNamespace(root_async_client=Mock(), model_copy=Mock())
+        core.root_async_client.with_options.return_value = sdk
+        core.model_copy.return_value = SimpleNamespace(ainvoke=AsyncMock(side_effect=slow))
+        with patch.object(llm.openai, "DefaultAsyncHttpxClient", return_value=transport):
+            with self.assertRaises((TimeoutError, asyncio.TimeoutError)):
+                reply_jobs.run_model_request(
+                    lambda: llm._ThoughtFreeChatOpenAI.ainvoke_single(
+                        core, ["Hello"], timeout=0.2,
+                    ), 0.2,
+                )
+        self.assertTrue(began.is_set())
+        core.root_async_client.with_options.assert_called_once_with(
+            http_client=transport, max_retries=0, timeout=0.2,
+        )
+        sdk.__aexit__.assert_awaited_once()
+
     def test_filtered_or_empty_provider_choices_fail_cleanly_on_one_request(self):
         import httpx
         import llm
@@ -1091,7 +1319,7 @@ class TouchBlockRetryTests(TestCase):
                 return SimpleNamespace(response_metadata={"finish_reason": "SAFETY"}, tool_calls=[])
             return good
 
-        fake_client = SimpleNamespace(bind_tools=lambda *a, **k: object())
+        fake_client = SimpleNamespace(bind_tools=Mock(return_value=object()))
         with patch.object(chat.store, "load_internal_context", return_value=""), \
                 patch.object(chat.store, "build_prompt_messages", return_value=Context([{"role": "user", "content": ""}])), \
                 patch.object(chat, "_reply_memory_block", return_value=""), \
@@ -1107,6 +1335,10 @@ class TouchBlockRetryTests(TestCase):
                     _time.monotonic() + 30, retries)
             except llm.TouchBlocked:
                 result = None
+        fake_client.bind_tools.assert_called_once()
+        tools, = fake_client.bind_tools.call_args.args
+        self.assertEqual([tool["function"]["name"] for tool in tools], ["AmadeusPack"])
+        self.assertEqual(fake_client.bind_tools.call_args.kwargs["tool_choice"], "required")
         lines = [str(c.args[0]) for c in printed.call_args_list if c.args]
         logged = [line for line in lines if " blocked attempt=" in line]
         self.assertEqual(sum(" model call started attempt=" in line for line in lines), len(calls))

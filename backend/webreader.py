@@ -34,7 +34,7 @@ from http import HTTPStatus
 
 import webdates
 import webfetch
-from reply_jobs import Cancelled, check_cancelled
+from reply_jobs import Cancelled, Deadline, check_cancelled
 
 # --- TUNABLES ---------------------------------------------------------------
 MAX_PAGES = 3            # pages read per search
@@ -480,11 +480,11 @@ def _safe_prefer(prefer, page) -> bool:
 
 
 def read_pages(question, query, pages, reader, deadline, today, page_chars,
-               parallel=1, progress=None, today_first=False, links=False) -> list:
+               parallel=1, progress=None, today_first=False, links=False, local=False) -> list:
     """One reader call per page (at most `parallel` at once) within the
     deadline. Returns the pages, each with "notes" (str or None) and "status"
-    ("notes" | "none" | "late" | "failed"). `links`: pages the user sent
-    (link_reader_rules, longer notes; no question -> the page's main points)."""
+    ("notes" | "none" | "late" | "failed"). Local requests run serially and
+    use the reader client's HTTP timeout. `links` uses the pasted-link rules."""
     check_cancelled()
     for p in pages:
         p["notes"], p["status"] = None, "late"
@@ -502,40 +502,58 @@ def read_pages(question, query, pages, reader, deadline, today, page_chars,
         system = link_reader_rules(today, question) if links else None
         msgs = reader_messages(question, query, p, excerpt, today, system=system)
         remaining = _remaining(deadline)
-        if not links and remaining < MIN_READER_TIMEOUT:
+        if (local or not links) and remaining < MIN_READER_TIMEOUT:
             return None, "late", 0.0
         try:
             result = reader(msgs, max(MIN_READER_TIMEOUT, remaining))
-        except (Cancelled, ChatGPTError):
+        except (Cancelled, Deadline, ChatGPTError):
             raise
         except TimeoutError:
+            if local:
+                raise
             return None, "timed_out", time.monotonic() - start
         except Exception:
+            if local:
+                raise
             return None, "failed", time.monotonic() - start
         notes = (parse_notes(result, LINK_NOTES_MAX_LINES, LINK_NOTES_MAX_CHARS)
                  if links else parse_notes(result))
         return notes, "notes" if notes else "none", time.monotonic() - start
 
+    done = 0
+
+    def record(p, result):
+        nonlocal done
+        notes, status, seconds = result
+        p.update(notes=notes, status="failed" if links and status == "timed_out" else status)
+        if not links:
+            p["reader_seconds"] = seconds
+        done += 1
+        if progress:
+            progress("sorting", f"Picking out what matters ({done} of {len(pages)} pages)")
+
+    if local:
+        for p in pages:
+            check_cancelled()
+            record(p, work(p))
+        return pages
+
     pool = concurrent.futures.ThreadPoolExecutor(max_workers=max(1, int(parallel)))
     started = time.monotonic()
     futures = {pool.submit(copy_context().run, work, p): p for p in pages}
-    done = 0
     try:
         for fut in concurrent.futures.as_completed(futures, timeout=max(
                 LINK_READER_WAIT_FLOOR if links else 0, _remaining(deadline))):
             p = futures[fut]
             try:
-                notes, status, seconds = fut.result()
-                p.update(notes=notes, status="failed" if links and status == "timed_out" else status)
-                if not links:
-                    p["reader_seconds"] = seconds
-            except (Cancelled, ChatGPTError):
+                result = fut.result()
+            except (Cancelled, Deadline, ChatGPTError):
                 raise
             except Exception:
-                p["status"] = "failed"
-            done += 1
-            if progress:
-                progress("sorting", f"Picking out what matters ({done} of {len(pages)} pages)")
+                result = None, "failed", 0.0
+            record(p, result)
+    except Deadline:
+        raise
     except concurrent.futures.TimeoutError:
         check_cancelled()
         for p in pages:

@@ -4,7 +4,8 @@ import json
 from pathlib import Path
 import sys
 import threading
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -48,6 +49,18 @@ class ReplyRecoveryTests(_FreshAppTests):
 
     def live_history(self):
         return self.client.post("/getMemory", json={"conversation_id": self.conv}).json["messages"]
+
+    def test_voice_first_text_wait_uses_the_remaining_reply_deadline(self):
+        turn = SimpleNamespace(pack=self.pack, job=self.jobs.Job(self.conv, None, 650),
+                               user_id=1, assistant_id=2, conv_id=self.conv,
+                               wait_en=Mock(return_value="Hi."))
+        with patch.object(self.api, "_register_speech"), \
+                patch.object(self.api.timing, "line_ready"), \
+                patch.object(self.memory, "load_message_doc_reads", return_value=[]), \
+                patch.object(self.api.time, "monotonic", return_value=100):
+            first, second = list(self.api._voice_first_events(turn, {}, 90))
+        self.assertEqual((first["phase"], second["phase"]), ("voice", "text"))
+        turn.wait_en.assert_called_once_with(timeout=550)
 
     def test_cancel_during_the_model_call_survives_reload_and_retry(self):
         started, release, late_finished = threading.Event(), threading.Event(), threading.Event()

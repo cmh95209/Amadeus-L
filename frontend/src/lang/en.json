@@ -1,4 +1,5 @@
 {
+  "error.touch_retry_requires_natural": "Switch to Natural to retry this touch.",
  "page": {
   "Tap to hear her": "Tap to hear her",
   "Loading her voice...": "Loading her voice...",

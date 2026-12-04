@@ -221,6 +221,18 @@ class ReadPagesTests(unittest.TestCase):
         self.assertEqual(out[0]["notes"], "- Skirk and Escoffier until Nov 3")
         self.assertIn("Picking out what matters (3 of 3 pages)", said)
 
+    def test_local_reader_leaves_the_timeout_to_the_request(self):
+        caller = threading.current_thread()
+
+        def reader(msgs, timeout):
+            self.assertIs(threading.current_thread(), caller)
+            self.assertTrue(90 < timeout <= 120)
+            raise TimeoutError("HTTP timeout")
+
+        with self.assertRaisesRegex(TimeoutError, "HTTP timeout"):
+            wr.read_pages("q", "q", self.pages(1), reader, time.monotonic() + 120,
+                          "d", 1000, local=True)
+
     def test_parallel_limit_is_respected(self):
         active, peak, lock = [0], [0], threading.Lock()
 

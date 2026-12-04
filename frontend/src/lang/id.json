@@ -1,4 +1,5 @@
 {
+  "error.touch_retry_requires_natural": "Beralih ke mode Natural untuk mencoba lagi sentuhan ini.",
  "page": {
   "Tap to hear her": "Ketuk untuk mendengarnya",
   "Loading her voice...": "Memuat suaranya...",

@@ -353,6 +353,9 @@ def _llm_error_response(exc: Exception):
 
 
 def _llm_error_message_plain(exc: Exception) -> str:
+    if reply_errors.is_timeout(exc):
+        return reply_errors.Coded(
+            "The model server took too long to respond. Is it busy or overloaded?", "error.timeout")
     try:
         import openai
         if isinstance(exc, openai.NotFoundError):
@@ -378,10 +381,6 @@ def _llm_error_message_plain(exc: Exception) -> str:
             return reply_errors.Coded(
                 f"Can't reach the model server at {llm._server_url()}. Is it running?",
                 "error.unreachable", {"url": llm._server_url()})
-        if isinstance(exc, openai.APITimeoutError):
-            return reply_errors.Coded(
-                "The model server took too long to respond. Is it busy or overloaded?",
-                "error.timeout")
         if isinstance(exc, openai.AuthenticationError):
             return _with_code(401, "key rejected",
                               "the API key was rejected. Check it in Settings.", kind="401")
@@ -519,7 +518,7 @@ def _silent_speech():
 # - the response is a two-event stream (text/event-stream):
 #     data: {"phase": "voice", "speech_id", "user_id", "assistant_id", "conversation_id"}
 #     data: {"phase": "text", "assistant_id", "response": "<English line>"}
-#   the second event is bounded (120 s); on timeout the Japanese line itself
+#   the second event follows the reply deadline. On timeout the Japanese line itself
 #   is the response, so the UI never shows an empty box
 # --- The web-ON reply as a live stream (2026-10-25) -----------------------------
 # A web-ON reply can take several seconds (search, reading the pages), so it
@@ -1345,18 +1344,20 @@ def _voice_first_events(turn, content, started):
     # In early-voice mode on a processor, English waits until speech finishes.
     # A rate limit can also put translation into its own background retry.
     pending = getattr(turn, "en_pending", None)
-    deadline = time.monotonic() + 300.0
+    deadline = getattr(getattr(turn, "job", None), "deadline", None)
+    if deadline is None:
+        deadline = time.monotonic() + reply_jobs.REPLY_DEADLINE_S
     if pending is not None:
         told = False
         while time.monotonic() < deadline:
-            if turn._en_event.wait(1.0):
+            if turn._en_event.wait(max(0, min(1.0, deadline - time.monotonic()))):
                 break
             if not told and pending.is_set():
                 told = True
                 yield {"phase": "text_pending", "assistant_id": turn.assistant_id}
-        english = turn.wait_en(timeout=0.1)
+        english = turn.wait_en(timeout=0)
     else:
-        english = turn.wait_en(timeout=180.0)
+        english = turn.wait_en(timeout=max(0, deadline - time.monotonic()))
     failed = bool(getattr(turn, "en_failed", False))
     incomplete = pending is not None and not turn._en_event.is_set()
     error = getattr(turn, "en_error", "")
@@ -1629,7 +1630,7 @@ def touch_reaction_setting():
     return jsonify({"value": value})
 
 
-def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=None,
+def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=None, on_cancel=None,
                   trace=None, retry_id=None):
     trace = trace or touch_reactions.TouchLog()
     try:
@@ -1637,17 +1638,21 @@ def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=N
             trace.received(burst.bursts, interrupted=burst.interrupted)
             if touch_reactions.has_menu_item(burst) or not touch_reactions.has_recording(burst.bursts[0].spot):
                 trace("failed", error_type="NoRecording")
+                if retry_id:
+                    return reply_errors.coded_fields(reply_errors.Coded(
+                        "Switch to Natural to retry this touch.", "error.touch_retry_requires_natural",
+                    )), 400
                 return {"message": "No recorded line for this spot"}, 400
             payload = _recorded_touch_payload(touch_reactions.recorded_reaction(
                 conversation_id, burst.bursts[0].spot, after_user_id=burst.after_user_id,
-                burst=burst.bursts[0],
+                burst=burst.bursts[0], retry_id=retry_id,
             ))
             trace("saved", duration_s=f"{time.monotonic() - trace.started:.2f}")
             return payload, 200
         available = memory.load_ceremony_state() == memory.CEREMONY_DONE and has_api_key()
         reply, owns_speech = touch_reactions.natural_reaction(
             conversation_id, burst, on_accepted=on_accepted, on_status=on_status, trace=trace,
-            retry_id=retry_id, model_available=available,
+            on_cancel=on_cancel, retry_id=retry_id, model_available=available,
         )
         if owns_speech:
             reply = {**reply, "speech_id": _mint_speech_id_text(reply["japanese"], reply["response_id"])}
@@ -1665,6 +1670,9 @@ def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=N
         trace("timed out")
         return {"message": "Touch reaction timed out"}, 504
     except Exception as exc:
+        if reply_errors.is_timeout(exc):
+            trace("timed out")
+            return {"message": "Touch reaction timed out"}, 504
         trace("failed", error_type=type(exc).__name__)
         return {"message": "Touch reaction failed"}, 503 if isinstance(exc, touch_reactions.TouchUnavailable) else 502
 
@@ -1679,17 +1687,24 @@ def _touch_terminal_event(payload, status_code):
 def _touch_stream(conversation_id, burst, mode, *, live=False, retry_id=None):
     events = queue.Queue()
     trace = touch_reactions.TouchLog()
+    cancelled = threading.Event()
 
     def accepted(detail, joined, job_id):
         events.put({"phase": "accepted", "touch_detail": detail, "joined": joined,
                     **({"job_id": job_id} if live else {})})
 
+    def on_cancel():
+        cancelled.set()
+        events.put(_touch_terminal_event({"cancelled": True}, 409))
+
     def runner():
         payload, status_code = _touch_result(
             conversation_id, burst, mode, on_accepted=accepted, trace=trace, retry_id=retry_id,
+            on_cancel=on_cancel,
             on_status=(lambda step, text: events.put(_status_event(step, text))) if live else None,
         )
-        events.put(_touch_terminal_event(payload, status_code))
+        if not cancelled.is_set():
+            events.put(_touch_terminal_event(payload, status_code))
 
     # The request can finish saving the pair even if the page closes its stream.
     threading.Thread(target=runner, daemon=True).start()
@@ -1747,7 +1762,7 @@ def touch_outcome(conv, outcome_id):
         abort(404)
     # A retry is a new reaction to the same gesture in the current chat.
     burst = touch_reactions.validate_burst({**saved, "after_user_id": memory.latest_user_message_id(conv)})
-    mode = touch_reactions.load_mode() if touch_reactions.has_menu_item(burst) else touch_reactions.NATURAL
+    mode = touch_reactions.load_mode()
     return _touch_stream(conv, burst, mode, live=True, retry_id=key)
 
 
@@ -2780,13 +2795,24 @@ def set_username():
 #       (rule for initials/kana, else ONE short model call, capped at 30 s)
 #       and saved; returns the reading ('' = none could be made - the user
 #       can type it). An existing reading is returned untouched.
+def _name_reading_error_response(exc):
+    if reply_errors.is_timeout(exc):
+        return jsonify(_error_json(exc)), 504
+    return _llm_error_response(exc)
+
+
 @application.route("/suggestUsernameReading", methods=["POST"])
 @chatgpt_llm.background_task
 def suggest_username_reading():
     name = memory.load_username()
     reading = memory.load_username_reading()
     if name and not reading and chatgpt_llm.background_allowed():
-        reading = chat.suggest_name_reading(name)
+        try:
+            reading = chat.suggest_name_reading(name)
+        except reply_jobs.Cancelled:
+            raise
+        except Exception as exc:
+            return _name_reading_error_response(exc)
         if reading:
             memory.save_username_reading(reading)
     return jsonify({"status": "ok", "username": name, "reading": reading})
@@ -2797,7 +2823,7 @@ def suggest_username_reading():
 # post: returns a suggested reading for it ('' = none could be made); saves
 #       NOTHING - the Settings "Suggest" button fills the box and Save then
 #       stores it (so Save makes no model call of its own). Initials / kana
-#       need no model call; otherwise one short call, capped at 30 s.
+#       need no model call; otherwise one request with the provider's timeout.
 @application.route("/suggestNameReading", methods=["POST"])
 def suggest_name_reading():
     data = request.get_json(silent=True)
@@ -2805,7 +2831,12 @@ def suggest_name_reading():
     if not isinstance(name, str):
         return jsonify({"message": "Missing 'name' field"}), 400
     name = name.strip()
-    reading = chat.suggest_name_reading(name) if name else ""
+    try:
+        reading = chat.suggest_name_reading(name) if name else ""
+    except reply_jobs.Cancelled:
+        raise
+    except Exception as exc:
+        return _name_reading_error_response(exc)
     return jsonify({"status": "ok", "name": name, "reading": reading})
 
 

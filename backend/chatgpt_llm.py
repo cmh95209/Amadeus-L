@@ -7,6 +7,7 @@ from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
 
+import httpx
 import requests
 from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
@@ -349,13 +350,39 @@ def _read_response(response):
         raise _response_error(error, response.status_code) or ChatGPTError(
             "ChatGPT couldn't answer this request. Please try again.")
     for event in _event_data(response):
-        kind = event.get("type")
-        if kind == "response.completed":
-            return event["response"]
-        if kind in ("error", "response.failed", "response.incomplete"):
-            error = (event.get("response") or {}).get("error") or event
-            raise _response_error(error) or ChatGPTError(
-                "ChatGPT couldn't finish its reply. Please try again.")
+        if (completed := _completed_response(event)) is not None:
+            return completed
+    raise ChatGPTError("ChatGPT's reply ended early. Please try again.")
+
+
+def _completed_response(event):
+    kind = event.get("type")
+    if kind == "response.completed":
+        return event["response"]
+    if kind in ("error", "response.failed", "response.incomplete"):
+        error = (event.get("response") or {}).get("error") or event
+        raise _response_error(error) or ChatGPTError(
+            "ChatGPT couldn't finish its reply. Please try again.")
+    return None
+
+
+async def _read_async_response(response):
+    if response.status_code != 200:
+        await response.aread()
+        return _read_response(response)
+    data = []
+    async for line in response.aiter_lines():
+        if line.startswith("data:"):
+            data.append(line[5:].lstrip(" "))
+        elif not line and data:
+            completed = _completed_response(json.loads("\n".join(data)))
+            if completed is not None:
+                return completed
+            data.clear()
+    if data:
+        completed = _completed_response(json.loads("\n".join(data)))
+        if completed is not None:
+            return completed
     raise ChatGPTError("ChatGPT's reply ended early. Please try again.")
 
 
@@ -393,6 +420,41 @@ class ChatGPTClient(ChatOpenAI):
     plan_timeout: float = REPLY_TIMEOUT
     plan_model: str | None = None
     single_call: bool = False
+
+    async def ainvoke_single(self, messages, *, timeout, **kwargs):
+        """Cloud triage has one HTTP attempt. The reply still owns session refresh."""
+        if not chatgpt_auth.session_lock.acquire(blocking=False):
+            raise TimeoutError("ChatGPT session is busy")
+        try:
+            _check_background()
+            token = chatgpt_auth.cached_access_token()
+            if token is None:
+                raise TimeoutError("ChatGPT session needs refresh")
+            generation = chatgpt_auth.session_generation()
+            choices = selection()
+        finally:
+            chatgpt_auth.session_lock.release()
+        payload = self._get_request_payload(self._convert_input(messages).to_messages(), **kwargs)
+        model = self.plan_model or choices["model"] or self.model_name
+        effort = choices["level"] if self.use_saved_reasoning else DEFAULT_LEVEL
+        headers = {"Authorization": f"Bearer {token}", "Accept": "text/event-stream"}
+        try:
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                async with client.stream("POST", RESPONSES_URL, headers=headers,
+                                         json=_response_body(payload, model, effort)) as response:
+                    completed = await _read_async_response(response)
+        except _RejectedToken:
+            raise TimeoutError("ChatGPT session needs refresh") from None
+        except chatgpt_auth.ChatGPTSignInError as exc:
+            if not chatgpt_auth.session_lock.acquire(blocking=False):
+                raise safe_auth_error(exc) from None
+            try:
+                if isinstance(exc, _WithdrawnScope):
+                    chatgpt_auth.discard_session(token, generation)
+                raise _call_error(exc, generation) from None
+            finally:
+                chatgpt_auth.session_lock.release()
+        return _chat_result(completed, token).generations[0].message
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         _check_background()

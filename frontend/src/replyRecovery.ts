@@ -149,6 +149,15 @@ export function rememberDisplayedConversation(id: number) {
   try { sessionStorage.setItem(CONVERSATION_KEY, String(id)); } catch { /* Storage can be unavailable. */ }
 }
 
+export async function replyStatusBeforeSend(conversation: number, requestId?: string): Promise<ReplyStatus> {
+  try {
+    return await getReplyStatus(conversation, requestId);
+  } catch {
+    // The send route still guards against overlapping replies.
+    return { busy: false, state: "unknown" };
+  }
+}
+
 export async function waitForReply(
   conversation: number, pending: PendingTurn | null, onBusy: (status: ReplyStatus) => void, signal?: AbortSignal,
 ) {

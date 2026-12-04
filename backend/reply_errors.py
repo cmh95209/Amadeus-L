@@ -27,6 +27,27 @@ from __future__ import annotations
 import re
 import threading
 
+
+_TIMEOUT_NAMES = frozenset({
+    "APITimeoutError", "TimeoutException", "ConnectTimeout", "ReadTimeout",
+    "WriteTimeout", "PoolTimeout", "Timeout", "TimeoutError", "ServerTimeoutError",
+})
+
+
+def is_timeout(exc):
+    """Find timeouts from the model SDK, its transports, and their wrappers."""
+    pending, seen = [exc], set()
+    while pending:
+        error = pending.pop()
+        if error is None or id(error) in seen:
+            continue
+        seen.add(id(error))
+        if isinstance(error, TimeoutError) or any(
+                cls.__name__ in _TIMEOUT_NAMES for cls in type(error).__mro__):
+            return True
+        pending.extend((error.__cause__, error.__context__))
+    return False
+
 # --- TUNABLES -----------------------------------------------------------------
 REASON_MAX_CHARS = 120          # the provider's own sentence, trimmed to this
 GENERIC_SERVER = "the model server"   # when the provider has no known name

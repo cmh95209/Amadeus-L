@@ -1,4 +1,5 @@
 {
+  "error.touch_retry_requires_natural": "Wechsle zu „Natürlich“, um diese Berührung erneut zu versuchen.",
  "page": {
   "Tap to hear her": "Tippen, um sie zu hören",
   "Loading her voice...": "Ihre Stimme wird geladen...",

@@ -539,8 +539,8 @@ def _plain_fallback(client, messages, model: str, started: float, kind: str,
 
 def test_model(pid: str, address: str = "", model: str = "") -> dict:
     """The Settings "Test" button: one short message through the chosen
-    model, in Amadeus's own reply format (the forced tool call her real
-    replies use) - so it proves the provider, the key and the model work
+    model, using the same plain Japanese or structured output as her replies.
+    This checks that the provider, the key and the model work
     for HER, not just that the model list loads. Nothing is saved or
     changed: no key, provider, model or client of the running app is
     touched. ValueError for an unknown provider id.
@@ -601,23 +601,39 @@ def test_model(pid: str, address: str = "", model: str = "") -> dict:
                             model, started)
 
     client = llm.client_for(base_url, key, model)
+    local = chat._is_local(client)
     messages = [
         {"role": "system",
          "content": "You are Amadeus. This is a connection test. Reply with one short greeting."},
         {"role": "user", "content": "Hello"},
     ]
+    if local:
+        messages = [chat._lang_rules(chat._PLAIN_RULES_JA), messages[-1]]
     try:
-        result = chat._structured(client, chat.AmadeusPack, messages)
+        if local:
+            result = chat._plain_jps(client, messages, strict=True)
+        else:
+            result = chat._structured(client, chat.AmadeusPack, messages)
+    except (chat.reply_jobs.Cancelled, chat.reply_jobs.Deadline):
+        raise
     except Exception as exc:
         if _http_status(exc) is not None:
             return _classify_http(exc, model, started, row["kind"], no_key_saved)
         if _is_network_error(exc):
             return _test_result(False, "unreachable", "Could not reach the server.", model, started)
+        if local:
+            if isinstance(exc, chat.NoModelReply):
+                return _test_result(False, "error", "The test failed: the model did not answer.", model, started)
+            if isinstance(exc, ValueError):
+                return _test_result(False, "wrong_format",
+                                    "The model answers, but not in the form Amadeus needs.",
+                                    model, started)
+            return _test_result(False, "error", "The test failed: the model did not answer.", model, started)
         # A non-HTTP failure (often the tool format itself): the model may
         # still answer in plain text - one plain call tells the two apart.
         return _plain_fallback(client, messages, model, started, row["kind"],
                                no_key_saved)
-    if result is not None and _pack_speaks(result):
+    if result is not None and (local or _pack_speaks(result)):
         return _test_result(True, "ok",
                             f"Works with Amadeus. {model} replied in {time.time() - started:.1f} s.",
                             model, started)

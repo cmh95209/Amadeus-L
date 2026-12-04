@@ -1,6 +1,7 @@
 """Offline coverage for the menu's trust gates and the shared touch flow."""
 
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 from test_greeting_regenerate import _Base
 
@@ -111,7 +112,8 @@ class TouchMenuTests(_Base):
         self.assertIn(b'"message": "Unknown touch spot"', self.client.post(retry_path).get_data())
         self.touch.stats.set_stat("trust", 60)
         self.touch.save_mode("pre-recorded")
-        self.assertIn(b'"message": "No recorded line for this spot"', self.client.post(retry_path).get_data())
+        self.assertIn(b'"message_key": "error.touch_retry_requires_natural"',
+                      self.client.post(retry_path).get_data())
         self.touch.save_mode("natural")
         with patch.object(self.chat, "generate_touch_pack", side_effect=self.generated):
             retry = self.client.post(retry_path)
@@ -121,3 +123,26 @@ class TouchMenuTests(_Base):
         self.assertIn(b'"hold_ms": 2500', body)
         history = self.client.post("/getMemory", json={"conversation_id": self.tab_a}).json
         self.assertEqual(history["touch_outcomes"], [])
+
+    def test_local_menu_gesture_and_retry_use_plain_dialogue(self):
+        japanese = "ネクタイを直してくれたのね。"
+        model = SimpleNamespace(
+            bind_tools=Mock(side_effect=AssertionError("A local gesture offered the reply form")),
+            ainvoke=AsyncMock(side_effect=[SimpleNamespace(content=""), SimpleNamespace(content=""),
+                                          SimpleNamespace(content=japanese)]),
+        )
+        with self.patched(model), patch.object(self.chat, "_is_local", return_value=True), \
+                patch.object(self.chat.display_lang, "get", return_value="ja"), \
+                patch.object(self.chat, "_translation_llm") as translate:
+            gesture = self.gesture("menu:tie", hold_ms=MENU_HOLD_MS)
+            self.assertEqual(self.post_touch(gesture).status_code, 502)
+            history = self.client.post("/getMemory", json={"conversation_id": self.tab_a}).json
+            outcome, = history["touch_outcomes"]
+            retry = self.client.post(f"/conversations/{self.tab_a}/touch-outcomes/{outcome['id']}")
+            self.assertIn(b'"phase": "reply"', retry.get_data())
+        self.assertEqual(model.ainvoke.await_count, 3)
+        retry_prompt = model.ainvoke.call_args.args[0]
+        self.assertIn("tie", str(retry_prompt))
+        self.assertIn("2.5 seconds", str(retry_prompt))
+        model.bind_tools.assert_not_called()
+        translate.assert_not_called()

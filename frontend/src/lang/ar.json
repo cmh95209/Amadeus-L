@@ -1,4 +1,5 @@
 {
+  "error.touch_retry_requires_natural": "بدّل إلى وضع التفاعل الطبيعي لإعادة محاولة هذه اللمسة.",
  "page": {
   "Tap to hear her": "اضغط لسماعها",
   "Loading her voice...": "جارٍ تحميل صوتها...",

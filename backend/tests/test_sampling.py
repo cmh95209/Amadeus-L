@@ -158,6 +158,7 @@ class SamplingClientTests(SamplingBase):
                 self.assertEqual(touch.max_tokens, normal.max_tokens)
                 self.assertEqual(touch.extra_body, normal.extra_body)
                 self.assertEqual(touch.request_timeout, normal.request_timeout)
+                self.assertEqual(normal.max_retries, 0)
                 self.assertEqual(touch.max_retries, 0)
 
     def test_touch_reuses_chatgpt_reasoning_and_timeout(self):

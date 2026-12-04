@@ -1306,13 +1306,13 @@ class ReplyFlowTests(TempStore):
             def bind_tools(self, tools, tool_choice=None):
                 return self
 
-            def invoke(self, convo):
+            async def ainvoke(self, convo, *, timeout):
                 captured["convo"] = convo
-                raise RuntimeError("stop here")
+                return SimpleNamespace(content="", tool_calls=[])
         msgs = [{"role": "user", "content": [
             {"type": "text", "text": "is it raining there?"},
             {"type": "image_url", "image_url": {"url": "data:x"}}]}]
-        with patch.object(chat, "_invoke_forced", lambda llm, convo: T().invoke(convo)):
+        with patch.object(store, "load_town", return_value=""):
             chat._web_triage(T(), msgs)
         user_lines = [m["content"] for m in captured["convo"] if m["role"] == "user"]
         self.assertIn("is it raining there?", user_lines)

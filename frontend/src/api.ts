@@ -51,6 +51,7 @@ export type MemoryMessage = {
   is_aside?: boolean;
   is_touch?: boolean;
   touch_detail?: TouchDetail[];
+  translation_failed?: boolean;
   /** Your message's pictures (user rows). */
   attachments?: PictureInfo[];
   /** Screen-only: her voice started before the English line arrived. */
@@ -467,8 +468,9 @@ export async function translateMessage(messageId: number): Promise<string> {
 export function untranslatedState(m: MemoryMessage): "pending" | "failed" | null {
   if (m.role === "user" || !m.japanese || m.translating) return m.translation === "pending" ? "pending" : null;
   if (m.translation) return m.translation;
+  if (m.translation_failed) return "failed";
   const text = (m.content || "").trim();
-  if (!text || text === m.japanese.trim()) return "failed";
+  if (!text || (!m.is_touch && text === m.japanese.trim())) return "failed";
   return null;
 }
 
@@ -945,9 +947,12 @@ type TouchAccepted = { detail: TouchDetail[]; joined: boolean; jobId?: string };
 export type TouchReply = {
   reply: MessageReply & { assistantId: number; userId: number; japanese: string };
   detail?: TouchDetail[];
+  translationFailed?: boolean;
 };
 type TouchSuperseded = { superseded: true; mode?: TouchMode };
 type TouchResult = TouchReply | TouchSuperseded;
+
+export class TouchRetryRequiresNatural extends Error {}
 
 type TouchEvent = {
   phase?: string;
@@ -958,11 +963,13 @@ type TouchEvent = {
   event_id?: number;
   conversation_id?: number;
   japanese?: string;
+  translation_failed?: boolean;
   audio_url?: string;
   speech_id?: string;
   superseded?: boolean;
   mode?: unknown;
   message?: string;
+  message_key?: string;
   job_id?: string;
   step?: string;
   text?: string;
@@ -992,7 +999,8 @@ function readTouchReply(data: TouchEvent, conversationId: number): TouchReply {
     assistantId: data.response_id,
     conversationId,
     audioRelUrl,
-  }, detail: Array.isArray(data.touch_detail) ? data.touch_detail : undefined };
+  }, detail: Array.isArray(data.touch_detail) ? data.touch_detail : undefined,
+    ...(data.translation_failed === true ? { translationFailed: true } : {}) };
 }
 
 export async function readTouchStream(
@@ -1019,6 +1027,9 @@ export async function readTouchStream(
       case "superseded":
         return readTouchSuperseded(event);
       case "error":
+        if (event.message_key === "error.touch_retry_requires_natural") {
+          throw new TouchRetryRequiresNatural(codedMessage(event, "Touch reaction failed"));
+        }
         throw new Error(codedMessage(event, "Touch reaction failed"));
     }
   }

@@ -51,6 +51,40 @@ def plan_mode(monkeypatch, tmp_path):
     return http
 
 
+def test_bounded_plan_triage_uses_the_responses_endpoint_without_refresh(plan_mode, monkeypatch):
+    tool = {"type": "function", "function": {
+        "name": "WebTriagePack", "description": "Classify the message",
+        "parameters": {"type": "object", "properties": {}},
+    }}
+    requests_seen = []
+    body = {"type": "response.completed", "response": {"output": [{
+        "type": "function_call", "name": "WebTriagePack", "arguments": "{}", "call_id": "call-test",
+    }]}}
+
+    async def respond(request):
+        requests_seen.append((str(request.url), json.loads(request.content)))
+        return plan.httpx.Response(200, content=f"data: {json.dumps(body)}\n\n".encode())
+
+    async_client = plan.httpx.AsyncClient
+    transport = plan.httpx.MockTransport(respond)
+    monkeypatch.setattr(plan.httpx, "AsyncClient", lambda **options: async_client(transport=transport, **options))
+    monkeypatch.setattr(chatgpt_auth, "cached_access_token", Mock(return_value="fixture-session"))
+    client = plan.client()
+    reply = plan.reply_jobs.run_model_request(
+        lambda: client.ainvoke_single(
+            [{"role": "user", "content": "Hello"}], timeout=1,
+            tools=[tool], tool_choice="required",
+        ), 1,
+    )
+    assert reply.tool_calls[0]["name"] == "WebTriagePack"
+    assert len(requests_seen) == 1
+    url, supplied = requests_seen[0]
+    assert url == plan.RESPONSES_URL
+    assert supplied["tool_choice"] == "required"
+    chatgpt_auth.access_token.assert_not_called()
+    plan_mode.assert_not_called()
+
+
 def test_responses_body_forced_tool_and_token_rotation(plan_mode):
     tool = {"type": "function", "function": {
         "name": "answer", "description": "Her reply",

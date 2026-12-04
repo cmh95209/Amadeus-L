@@ -8,7 +8,7 @@ import { guessDevice, parseDevice, saveDevicePreference, currentDevice } from ".
 import {
   beginPendingTurn, editPendingTurn, keepSentDevice, markNotSent, optimisticUserMessage, pendingResend,
   readPendingTurns, reconcilePendingTurns, removePendingTurn, unansweredUserMessageId,
-  waitForReply, withNotSentMessages,
+  replyStatusBeforeSend, waitForReply, withNotSentMessages,
 } from "../src/replyRecovery";
 
 assert.equal(guessDevice("remote.example", "Mobile Safari"), "phone");
@@ -104,6 +104,28 @@ assert.equal(unansweredUserMessageId([
 assert.equal(unansweredUserMessageId([{ ...savedQuestion, reply_outcome: "dismissed" }]), undefined);
 
 const previousFetch = globalThis.fetch;
+try {
+  for (const failure of [new DOMException("Status request timed out", "AbortError"), new TypeError("Network error")]) {
+    const calls: string[] = [];
+    globalThis.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      calls.push(path);
+      if (path.endsWith("/reply-status")) throw failure;
+      assert.equal(init?.method, "POST");
+      assert.equal(JSON.parse(String(init?.body)).request_id, id);
+      return Response.json({ code: "reply_busy" }, { status: 409 });
+    };
+    const status = await replyStatusBeforeSend(4, id);
+    assert.deepEqual(status, { busy: false, state: "unknown" });
+    await assert.rejects(sendMessage(draft.text, {}, draft.attachments, false, {
+      conversationId: 4, requestId: id,
+    }), (error) => error instanceof ReplyConflict && error.code === "reply_busy");
+    assert.deepEqual(calls, ["/conversations/4/reply-status", "/"]);
+  }
+} finally {
+  globalThis.fetch = previousFetch;
+}
+
 const requests: { path: string; body?: string }[] = [];
 let polls = 0;
 let busy = false;

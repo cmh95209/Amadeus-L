@@ -42,6 +42,9 @@ class _Db(unittest.TestCase):
         self._p_act = patch.object(store, "PATH_TO_ACTIVE_CONV",
                                    str(Path(self._dir.name) / "active_conversation.txt"))
         self._p_act.start()
+        plan = patch.object(chat, "web_reading_plan", return_value=("reader", 1, None, False))
+        plan.start()
+        self.addCleanup(plan.stop)
 
     def tearDown(self):
         self._p_act.stop()
@@ -215,7 +218,7 @@ class IndexAndRereadTests(_Db):
         chat._begin_turn_sources(1)
         seen = []
 
-        def read(query, results, source):
+        def read(query, results, source, *, plan):
             seen.append([r["url"] for r in results])
             source["mode"], source["used"] = "reader", ["https://prydwen.gg/banners"]
             return "fresh notes block", [dict(PAGES[0], notes="- Mitya next, Nov 4")]

@@ -61,6 +61,9 @@ class FakeBound:
     def bind(self, **kwargs):
         return self  # the tool_choice downgrade is a no-op in the fake
 
+    async def ainvoke(self, convo, **kwargs):
+        return self.invoke(convo)
+
 
 class FakeLLM:
     def __init__(self, handler, log, triage=None):

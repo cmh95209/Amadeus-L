@@ -1,4 +1,5 @@
 {
+  "error.touch_retry_requires_natural": "Chuyển sang chế độ Tự nhiên để thử lại thao tác chạm này.",
  "page": {
   "Tap to hear her": "Chạm để nghe cô ấy nói",
   "Loading her voice...": "Đang tải giọng cô ấy...",

@@ -1,4 +1,5 @@
 {
+  "error.touch_retry_requires_natural": "请切换到自然模式，再重试这次触碰。",
  "page": {
   "Tap to hear her": "轻触听她说话",
   "Loading her voice...": "正在加载她的声音...",

@@ -18,6 +18,7 @@ writes it in her Japanese line and (b) swapped in by the TTS rewriter
 import sys
 import unittest
 from pathlib import Path
+from threading import current_thread
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -78,6 +79,41 @@ class _SuggestHelpers:
 
 
 class SuggestTests(_SuggestHelpers, _FreshAppTests):
+    def test_saved_name_local_failure_returns_json_and_leaves_reading_empty(self):
+        self.memory.save_username("Alex")
+        for error, status in ((TimeoutError("HTTP timeout"), 504), (RuntimeError("Model unavailable"), 502)):
+            with self.subTest(status=status):
+                fake, calls = self._fake(error=error)
+                with patch.object(self.chat, "_is_local", return_value=True), \
+                        patch.object(self.chat, "get_llm", return_value=fake):
+                    res = self.client.post("/suggestUsernameReading")
+                self.assertEqual(res.status_code, status)
+                self.assertIsInstance(res.json["message"], str)
+                if status == 504:
+                    self.assertEqual(res.json["message_key"], "error.timeout")
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(self.memory.load_username_reading(), "")
+
+    def test_local_request_uses_the_http_timeout_in_the_calling_thread(self):
+        caller = current_thread()
+        fake, calls = self._fake("アレックス")
+        invoke = fake.invoke
+
+        def answer(messages):
+            self.assertIs(current_thread(), caller)
+            return invoke(messages)
+
+        fake.invoke = answer
+        with patch.object(self.chat, "_is_local", return_value=True), \
+                patch.object(self.chat, "reply_timeout", return_value=600), \
+                patch.object(self.chat, "get_llm", return_value=fake) as client:
+            self.assertEqual(self.chat.suggest_name_reading("Alex"), "アレックス")
+            self.assertEqual(client.call_args.kwargs["single_call_timeout"], 600)
+            self.assertEqual(len(calls), 1)
+            fake.invoke = self._fake(error=TimeoutError("HTTP timeout"))[0].invoke
+            with self.assertRaisesRegex(TimeoutError, "HTTP timeout"):
+                self.chat.suggest_name_reading("Alex")
+
     def test_model_reading_is_saved(self):
         self.memory.save_username("Alex")
         fake, calls = self._fake("「アレックス」")
@@ -129,6 +165,21 @@ class SuggestButtonTests(_SuggestHelpers, _FreshAppTests):
         self.assertEqual(len(calls), 1)
         self.assertEqual(self.memory.load_username(), "")
         self.assertEqual(self.memory.load_username_reading(), "")
+
+    def test_local_failure_is_a_json_error(self):
+        fake, calls = self._fake(error=TimeoutError("HTTP timeout"))
+        with patch.object(self.chat, "_is_local", return_value=True):
+            res = self._button(fake, {"name": "Alex"})
+        self.assertEqual(res.status_code, 504)
+        self.assertEqual(res.json["message_key"], "error.timeout")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(self.memory.load_username_reading(), "")
+
+        fake, _ = self._fake(error=RuntimeError("Model unavailable"))
+        with patch.object(self.chat, "_is_local", return_value=True):
+            res = self._button(fake, {"name": "Alex"})
+        self.assertEqual(res.status_code, 502)
+        self.assertIsInstance(res.json["message"], str)
 
     def test_initials_and_empty_need_no_call(self):
         fake, calls = self._fake("unused")

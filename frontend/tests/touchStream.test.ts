@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readTouchStream, ReplyCancelled, sendTouchReaction } from "../src/api";
+import { readTouchStream, ReplyCancelled, sendTouchReaction, TouchRetryRequiresNatural, untranslatedState } from "../src/api";
 import type { MemoryMessage } from "../src/api";
 import type { TouchBurst } from "../src/touchBursts";
 import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "../src/touchDelivery";
@@ -24,6 +24,32 @@ function openStream() {
     emit: (event: object) => push(`data: ${JSON.stringify(event)}\n\n`),
     close: () => controller.close(),
   };
+}
+
+{
+  const stream = openStream();
+  const result = readTouchStream(stream.response, conversation);
+  stream.emit({ ...saved, response: saved.japanese, speech_id: "touch-voice", translation_failed: true });
+  stream.close();
+  const touch = await result;
+  assert.ok("reply" in touch);
+  assert.match(touch.reply.speechUrl ?? "", /\/speech\/touch-voice$/);
+  const [, assistant] = savedTouchRows(conversation, touch);
+  assert.equal(assistant.japanese, saved.japanese);
+  assert.equal(assistant.content, "");
+  assert.equal(untranslatedState(assistant), "failed");
+  assert.equal(untranslatedState({ ...assistant, content: saved.response, translation_failed: undefined }), null);
+  assert.equal(untranslatedState({ ...assistant, content: saved.japanese, translation_failed: undefined }), null);
+}
+
+{
+  const stream = openStream();
+  const result = readTouchStream(stream.response, conversation);
+  stream.emit({ phase: "error", status_code: 400, message_key: "error.touch_retry_requires_natural",
+    message: "Switch to Natural to retry this touch." });
+  stream.close();
+  await assert.rejects(result, (error) => error instanceof TouchRetryRequiresNatural &&
+    /Switch to Natural to retry this touch/.test(error.message));
 }
 
 function chatView() {

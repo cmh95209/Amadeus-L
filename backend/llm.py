@@ -9,6 +9,7 @@ from contextvars import copy_context
 from pathlib import Path
 from typing import ClassVar
 
+import openai
 import requests
 from langchain_openai import ChatOpenAI
 from openai import AsyncOpenAI
@@ -129,6 +130,7 @@ def autodetect_url() -> str:
 BUILTIN_MAX_TOKENS = 1536
 REPLY_TIMEOUT = 600.0
 THINKING_REPLY_TIMEOUT = 240.0
+TEST_CLOUD_TIMEOUT_S = 30.0
 
 _LLM_CACHE = {}
 _LLM_CACHE_URL = {}
@@ -321,11 +323,8 @@ def _right_now_note_as_user(messages):
 
 class _ThoughtFreeChatOpenAI(ChatOpenAI):
     """ChatOpenAI whose replies never carry an inline Gemma 4 thought block
-    (builtin_llm.strip_thoughts). Every Amadeus call - chat, greetings,
-    tools, translations - goes through this one place (the app sends no
-    streaming or async calls through this client anywhere in backend/ - only
-    .invoke() - so _generate is the single entry point; _stream/async are
-    left alone).
+    (builtin_llm.strip_thoughts). Most calls go through _generate. Local touch
+    calls and cloud triage use one cancellable HTTP request.
 
     Cloud servers stall random requests for tens of seconds (measured 2026-11-12
     on the Google Vertex global endpoint: identical tiny requests answered in
@@ -373,6 +372,17 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             extra.setdefault("thinking_budget", extra.pop("thinking_budget_tokens"))
             payload["extra_body"] = extra
         return payload
+
+    async def ainvoke_single(self, messages, *, timeout, **kwargs):
+        # The cached model config is shared. The socket pool belongs to this
+        # request's event loop and is closed before the calling job continues.
+        async with self.root_async_client.with_options(
+            http_client=openai.DefaultAsyncHttpxClient(), max_retries=0, timeout=timeout,
+        ) as sdk:
+            client = self.model_copy(update={
+                "root_async_client": sdk, "async_client": sdk.chat.completions,
+            })
+            return await client.ainvoke(messages, timeout=timeout, **kwargs)
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         # Cloud servers: her "right now" note goes out as a user message, so
@@ -1428,17 +1438,19 @@ def _test_client_timeout(total):
 
 
 def client_for(base_url: str, api_key: str, model: str, reasoning: str = None,
-               timeout: float = 30.0, max_tokens: int = 200):
+               timeout: float | None = None, max_tokens: int = 200):
     """A one-off client for a chosen address (Settings -> Custom Model ->
     Test): built the same way as the real chat clients - per-host reasoning
     fields, the user's sampling settings, the thought-stripping wrapper - so
-    the test feels like a real reply. It never enters _LLM_CACHE and never
-    touches the configured server, and it asks for a short answer (30 s
-    total with a ~5 s connect ceiling, no retries, a small output cap).
+    the test feels like a real reply. It never enters _LLM_CACHE and asks for
+    a short answer with a ~5 s connect ceiling, no retries, and a small output
+    cap. Local generation has the normal reply timeout.
     reasoning=None = the user's "her replies" level.
     """
     if reasoning is None:
         reasoning = reasoning_for("replies")
+    if timeout is None:
+        timeout = reply_timeout(reasoning) if _is_local_host(base_url) else TEST_CLOUD_TIMEOUT_S
     if chatgpt_llm.active():
         return chatgpt_llm.client(use_saved_reasoning=reasoning != "off", timeout=timeout)
     if reasoning not in REASONING_LEVELS:

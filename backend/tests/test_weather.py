@@ -8,13 +8,16 @@ deterministic weather-intent detection, place extraction, and the loop
 wiring (live data fed as plain text; no place -> she asks; weather beats
 the explicit-search fast path; web OFF -> no weather call at all).
 """
+import asyncio
 import json
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from threading import current_thread
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -119,6 +122,9 @@ class FakeBound:
 
     def bind(self, **kwargs):
         return self
+
+    async def ainvoke(self, convo, **kwargs):
+        return self.invoke(convo)
 
 
 class FakeLLM:
@@ -614,13 +620,59 @@ class TriageRoutingTests(unittest.TestCase):
         fw.assert_called_once_with("Springfield")  # her own call did it
         self.assertEqual(pack.assistant_reply_ENG, "ok")
 
-    def test_timeout_guard(self):
-        def slow():
-            time.sleep(0.2)
-            return "late"
-        with self.assertRaises(TimeoutError):
-            chat._invoke_with_timeout(slow, timeout=0.05)
-        self.assertEqual(chat._invoke_with_timeout(lambda: 7, timeout=1), 7)
+    def test_cloud_triage_caps_the_entire_request_and_waits_for_it_to_close(self):
+        caller = current_thread()
+        closed = []
+
+        async def slow(messages, *, timeout):
+            self.assertIs(current_thread(), caller)
+            self.assertTrue(0 < timeout <= 0.2 + 1e-6)
+            try:
+                await asyncio.sleep(5)
+            finally:
+                closed.append(True)
+
+        request = SimpleNamespace(ainvoke_single=AsyncMock(side_effect=slow), invoke=Mock())
+        client = SimpleNamespace(bind_tools=Mock(return_value=request))
+        start = time.monotonic()
+        with patch.object(chat, "_TRIAGE_TIMEOUT_CLOUD", 0.2), patch.object(chat.store, "load_town", return_value=""):
+            self.assertIsNone(chat._web_triage(client, MESSAGES_WEATHER))
+        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(closed, [True])
+        client.bind_tools.assert_called_once_with([chat.WEB_TRIAGE_TOOL], tool_choice="required")
+        request.ainvoke_single.assert_awaited_once()
+        request.invoke.assert_not_called()
+
+    def test_local_triage_uses_plain_lines_and_reply_deadline(self):
+        caller = current_thread()
+        client = SimpleNamespace(bind=Mock(), bind_tools=Mock())
+        request = client.bind.return_value
+
+        def classify(messages, *, timeout):
+            self.assertIs(current_thread(), caller)
+            self.assertIn("plain key: value", messages[0]["content"])
+            if request.invoke.call_count == 1:
+                return FakeReply(content="I need to check the weather.")
+            return FakeReply(content=("wants_weather: yes.\nweather_place: Kuala Lumpur\n"
+                                      "wants_search: false\nsearch_topic: none\nwants_web_check: TRUE"))
+
+        request.invoke.side_effect = classify
+        jobs = chat.reply_jobs
+        job = jobs.Job(1, None, time.monotonic() + 240)
+        with patch.object(chat, "_is_local", return_value=True), \
+                patch.object(chat, "reply_timeout", return_value=600), \
+                patch.object(chat.store, "load_town", return_value=""), jobs.work(job):
+            route = chat._web_triage(client, MESSAGES_WEATHER)
+            timeout = client.bind.call_args.kwargs["timeout"]
+            self.assertTrue(200 < timeout <= 240)
+            self.assertEqual(request.invoke.call_count, 2)
+            self.assertEqual((route["weather"], route["place"], route["search"]),
+                             (True, "Kuala Lumpur", False))
+            self.assertFalse(route["check"])
+            request.invoke.side_effect = TimeoutError("HTTP timeout")
+            with self.assertRaisesRegex(TimeoutError, "HTTP timeout"):
+                chat._web_triage(client, MESSAGES_WEATHER)
+        client.bind_tools.assert_not_called()
 
 
 class FinalCallRobustnessTests(unittest.TestCase):

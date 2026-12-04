@@ -12,6 +12,7 @@ import re
 import threading
 import unicodedata
 import time
+import contextlib
 import concurrent.futures
 import difflib
 import inspect
@@ -874,7 +875,7 @@ def _is_clock_query(query) -> bool:
 # -> quick reading there. Her built-in model has 2 slots (-np 2): the reader
 # calls use slot 1 so slot 0 keeps her prompt (fast replies).
 # --- TUNABLES ---------------------------------------------------------------
-READ_BUDGET_LOCAL = 12       # seconds: fetching + reading, local / built-in
+READ_BUDGET_LOCAL = 120      # one uncached page on a slow local model, within the reply deadline
 READ_BUDGET_CLOUD = 10       # seconds: fetching + reading, cloud
 QUICK_TRIES = 2
 QUICK_STATE_TRIES = 3
@@ -1010,7 +1011,8 @@ def _read_results(query: str, results: list, source: dict, *, plan=None, deadlin
     """Read ranked search candidates, adding top-up hits to results when needed."""
     mode, parallel, pin, local = plan or web_reading_plan()
     if deadline is None:
-        deadline = time.monotonic() + (READ_BUDGET_LOCAL if local else READ_BUDGET_CLOUD)
+        budget = READ_BUDGET_LOCAL if local else READ_BUDGET_CLOUD
+        deadline = time.monotonic() + (reply_jobs.remaining(budget) if local else budget)
     reserve = webreader.READER_RESERVE_LOCAL if local else webreader.READER_RESERVE_CLOUD
     if mode == "quick":
         reserve = 0
@@ -1069,15 +1071,17 @@ def _read_results(query: str, results: list, source: dict, *, plan=None, deadlin
                 today = datetime.now().strftime("%Y-%m-%d")
                 try:
                     reader = _reader_call(pin)
-                except reply_jobs.Cancelled:
+                except (reply_jobs.Cancelled, reply_jobs.Deadline):
                     raise
                 except Exception:
+                    if local:
+                        raise
                     for p in fetched:
                         p["status"] = "failed"
                 else:
                     webreader.read_pages(question, query, fetched, reader, deadline, today,
                                          min(page_chars, SEARCH_READER_CHARS), parallel=parallel,
-                                         progress=_progress, today_first=state)
+                                         progress=_progress, today_first=state, local=local)
         reply_jobs.check_cancelled()
         if cards:
             preview_blocks.append(webreader.preview_block(preview_candidates, cards))
@@ -1517,11 +1521,14 @@ def _reread_lookup(lookup_id) -> str:
         _maybe_start_aside(lookup["query"])
         _progress("reading", "Re-reading " + _site_list(saved_pages[:webreader.MAX_PAGES]) + "...")
         ordered = sorted(results, key=lambda r: (r["url"] not in urls, r["rank"]))
+        plan = web_reading_plan()
         try:
-            extra, pages = _read_results(lookup["query"], ordered, source)
-        except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+            extra, pages = _read_results(lookup["query"], ordered, source, plan=plan)
+        except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
             raise
         except Exception:
+            if plan[-1]:
+                raise
             print(f"[Amadeus] Re-reading lookup #{lookup['id']} failed")
             extra, pages = "", []
         used = source.get("used") or []
@@ -1546,7 +1553,6 @@ def _reread_lookup(lookup_id) -> str:
 # found on a page. Each page is saved as a lookup ("link: <address>") with its
 # text, so a follow-up re-reads the saved text instead of downloading again,
 # and the same link within LINK_REUSE_SECONDS is not downloaded twice.
-LINK_BUDGET_LOCAL = 25       # seconds: opening + reading the links, local / built-in
 LINK_BUDGET_CLOUD = 18       # seconds, cloud
 LINK_READER_MAX_TOKENS = 700
 LINK_REUSE_SECONDS = 20 * 60
@@ -1620,13 +1626,13 @@ def _fetch_links(urls, deadline) -> dict:
 def _read_link_pages(question, pages, deadline) -> str:
     """Notes (reader mode) or best paragraphs (quick mode) for the opened
     pages -> the mode used. Fills each page's "notes" / "excerpt"."""
-    mode, parallel, pin, _local = web_reading_plan()
+    mode, parallel, pin, local = web_reading_plan()
     page_chars = min(webfetch.char_budget(store.text_context_budget()), LINK_PAGE_CHARS)
     if mode == "reader":
         today = datetime.now().strftime("%Y-%m-%d")
         webreader.read_pages(question, "", pages, _reader_call(pin, LINK_READER_MAX_TOKENS),
                              deadline, today, page_chars, parallel=parallel,
-                             progress=_progress, links=True)
+                             progress=_progress, links=True, local=local)
     share = max(1500, page_chars // max(1, len(pages)))
     for p in pages:
         if not p.get("notes") and p.get("status") != "none":
@@ -1707,7 +1713,7 @@ def _read_user_links(message) -> str:
         return ""
     question = _question_without_links(message)
     _, _, _, local = web_reading_plan()
-    deadline = time.monotonic() + (LINK_BUDGET_LOCAL if local else LINK_BUDGET_CLOUD)
+    deadline = time.monotonic() + (reply_jobs.remaining(READ_BUDGET_LOCAL) if local else LINK_BUDGET_CLOUD)
     # Links refused at once (a key in the link, an X profile) need no wait:
     # no hold-on line when nothing is going to be opened.
     refused = {u: r for u in links for r in [weblinks.refusal(u)] if r}
@@ -1783,7 +1789,7 @@ def _reread_link_lookup(lookup) -> str:
             "text": saved["text"], "via": lookup.get("engine"), "rank": 1, "pasted": url}
     _progress("notes", "Re-reading " + webreader._site(page["url"]) + "...")
     _, _, _, local = web_reading_plan()
-    deadline = time.monotonic() + (LINK_BUDGET_LOCAL if local else LINK_BUDGET_CLOUD)
+    deadline = time.monotonic() + (reply_jobs.remaining(READ_BUDGET_LOCAL) if local else LINK_BUDGET_CLOUD)
     _read_link_pages(question, [page], deadline)
     _record_source(_link_source(1, url, page, "ok" if (page.get("notes") or page.get("excerpt"))
                                 else "empty", lookup_id=lookup["id"], reused=True))
@@ -1873,7 +1879,7 @@ def _web_search_with_content(query: str) -> str:
     start = time.monotonic()
     plan = web_reading_plan()
     mode, _, _, local = plan
-    deadline = start + (SEARCH_WEB_BUDGET_LOCAL if local else SEARCH_WEB_BUDGET_CLOUD)
+    deadline = start + (reply_jobs.remaining(SEARCH_WEB_BUDGET_LOCAL) if local else SEARCH_WEB_BUDGET_CLOUD)
     reserve = webreader.READER_RESERVE_LOCAL if local else webreader.READER_RESERVE_CLOUD
     _note_search_engine(None)
     _turn.state_question = False
@@ -1894,33 +1900,33 @@ def _web_search_with_content(query: str) -> str:
         _progress("found", f"Found {len(results)} page{'s' if len(results) != 1 else ''}")
     extra, pages = "", []
     ranking = [] if SEARCH_EMBED_ORDER else None
-    cancelled = False
     try:
         if results:
-            if mode == "quick":
-                deadline = min(deadline, time.monotonic() + (READ_BUDGET_LOCAL if local else READ_BUDGET_CLOUD))
+            if local and mode == "reader":
+                deadline = time.monotonic() + reply_jobs.remaining(READ_BUDGET_LOCAL)
+            elif mode == "quick" and not local:
+                deadline = min(deadline, time.monotonic() + READ_BUDGET_CLOUD)
             extra, pages = _read_results(query, results, source, plan=plan, deadline=deadline,
                                          topups=_next_search_engines(source["engine"]), ranking=ranking)
         elif mode == "reader":
             source["topup_stop"] = ("time" if deadline - reserve - time.monotonic() < SEARCH_MIN_ENGINE_TIME
                                     else "limit")
-    except reply_jobs.Cancelled:
-        cancelled = True
-        raise
-    except chatgpt_llm.ChatGPTError:
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
         raise
     except Exception:
+        if local:
+            raise
         print("[Amadeus] Reading search result pages failed")
-    finally:
-        if not cancelled:
-            reply_jobs.check_cancelled()
-            if ranking is not None:
-                _log_search_ranking(ranking)
-            source["results"] = _source_results(results, [source["read"], *source.get("used", [])], pages)
-            if results:
-                _save_lookup(query, source, results, pages, extra)
-            _log_search_summary(source, len(results))
-            _progress("thinking", "Amadeus is thinking...")
+    reply_jobs.remaining()
+    if ranking is not None:
+        _log_search_ranking(ranking)
+    source["results"] = _source_results(results, [source["read"], *source.get("used", [])], pages)
+    if results:
+        reply_jobs.remaining()
+        _save_lookup(query, source, results, pages, extra)
+    _log_search_summary(source, len(results))
+    reply_jobs.remaining()
+    _progress("thinking", "Amadeus is thinking...")
     topup_text = _format_search_candidates(results[initial_count:]) if len(results) > initial_count else ""
     return "\n\n---\n\n".join(part for part in (text, topup_text, extra) if part)
 
@@ -2640,7 +2646,7 @@ def _translate_to_japanese(llm, text: str) -> str:
         }])
         jps = _clean_tts_text(_strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)))
         return jps if _speaks_japanese(jps) else ""
-    except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+    except (reply_jobs.Cancelled, TimeoutError, chatgpt_llm.ChatGPTError):
         raise
     except Exception as e:
         print("[Amadeus] Voice-first: Japanese repair failed:", repr(e))
@@ -2880,15 +2886,35 @@ def _is_local(client) -> bool:
         return False
 
 
-def _invoke_reply_model(client, messages):
-    """Discard a model response or error that arrives after cancellation."""
+def _invoke_reply_model(client, messages, *, single_request=None):
+    """Invoke with the job's timing and close cancellable requests in place."""
     reply_jobs.check_cancelled()
+    job = reply_jobs.active_job()
+    interrupt = bool(job and job.interrupt_model)
+    core, options = context_window._binding(client)
     cl = globals().get("call_log")
+    tag = (cl.tag("reply") if cl is not None and cl.current_job() == "other"
+           else contextlib.nullcontext())
     try:
-        if cl is not None and cl.current_job() == "other":
-            with cl.tag("reply"):
-                return client.invoke(messages)
-        return client.invoke(messages)
+        with tag:
+            if single_request is not None or interrupt:
+                limit = single_request if single_request is not None else getattr(core, "request_timeout", None)
+                timeout = reply_jobs.remaining(limit if isinstance(limit, (float, int)) else reply_timeout())
+                send = getattr(core, "ainvoke_single", None) or core.ainvoke
+                return reply_jobs.run_model_request(
+                    lambda: send(messages, **{**options, "timeout": timeout}), timeout, interrupt=interrupt,
+                )
+            if job is not None and _is_local(core):
+                limit = options.get("timeout", getattr(core, "request_timeout", None))
+                timeout = reply_jobs.remaining(limit if isinstance(limit, (float, int)) else reply_timeout())
+                return client.invoke(messages, timeout=timeout)
+            return client.invoke(messages)
+    except (reply_jobs.Cancelled, TimeoutError):
+        raise
+    except Exception as exc:
+        if reply_errors.is_timeout(exc):
+            raise TimeoutError("The model server took too long to respond") from exc
+        raise
     finally:
         reply_jobs.check_cancelled()
 
@@ -2949,11 +2975,18 @@ def _with_prompt_ids(pack, messages):
 _PLAIN_LABEL = re.compile(r"^\s*(?:JA|JP|Japanese|日本語|Amadeus|アマデウス)\s*[:：]\s*", re.I)
 
 
-def _plain_jps(client, messages) -> str:
+class NoModelReply(ValueError):
+    """The model returned no dialogue, including when it blocked the request."""
+
+
+def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=None,
+               strict=False) -> str:
     """One plain-text call for her Japanese line. Returns the cleaned line, or
     raises ValueError(reason) when it is unusable (empty, cut off at the output
     cap, no Japanese, markup/tool-call text, a long loop)."""
-    reply = _invoke_prompt(client, messages)
+    reply = initial_reply
+    if reply is None:
+        reply = _invoke_prompt(client, messages, deadline=deadline, refresh=refresh)
     owner = context_window.prompt_owner(messages)
     if owner is not None:
         messages = owner.last_history.messages
@@ -2963,20 +2996,25 @@ def _plain_jps(client, messages) -> str:
         text = text[1:-1].strip()
     meta = getattr(reply, "response_metadata", None) or {}
     why = _degenerate_field(text)
+    if getattr(reply, "tool_calls", None):
+        why = "unexpected tool call"
+    if str(meta.get("finish_reason") or "").lower() in ("content_filter", "safety", "prohibited_content"):
+        raise NoModelReply("plain reply was blocked")
     # Asked to "answer in English only", a small model may agree and write
     # English (2026-10-24, twice in a row -> the honest line). Her words are
     # kept: translated into her Japanese line (the English line shows anyway).
-    if (text and not why and meta.get("finish_reason") != "length"
+    if (not strict and text and not why and meta.get("finish_reason") != "length"
             and (not _speaks_japanese(text) or _mostly_english(text))):
         repaired = _translate_to_japanese(_translation_llm(), text)
         if repaired:
             print("[Amadeus] Plain reply was English - translated into her Japanese line")
             return repaired
     if not text:
-        why = "empty"
+        if not why:
+            raise NoModelReply("plain reply was empty")
     elif meta.get("finish_reason") == "length":
         why = why or "cut off at the output limit"
-    elif not _has_japanese_script(text):
+    elif not _has_japanese_script(text) or (strict and not _speaks_japanese(_clean_tts_text(text))):
         why = why or "no Japanese"
     elif _repeats_last_line(text, messages):
         why = why or "repeated her previous line"
@@ -2994,21 +3032,76 @@ def _repeats_last_line(text: str, messages) -> bool:
             and difflib.SequenceMatcher(None, prev.strip(), text.strip()).ratio() > 0.9)
 
 
-def _plain_reply(client, messages, label):
-    """_plain_jps with ONE retry. None = both attempts unusable (the caller
-    serves the honest line); a connection error that repeats is raised."""
+def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initial_reply=None,
+                 raise_unusable=False, strict=False, on_attempt=None):
+    """_plain_jps with one retry. Strict callers raise on an unusable result.
+    Other callers get None after two unusable lines and supply their own fallback."""
+    def refresh_prompt():
+        nonlocal messages
+        updated = refresh()
+        if updated is not None:
+            messages = updated
+        return updated
+
     for attempt in (1, 2):
         try:
-            return _plain_jps(client, messages)
-        except (reply_jobs.Cancelled, context_window.PromptTooLarge):
+            if on_attempt is not None:
+                reply_jobs.remaining()
+                on_attempt(attempt)
+            return _plain_jps(client, messages, deadline=deadline,
+                              refresh=refresh_prompt if refresh else None,
+                              initial_reply=initial_reply if attempt == 1 else None,
+                              strict=strict)
+        except (reply_jobs.Cancelled, TimeoutError, context_window.PromptTooLarge):
             raise
         except ValueError as exc:
             print(f"[Amadeus] {label}: plain reply attempt {attempt} unusable - {exc}")
+            if raise_unusable and attempt == 2:
+                raise
         except Exception as exc:
+            if reply_errors.is_timeout(exc):
+                raise
             print(f"[Amadeus] {label}: plain reply attempt {attempt} failed: {exc!r}")
             if attempt == 2:
                 raise
     return None
+
+
+def _plain_display_pack(jps, context_lines, *, keep_japanese=False):
+    """Translate a usable local reply within the same job as the spoken line."""
+    reply_jobs.check_cancelled()
+    japanese = _clean_tts_text(jps)
+    if not _speaks_japanese(japanese):
+        raise ValueError("No usable Japanese dialogue")
+    if _display_is_japanese():
+        return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=japanese)
+    reply_jobs.report("writing_english")
+    try:
+        reply_jobs.remaining()
+        display = _translate_reply_en(_translation_llm(), japanese, context_lines)
+        reply_jobs.remaining()
+        if not _display_line_ok(display, japanese) or _degenerate_field(display):
+            raise ValueError("No usable translation")
+        return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display)
+    except reply_jobs.Cancelled:
+        raise
+    except TimeoutError:
+        if not keep_japanese:
+            raise
+        print("[Amadeus] Touch translation timed out")
+    except Exception as exc:
+        if not keep_japanese:
+            raise
+        print("[Amadeus] Touch translation failed:", type(exc).__name__)
+    return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG="")
+
+
+def _plain_web_pack(client, messages, *, initial_reply=None):
+    japanese = _plain_reply(client, messages, "Web reply", initial_reply=initial_reply,
+                            raise_unusable=True)
+    context = context_window.prompt_owner(messages)
+    return _plain_display_pack(japanese, _voice_first_context_lines(
+        context if context is not None else messages))
 
 
 def _two_step_pack(client, messages, message_context, label) -> "AmadeusPack":
@@ -3025,7 +3118,7 @@ def _two_step_pack(client, messages, message_context, label) -> "AmadeusPack":
         reply_jobs.report("writing_english")
         en = _translate_reply_en(_translation_llm(), jps,
                                  _voice_first_context_lines(message_context))
-    except reply_jobs.Cancelled:
+    except (reply_jobs.Cancelled, reply_jobs.Deadline):
         raise
     except Exception as exc:
         print(f"[Amadeus] {label}: English line failed: {exc!r}")
@@ -3110,7 +3203,7 @@ def _invoke_forced(bound_llm, convo):
             return _invoke_prompt(bound_llm.bind(tool_choice="auto"), convo)
     try:
         return _invoke_prompt(bound_llm, convo)
-    except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
         if _forced_refused_for_reasoning(exc):
@@ -4009,20 +4102,28 @@ def _web_on_false_refusal_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPac
                      # attempted and failed) is fine as-is
     print("[Amadeus] Web ON: reply wrongly claims web search is unavailable - "
           "one corrective rewrite.")
-    rewrite_llm = llm.bind_tools(
-        [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
+    local = _is_local(llm)
+    instruction = " in plain Japanese.)" if local else ", using the AmadeusPack tool.)"
     convo = (list(messages)
-             + [{"role": "assistant", "content": eng}]
+             + [{"role": "assistant", "content": jps if local else eng}]
              + [{"role": "user", "content": (
                  "(Internal note: in your last reply you stated that you cannot "
                  "use web search, but web access is ON in the settings and no "
                  "search failed this turn - that statement is wrong. Rewrite the "
                  "reply WITHOUT any statement about web search being unavailable, "
-                 "keeping everything else the same, using the AmadeusPack tool.)"
+                 "keeping everything else the same" + instruction
              )}])
+    if local:
+        new = _plain_web_pack(llm, convo)
+        if (not any(p in new.assistant_reply_JPS for p in _SEARCH_REFUSAL_JA)
+                and not any(p in new.assistant_reply_ENG.lower() for p in _SEARCH_REFUSAL_EN)):
+            return new
+        return pack
+    rewrite_llm = llm.bind_tools(
+        [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
     try:
         reply = _invoke_forced(rewrite_llm, convo)
-    except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
         print("[Amadeus] Web ON: corrective rewrite failed:", repr(exc))
@@ -4081,17 +4182,23 @@ def _pretend_lookup_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
         return pack
     print("[Amadeus] Web ON: reply claims a lookup but nothing was searched - "
           "one corrective rewrite.")
-    rewrite_llm = llm.bind_tools(
-        [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
+    local = _is_local(llm)
+    instruction = "Write in plain Japanese.)" if local else "Use the AmadeusPack tool.)"
     convo = (list(messages)
-             + [{"role": "assistant", "content": pack.assistant_reply_ENG or ""}]
+             + [{"role": "assistant", "content": (pack.assistant_reply_JPS if local
+                                                 else pack.assistant_reply_ENG) or ""}]
              + [{"role": "user", "content": (
                  "(Internal note: you did NOT search the web or fetch any data in "
                  "this reply, but your last reply says you did. Rewrite it WITHOUT "
                  "saying you searched, looked anything up, checked online or have "
                  "'the latest data'. For the date or time, use your RIGHT NOW note. "
-                 "Use the AmadeusPack tool.)"
+                 + instruction
              )}])
+    if local:
+        new = _plain_web_pack(llm, convo)
+        return _honest_no_lookup_pack() if _claims_lookup(new) else new
+    rewrite_llm = llm.bind_tools(
+        [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
     try:
         reply = _invoke_forced(rewrite_llm, convo)
         calls = getattr(reply, "tool_calls", None) or []
@@ -4099,7 +4206,7 @@ def _pretend_lookup_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
             new = _pack_from_args(calls[0].get("args"))
             if not _claims_lookup(new) and not _degenerate_pack(new):
                 return new
-    except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
         print("[Amadeus] Web ON: pretend-lookup rewrite failed:", repr(exc))
@@ -4145,16 +4252,25 @@ def _tense_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
                         "(去年 / 昨年 / \"last ...\") - say this year (今年) or give the date")
         print(f"[Amadeus] Web ON: reply calls {months} \"last year\".")
     print("[Amadeus] Web ON: one corrective rewrite for the dates.")
-    rewrite_llm = llm.bind_tools(
-        [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
+    local = _is_local(llm)
+    instruction = (
+        "Rewrite the reply in plain Japanese with the dates right, keeping everything else the same.)"
+        if local else
+        "Rewrite the reply with the dates right in BOTH the Japanese and the translation line, "
+        "keeping everything else the same. Use the AmadeusPack tool.)"
+    )
     convo = (list(messages)
-             + [{"role": "assistant", "content": pack.assistant_reply_ENG or ""}]
+             + [{"role": "assistant", "content": (pack.assistant_reply_JPS if local
+                                                 else pack.assistant_reply_ENG) or ""}]
              + [{"role": "user", "content": (
                  f"(Internal note: today is {today}. In your last reply: "
-                 + "; ".join(problems) + ". Rewrite the reply with the dates right in BOTH the "
-                 "Japanese and the translation line, keeping everything else the same. Use the "
-                 "AmadeusPack tool.)"
+                 + "; ".join(problems) + ". " + instruction
              )}])
+    if local:
+        new = _plain_web_pack(llm, convo)
+        return pack if any(_date_problems(new)) else new
+    rewrite_llm = llm.bind_tools(
+        [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
     try:
         reply = _invoke_forced(rewrite_llm, convo)
         calls = getattr(reply, "tool_calls", None) or []
@@ -4163,7 +4279,7 @@ def _tense_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
             still_future, still_last = _date_problems(new)
             if not _degenerate_pack(new) and not still_future and not still_last:
                 return new
-    except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
         print("[Amadeus] Web ON: tense rewrite failed:", repr(exc))
@@ -4174,15 +4290,16 @@ def _tense_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
 def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
     """Web-search turn with a hard honesty guarantee.
 
-    Cancellation, context and ChatGPT errors go to the caller. Other loop failures
-    return _honest_search_failure_pack(). The generic outer fallback retries with
+    Local errors and job deadlines go to the caller. Other cloud loop failures
+    return _honest_search_failure_pack(). The generic cloud fallback retries with
     the ORIGINAL messages - which lack any search results from this turn - so it
     can at best reproduce her pre-search announcement as the "answer" (the exact
     failure this guard exists to remove).
     """
+    local = _is_local(llm)
     try:
         pack = _web_search_loop(llm, messages)
-    except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
         if maybe_strip_rejected_params(exc, LLM_Model):
@@ -4192,13 +4309,17 @@ def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
             try:
                 llm = _reply_llm()
                 pack = _web_search_loop(llm, messages)
-            except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
+            except (reply_jobs.Cancelled, reply_jobs.Deadline, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
                 raise
             except Exception as exc2:
+                if local:
+                    raise
                 print("[Amadeus] Web loop: retry after sampling-parameter rejection failed -",
                       "honest fallback:", repr(exc2))
                 return _honest_search_failure_pack(cause=exc2)
         else:
+            if local:
+                raise
             print("[Amadeus] Web loop: search turn could not be completed - honest fallback:", repr(exc))
             return _honest_search_failure_pack(cause=exc)
     owner = context_window.prompt_owner(messages)
@@ -4266,9 +4387,11 @@ def _weather_retry(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
     try:
         again = _web_search_loop(llm, live_lookup.add_turn_note(
             list(messages), _RIGHT_NOW_LABEL, live_lookup.RETRY_NOTE))
-    except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
+        if _is_local(llm):
+            raise
         print("[Amadeus] Weather retry failed:", repr(exc))
         return pack
     if _lookup_ran() or not _made_up_weather(again, messages):
@@ -4353,11 +4476,13 @@ class WebTriagePack(BaseModel):
 
 
 WEB_TRIAGE_TOOL = convert_to_openai_tool(WebTriagePack)
+_TRIAGE_FIELDS = WEB_TRIAGE_TOOL["function"]["parameters"]["properties"]
+_TRIAGE_TOOL_INSTRUCTION = "Call the web_triage tool exactly once, with the fields set as described."
 
 _TRIAGE_SYSTEM = (
     "You are the intent router for a personal assistant's web features. "
     "Read the conversation and classify ONLY the user's LATEST message. "
-    "Call the web_triage tool exactly once, with the fields set as described. "
+    f"{_TRIAGE_TOOL_INSTRUCTION} "
     "Set wants_weather and wants_search to no and the other fields to none "
     "when the latest message asks for nothing that needs the web - small talk, "
     "timeless facts, or follow-up comments are NOT search requests. "
@@ -4443,27 +4568,9 @@ def _weather_follow_up(messages) -> bool:
     return isinstance(prev_user, str) and meaning.is_weather_question(prev_user) is True
 
 
-_TRIAGE_TIMEOUT = 25  # seconds - hard client-side deadline for the triage call
-
-
-def _invoke_with_timeout(fn, *args, timeout, **kwargs):
-    """Run fn(*args) with a HARD client-side deadline.
-
-    A local server that stalls on one request must never stall the reply: the
-    caller gets a TimeoutError after `timeout` seconds and falls back to
-    keyword routing. The abandoned thread is let go (it cannot block the
-    reply further); the real defence against a wedged server is the safe
-    all-string triage schema (see WebTriagePack).
-    """
-    ex = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    fut = ex.submit(copy_context().run, fn, *args, **kwargs)
-    try:
-        return fut.result(timeout=timeout)
-    except concurrent.futures.TimeoutError as exc:
-        reply_jobs.check_cancelled()
-        raise TimeoutError("web triage call exceeded %ss" % timeout) from exc
-    finally:
-        ex.shutdown(wait=False, cancel_futures=True)
+_TRIAGE_TIMEOUT_CLOUD = 25  # seconds, HTTP request ceiling
+_TRIAGE_YES = ("yes", "y", "true", "1")
+_TRIAGE_NO = ("no", "n", "false", "0")
 
 
 def _web_triage(llm, messages):
@@ -4471,14 +4578,21 @@ def _web_triage(llm, messages):
 
     Returns {"weather": bool, "place": str|None, "search": bool,
     "topic": str|None} (weather outranks search by design), or None when the
-    call fails - the caller then uses the keyword fallback, so a dead or slow
-    triage call can only cost bounded time, never the reply.
+    cloud call fails. Local routing uses text and raises on failure.
     """
+    local = _is_local(llm)
+    cloud_deadline = time.monotonic() + _TRIAGE_TIMEOUT_CLOUD
     try:
         town = store.load_town()
     except Exception:
         town = ""
-    convo = [{"role": "system", "content": _TRIAGE_SYSTEM + (
+    system = _TRIAGE_SYSTEM
+    if local:
+        system = system.replace(
+            _TRIAGE_TOOL_INSTRUCTION,
+            "Return only one plain key: value line per field, using these exact keys.",
+        ) + "\n\n" + "\n".join(f"{key}: {field['description']}" for key, field in _TRIAGE_FIELDS.items())
+    convo = [{"role": "system", "content": system + (
         f" The user's home town (saved in their settings) is {town}: use it as "
         "weather_place when they ask about the weather without naming a place "
         "or the conversation's place."
@@ -4494,23 +4608,43 @@ def _web_triage(llm, messages):
               and isinstance(m.get("content"), (str, list))][-12:]
     for m in recent:
         convo.append({"role": m["role"], "content": m["content"][:600]})
-    convo.append({
-        "role": "user",
-        "content": "Classify the user's latest message. Call the web_triage tool.",
-    })
+    if not local:
+        convo.append({
+            "role": "user",
+            "content": "Classify the user's latest message. Call the web_triage tool.",
+        })
     try:
-        bound = llm.bind_tools([WEB_TRIAGE_TOOL], tool_choice="required")
-        reply = _invoke_with_timeout(_invoke_forced, bound, convo, timeout=_TRIAGE_TIMEOUT)
-        calls = getattr(reply, "tool_calls", None) or []
-        if not calls and isinstance(reply.content, str):
-            calls = _parse_textual_tool_calls(reply.content)
         triage_name = WEB_TRIAGE_TOOL["function"]["name"]  # "WebTriagePack"
+        if local:
+            for attempt in (1, 2):
+                client = llm.bind(timeout=reply_jobs.remaining(reply_timeout()))
+                reply = _invoke_prompt(client, convo)
+                text = _strip_thinking(_content_text(reply.content))
+                args = {key: _check_text(text, key) for key in _TRIAGE_FIELDS}
+                flags = ("wants_weather", "wants_search", "wants_web_check")
+                for key in flags:
+                    args[key] = args[key].rstrip(".").strip().lower()
+                if all(args[key] in _TRIAGE_YES + _TRIAGE_NO for key in flags):
+                    break
+                print(f"[Amadeus] Web triage: unusable classification on attempt {attempt}.")
+            else:
+                raise ValueError("Web triage returned no usable classification")
+            calls = [{"name": triage_name, "args": args}]
+        else:
+            bound = llm.bind_tools([WEB_TRIAGE_TOOL], tool_choice="required")
+            left = cloud_deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("Web triage took too long")
+            reply = _invoke_reply_model(bound, convo, single_request=left)
+            calls = getattr(reply, "tool_calls", None) or []
+            if not calls and isinstance(reply.content, str):
+                calls = _parse_textual_tool_calls(reply.content)
         for call in calls:
             if call.get("name") != triage_name:
                 continue
             args = call.get("args") or {}
             def _flag(v):
-                return str(v or "").strip().lower() in ("yes", "y", "true", "1")
+                return str(v or "").strip().lower() in _TRIAGE_YES
             def _opt(v):
                 s = str(v or "").strip()
                 return None if s.lower() in ("", "none", "null", "n/a", "na") else s
@@ -4537,9 +4671,12 @@ def _web_triage(llm, messages):
                   % (route["weather"], route["place"],
                      route["search"], route["topic"], route["check"]))
             return route
-    except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
+        if local:
+            raise
+        reply_jobs.remaining()
         print("[Amadeus] Web triage call failed - falling back to keyword routing:",
               repr(exc))
         return None
@@ -4641,20 +4778,20 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
              whether the message references something worth verifying; if the
              server rejects thinking+tools the loop transparently falls back to
              the normal client.
-    Phase 2: if she hasn't answered yet, we force the final reply by offering
-             ONLY the AmadeusPack tool (thinking OFF - fast, reliable
-             structured output). Searching is no longer possible, so a local
-             model that "forgets" to finish simply cannot keep searching.
-    Phase 3 (last resort): salvage whatever plain text she produced.
+    Phase 2: finish without action tools. Local clients write plain Japanese
+             and translate it separately. Cloud clients use AmadeusPack and
+             can salvage a plain answer if the structured reply fails.
     """
-    pack_tool = convert_to_openai_tool(AmadeusPack)
+    local = _is_local(llm)
+    pack_tool = None if local else convert_to_openai_tool(AmadeusPack)
+    answer_format = "in plain Japanese" if local else "using the AmadeusPack tool"
     # Up front: nothing has been looked up yet this turn (live-lookup plan
     # stage 1; in the changing part of the prompt, so the cache holds).
     convo = live_lookup.add_turn_note(list(messages), _RIGHT_NOW_LABEL)
     # reread_lookup only when this chat has earlier lookups to reopen.
-    tools = ([pack_tool, WEB_SEARCH_TOOL, live_lookup.GET_WEATHER_TOOL]
+    tools = (([] if local else [pack_tool]) + [WEB_SEARCH_TOOL, live_lookup.GET_WEATHER_TOOL]
              + ([REREAD_LOOKUP_TOOL] if _recent_lookups() else []))
-    tool_llm = llm.bind_tools(tools, tool_choice="required")
+    tool_llm = llm.bind_tools(tools, tool_choice="auto" if local else "required")
 
     # The search-judgement calls use her replies' client, which already
     # carries the Settings -> Reasoning level (replaced the separate Deep
@@ -4664,6 +4801,8 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
 
     def _phase1_invoke(convo_):
         """One search-judgement call: thinking on, with a safe fallback."""
+        if local:
+            return _invoke_prompt(tool_llm, convo_)
         if think_state["on"]:
             try:
                 return _invoke_forced(think_llm, convo_)
@@ -4675,6 +4814,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         return _invoke_forced(tool_llm, convo_)
 
     last_plain = ""
+    initial_reply = None
     owner = context_window.prompt_owner(messages)
     last_plain_history = None
     search_ran = False
@@ -4719,7 +4859,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         convo.append({"role": "assistant", "content": "I opened the link(s) you sent."})
         convo.append({"role": "user", "_window_result": True,
                       "content": source_tags.tagged(source_tags.LINKS, links_text) + (
-            "\n\nNow answer the user's message using the AmadeusPack tool, based on these notes.")})
+            f"\n\nNow answer the user's message {answer_format}, based on these notes.")})
     route = None
     triaged = None
     triage_failed = False
@@ -4727,9 +4867,11 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
             and _web_triage_candidate(last_user, messages):
         try:
             triaged = _web_triage(llm, messages)
-        except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
+        except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
             raise
         except Exception:
+            if local:
+                raise
             triaged = None
         triage_failed = triaged is None
         # Triage wins when it AFFIRMATIVELY routes (weather or search). Its
@@ -4780,8 +4922,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                     source_tags.WEATHER + "\n"
                     "(Fetched from the Open-Meteo service just now, times in "
                     "each place's local time.)\n" + "\n\n".join(reports) + "\n\n"
-                    "Now answer the user's original request using the "
-                    "AmadeusPack tool. Use ONLY these live numbers for any "
+                    f"Now answer the user's original request {answer_format}. Use ONLY these live numbers for any "
                     "weather fact - do not invent figures, and do not use "
                     "web_search for weather."
                 ),
@@ -4824,7 +4965,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                "did NOT return any results. Tell them honestly that web access is "
                "on, but your test search did not work just now - do not claim it "
                "works. ")
-            + "Answer using the AmadeusPack tool.")})
+            + f"Answer {answer_format}.")})
 
     # ---- Explicit search: run straight away --------------------------------
     # Query = the extracted TOPIC, never the raw message (a keyword-soup query
@@ -4856,7 +4997,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 "content": (
                     source_tags.WEB_AUTO + "\n"
                     f"Web search results for '{query}':\n{_web_search_with_content(query)}\n\n"
-                    "Now answer the user's original request using the AmadeusPack tool, "
+                    f"Now answer the user's original request {answer_format}, "
                     "based on these results."
                 ),
             })
@@ -4882,7 +5023,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
     # ---- Phase 1: search (or answer) loop -------------------------------
     # Runs only when the fast path above did not already search: on an explicit
     # request there is no point re-asking "do I need to search?".
-    for _ in range(0 if search_ran else 3):  # hard cap: at most two searches before we force an answer
+    for decision in range(0 if search_ran else 3):
         reply = _phase1_invoke(convo)
         calls = getattr(reply, "tool_calls", None) or []
 
@@ -4896,12 +5037,13 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
             if not calls:
                 _log_lookup_choice(reply, [])
                 last_plain = _strip_thinking(raw_text)
+                initial_reply = reply if decision == 0 else None
                 last_plain_history = owner.last_history if owner is not None else None
                 break
 
         _log_lookup_choice(reply, calls)
         first = calls[0]
-        if first.get("name") == "AmadeusPack":
+        if not local and first.get("name") == "AmadeusPack":
             return _pack_from_args(first.get("args"))
 
         # web_search call(s): run them all, then feed the results back as
@@ -4955,7 +5097,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                                          + ", ".join(places)})
             convo.append({"role": "user", "_window_result": True, "content": (
                 source_tags.tagged(source_tags.WEATHER_OWN, text) + "\n\n"
-                "Now answer the user's original request using the AmadeusPack tool. Use ONLY "
+                f"Now answer the user's original request {answer_format}. Use ONLY "
                 "these live numbers for any weather fact - do not invent figures.")})
 
         if searches:
@@ -4968,7 +5110,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                     "role": "user", "_window_result": True,
                     "content": (
                         f"Web search results for '{query}':\n{result}\n\n"
-                        "Now answer the user's original request using the AmadeusPack tool, "
+                        f"Now answer the user's original request {answer_format}, "
                         "based on these results."
                     ),
                 })
@@ -4987,6 +5129,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                   "turn - running the search ourselves.")
             search_ran = True
             last_plain = ""
+            initial_reply = None
             convo.append({
                 "role": "assistant",
                 "content": "I searched the web for: " + query,
@@ -4996,19 +5139,19 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 "content": (
                     source_tags.WEB_AUTO + "\n"
                     f"Web search results for '{query}':\n{_web_search_with_content(query)}\n\n"
-                    "Now answer the user's original request using the AmadeusPack tool, "
+                    f"Now answer the user's original request {answer_format}, "
                     "based on these results."
                 ),
             })
 
-    # ---- Phase 2: force the final structured answer ----------------------
+    # ---- Phase 2: finish without action tools ----------------------------
     # A phase-1 prose answer may itself be a repetition-loop degeneration
     # (a weak model cycling one sentence until the token cap). Feeding that
     # garbage back into the context would prime the final call to degenerate
     # the same way - cut the loop out first, and drop the turn entirely when
     # nothing usable survives. Clean answers (however short) pass through
     # untouched.
-    if last_plain and _repetition_cut(last_plain) is not None:
+    if not local and last_plain and _repetition_cut(last_plain) is not None:
         cleaned = _de_loop(last_plain)
         if len(cleaned) >= 40 and _repetition_cut(cleaned) is None:
             print("[Amadeus] Web loop: phase-1 answer looped - feeding back "
@@ -5018,7 +5161,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
             print("[Amadeus] Web loop: phase-1 answer looped with no usable "
                   "part - not feeding it back into the context.")
             last_plain = ""
-    if last_plain:
+    if not local and last_plain:
         convo.append({"role": "assistant", "content": last_plain})
     # ---- Safety net: no search actually ran this turn --------------------
     # If the model could not produce a usable search request (whatever its text
@@ -5037,7 +5180,22 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 "search was needed, simply answer normally."
             ),
         })
-    
+
+    if local:
+        # A plain answer already completes the decision when no lookup was
+        # requested. After any tool call, write the answer with tools removed.
+        if not search_ran and not links_read and (
+                (route and (route.get("search") or route.get("check")))
+                or _user_explicitly_asks_for_search(messages) or _search_retry_intent(messages)):
+            initial_reply = None
+        if initial_reply is not None and _is_check_promise(last_plain):
+            initial_reply = None
+            convo.append({"role": "user", "content": (
+                "(Give a complete answer now. If you could not verify something, "
+                "say so and answer with what you do know.)"
+            )})
+        return _plain_web_pack(llm, convo, initial_reply=initial_reply)
+
     final_llm = llm.bind_tools([pack_tool], tool_choice="required")
     if _append_only_server():
         # NInfer reads the tool list at the very start of the prompt: the
@@ -5839,13 +5997,7 @@ def generate_greeting(mode: str = "startup",
             # Local model: plain Japanese line + translated English line. An
             # unusable line raises, so the bounded retry below applies.
             jps = _plain_jps(client, messages)
-            en = ""
-            try:
-                en = _translate_reply_en(_translation_llm(), jps, _voice_first_context_lines(ctx))
-            except Exception as exc:
-                print("[Amadeus] Greeting: English line failed:", repr(exc))
-            return _with_prompt_ids(
-                AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=en or jps), messages)
+            return _with_prompt_ids(_plain_display_pack(jps, _voice_first_context_lines(ctx)), messages)
         # The same forced-pack call the normal reply path uses: _invoke_forced
         # auto-retries with tool_choice="auto" when the server rejects the
         # forced choice (NInfer does - documented, harmless), and the parse
@@ -5889,9 +6041,11 @@ def generate_greeting(mode: str = "startup",
     try:
         with call_log.tag("greeting"):
             pack = _greeting_call(llm, arrival)
-    except (context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
+    except (reply_jobs.Cancelled, TimeoutError, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
         raise
     except Exception as e:
+        if reply_errors.is_timeout(e):
+            raise
         # One bounded retry with a fresh client: either the connection
         # dropped, or the pack came back empty/clipped (the log carries the
         # same max-output-tokens signal the normal reply path uses). There is
@@ -5902,6 +6056,8 @@ def generate_greeting(mode: str = "startup",
         try:
             with call_log.tag("greeting"):
                 pack = _greeting_call(llm, arrival)
+        except (reply_jobs.Cancelled, TimeoutError):
+            raise
         except Exception as e2:
             print("[Amadeus] Greeting retry failed:", repr(e2))
             raise
@@ -5927,9 +6083,11 @@ def generate_greeting(mode: str = "startup",
             try:
                 corrected = _out(_greeting_call(
                     llm, arrival + " " + _greeting_correction_line(situation)))
-            except chatgpt_llm.ChatGPTError:
+            except (reply_jobs.Cancelled, TimeoutError, chatgpt_llm.ChatGPTError):
                 raise
             except Exception as e3:
+                if _is_local(llm) or reply_errors.is_timeout(e3):
+                    raise
                 print("[Amadeus] Greeting correction call failed:", repr(e3))
             if corrected is not None and _greeting_time_lie_check(
                     situation, corrected.assistant_reply_ENG,
@@ -6094,6 +6252,8 @@ def _attach_line(conv, ctx, event_line, instruction, *, device=None):
         en = ""
         try:
             en = _translate_reply_en(_translation_llm(), jps, _voice_first_context_lines(ctx))
+        except (reply_jobs.Cancelled, reply_jobs.Deadline):
+            raise
         except Exception as exc:
             print("[Amadeus] Attach reaction: English line failed:", repr(exc))
         pack = AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=en or jps)
@@ -6120,9 +6280,8 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
     _turn.reply_context = message_context   # for her hold-on line
 
     web_on = store.load_web_access()
-    # Local model, web off: her Japanese line as plain text + the English line
-    # by the translation call (_two_step_pack); the form only for cloud / web.
-    plain = not web_on and _is_local(llm)
+    # Local replies use the same Japanese rules with or without web tools.
+    plain = _is_local(llm)
     pack_rules = _lang_rules(_PLAIN_RULES_JA if plain else _PACK_RULES)
 
     # Character book: her appearance/outfit are NOT in the base prompt (saves ~230
@@ -6187,6 +6346,8 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         return _structured(client, AmadeusPack, messages)
 
     try:
+        if plain and web_on:
+            return _out(_getResponsePackedWithWebSearch(llm, messages))
         if plain:
             return _out(_two_step_pack(llm, messages, message_context, "Reply"))
 
@@ -6328,8 +6489,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
 # - message_context is recent user/assistant messages (no system persona);
 #   internal_context is the previous turn's snapshot
 # - web access is OFF (the caller routes web-on turns to getResponsePacked -
-#   the search loop already makes several calls per turn, so splitting its
-#   final answer into two would buy nothing)
+#   web results have to be gathered before writing the answer)
 #
 # post:
 # - voice-first call 1: ONE structured call (AmadeusReply) that produces only
@@ -6861,7 +7021,8 @@ def _voice_first_context_lines(context, max_lines: int = 4) -> list:
         ids = m.get("_window_ids")
         if visible is not None and ids and not visible.intersection(ids):
             continue
-        content = (m.get("content") or "").strip()
+        content = m.get("content")
+        content = content.strip() if isinstance(content, str) else _content_text(content).strip()
         if not content:
             continue
         if m.get("role") == "user":
@@ -7266,7 +7427,7 @@ def _regenerate_moment(answering_id, excluded):
 # ---------- NATURAL TOUCH REPLIES ----------
 
 @chatgpt_llm.user_message
-def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0):
+def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, *, client=None):
     """Read normal chat context, then turn the pending taps into one user message."""
     internal_context = store.load_internal_context(conversation_id=conversation_id)
     context = store.build_prompt_messages(conversation_id=conversation_id, unstored_user="")
@@ -7274,16 +7435,22 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0):
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise TimeoutError("Touch reaction expired")
-    client = _reply_llm(single_call_timeout=remaining)
+    if client is None:
+        client = _reply_llm()
+    local = _is_local(client)
+    if not local:
+        client = _reply_llm(single_call_timeout=remaining)
     if time.monotonic() >= deadline:
         raise TimeoutError("Touch reaction expired")
     revision, event = read_event()
+
+    rules = _lang_rules(_PLAIN_RULES_JA if local else _PACK_RULES)
 
     def prepare():
         context[-1]["content"] = event
         context.reply_recall = None
         return _conversation_reply_prompt(
-            _lang_rules(_PACK_RULES), context, conversation_id, internal_context,
+            rules, context, conversation_id, internal_context,
             memory_block=memory_block, unstored_user=True,
         )
 
@@ -7294,6 +7461,18 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0):
             return None
         revision, event = updated
         return prepare()
+
+    if local:
+        def started(attempt):
+            if attempt > 1:
+                reply_jobs.report("asking_again")
+            reply_jobs.trace("model call started", attempt=attempt)
+
+        japanese = _plain_reply(
+            client, prepare(), "Touch", deadline=deadline, refresh=refresh, raise_unusable=True,
+            strict=True, on_attempt=started,
+        )
+        return _plain_display_pack(japanese, _voice_first_context_lines(context), keep_japanese=True), event
 
     tools = [convert_to_openai_tool(AmadeusPack)]
     bound = client.bind_tools(tools, tool_choice="required")
@@ -7593,40 +7772,42 @@ def voice_line_for_edit(english_reply: str, previous_user) -> str:
     return jps
 
 
-_NAME_READING_TIMEOUT_S = 30
+_NAME_READING_TIMEOUT_CLOUD = 30
 
 
 def suggest_name_reading(name: str) -> str:
     """A kana reading for the user's saved name, for the voice ("Alex" ->
     アレックス). Initials and kana names need no model call (speech_text.
     rule_reading); anything else costs ONE short call, made only when the
-    user saves the name. Returns '' when the model is unreachable or answers
-    with anything but kana - the user can then type the reading."""
+    user asks for a suggestion. An unusable cloud suggestion returns an empty
+    reading so the user can type it."""
     rule = speech_text.rule_reading(name)
     if rule or not (name or "").strip():
         return rule
-    def _ask():
-        llm = get_llm(API_KEY, LLM_Model)
+    local = False
+    try:
+        client = get_llm(API_KEY, LLM_Model)
+        local = _is_local(client)
+        timeout = reply_timeout() if local else _NAME_READING_TIMEOUT_CLOUD
+        client = get_llm(API_KEY, LLM_Model, single_call_timeout=reply_jobs.remaining(timeout))
         with call_log.tag("name_reading"):
-            return llm.invoke([{"role": "user", "content": (
+            reply = _invoke_reply_model(client, [{"role": "user", "content": (
                 "How is this person's name written in Japanese katakana, as it "
                 "is actually pronounced (for a voice to say it)? Output ONLY the "
                 "katakana, nothing else.\n\nName: " + name.strip()[:60])}])
-    # The client's own timeout is a long generation ceiling; a Settings box
-    # must not wait that long, so the call is capped here.
-    pool = concurrent.futures.ThreadPoolExecutor(max_workers=1)
-    try:
-        reply = pool.submit(copy_context().run, _ask).result(timeout=_NAME_READING_TIMEOUT_S)
         content = reply.content if isinstance(reply.content, str) else str(reply.content)
         reading = _strip_thinking(content).strip().strip("\"'「」『』。").strip()
-    except chatgpt_llm.ChatGPTError:
+        if speech_text.is_kana(reading) and len(reading) <= 20:
+            return reading
+        if local:
+            raise ValueError("Name reading did not return usable kana")
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
         raise
     except Exception as e:
+        if local:
+            raise
         print("[Amadeus] Name reading suggestion failed:", repr(e))
-        return ""
-    finally:
-        pool.shutdown(wait=False)
-    return reading if speech_text.is_kana(reading) and len(reading) <= 20 else ""
+    return ""
 
 
 # ---------- CONCERNS SEED (one-time, background, at startup) ----------

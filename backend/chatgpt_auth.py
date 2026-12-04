@@ -514,6 +514,19 @@ def finish_sign_in(query: dict) -> dict:
         return _status(session)
 
 
+def cached_access_token() -> str | None:
+    """Read an unexpired token without waiting on an in-flight session refresh."""
+    if not session_lock.acquire(blocking=False):
+        return None
+    try:
+        session = _load_auth().get("session")
+        if session and time.time() < session["expires_at"]:
+            return session["access_token"]
+    finally:
+        session_lock.release()
+    return None
+
+
 def access_token(rejected_token: str | None = None, *, generation: int | None = None) -> str:
     """Renew the saved passes when due or when the current access token was rejected."""
     with session_lock:

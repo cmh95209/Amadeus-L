@@ -37,6 +37,40 @@ def http_reply(url, code, body=b"", headers=None):
 
 
 class SearchOutcomeTests(unittest.TestCase):
+    def test_cloud_reader_exception_keeps_sources_and_resumes_thinking(self):
+        result = hit(1)
+        snippets = chat._format_search_results([result])
+        with patch.object(chat, "_turn", SimpleNamespace()), \
+                patch.object(chat, "web_reading_plan", return_value=("reader", 3, None, False)), \
+                patch.object(chat, "_guard_query", return_value="a topic"), \
+                patch.object(chat, "_run_web_search", return_value=snippets), \
+                patch.object(chat, "_next_search_engines", return_value=()), \
+                patch.object(chat, "_read_results", side_effect=RuntimeError("reader failed")), \
+                patch.object(chat, "_save_lookup") as save, patch.object(chat, "_progress") as progress:
+            chat._begin_turn_sources()
+            self.assertEqual(chat._web_search_with_content("a topic"), snippets)
+            source, = chat.take_turn_sources()
+        self.assertEqual([entry["url"] for entry in source["results"]], [result["href"]])
+        save.assert_called_once()
+        self.assertIs(save.call_args.args[1], source)
+        self.assertEqual(save.call_args.args[-2:], ([], ""))
+        self.assertEqual(progress.call_args.args[0], "thinking")
+
+    def test_local_reader_failure_stops_lookup_save_and_thinking_status(self):
+        for error in (RuntimeError("reader failed"), chat.reply_jobs.Deadline("reply expired")):
+            with self.subTest(error=error), patch.object(chat, "_turn", SimpleNamespace()), \
+                    patch.object(chat, "web_reading_plan", return_value=("reader", 1, None, True)), \
+                    patch.object(chat, "_guard_query", return_value="a topic"), \
+                    patch.object(chat, "_run_web_search", return_value="search snippets"), \
+                    patch.object(chat, "_parse_search_results", return_value=[hit(1)]), \
+                    patch.object(chat, "_next_search_engines", return_value=()), \
+                    patch.object(chat, "_read_results", side_effect=error), \
+                    patch.object(chat, "_save_lookup") as save, patch.object(chat, "_progress") as progress:
+                with self.assertRaises(type(error)):
+                    chat._web_search_with_content("a topic")
+                save.assert_not_called()
+                self.assertNotIn("thinking", [entry.args[0] for entry in progress.call_args_list])
+
     def search(self, batches, fetch=None, reader=None, preview=None, mode="reader", after=None):
         engines = Mock(side_effect=batches)
         fetch = Mock(side_effect=fetch, return_value=page())

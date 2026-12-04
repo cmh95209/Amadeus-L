@@ -6,7 +6,7 @@ import {
   beginPendingTurn, editPendingTurn, keepSentDevice, markNotSent, newRequestId,
   optimisticUserMessage, pendingResend, readDisplayedConversation, readPendingTurns,
   reconcilePendingTurns, rememberDisplayedConversation, removePendingTurn,
-  SEND_TIMEOUT_MS, unansweredUserMessageId, waitForReply, withNotSentMessages,
+  replyStatusBeforeSend, SEND_TIMEOUT_MS, unansweredUserMessageId, waitForReply, withNotSentMessages,
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
 import Live2DCharacter from "./components/Live2DCharacter";
@@ -86,7 +86,6 @@ import {
   DefaultNotice,
   getApiKeyStatus,
   getMemory,
-  getReplyStatus,
   REPLY_BUSY,
   ReplyConflict,
   MemoryMessage,
@@ -97,6 +96,7 @@ import {
   dismissReplyOutcome,
   ReplyCancelled,
   retryTouch,
+  TouchRetryRequiresNatural,
   getTouchJobs,
   deleteTouchOutcome,
   type StreamHooks,
@@ -673,7 +673,7 @@ export default function App() {
   const [touchFeedback, setTouchFeedback] = useState(readTouchFeedback);
   const [showTouchMenu, setShowTouchMenu] = useState(readShowTouchMenu);
   const [touchSettingBusy, setTouchSettingBusy] = useState(false);
-  const [touchNotice, setTouchNotice] = useState(false);
+  const [touchNotice, setTouchNotice] = useState<boolean | string>(false);
   const [pendingTouches, dispatchPendingTouch] = useReducer(pendingTouchReducer, []);
   const footerProgress = loading && typedProgress ? typedProgress
     : pendingTouches.find(({ progress }) => progress)?.progress;
@@ -2173,7 +2173,7 @@ export default function App() {
     let cancelled = false;
     let jobId: string | undefined;
     try {
-      const before = await getReplyStatus(conv, pending?.id);
+      const before = await replyStatusBeforeSend(conv, pending?.id);
       if (pending && !before.busy && before.state !== "unknown") {
         acknowledged = true;
         removePendingTurn(conv, pending.id);
@@ -2958,8 +2958,11 @@ export default function App() {
         }
       }
     } catch (error) {
-      const restored = mode === "natural" && await restoreOutcome();
-      if (!restored && !(error instanceof ReplyCancelled) && stillCurrent()) setTouchNotice(true);
+      const requiresNatural = error instanceof TouchRetryRequiresNatural;
+      const restored = !requiresNatural && mode === "natural" && await restoreOutcome();
+      if (!restored && !(error instanceof ReplyCancelled) && stillCurrent()) {
+        setTouchNotice(requiresNatural ? error.message : true);
+      }
     } finally {
       if (mode === "natural") dispatchPendingTouch({ type: "settled", requestId });
       if (mode === "pre-recorded") recordedTouchRequests.current.delete(convId);
@@ -2969,13 +2972,16 @@ export default function App() {
   function retryTouchOutcome(message: MemoryMessage, preparedAudio?: Promise<boolean>) {
     const convId = displayedConvIdRef.current;
     const retryId = message.touch_outcome_id;
-    if (convId == null || !retryId || pendingTouches.some((touch) => touch.retryId === retryId)) return;
+    const mode = touchMode;
+    if (convId == null || mode == null || touchSettingBusy || !retryId ||
+        pendingTouches.some((touch) => touch.retryId === retryId)) return;
     const requestId = ++touchRequestSequence.current;
     const speechReady = preparedAudio ?? prepareReplyAudio();
-    dispatchPendingTouch({ type: "queued", requestId, retryId });
+    if (mode === "natural") dispatchPendingTouch({ type: "queued", requestId, retryId });
     void deliverTouch({
-      convId, mode: "natural", scope: touchScope.current, spokeBefore: userSpokeSeq.current,
-      requestId, retryId, gestureGate: touchReplyGate.current, afterUserId: latestRealUserId(messages), speechReady,
+      convId, mode, scope: touchScope.current, spokeBefore: userSpokeSeq.current,
+      requestId, retryId, gestureGate: touchReplyGate.current, afterUserId: latestRealUserId(messages),
+      playbackBefore: characterRef.current?.speechRevision(), speechReady,
     }, [], undefined, false);
   }
 
@@ -3231,7 +3237,8 @@ export default function App() {
           if (m.id !== id) return m;
           if (japanese === undefined) return { ...m, content: text };
           // Her line changed: the old voice clip is gone; Replay re-speaks it.
-          return { ...m, content: text, japanese, has_japanese: true, audio_url: undefined };
+          return { ...m, content: text, japanese, has_japanese: true, audio_url: undefined,
+            translation_failed: undefined };
         }));
         setStatus("Message updated");
         cancelEdit();
@@ -3344,7 +3351,7 @@ export default function App() {
       const english = await translateMessage(messageId);
       setMessages((current) => current.map((m) =>
         m.id === messageId && m.role !== "user"
-          ? { ...m, content: english, translating: false, translation: undefined } : m));
+          ? { ...m, content: english, translating: false, translation: undefined, translation_failed: undefined } : m));
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Translation failed. Please try again.");
     } finally {
@@ -4034,7 +4041,9 @@ export default function App() {
           onClosePrivacyNote={pictures.closePrivacyNote}
         />
         {attachNote && <p className="attach-note" role="status">{attachNote}</p>}
-        {touchNotice && <p className="attach-note" role="status">She didn’t react to the tap. Try again.</p>}
+        {touchNotice && <p className="attach-note" role="status">
+          {typeof touchNotice === "string" ? touchNotice : <>She didn’t react to the tap. Try again.</>}
+        </p>}
         {chatgptMode && !chatGPTSettingsOpen && chatGPTConnection.error && (
           <p className="attach-note settings-error" role="alert">{chatGPTConnection.error}</p>
         )}

@@ -1,5 +1,6 @@
 """Admission, progress and the save/cancel boundary for foreground replies."""
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -33,6 +34,8 @@ class Job:
     state: str = "busy"
     on_outcome: object = None
     on_cancel: object = None
+    interrupt_model: bool = False
+    cancel_request: object = field(default=None, repr=False)
     armed: bool = False
     anchor_id: int | None = None
     status: tuple[str, str] = ("thinking", "")
@@ -221,6 +224,8 @@ def cancel(conversation_id, job_id):
         if job.state == "busy":
             _settle(job, "cancelled")
             finish(job)
+            if job.cancel_request is not None:
+                job.cancel_request()
             if job.on_cancel is not None:
                 job.on_cancel()
         return job.state
@@ -258,16 +263,45 @@ def effect(write, undo):
         return result
 
 
-def commit(write):
+def commit(write, *, allow_expired=False):
     job = active_job()
     if job is None:
         return write()
     with job.lock:
-        remaining()
+        if allow_expired:
+            check_cancelled()
+        else:
+            remaining()
         result = write()
         _set_state(job, "done")
         job.undo.clear()
         return result
+
+
+def run_model_request(send, timeout, *, interrupt=False):
+    """Run one async HTTP request in the caller and wait for transport cleanup."""
+    job = active_job() if interrupt else None
+
+    async def run():
+        loop = asyncio.get_running_loop()
+        task = asyncio.current_task()
+        if job is not None:
+            with job.lock:
+                check_cancelled()
+                job.cancel_request = lambda: loop.call_soon_threadsafe(task.cancel)
+        try:
+            return await asyncio.wait_for(send(), timeout)
+        finally:
+            if job is not None:
+                with job.lock:
+                    job.cancel_request = None
+                check_cancelled()
+
+    try:
+        return asyncio.run(run())
+    except asyncio.CancelledError as exc:
+        check_cancelled()
+        raise RuntimeError("Model request was interrupted") from exc
 
 
 @contextmanager

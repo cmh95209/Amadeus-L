@@ -1,4 +1,5 @@
 {
+  "error.touch_retry_requires_natural": "このタッチをやり直すには、自然モードに切り替えてください。",
  "page": {
   "Tap to hear her": "タップして声を聞く",
   "Loading her voice...": "声を読み込み中...",

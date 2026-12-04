@@ -179,6 +179,12 @@ class WeatherTalkTests(unittest.TestCase):
             def bind_tools(self, tools, tool_choice=None):
                 return self
 
+            def bind(self, *, timeout):
+                return self
+
+            async def ainvoke(self, convo, **kwargs):
+                return self.invoke(convo)
+
             def invoke(self, convo):
                 seen.append(convo[0]["content"])
                 return FakeReply(tool_calls=[])

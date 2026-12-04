@@ -1961,9 +1961,7 @@ class _FakeBound:
 
 
 class _FakeClient:
-    """The shape llm.client_for returns: both structured paths (cloud
-    with_structured_output, local bind_tools) and the plain call. No
-    network - the scenarios are scripted per call kind."""
+    """The cloud structured and plain calls. The scenarios are scripted."""
 
     def __init__(self, base_url="https://api.groq.com/openai/v1",
                  structured=None, structured_exc=None,
@@ -2189,14 +2187,33 @@ class TestModelTests(_TempData):
                          "The model answers, but not in the form Amadeus needs.")
         self.assertEqual(fake.calls, ["structured", "plain"])
 
+    def test_local_server_uses_one_plain_japanese_line(self):
+        memory.save_llm_server("http://localhost:11434/v1")
+        fake = _FakeClient(base_url="http://localhost:11434/v1", plain=_FakePlain("こんにちは。"))
+        result, _ = self._run(fake, pid="ollama")
+        self.assertEqual(result["outcome"], "ok")
+        self.assertEqual(fake.calls, ["plain"])
+
+    def test_local_empty_or_blocked_response_is_an_error(self):
+        memory.save_llm_server("http://localhost:11434/v1")
+        empty = _FakePlain("")
+        blocked = _FakePlain("こんにちは。")
+        blocked.response_metadata = {"finish_reason": "content_filter"}
+        for reply in (empty, blocked):
+            with self.subTest(reply=reply):
+                fake = _FakeClient(base_url="http://localhost:11434/v1", plain=reply)
+                result, _ = self._run(fake, pid="ollama")
+                self.assertEqual(result["outcome"], "error")
+                self.assertEqual(result["message"], "The test failed: the model did not answer.")
+                self.assertEqual(fake.calls, ["plain"])
+
     def test_wrong_format_local_server(self):
-        # Local servers take the tool_choice="required" branch: the answer
-        # carries no usable tool call, but the plain call answers.
         memory.save_llm_server("http://localhost:11434/v1")
         fake = _FakeClient(base_url="http://localhost:11434/v1",
                            structured=_FakePlain("hi"), plain=_FakePlain("hi there"))
         result, _ = self._run(fake, pid="ollama")
         self.assertEqual(result["outcome"], "wrong_format")
+        self.assertEqual(fake.calls, ["plain"])
 
     def test_unreachable_after_a_network_failure(self):
         self._set_cloud()
@@ -2253,13 +2270,14 @@ class TestModelTests(_TempData):
     def test_test_client_never_retries_and_connects_fast(self):
         # The one-off client the page asks for: zero SDK retries (even with
         # a reasoning level that gives the real clients one) and a ~5 s
-        # connect ceiling, so a dead server cannot hold the test for ~30 s.
+        # connect ceiling. Local generation gets the reply client's read ceiling.
         for level in ("off", "high"):
             client = llm.client_for("http://localhost:19999/v1", "k", "m",
                                     reasoning=level)
             root = client.root_client
             self.assertEqual(root.max_retries, 0, level)
             connect = root._client.timeout
+            self.assertEqual(connect.read, llm.reply_timeout(level))
             while not isinstance(connect, (int, float)):
                 connect = getattr(connect, "connect", None)
                 if connect is None:

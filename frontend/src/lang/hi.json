@@ -1,4 +1,5 @@
 {
+  "error.touch_retry_requires_natural": "इस स्पर्श को फिर से आज़माने के लिए प्राकृतिक मोड पर जाएँ।",
  "page": {
   "Tap to hear her": "उसे सुनने के लिए टैप करें",
   "Loading her voice...": "उसकी आवाज़ लोड हो रही है...",

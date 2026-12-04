@@ -35,23 +35,25 @@ page  POST /  (frontend/src/api.ts -> backend/api.py request_message)
   the page opts into live progress and cancellation with live_reply
   web access OFF (default): chat.getOutputPackedVoiceFirst()
     1. store the user turn (memory.py), including its request ID and device
-    2. build the prompt (section 3) and make ONE model call -> her line in her
-       voice language (AmadeusReply format, guarded and retried in chat.py)
+    2. build the prompt (section 3) and make ONE model call -> her spoken line
+       (plain Japanese on local servers, AmadeusReply format on cloud)
     3. after saving the spoken line, stream event "voice": speech id -> page opens GET /speech/<id>
        -> tts.streamVoiceChunks -> GPT-SoVITS :9880 -> audio streams to the page
-    4. background: one short call writes the translation line in the user's
-       display language (chat._backfill_english / _translate_reply_en)
+    4. background: a second call translates the line into the user's display
+       language (chat._backfill_english / _translate_reply_en)
        -> stream event "text"
     5. mirror both turns to the sidecar after the spoken reply is saved
        background trust check (run_trust_rescore), rolling-summary fold
   web access ON: chat.getOutputPacked() inside api._web_stream
-    triage (weather / explicit search / neither) -> tool loop with web_search
-    and get_weather -> pages read (webreader.py) -> one AmadeusPack answer
+    triage (weather / explicit search / neither) -> action tool loop
+    -> pages read (webreader.py) -> plain Japanese and a translation on local
+    servers, or an AmadeusPack answer on cloud
 ```
 
 On reload, reconnect, or a cut stream, the page polls
 `GET /conversations/<id>/reply-status` for its displayed conversation and
-reloads that history. The worker owns the busy state through translation
+reloads that history. A failed pre-send status check leaves admission to the
+send route. The worker owns the busy state through translation
 or failure. The persisted user request ID and answer linkage survive a backend
 restart, while the busy state is process-local. A request interrupted before
 the answer was stored shows the latest unanswered user row with **Ask again**.
@@ -99,12 +101,18 @@ Each reaction saves the event and reply together, and deleting either removes
 the pair. The `reply` event replaces the pending bubble with the saved rows,
 deduplicated by ID. Cancelled or failed Natural touches store their retry
 payload and display details in the UI-only `touch_outcomes` table. Retry
-reuses the gesture in the current chat and clears its marker in the same
-transaction as saving the new reaction. Touch attempt numbers correlate
+reuses the gesture in the current chat with the saved touch mode and clears its
+marker in the same transaction as saving the new reaction. Menu gestures
+require Natural mode. Touch attempt numbers correlate
 queue, model, save, failure and disconnect lines in the backend log.
-A touch has its own time limit (`touch_reactions.TOUCH_TIMEOUT_S`), and the
-queue moves on at once after a time-out. Each outcome keeps `anchor_id` (the
-newest row when the touch happened), so the page places it there.
+Local Natural touches share the typed-reply prompt start and deadline. The
+Japanese line and display translation are produced within the same job,
+with the translation skipped for Japanese display. Cancellation closes the
+local HTTP request before the queue advances. If translation fails, the
+Japanese line is saved and spoken, and the bubble offers **Translate again**.
+Cloud Natural touches use
+`touch_reactions.TOUCH_TIMEOUT_S`. Each outcome keeps `anchor_id` (the newest
+row when the touch happened), so the page places it there.
 `GET /conversations/<id>/touch-jobs` lists touches still running. A
 reloaded page shows them again and polls until they finish. A running retry
 shows "Retrying…" inside its bubble, and deleting the bubble cancels the
@@ -235,18 +243,18 @@ memory data in an issue, log paste or test fixture.
 |---|---|
 | `main.py` | process entry: patches, UTF-8 console, default refresh, starts the Flask app |
 | `api.py` | HTTP routes, conversation-scoped chat admission, saved request replay, Ask again, typed/touch progress streams and recovery routes |
-| `reply_jobs.py` | worker ownership, cooperative deadlines, reply-save cancellation, and foreground preemption of local summaries |
+| `reply_jobs.py` | worker ownership, cooperative deadlines, context-scoped status, reply-save cancellation, HTTP interruption for local touches, and foreground preemption of local summaries |
 | `client_context.py` | validated device metadata and response-prompt labels |
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
 | `memory.py` | SQLite storage for messages, tabs, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
-| `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels |
+| `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
-| `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out and consent |
-| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels and background usage limits |
+| `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
+| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels, background usage limits and bounded cloud triage |
 | `origin_guard.py` | browser origin, host and route checks |
 | `prompt_reuse.py` | append-only prompts for NInfer: each reply's RIGHT NOW note stays where it was sent, so the server reuses the earlier request |
-| `providers.py` | the provider list in Settings and per-provider keys |
+| `providers.py` | the provider list in Settings, per-provider keys and connection tests using each provider's reply format |
 | `vertex_auth.py` | Google Vertex AI sign-in (service-account JSON -> short-lived token) |
 | `vertex_priority.py` | the Vertex "Priority" switch (request headers) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |
@@ -288,7 +296,7 @@ memory data in an issue, log paste or test fixture.
 | `weather.py` | live weather and air quality from Open-Meteo |
 | `websearch.py` | keyless search engines and their fallback order |
 | `webfetch.py` | reading a URL into clean text (bounded, private-address guard) |
-| `webreader.py` | reader mode / quick mode: notes from pages for her answer |
+| `webreader.py` | reader mode / quick mode: notes from pages for her answer, with synchronous HTTP-bounded model calls on local servers |
 | `webpdf.py` | bounded text extraction from PDF search results |
 | `weblinks.py` | links the user pastes: find and open them |
 | `webdates.py` | dates in web text relative to today |

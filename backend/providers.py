@@ -55,8 +55,20 @@ VERTEX_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-pro-preview
 set_key_hook = None
 clear_key_hook = None
 
+# ---- TUNABLES: the Vertex pass keeper ---------------------------------------
+# How often the keeper looks at the pass's age (no network unless it is due):
+# short, so a PC waking from sleep gets a fresh pass within seconds.
+KEEPER_INTERVAL_S = 10
+# After a failed sign-in (offline, Google busy): wait this long before trying again.
+KEEPER_RETRY_AFTER_FAIL_S = 60
+# Startup jobs that call the model wait at most this long for the keeper's
+# first renewal (longer than vertex_auth's 15 s sign-in timeout); the app
+# page itself never waits.
+FIRST_RENEWAL_WAIT_S = 20.0
+
 _keeper_lock = threading.Lock()
 _keeper_started = False
+_first_round_done = threading.Event()
 
 
 # ---------- personal files (paths from memory.DATA_DIR AT CALL TIME) ------
@@ -683,25 +695,52 @@ def refresh_vertex_if_due(force: bool = False) -> bool:
         return False
 
 
-def start_vertex_keeper(interval: int = 60) -> None:
+def _renewal_failed() -> bool:
+    """True when Vertex is in use and the pass is still due after a try
+    (the sign-in failed): the keeper then waits longer before the next try."""
+    try:
+        return (active_id() == "vertex" and not builtin_llm.active()
+                and vertex_auth.token_age() >= vertex_auth.REFRESH_AFTER)
+    except Exception:
+        return False
+
+
+def start_vertex_keeper(interval: float = None) -> None:
     """One daemon thread that keeps the active Vertex pass fresh: the first
     round is forced (a pass left in api_key.txt by an earlier run is an
-    hour old at best), then a renewal check every interval seconds. The
-    thread never raises; a second start is a no-op."""
+    hour old at best), then a renewal check every interval seconds
+    (KEEPER_INTERVAL_S; KEEPER_RETRY_AFTER_FAIL_S after a failed sign-in).
+    The first round sets the event wait_first_renewal waits on, also when it
+    fails or Vertex is not in use. The thread never raises; a second start
+    is a no-op."""
     global _keeper_started
     with _keeper_lock:
         if _keeper_started:
             return
         _keeper_started = True
+    every = KEEPER_INTERVAL_S if interval is None else interval
 
     def _loop():
         first = True
         while True:
             try:
                 refresh_vertex_if_due(force=first)
-                first = False
             except Exception as exc:  # the keeper must never die
                 print(f"[Amadeus] Vertex pass refresh skipped: {exc!r}")
-            time.sleep(interval)
+            if first:
+                first = False
+                _first_round_done.set()
+            time.sleep(max(every, KEEPER_RETRY_AFTER_FAIL_S) if _renewal_failed() else every)
 
     threading.Thread(target=_loop, daemon=True, name="vertex-keeper").start()
+
+
+def wait_first_renewal(timeout: float = None) -> bool:
+    """For startup jobs that call the model: wait until the keeper's first
+    round is done, so they never build a client with the pass an earlier run
+    left in api_key.txt (expired after an hour). Returns at once when the
+    keeper was never started or is done; waits at most FIRST_RENEWAL_WAIT_S.
+    True when the first round finished."""
+    if not _keeper_started:
+        return False
+    return _first_round_done.wait(FIRST_RENEWAL_WAIT_S if timeout is None else timeout)

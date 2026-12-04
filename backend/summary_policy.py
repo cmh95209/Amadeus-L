@@ -22,12 +22,17 @@ LOCAL_MAX_CHUNKS_PER_BURST = 2  # cap consecutive chunks per worker wake on loca
 IDLE_POLL_S = 0.25             # how often the worker checks foreground and voice activity
 TRANSIENT_BACKOFF_BASE_S = 60.0
 TRANSIENT_BACKOFF_MAX_S = 600.0
+# Google Vertex signs in with a one-hour pass that the app renews itself, so a
+# "not signed in" (401) there usually means "the pass was just renewed" (PC
+# woke from sleep, startup): back off and retry like a busy server this many
+# times in a row before pausing until settings change (a truly broken key).
+VERTEX_401_TRIES_BEFORE_PAUSE = 3
 # =============================================================================
 
 _PERMANENT_ERROR_NAMES = frozenset({
     "OpenAIModelNotFoundError",
     "OpenAIInvalidRequestError",
-    "OpenAIAuthError",
+    "OpenAIAuthenticationError",
     "NotFoundError",
     "BadRequestError",
     "AuthenticationError",
@@ -98,6 +103,8 @@ def record_error(exc: BaseException,
     with _lock:
         prev = _pause_state.get(key) or {}
         failures = int(prev.get("failures", 0)) + 1
+        if perm and is_pass_renewal_error(exc, key) and failures < VERTEX_401_TRIES_BEFORE_PAUSE:
+            perm = False
         if perm:
             _pause_state[key] = {
                 "permanent": True,
@@ -117,6 +124,14 @@ def record_error(exc: BaseException,
             "error": type(exc).__name__,
         }
         return False, cooldown
+
+
+def is_pass_renewal_error(exc: BaseException, provider_key=None) -> bool:
+    """A 401 from Google Vertex (its pass may just have been renewed): worth
+    a retry after a short wait, unlike a 401 from a plain API key."""
+    server = (provider_key or ("", ""))[0] or ""
+    status = getattr(exc, "status_code", None)
+    return status == 401 and "aiplatform.googleapis.com" in server.lower()
 
 
 def record_success(provider_key: Optional[tuple[str, str]] = None) -> None:

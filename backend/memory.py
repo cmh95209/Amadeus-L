@@ -2950,6 +2950,10 @@ def _drain_roll_queue():
                     print(f"[Amadeus] Rolling summary backed off for {int(cooldown)}s: {type(exc).__name__}")
                     if local:
                         retry = cooldown
+                    elif summary_policy.is_pass_renewal_error(exc, provider_key):
+                        # Vertex pass renewed meanwhile: try again by itself
+                        # once the wait is over, without waiting for a new message.
+                        retry = cooldown + 1.0
             else:
                 print("[Amadeus] Rolling summary failed:", type(exc).__name__)
         finally:

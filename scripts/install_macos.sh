@@ -2284,7 +2284,7 @@ check_tools_space() {
     node_dir="$(tool_source node)"
     node_major="$(PATH="${node_dir:-$TOOLS_DIR/node}/bin:$PATH" node -p 'process.versions.node.split(".")[0]' 2>/dev/null)"
     if ! [ "${node_major:-0}" -ge "$NODE_MIN_MAJOR" ] 2>/dev/null ||
-        { [ "${PREFER_PRIVATE_MAC_TOOLS:-0}" = 1 ] && [ -z "$node_dir" ]; }; then
+        { { [ "${PREFER_PRIVATE_MAC_TOOLS:-0}" = 1 ] || [ "$INSTALL_OS" = Linux ]; } && [ -z "$node_dir" ]; }; then
         space_add "$TOOLS_DIR" "$SPACE_TOOLS_NODE" "$TOOLS_DIR"
     fi
     if [ "$INSTALL_OS" = Darwin ] && [ ! -x "$TOOLS_DIR/git/bin/git" ]; then
@@ -2802,17 +2802,108 @@ move_tool_files() {
         mode="$(tool_move_mode "$from")"
         move_part "$folder" "$from" "$TOOLS_DIR/$folder" "$mode" || true
     done
+    local wrapped=()
     for folder in git curl git-lfs; do
-        [ ! -x "$TOOLS_DIR/basics/bin/$folder" ] || write_tool_wrapper "$TOOLS_DIR/basics" "$TOOLS_DIR/bin" "$folder"
+        [ ! -x "$TOOLS_DIR/basics/bin/$folder" ] || wrapped+=("$folder")
     done
+    if [ ${#wrapped[@]} -gt 0 ]; then write_tool_wrappers "$TOOLS_DIR/basics" "$TOOLS_DIR/bin" "${wrapped[@]}" || return 1; fi
     use_runtime_tools
+}
+
+# Her small tool launchers in runtime/tools/bin. During an update the folder is rebuilt beside the old one and
+# swapped in through the update journal, so a rollback takes the new launchers away with the parts they point at
+# (Linux tester v3.4.0: a rollback left runtime/tools/bin/git-lfs pointing at a basics folder that went back, and
+# every re-run stopped at Step 2).
+write_tool_wrappers() {
+    local prefix="$1" bin="$2" stage tool
+    shift 2
+    stage="$bin"
+    if [ "$bin" = "$TOOLS_DIR/bin" ]; then
+        mkdir -p "$TOOLS_DIR" || return 1
+        stage="$(stage_part_replacement "$bin")" || return 1
+        if [ "$stage" != "$bin" ]; then
+            mkdir "$stage" || return 1
+            if [ -d "$bin" ]; then cp -pR "$bin/." "$stage/" || return 1; fi
+        fi
+    fi
+    for tool in "$@"; do write_tool_wrapper "$prefix" "$stage" "$tool" || return 1; done
+    finish_part_replacement "$stage" "$bin"
+}
+
+# A launcher in her tools folder whose target is gone can never work, but it still counts as "present" and hides
+# the real tool (Linux tester v3.4.0: a rolled-back update left one for Git-LFS). Runs before anything uses git, so
+# a re-run repairs such a PC by itself. Only exact launcher files this installer writes are removed.
+drop_dead_tool_wrappers() {
+    local bin file tool relative
+    for bin in "$INSTALL_DIR/runtime/tools/bin" "$INSTALL_DIR/runtime/tools/ffmpeg/bin"; do
+        [ -d "$bin" ] && [ ! -L "$bin" ] || continue
+        for file in "$bin"/*; do
+            [ -f "$file" ] && [ ! -L "$file" ] || continue
+            tool="${file##*/}"
+            for relative in ../basics ../conda; do
+                [ "$(cat "$file" 2>/dev/null)" = "$(printf '#!/bin/sh
+exec "$(dirname "$0")/%s/bin/%s" "$@"' "$relative" "$tool")" ] ||
+                    continue
+                [ ! -e "$bin/$relative/bin/$tool" ] || continue
+                rm -f "$file" && log "  Removed a broken tool launcher: $file"
+            done
+        done
+    done
+    return 0
+}
+
+# Which copy of a tool she may use (Linux tester v3.4.0, MH 2026-12-04: an update must never fail because a tool came
+# from the PC, whatever the answer to the move question). Her own copies (her tools folder, the kept one after "N",
+# the old one during the checkout) always count. The PC's own copy counts only when it sits in a standard system
+# folder and its real file is not in the home folder: an app started from the desktop menu sees no nvm, Volta,
+# asdf, Linuxbrew or Conda folders, and a "Y" cleanup may remove an old Conda in the home folder. Anything else and
+# she gets her own copy. The update's startup check accepts exactly these (cleanup_startup_check).
+SYSTEM_TOOL_DIRS="/usr/local/bin /usr/bin /bin /usr/sbin /sbin"
+case "$(uname -s)" in Darwin) SYSTEM_TOOL_DIRS="/opt/homebrew/bin $SYSTEM_TOOL_DIRS" ;; esac
+
+real_path() {
+    local path="$1" folder count=0
+    while [ -L "$path" ] && [ "$count" -lt 40 ]; do
+        folder="$(cd -P "$(dirname "$path")" 2>/dev/null && pwd)" || return 1
+        path="$(readlink "$path")" || return 1
+        case "$path" in /*) ;; *) path="$folder/$path" ;; esac
+        count=$((count + 1))
+    done
+    folder="$(cd -P "$(dirname "$path")" 2>/dev/null && pwd)" || return 1
+    printf '%s/%s' "$folder" "$(basename "$path")"
+}
+
+her_tool_folder() {
+    local folder="${1%/}" root
+    for root in "$INSTALL_DIR/runtime/tools" "${TOOLS_DIR:-}" "${KEPT_TOOLS_DIR:-}" "${OLD_TOOLS_DIR:-}" \
+            "${HOME_ROOT:-$HOME}/.amadeus-tools" "${TMP:+$TMP/tools}"; do
+        [ -n "$root" ] || continue
+        case "$folder/" in "$root"/*) return 0 ;; esac
+    done
+    return 1
+}
+
+# Prints the first copy of $1 on PATH that she may use; fails when there is none.
+usable_tool() {
+    local entry exe real home="${HOME_ROOT:-$HOME}"
+    local IFS=:
+    for entry in $PATH; do
+        [ -n "$entry" ] && exe="$entry/$1" && [ -f "$exe" ] && [ -x "$exe" ] || continue
+        if her_tool_folder "$entry"; then printf '%s' "$exe"; return 0; fi
+        case " $SYSTEM_TOOL_DIRS " in *" ${entry%/} "*) ;; *) continue ;; esac
+        real="$(real_path "$exe")" || continue
+        case "$real" in "$home"/*|"$INSTALL_DIR"/*) her_tool_folder "$(dirname "$real")" || continue ;; esac
+        printf '%s' "$exe"
+        return 0
+    done
+    return 1
 }
 
 write_tool_wrapper() {
     local prefix="$1" bin="$2" tool="$3" relative stage
     case "$prefix:$bin" in
         */ffmpeg/conda:*/ffmpeg/bin|*/ffmpeg/conda:*/ffmpeg/bin.amadeus-update-new) relative=../conda ;;
-        */basics:*/tools/bin) relative=../basics ;;
+        */basics:*/tools/bin|*/basics:*/tools/bin.amadeus-update-new) relative=../basics ;;
         *) return 1 ;;
     esac
     [ -x "$prefix/bin/$tool" ] && mkdir -p "$bin" || return 1
@@ -3001,7 +3092,7 @@ cleanup_startup_check() (
         kept="$KEPT_TOOLS_DIR/node/bin:$KEPT_TOOLS_DIR/bin:$KEPT_TOOLS_DIR/git/bin:$KEPT_TOOLS_DIR/git-lfs/bin:"
         kept="$kept$KEPT_TOOLS_DIR/git-lfs:$KEPT_TOOLS_DIR/ffmpeg/bin:$KEPT_TOOLS_DIR:"
     fi
-    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR/ffmpeg/bin:$TOOLS_DIR:$kept/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+    export PATH="$TOOLS_DIR/node/bin:$TOOLS_DIR/bin:$TOOLS_DIR/git/bin:$TOOLS_DIR/git-lfs/bin:$TOOLS_DIR/ffmpeg/bin:$TOOLS_DIR:$kept$(printf %s "$SYSTEM_TOOL_DIRS" | tr " " :)"
     unset PYTHONPATH PYTHONHOME CONDA_PREFIX VIRTUAL_ENV SSL_CERT_FILE SSL_CERT_DIR REQUESTS_CA_BUNDLE
     unset LD_LIBRARY_PATH LD_PRELOAD DYLD_LIBRARY_PATH DYLD_FALLBACK_LIBRARY_PATH DYLD_INSERT_LIBRARIES
     export PYTHONNOUSERSITE=1 HF_HOME="$EMBED_HOME" HF_HUB_CACHE="$EMBED_HOME/hub"
@@ -3016,13 +3107,17 @@ import sys
 
 runtime = Path(sys.argv[1])
 kept = (Path(sys.argv[2]),) if sys.argv[2] else ()
-system = tuple(Path(path) for path in ("/usr/bin", "/bin", "/usr/sbin", "/sbin", "/usr/local", "/opt/homebrew"))
-for tool in map(Path, sys.argv[3:]):
+home, install = Path(sys.argv[3]), Path(sys.argv[4])
+# Her own copies, or a PC copy whose real file is outside the home folder and her install folder (usable_tool: a
+# distro npm links into /usr/lib or /usr/share - Linux tester v3.4.0 - and still counts).
+for tool in map(Path, sys.argv[5:]):
     actual = tool.resolve(strict=True)
-    if not any(actual.is_relative_to(root) for root in (runtime / "tools", *kept, *system)):
+    if not (any(actual.is_relative_to(root) for root in (runtime / "tools", *kept))
+            or not any(actual.is_relative_to(root) for root in (home, install))):
         print(f"Startup check failed: {tool} is outside her tools ({actual})")
         sys.exit(1)
-' "$RUNTIME_ROOT" "$kept_root" "${tool_paths[@]}" || return 1
+' "$RUNTIME_ROOT" "$kept_root" "$(cd -P "${HOME_ROOT:-$HOME}" && pwd)" "$(cd -P "$INSTALL_DIR" && pwd)" "${tool_paths[@]}" ||
+        return 1
     git --version && git-lfs version && node --version && npm --version &&
         ffmpeg -version && ffprobe -version || startup_check_failed "a tool did not start" || return 1
     app_smoke "$APP_PREFIX" move || startup_check_failed "her app environment did not start ($APP_PREFIX)" || return 1
@@ -3140,6 +3235,7 @@ fi
 if [ "$LLM_SCREENS_ONLY" != 1 ]; then
     archive_legacy_install_log "$LEGACY_PLATFORM_LOG" || log "  Could not preserve the previous install log."
     start_install_history || die "Could not open the install history."
+    drop_dead_tool_wrappers
 fi
 
 # The folder first: the banner below already goes to the install log.
@@ -3309,7 +3405,7 @@ setup_git_tools() {
     # --- 2b. Git-LFS (the voice models are stored with Git-LFS)
     if [ "${1:-}" = checkout ] && [ -n "$CHECKOUT_GIT_LFS" ]; then
         log "  Using the legacy Git LFS for the project checkout."
-    elif command -v git-lfs >/dev/null 2>&1 && { [ "$PREFER_PRIVATE_MAC_TOOLS" = 0 ] ||
+    elif usable_tool git-lfs >/dev/null && { [ "$PREFER_PRIVATE_MAC_TOOLS" = 0 ] ||
             [ -x "$TOOLS_DIR/git-lfs" ] || [ -x "$TOOLS_DIR/git-lfs/bin/git-lfs" ]; }; then
         log "  Git-LFS: present."
     else
@@ -3319,7 +3415,7 @@ setup_git_tools() {
         lfs_zip="$TMP/git-lfs.zip"
         lfs_unpack="$TMP/git-lfs"
         mkdir -p "$lfs_unpack"
-        if [ "$PREFER_PRIVATE_MAC_TOOLS" = 1 ] || ! command -v git-lfs >/dev/null 2>&1; then
+        if [ "$PREFER_PRIVATE_MAC_TOOLS" = 1 ] || ! usable_tool git-lfs >/dev/null; then
             ensure_tools_dir
             lfs_url=$([ $IS_SILICON = 1 ] && echo "$GITLFS_URL_ARM" || echo "$GITLFS_URL_X64")
             curl -L --fail --progress-bar -o "$lfs_zip" "$lfs_url" \
@@ -3490,7 +3586,15 @@ node_ok() {
     major="$("$executable" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
     [ "${major:-0}" -ge "$NODE_MIN_MAJOR" ] 2>/dev/null
 }
-if ! node_ok || { [ "$PREFER_PRIVATE_MAC_TOOLS" = 1 ] && ! node_ok "$TOOLS_DIR/node/bin/node"; }; then
+# A Node.js on PATH counts only where usable_tool allows it (after "N" an nvm copy stopped the update's check).
+pc_node="$(usable_tool node)" || pc_node=""
+if [ "$PREFER_PRIVATE_MAC_TOOLS" = 1 ] && node_ok "$TOOLS_DIR/node/bin/node"; then
+    NODE_BIN_DIR="$TOOLS_DIR/node/bin"
+    log "  Node.js: using her own ($("$NODE_BIN_DIR/node" --version))."
+elif [ "$PREFER_PRIVATE_MAC_TOOLS" = 0 ] && [ -n "$pc_node" ] && node_ok "$pc_node" && [ -x "$(dirname "$pc_node")/npm" ]; then
+    NODE_BIN_DIR="$(dirname "$pc_node")"
+    log "  Node.js: using $("$pc_node" --version) at $NODE_BIN_DIR."
+else
     log "  Installing the official Node.js build into Amadeus's folder..."
     ensure_tools_dir
     node_arch=$([ $IS_SILICON = 1 ] && echo "darwin-arm64" || echo "darwin-x64")
@@ -3509,10 +3613,8 @@ if ! node_ok || { [ "$PREFER_PRIVATE_MAC_TOOLS" = 1 ] && ! node_ok "$TOOLS_DIR/n
     node_ok || die "Node.js was installed but does not run on this Mac." "Send the install log."
     NODE_BIN_DIR="$TOOLS_DIR/node/bin"
     log "  Node.js ready ($(node --version), in $TOOLS_DIR)."
-else
-    NODE_BIN_DIR="$(dirname "$(command -v node)")"
-    log "  Node.js: using $(node --version) at $NODE_BIN_DIR."
 fi
+export PATH="$NODE_BIN_DIR:$PATH"; hash -r
 NPM="$NODE_BIN_DIR/npm"
 
 # --- 2e. FFmpeg for videos (video plan, 2026-11-06). Her voice never needs
@@ -3549,7 +3651,7 @@ homebrew_ffmpeg_on_path() {
     done
     return 1
 }
-if command -v ffmpeg >/dev/null 2>&1 && command -v ffprobe >/dev/null 2>&1 &&
+if usable_tool ffmpeg >/dev/null && usable_tool ffprobe >/dev/null &&
         ! { [ "${PREFER_PRIVATE_MAC_TOOLS:-0}" = 1 ] && homebrew_ffmpeg_on_path; }; then
     log "  FFmpeg: present on this Mac - videos use it."
 elif ffmpeg_works "$FFMPEG_BIN"; then

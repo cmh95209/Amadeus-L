@@ -3882,10 +3882,25 @@ function Test-CleanupStartup {
             $source
         }
     })
+    # With "N" she keeps using the PC's own Git, Git LFS and Node.js wherever they are (Scoop, nvm-windows, GitHub
+    # Desktop, Git for Windows' bundled LFS): the app starts with the same full PATH, so the check accepts their folders
+    # too (Linux tester v3.4.0, MH 2026-12-04: an update must never fail because a tool came from the PC).
+    $pathTools = @()
+    if ($script:KeepOutside) {
+        foreach ($name in @('git', 'git-lfs', 'node', 'npm')) {
+            $found = Get-Command $name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $found) { continue }
+            $pathTools += (Split-Path $found.Source -Parent)
+            if ($name -eq 'git') {
+                $bundled = Join-Path (Split-Path (Split-Path $found.Source -Parent) -Parent) 'mingw64\bin'
+                if (Test-Path -LiteralPath (Join-Path $bundled 'git-lfs.exe') -PathType Leaf) { $pathTools += $bundled }
+            }
+        }
+    }
     try {
         foreach ($path in @($amPy, $cmPy, $voicePy, $activeMemoryVenv, $ToolsDir)) { Assert-OrdinaryPath $path }
         $paths = @((Get-ToolDir 'node'), (Join-Path (Get-ToolDir 'git') 'cmd'), (Get-ToolDir 'git-lfs'),
-            (Join-Path (Get-ToolDir 'ffmpeg') 'bin'))
+            (Join-Path (Get-ToolDir 'ffmpeg') 'bin')) + $pathTools
         foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
             $paths += (Join-Path $root 'nodejs'), (Join-Path $root 'Git\cmd'), (Join-Path $root 'Git LFS')
         }

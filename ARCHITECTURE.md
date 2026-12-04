@@ -306,6 +306,7 @@ memory data in an issue, log paste or test fixture.
 | `voice_gate.py` | lets background model work wait while her voice is made |
 | `voice_lang.py` | the "Voice language" setting, dialogue cleanup for live voice and replay, and selection of saved clips |
 | `display_lang.py` | the "Your language" setting |
+| `reply_lang.py` | cloud reply form + one end-of-prompt reminder in the reader's language, so the first call writes the translation line right (English/Japanese readers unchanged) |
 | `start_gptsovits.py` | starts the voice engine with Windows audio fixes |
 | `restart_control.py` | restart from Settings and the parts' live status (via the launcher) |
 | `runtime_paths.py` | existing paths recorded by the installers and per-tool lookups; on Linux/Mac points a moved Python at its own certificate list (SSL_CERT_FILE, set by the launcher and main.py) |

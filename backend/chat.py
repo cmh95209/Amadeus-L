@@ -38,6 +38,7 @@ import attachments
 import source_tags
 import live_lookup
 import prompt_reuse
+import reply_lang
 import meaning
 import reply_errors
 import reply_jobs
@@ -1221,7 +1222,8 @@ def _aside_messages(topic: str, context, local: bool, avoid=None):
                 topic=topic.strip()[:200], avoid=_aside_avoid_text(avoid))
             break
     return _ordered_prompt(_lang_rules(_PLAIN_RULES_JA if local else _PACK_RULES), PROACTIVE_SEARCH_BLOCK,
-                           [], ctx, right_now=_right_now_note(), conversation_id=conv)
+                           [], ctx, right_now=_right_now_note(), conversation_id=conv,
+                           lang_tail=not local)
 
 
 @chatgpt_llm.background_task
@@ -1239,7 +1241,9 @@ def _write_aside(run: "_AsideRun", topic: str, context, conv, emit) -> None:
             messages = _aside_messages(topic, context, local, avoid)
             if local:
                 return _two_step_pack(client, messages, context, "Hold-on line")
-            return _structured(client, AmadeusPack, messages)
+            made = _structured(client, AmadeusPack, messages)
+            # The wrong-language safety net replies get (cloud form only).
+            return _ensure_english(made, client) if made is not None else made
         pack = write(recent)
         if recent and _aside_too_similar(pack.assistant_reply_JPS or "", recent):
             print("[Amadeus] Hold-on line repeats an earlier one - one retry.")
@@ -1941,6 +1945,12 @@ def _web_search_with_content(query: str) -> str:
     return "\n\n---\n\n".join(part for part in (text, topup_text, extra) if part)
 
 
+def _pack_tool():
+    """The reply form as a tool, its descriptions in the reader's language
+    (reply_lang; English and Japanese readers: AmadeusPack unchanged)."""
+    return convert_to_openai_tool(reply_lang.pack_schema(AmadeusPack))
+
+
 def _pack_from_args(args) -> "AmadeusPack":
     """Build an AmadeusPack from tool-call args; reject empty garbage."""
     jps = str((args or {}).get("assistant_reply_JPS", "")).strip()
@@ -2123,9 +2133,7 @@ def _script_hint() -> str:
     """", written in its own script" for a language with its own letters (a
     small model once wrote Hindi in Latin letters); "" otherwise, so
     English and the Latin-letter languages keep the same request."""
-    if display_lang.get() in display_lang.SCRIPTS:
-        return f", written in {_display_name()}'s own script"
-    return ""
+    return reply_lang.script_hint()
 
 
 def _display_is_japanese() -> bool:
@@ -2171,9 +2179,18 @@ def _lang_rules(msg: dict) -> dict:
         c = c.replace(
             "THEN write assistant_reply_ENG as an English translation of that Japanese dialogue, "
             "for the user to read. The English belongs only in assistant_reply_ENG",
-            f"THEN write assistant_reply_ENG as a {name} translation of that Japanese dialogue, "
+            f"THEN write assistant_reply_ENG as a {name} translation of that Japanese dialogue"
+            f"{_script_hint()}, "
             f"for the user to read - the user reads {name}, so this field holds {name}, not "
             f"English. The {name} belongs only in assistant_reply_ENG")
+        c = c.replace(
+            "assistant_reply_JPS must contain ONLY Japanese - do NOT "
+            "append the English translation, an English line, or any English sentence to it. ",
+            "assistant_reply_JPS must contain ONLY Japanese - do NOT "
+            f"append the {name} translation, a {name} or English line, or any such sentence to it. ")
+        if "assistant_reply_ENG" in c:   # the cloud form's rules only (local prompts unchanged)
+            c = c.replace("NOT a word-for-word translation from English.",
+                          "NOT a word-for-word translation from another language.")
     c = c.replace("If the user asks you to answer in English, still write Japanese: the app "
                   "already shows them your line in English.",
                   "If the user asks you to answer in another language, still write Japanese: "
@@ -3281,6 +3298,8 @@ def _structured(client, schema, messages):
     # Looked up at call time: several tests stand in a small fake `llm`
     # module without this helper (then: the cloud path, i.e. unchanged).
     is_local = getattr(_llm_module, "is_local_server", None)
+    if schema is AmadeusPack:
+        schema = reply_lang.pack_schema(AmadeusPack)
     if not (is_local and is_local(client)):
         runnable = client.with_structured_output(schema, method="function_calling")
         return _invoke_prompt(runnable, messages, base_client=client,
@@ -3435,7 +3454,7 @@ def _identity_prompt_blocks():
 
 
 def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
-                    conversation_id=None, *, label_clients=False):
+                    conversation_id=None, *, label_clients=False, lang_tail=False):
     # Cross-tab catch-up changes only when another tab changes.
     catch_up = cross_tab.catch_up_block(conversation_id)
     fixed = (_identity_prompt_blocks() + [rules_block]
@@ -3469,6 +3488,11 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
     changing = (([] if keep_closeness else [closeness])
                 + [{"role": "system", "content": line} for line in (mood, mind) if line]
                 + list(changing))
+    # Cloud reply form, reader of another language: the reminder ends the
+    # RIGHT NOW note (the end of the prompt, never part of the reused start).
+    tail = reply_lang.tail_line() if lang_tail and right_now else ""
+    if tail:
+        changing.append({"role": "system", "content": tail})
     history = [
         {**message, "_window_show_client": message["_window_client"]}
         if label_clients and message.get("_window_client") else message
@@ -4259,7 +4283,7 @@ def _web_on_false_refusal_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPac
     print("[Amadeus] Web ON: reply wrongly claims web search is unavailable - "
           "one corrective rewrite.")
     local = _is_local(llm)
-    instruction = " in plain Japanese.)" if local else ", using the AmadeusPack tool.)"
+    instruction = " in plain Japanese.)" if local else reply_lang.with_tail(", using the AmadeusPack tool.)")
     convo = (list(messages)
              + [{"role": "assistant", "content": jps if local else eng}]
              + [{"role": "user", "content": (
@@ -4276,7 +4300,7 @@ def _web_on_false_refusal_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPac
             return new
         return pack
     rewrite_llm = llm.bind_tools(
-        [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
+        [_pack_tool()], tool_choice="required")
     try:
         reply = _invoke_forced(rewrite_llm, convo)
     except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
@@ -4339,7 +4363,7 @@ def _pretend_lookup_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
     print("[Amadeus] Web ON: reply claims a lookup but nothing was searched - "
           "one corrective rewrite.")
     local = _is_local(llm)
-    instruction = "Write in plain Japanese.)" if local else "Use the AmadeusPack tool.)"
+    instruction = "Write in plain Japanese.)" if local else reply_lang.with_tail("Use the AmadeusPack tool.)")
     convo = (list(messages)
              + [{"role": "assistant", "content": (pack.assistant_reply_JPS if local
                                                  else pack.assistant_reply_ENG) or ""}]
@@ -4354,7 +4378,7 @@ def _pretend_lookup_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
         new = _plain_web_pack(llm, convo)
         return _honest_no_lookup_pack() if _claims_lookup(new) else new
     rewrite_llm = llm.bind_tools(
-        [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
+        [_pack_tool()], tool_choice="required")
     try:
         reply = _invoke_forced(rewrite_llm, convo)
         calls = getattr(reply, "tool_calls", None) or []
@@ -4412,8 +4436,9 @@ def _tense_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
     instruction = (
         "Rewrite the reply in plain Japanese with the dates right, keeping everything else the same.)"
         if local else
-        "Rewrite the reply with the dates right in BOTH the Japanese and the translation line, "
-        "keeping everything else the same. Use the AmadeusPack tool.)"
+        reply_lang.with_tail(
+            "Rewrite the reply with the dates right in BOTH the Japanese and the translation line, "
+            "keeping everything else the same. Use the AmadeusPack tool.)")
     )
     convo = (list(messages)
              + [{"role": "assistant", "content": (pack.assistant_reply_JPS if local
@@ -4426,7 +4451,7 @@ def _tense_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
         new = _plain_web_pack(llm, convo)
         return pack if any(_date_problems(new)) else new
     rewrite_llm = llm.bind_tools(
-        [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
+        [_pack_tool()], tool_choice="required")
     try:
         reply = _invoke_forced(rewrite_llm, convo)
         calls = getattr(reply, "tool_calls", None) or []
@@ -4939,7 +4964,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
              can salvage a plain answer if the structured reply fails.
     """
     local = _is_local(llm)
-    pack_tool = None if local else convert_to_openai_tool(AmadeusPack)
+    pack_tool = None if local else _pack_tool()
     answer_format = "in plain Japanese" if local else "using the AmadeusPack tool"
     # Up front: nothing has been looked up yet this turn (live-lookup plan
     # stage 1; in the changing part of the prompt, so the cache holds).
@@ -6129,6 +6154,10 @@ def generate_greeting(mode: str = "startup",
     def _greeting_call(client, arrival_line):
         ctx = store.build_prompt_messages(
             exclude_ids=exclude_ids, conversation_id=conversation_id, proactive=True)
+        # Cloud form, reader of another language: the reminder ends the
+        # arrival line (the end of the prompt; reply_lang).
+        if not _is_local(client):
+            arrival_line = reply_lang.with_tail(arrival_line)
         ctx.append({"role": "user", "content": arrival_line, "_window_client": device})
         # The private timing block (2026-10-05: the locked SITUATION truth
         # line + the situation's details) - the same block normal replies
@@ -6160,7 +6189,7 @@ def generate_greeting(mode: str = "startup",
         # below treats the result the same way (pack / repetition-cut /
         # plain-text salvage).
         reply = client.bind_tools(
-            [convert_to_openai_tool(AmadeusPack)], tool_choice="required")
+            [_pack_tool()], tool_choice="required")
         reply = _invoke_forced(reply, messages)
         calls = getattr(reply, "tool_calls", None) or []
         if calls and calls[0].get("name") == "AmadeusPack":
@@ -6401,7 +6430,8 @@ def _attach_line(conv, ctx, event_line, instruction, *, device=None):
     messages = _ordered_prompt(
         _lang_rules(_PLAIN_RULES_JA if local else _PACK_RULES), NO_WEB_BLOCK,
         [instruction, store.load_internal_context(conversation_id=conv)], ctx,
-        right_now=_right_now_note(), conversation_id=conv, label_clients=True)
+        right_now=_right_now_note(), conversation_id=conv, label_clients=True,
+        lang_tail=not local)
     if local:
         with call_log.tag("attach_reaction"):
             jps = _plain_jps(client, messages)
@@ -6482,6 +6512,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         message_context,
         right_now=_right_now_note(),
         conversation_id=picture_conv, label_clients=True,
+        lang_tail=not plain,
     )
     # Her pictures (the newest message's + her desk), in this reply call only;
     # with web ON that includes her search decision (MH P1 b).
@@ -6553,7 +6584,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
             # First try forcing the structured reply one more time - only the pack
             # tool is offered, so she cannot wander off into other behaviour.
             try:
-                final_llm = llm.bind_tools([convert_to_openai_tool(AmadeusPack)], tool_choice="required")
+                final_llm = llm.bind_tools([_pack_tool()], tool_choice="required")
                 reply = _invoke_forced(final_llm, messages)
             except reply_jobs.Cancelled:
                 raise
@@ -6613,7 +6644,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                 ]
                 try:
                     finish_llm = llm.bind_tools(
-                        [convert_to_openai_tool(AmadeusPack)],
+                        [_pack_tool()],
                         tool_choice="required")
                     reply2 = _invoke_forced(finish_llm, finish_convo)
                     calls2 = getattr(reply2, "tool_calls", None) or []
@@ -6659,7 +6690,8 @@ _UNFETCHED_REPLY_MEMORY = object()
 
 
 def _conversation_reply_prompt(rules, message_context, picture_conv, internal_context=None,
-                               *, memory_block=_UNFETCHED_REPLY_MEMORY, unstored_user=False):
+                               *, memory_block=_UNFETCHED_REPLY_MEMORY, unstored_user=False,
+                               lang_tail=False):
     """Compose a tool-free reply prompt using the chat history and recall budget."""
     last_user = next(
         (m.get("content", "") for m in reversed(message_context) if m.get("role") == "user"),
@@ -6683,6 +6715,7 @@ def _conversation_reply_prompt(rules, message_context, picture_conv, internal_co
         message_context,
         right_now=_right_now_note(),
         conversation_id=picture_conv, label_clients=True,
+        lang_tail=lang_tail,
     )
     if unstored_user:
         return attachments.with_pictures(messages, picture_conv, unstored_user=True)
@@ -7607,7 +7640,7 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
         context.reply_recall = None
         return _conversation_reply_prompt(
             rules, context, conversation_id, internal_context,
-            memory_block=memory_block, unstored_user=True,
+            memory_block=memory_block, unstored_user=True, lang_tail=not local,
         )
 
     def refresh():
@@ -7630,7 +7663,7 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
         )
         return _plain_display_pack(japanese, _voice_first_context_lines(context), keep_japanese=True), event
 
-    tools = [convert_to_openai_tool(AmadeusPack)]
+    tools = [_pack_tool()]
     bound = client.bind_tools(tools, tool_choice="required")
     for attempt in range(block_retries + 1):
         try:
@@ -7655,7 +7688,7 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
     calls = getattr(reply, "tool_calls", None) or []
     if len(calls) != 1 or calls[0].get("name") != "AmadeusPack":
         raise ValueError("Touch reaction did not return one reply")
-    pack = AmadeusPack.model_validate(calls[0].get("args"))
+    pack = _pack_from_args(calls[0].get("args"))
     japanese = _clean_tts_text(pack.assistant_reply_JPS)
     display = japanese if _display_is_japanese() else pack.assistant_reply_ENG.strip()
     if _speaks_japanese(japanese) and not _display_line_ok(display, japanese):

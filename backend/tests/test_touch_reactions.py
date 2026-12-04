@@ -654,6 +654,30 @@ class TouchReactionTests(_Base):
                              "2.1 seconds", "A remembered preference."):
                     self.assertIn(fact, prompt)
 
+    def test_cloud_touch_reminder_ends_the_prompt_for_other_readers_only(self):
+        # Translation-language fix (2026-12-05): the reminder sits INSIDE the
+        # text already at the end - never an extra message.
+        spoken = "ちょっと、くすぐったいよ。"
+        for code, translated in (("en", "That tickles."), ("ja", spoken), ("zh", "有点痒呢。"),
+                                 ("ms", "Gelilah.")):
+            with self.subTest(language=code):
+                fake = _FakeLLM(eng=translated, jps=spoken)
+                # Cloud providers always use prompt order B (the RIGHT NOW note last).
+                with self.patched(fake), patch.object(self.chat.display_lang, "get", return_value=code), \
+                        patch.object(self.chat, "_right_now_note", return_value=True):
+                    response = self.post()
+                    tail = self.chat.reply_lang.tail_line()
+                self.assertEqual(response.status_code, 200, response.json)
+                prompt = self.prompt_text(fake)
+                if code in ("en", "ja"):
+                    self.assertEqual(tail, "")
+                    self.assertNotIn("Write assistant_reply_ENG in", prompt)
+                else:
+                    self.assertIn(tail, str(fake.messages[-1]["content"]))
+                    self.assertEqual(prompt.count(tail), 1)
+                    users = [m for m in fake.messages if m.get("role") == "user"]
+                    self.assertNotIn(tail, str(users[0]["content"]))
+
     def test_wrong_language_translation_is_repaired_like_replies(self):
         # Tester 2026-12-04 (Vertex, Chinese): the model wrote the translation
         # line in English; replies were repaired, every touch failed.

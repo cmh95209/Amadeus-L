@@ -338,3 +338,25 @@ class RouteTests(_Base):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class GreetingLanguageReminderTests(_Base):
+    """Translation-language fix (2026-12-05): a cloud greeting ends on the
+    English arrival line, so a reader of another language gets the reminder
+    at the end of that line; English and Japanese readers get nothing new."""
+
+    def test_reminder_ends_the_arrival_line(self):
+        for code in ("en", "ja", "zh", "hi"):
+            with self.subTest(language=code):
+                fake = _FakeLLM(eng="你好。" if code == "zh" else "Hello.", jps="こんにちは。")
+                with patch.object(self.chat.display_lang, "get", return_value=code):
+                    self.greet(fake)
+                    tail = self.chat.reply_lang.tail_line()
+                last = fake.messages[-1]
+                self.assertEqual(last["role"], "user")
+                if code in ("en", "ja"):
+                    self.assertEqual(tail, "")
+                    self.assertNotIn("Write assistant_reply_ENG in", self.prompt_text(fake))
+                else:
+                    self.assertTrue(str(last["content"]).endswith(tail), last["content"])
+                    self.assertEqual(self.prompt_text(fake).count(tail), 1)

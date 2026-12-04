@@ -7607,6 +7607,12 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
     pack = AmadeusPack.model_validate(calls[0].get("args"))
     japanese = _clean_tts_text(pack.assistant_reply_JPS)
     display = japanese if _display_is_japanese() else pack.assistant_reply_ENG.strip()
+    if _speaks_japanese(japanese) and not _display_line_ok(display, japanese):
+        # Translation line in the wrong language (e.g. English when the user
+        # reads Chinese): the same repair pass typed replies get.
+        display = _ensure_english(
+            AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display), client,
+        ).assistant_reply_ENG.strip()
     if not _speaks_japanese(japanese) or not _display_line_ok(display, japanese):
         raise ValueError("Touch reaction returned unusable dialogue")
     return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display), event

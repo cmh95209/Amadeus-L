@@ -645,6 +645,34 @@ class TouchReactionTests(_Base):
                              "2.1 seconds", "A remembered preference."):
                     self.assertIn(fact, prompt)
 
+    def test_wrong_language_translation_is_repaired_like_replies(self):
+        # Tester 2026-12-04 (Vertex, Chinese): the model wrote the translation
+        # line in English; replies were repaired, every touch failed.
+        spoken = "ちょっと、くすぐったいよ。"
+        for repaired, ok in (("有点痒呢。", True), ("That tickles.", False)):
+            with self.subTest(repaired=repaired):
+                fake = _FakeLLM(eng="That tickles.", jps=spoken)
+                touch_call = fake.invoke
+                calls = []
+
+                def invoke(messages, _touch=touch_call, _out=repaired):
+                    calls.append(messages)
+                    if len(calls) == 1:
+                        return _touch(messages)
+                    return SimpleNamespace(content=_out)
+
+                fake.invoke = invoke
+                with self.patched(fake), patch.object(self.chat.display_lang, "get", return_value="zh"):
+                    response = self.post()
+                self.assertEqual(len(calls), 2)
+                self.assertIn(spoken, calls[1][-1]["content"])
+                if ok:
+                    self.assertEqual(response.status_code, 200, response.json)
+                    self.assertEqual(response.json["response"], repaired)
+                    self.assertEqual(response.json["japanese"], spoken)
+                else:
+                    self.assertNotEqual(response.status_code, 200)
+
     def test_chest_prompt_keeps_chat_voice_and_describes_the_tap(self):
         fake = _FakeLLM(eng="Hey. Hands off.", jps="ちょっと。そこはやめて。")
         persona = [{"role": "system", "content": "Saved personality."}]

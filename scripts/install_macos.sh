@@ -2867,7 +2867,7 @@ real_path() {
     case "$path" in */*) ;; *) path="./$path" ;; esac
     while [ -L "$path" ] && [ "$count" -lt 40 ]; do
         folder="$(cd -P "${path%/*}/" 2>/dev/null && pwd)" || return 1
-        path="$(readlink "$path")" || return 1
+        path="$(PATH="$PATH:/usr/bin:/bin" readlink "$path")" || return 1
         case "$path" in /*) ;; *) path="$folder/$path" ;; esac
         count=$((count + 1))
     done
@@ -2908,6 +2908,7 @@ usable_tool() {
     home="$(cd -P "${HOME_ROOT:-$HOME}" 2>/dev/null && pwd)" || home="${HOME_ROOT:-$HOME}"
     install="$(cd -P "$INSTALL_DIR" 2>/dev/null && pwd)" || install="$INSTALL_DIR"
     IFS=: read -r -a entries <<< "$PATH"
+    [ ${#entries[@]} -gt 0 ] || return 1
     for entry in "${entries[@]}"; do
         [ -n "$entry" ] && exe="$entry/$1" && [ -f "$exe" ] && [ -x "$exe" ] || continue
         if her_tool_folder "$entry"; then printf '%s' "$exe"; return 0; fi

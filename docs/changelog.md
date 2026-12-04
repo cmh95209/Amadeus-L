@@ -1,5 +1,48 @@
 # Changelog
 
+## v3.4.1 — Touch Menu, Built-in Model and Update Fixes — December 2026
+
+**To upgrade to v3.4.1, please re-run the installer/updater files or use the PowerShell installer command. v3.4.0 users can also update from the launcher / In-App Settings > System to get the latest app.**
+
+**For Linux and Mac users, please download the latest installer below or use the installer command. It contains some bug fixes that existed on old installer files.**
+
+**Amadeus-L v3.4.1 - This is a very important hotfix patch for Amadeus**, which fixes major issues with the built-in model not working properly after updating to v3.4.0, fixes slow response for message generation, greetings, and the new touch interactions introduced in v3.4.0 being broken. Performance for cloud server users are also back to normal. It also fixes the installer errors for some Linux and Windows users. Please update as soon as possible.
+
+For new features, v3.4.1 adds a **Touch Menu** with more than 20+ new interactions to unlock as her trust grows! When your trust gets to the 99+ tier, you might unlock even more interactions...
+
+**Full changelog:**
+
+**NEW: Touch Menu**
+1. A new touch menu button has been added on the bottom right of the Live2D model. 
+2. More than 20+ new interactions added, with some that will unlock as her trust grows (Familiar, Close, Trusted, Special). 
+3. Settings > Preferences: "Show touch menu" turns the button on or off.
+4. More romantic options unlock at the 99+ trust tier, with an additional hidden system to be found and discovered...
+
+**Major bug fixes**
+1. Fixed an issue in v3.4.0 causing her greeting, replies and touch reactions to fail or taking unreasonably long load times, especially on smaller graphics cards.
+2. Fixed Amadeus getting stuck repeating "……" in a reply, primarily caused by spamming her touch interactions
+3. Fixed an issue causing the app to stop working when chat history grows too large, especially on weaker PCs.
+4. After updating, she rebuilds her summary of long chats during quiet and idle moments (your chat history stay as they are), so your PC or cloud usage may be busy for a while.
+
+**Memory Improvements**
+1. Fixed an issue causing her long term memory system being unable to retrieve facts properly, which led to her forgetting stuff when chat history grew too large.
+2. Re-tuned the long-term memory system to feed her memory properly, such as user facts, birthdays, names, plans, etc.
+3. Photos attached now have more details written in the description so she can recall better.
+
+**Installer Fixes**
+1. Linux and Mac: updating no longer fails with "startup check" or Git LFS errors when Node.js, git or ffmpeg came with your computer. Press Y or N, both work.
+2. **Important Note: For Linux users**, please download the new v3.4.1 installer to update your app, or use the install command. Do not re-use old install_linux.sh or install_linux-v3.4.0.sh files.
+3. Windows: updating with N no longer fails for users who installed Node.js themselves.
+4. Windows: the installer checks the install drive first and tells you what to do if it can't be used.
+5. Windows: Updating with N no longer incorrectly tells you to delete a Conda setup that you installed by yourself.
+
+**Other Fixes**
+1. Fixed an issue with voice lines not working properly on mobile. A new button has been added if the voice line was blocked by the phone browser to manually play her voice.
+2. Fixed a minor cosmetic issue with the launcher not labelling "web page ready" properly.
+3. She makes fewer background calls to your model, which saves cloud usage.
+
+**If an update failed for you on v3.4.0**, download the newest installer from this page and run it again.
+
 ## v3.4.0 — App Auto Updater, Revamped Touch Interactions and Trust System Improvements — December 2026
 
 **Re-run the installers (or double-click Update Amadeus.bat) to update your app.**

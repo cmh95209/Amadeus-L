@@ -95,6 +95,22 @@ class RepetitionTests(unittest.TestCase):
         self.assertIsNotNone(chat._repetition_cut("……。\n" * 20, min_hits=chat._PLAIN_STREAM_MIN_HITS))
 
 
+class LoopSalvageTests(unittest.TestCase):
+    LOOP = "……。\n" * 30
+
+    def test_keeps_lines_with_real_words(self):
+        text = "……。\nふふ……。\nちょっと、そんなところを……。\n" + self.LOOP
+        self.assertEqual(chat._loop_salvage(text), "ふふ……。\nちょっと、そんなところを……。")
+
+    def test_dots_and_gasps_alone_are_not_kept(self):
+        for head in ("……！\n", "……っ、\n……。\nちょっと、……。\n……ふ、……。\n", ""):
+            with self.subTest(head=head):
+                self.assertEqual(chat._loop_salvage(head + self.LOOP), "")
+
+    def test_chinese_start_is_not_her_japanese(self):
+        self.assertEqual(chat._loop_salvage("春风拂面，明月照窗，我真的很想你。\n" + self.LOOP), "")
+
+
 class _ReplyEvents(httpx.AsyncByteStream):
     def __init__(self, parts, *, finish="stop", stall=None):
         self.parts = parts
@@ -202,6 +218,40 @@ class PlainStreamTests(unittest.TestCase):
         self.assertEqual(second.sent, len(second.parts))
         report = self.log.call_args.kwargs["report"]
         self.assertEqual((report["new"], report["reused"], report["wrote"]), (12, 34, 9))
+
+    # Tester 2026-12-04 (built-in Gemma 4 12B, a neck touch): a real flustered
+    # start, then "……。" lines until the loop check closed the stream.
+    TOUCH_LOOP = ["……。\n", "ふふ……。\n", "ちょっと、そんなところを……。\n", "……そんなに……。\n",
+                  *["……。\n"] * 40]
+
+    def test_touch_loop_keeps_the_clean_start(self):
+        stream = _ReplyEvents(self.TOUCH_LOOP)
+        self.streams.append(stream)
+        line = chat._plain_reply(self.client, self.MESSAGES, "Touch", raise_unusable=True,
+                                 strict=True, loop_rescue=True)
+        self.assertEqual(line, "ふふ……。\nちょっと、そんなところを……。\n……そんなに……。")
+        self.assertTrue(stream.closed)
+        self.assertEqual(len(self.payloads), 1)
+
+    def test_touch_dots_only_loop_retries_with_a_note(self):
+        self.streams.extend((_ReplyEvents(["……！\n", *["……。\n"] * 40]), _ReplyEvents([JA])))
+        with patch.object(chat.time, "sleep"):
+            line = chat._plain_reply(self.client, self.MESSAGES, "Touch", raise_unusable=True,
+                                     strict=True, loop_rescue=True)
+        self.assertEqual(line, JA)
+        self.assertEqual(len(self.payloads), 2)
+        self.assertEqual(self.payloads[0]["messages"], self.MESSAGES)
+        # Same prompt start; only the newest turn gains the note.
+        self.assertEqual(self.payloads[1]["messages"][:-1], self.MESSAGES[:-1])
+        self.assertTrue(self.payloads[1]["messages"][-1]["content"].endswith(chat._LOOP_RETRY_NOTE))
+
+    def test_touch_two_dots_only_loops_still_fail(self):
+        self.streams.extend(_ReplyEvents(["……。\n"] * 40) for _ in range(2))
+        with patch.object(chat.time, "sleep"), \
+                self.assertRaisesRegex(ValueError, "repetition loop in the reply"):
+            chat._plain_reply(self.client, self.MESSAGES, "Touch", raise_unusable=True,
+                              strict=True, loop_rescue=True)
+        self.assertEqual(len(self.payloads), 2)
 
     def test_finish_reason_and_job_timeout_are_preserved(self):
         self.streams.append(_ReplyEvents([JA], finish="length"))

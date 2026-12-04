@@ -3018,6 +3018,14 @@ _PLAIN_STREAM_RETRY_PAUSE_S = 0.2
 # reply counts as a loop: a real line may name a thing three times, a loop keeps
 # going (a 4-character "……。" loop reaches it within ~20 characters).
 _PLAIN_STREAM_MIN_HITS = 5
+# A touch line that ran into a loop (tester 2026-12-04, built-in model:
+# "ふふ……。ちょっと、そんなところを……。" then "……。" forever) keeps the part
+# before the loop when it has at least this many letters - not only dots.
+_LOOP_SALVAGE_MIN_LETTERS = 4
+# Nothing worth keeping: the second try gets this line at the end of the prompt.
+_LOOP_RETRY_NOTE = (
+    "(Internal note: say it in a few real words - do not trail off into repeated dots.)"
+)
 
 
 class NoModelReply(ValueError):
@@ -3025,7 +3033,12 @@ class NoModelReply(ValueError):
 
 
 class _EarlyPlainReplyStop(ValueError):
-    """The stream was closed before the model finished writing."""
+    """The stream was closed before the model finished writing. `loop_text` is
+    what she had written when a repetition loop stopped it ("" otherwise)."""
+
+    def __init__(self, message, loop_text=""):
+        super().__init__(message)
+        self.loop_text = loop_text
 
 
 class _RepeatedPlainReply(ValueError):
@@ -3038,16 +3051,43 @@ def _plain_stream_check():
     def check(text):
         nonlocal next_check
         why = ""
+        loop_text = ""
         if _TOOL_CALL_TEXT.search(text):
             why = "tool-call text in the reply"
         elif len(text) >= next_check:
             next_check = len(text) + _PLAIN_STREAM_CHECK_INTERVAL
             if _repetition_cut(text, min_hits=_PLAIN_STREAM_MIN_HITS) is not None:
                 why = "repetition loop in the reply"
+                loop_text = text
         if why:
-            raise _EarlyPlainReplyStop(f"plain reply unusable ({why}): {text[:80]!r}")
+            raise _EarlyPlainReplyStop(f"plain reply unusable ({why}): {text[:80]!r}",
+                                       loop_text=loop_text)
 
     return check
+
+
+def _letter_count(text: str) -> int:
+    """Kana and kanji in `text`, without the small kana (っ, ょ ...) and the
+    long-vowel mark - so a line of dots and gasps counts as nothing."""
+    small = set("ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮー")
+    return sum(1 for ch in (text or "")
+               if ch not in small and (0x3041 <= ord(ch) <= 0x3096 or 0x30A1 <= ord(ch) <= 0x30FA
+                                       or 0x3400 <= ord(ch) <= 0x4DBF or 0x4E00 <= ord(ch) <= 0x9FFF))
+
+
+def _loop_salvage(text: str) -> str:
+    """The clean start of a plain line that ran into a repetition loop: the
+    text before the loop, without the lines that hold no letters (only dots).
+    "" when what is left is too short or is not her Japanese."""
+    t = _PLAIN_LABEL.sub("", _strip_thinking(text or "").strip()).strip()
+    cut = _repetition_cut(t, min_hits=_PLAIN_STREAM_MIN_HITS)
+    head = t if cut is None else t[:cut]
+    kept = "\n".join(line.strip() for line in head.splitlines() if _letter_count(line))
+    if _letter_count(kept) < _LOOP_SALVAGE_MIN_LETTERS:
+        return ""
+    if not _speaks_japanese(_clean_tts_text(kept)):
+        return ""
+    return kept
 
 
 def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=None,
@@ -3105,30 +3145,33 @@ def _repeats_last_line(text: str, messages) -> bool:
             and difflib.SequenceMatcher(None, prev.strip(), text.strip()).ratio() > 0.9)
 
 
-def _with_repeat_retry_note(messages):
+def _with_repeat_retry_note(messages, note=_REPEAT_RETRY_NOTE):
     last = messages[-1] if messages else {}
     if last.get("role") == "user":
         content = last.get("content")
         if isinstance(content, str):
-            return [*messages[:-1], {**last, "content": content + "\n\n" + _REPEAT_RETRY_NOTE}]
+            return [*messages[:-1], {**last, "content": content + "\n\n" + note}]
         if isinstance(content, list):
-            parts = [*content, {"type": "text", "text": _REPEAT_RETRY_NOTE}]
+            parts = [*content, {"type": "text", "text": note}]
             return [*messages[:-1], {**last, "content": parts}]
-    return [*messages, {"role": "user", "content": _REPEAT_RETRY_NOTE}]
+    return [*messages, {"role": "user", "content": note}]
 
 
 def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initial_reply=None,
-                 raise_unusable=False, strict=False, on_attempt=None):
+                 raise_unusable=False, strict=False, on_attempt=None, loop_rescue=False):
     """_plain_jps with one retry. Strict callers raise on an unusable result.
-    Other callers get None after two unusable lines and supply their own fallback."""
-    retry_note = False
+    Other callers get None after two unusable lines and supply their own fallback.
+    `loop_rescue` (touches): a line that ran into a repetition loop keeps its
+    clean start when it has real words; otherwise the retry is asked for real
+    words (_LOOP_RETRY_NOTE)."""
+    retry_note = None
 
     def refresh_prompt():
         nonlocal messages
         updated = refresh()
         if updated is not None:
             messages = updated
-            return _with_repeat_retry_note(updated) if retry_note else updated
+            return _with_repeat_retry_note(updated, retry_note) if retry_note else updated
         return None
 
     for attempt in (1, 2):
@@ -3136,7 +3179,7 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
             if on_attempt is not None:
                 reply_jobs.remaining()
                 on_attempt(attempt)
-            prompt = _with_repeat_retry_note(messages) if retry_note else messages
+            prompt = _with_repeat_retry_note(messages, retry_note) if retry_note else messages
             return _plain_jps(client, prompt, deadline=deadline,
                               refresh=refresh_prompt if refresh else None,
                               initial_reply=initial_reply if attempt == 1 else None,
@@ -3145,9 +3188,17 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
             raise
         except ValueError as exc:
             print(f"[Amadeus] {label}: plain reply attempt {attempt} unusable - {exc}")
+            looped = (loop_rescue and isinstance(exc, _EarlyPlainReplyStop)
+                      and bool(exc.loop_text))
+            if looped:
+                kept = _loop_salvage(exc.loop_text)
+                if kept:
+                    print(f"[Amadeus] {label}: kept the part before the repetition loop")
+                    return kept
             if raise_unusable and attempt == 2:
                 raise
-            retry_note = isinstance(exc, _RepeatedPlainReply)
+            retry_note = (_REPEAT_RETRY_NOTE if isinstance(exc, _RepeatedPlainReply)
+                          else _LOOP_RETRY_NOTE if looped else None)
             if attempt == 1 and isinstance(exc, _EarlyPlainReplyStop):
                 time.sleep(reply_jobs.remaining(_PLAIN_STREAM_RETRY_PAUSE_S))
         except Exception as exc:
@@ -7575,7 +7626,7 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
 
         japanese = _plain_reply(
             client, prepare(), "Touch", deadline=deadline, refresh=refresh, raise_unusable=True,
-            strict=True, on_attempt=started,
+            strict=True, on_attempt=started, loop_rescue=True,
         )
         return _plain_display_pack(japanese, _voice_first_context_lines(context), keep_japanese=True), event
 

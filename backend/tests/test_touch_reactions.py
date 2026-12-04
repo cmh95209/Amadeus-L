@@ -229,6 +229,15 @@ class TouchReactionTests(_Base):
         translation.assert_not_called()
         self.assertEqual(self.rows(), original)
 
+    def test_local_touch_asks_for_loop_rescue(self):
+        write = self.chat._plain_reply
+        with self.local_model("ちょっと、くすぐったいよ。"), \
+                patch.object(self.chat, "_plain_reply", side_effect=write) as plain:
+            response = self.post(spot="neck")
+        self.assertEqual(response.status_code, 200, response.json)
+        self.assertTrue(plain.call_args.kwargs["loop_rescue"])
+        self.assertTrue(plain.call_args.kwargs["raise_unusable"])
+
     def test_retry_uses_recorded_mode_and_clears_the_outcome(self):
         with self.local_model("", ""):
             self.assertEqual(self.post().status_code, 502)

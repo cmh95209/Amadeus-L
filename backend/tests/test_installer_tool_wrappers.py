@@ -58,7 +58,7 @@ write_tool_wrappers "$TOOLS_DIR/basics" "$TOOLS_DIR/bin" git-lfs
 "$TOOLS_DIR/bin/git-lfs"
 [ "$(cat "$TOOLS_DIR/bin/keep-me")" = mine ] && echo during=kept
 ls "$TOOLS_DIR" | grep -c amadeus-update-new || true
-move_python update-state recover "$INSTALL_DIR" >/dev/null
+move_python update-state recover "$INSTALL_DIR" "$$" >/dev/null   # this run owns the update
 printf 'after:'; ls -A "$TOOLS_DIR/bin" | tr '\n' ' '; echo
 [ ! -e "$INSTALL_DIR/runtime/.update-transaction" ] && echo journal=gone
 """, installer)
@@ -153,7 +153,7 @@ mkdir -p "$RUNTIME_ROOT/miniconda3/bin"; cp "$HOME/miniforge3/bin/conda" "$CONDA
 if cleanup_startup_check >"$HOME/out" 2>&1; then echo yes=pass; else echo yes=fail; cat "$HOME/out"; fi
 mkdir -p "$HOME/.nvm/bin"; mv "$sys/bin/node" "$HOME/.nvm/bin/node"; ln -s "$HOME/.nvm/bin/node" "$sys/bin/node"
 if [ -L "$sys/bin/node" ]; then
-    if cleanup_startup_check >"$HOME/out" 2>&1; then echo home=pass; else echo home=fail; grep -c 'outside her tools' "$HOME/out"; fi
+    if cleanup_startup_check >"$HOME/out" 2>&1; then echo home=pass; else echo home=fail; grep -c '^Startup check failed:' "$HOME/out" || true; fi
 else echo home=skipped; fi
 """, installer)
                 lines = output.splitlines()

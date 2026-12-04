@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import ipaddress
 import os
 import socket
@@ -88,6 +89,12 @@ def _server_url() -> str:
     except Exception:
         pass
 
+    # A cloud service (https, not a private/LAN address) is used as saved:
+    # no raw port test (it went to port 80, past any proxy, up to 1.5 s per
+    # call) and never a silent switch to a local program on 8888/8000.
+    if configured.lower().startswith("https://") and not _is_local_host(configured):
+        return configured
+
     candidates = []
     if configured:
         candidates.append(configured)
@@ -136,6 +143,18 @@ TEST_CLOUD_TIMEOUT_S = 30.0
 _LLM_CACHE = {}
 _LLM_CACHE_URL = {}
 _LLM_CACHE_PARAMS = {}   # cache key -> list of user sampling params that client sends
+# Bumped by reset_llm. get_llm stores a client only when no reset happened
+# while it was being built: a client finished after a key change (e.g. the
+# Vertex pass renewed at startup) would otherwise survive the clear.
+_LLM_CACHE_GEN = 0
+_LLM_CACHE_LOCK = threading.Lock()
+
+
+def _key_fingerprint(api_key) -> str:
+    """A short one-way fingerprint of the key/pass for the client identity,
+    so a client built with an older key is never handed out for a newer one.
+    Never the key itself, and never logged."""
+    return hashlib.sha256((api_key or "").strip().encode("utf-8")).hexdigest()[:16]
 
 # (base_url, param) -> True: this server proved it rejects that sampling
 # parameter with HTTP 400. In-memory only (session-scoped), so switching to a
@@ -983,9 +1002,12 @@ def register_reset_hook(fn) -> None:
 
 def reset_llm():
     """Force Amadeus to rebuild its connections (e.g. after a model/key change)."""
-    _LLM_CACHE.clear()
-    _LLM_CACHE_URL.clear()
-    _LLM_CACHE_PARAMS.clear()
+    global _LLM_CACHE_GEN
+    with _LLM_CACHE_LOCK:
+        _LLM_CACHE_GEN += 1
+        _LLM_CACHE.clear()
+        _LLM_CACHE_URL.clear()
+        _LLM_CACHE_PARAMS.clear()
     summary_policy.clear_pause()
     resend_policy.reset_state()
     for fn in list(_RESET_HOOKS):
@@ -1312,6 +1334,7 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
         return chatgpt_llm.client(use_saved_reasoning=use_saved)
     if reasoning not in REASONING_LEVELS:
         reasoning = "medium" if enable_thinking else "off"
+    generation = _LLM_CACHE_GEN   # see _LLM_CACHE_GEN
 
     # Re-probe the local server on every call. When the saved port is alive
     # this is a single fast localhost check; it only matters when the port
@@ -1340,7 +1363,11 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
     key = (model, reasoning,
            tuple(sorted(sampling_standard.items())),
            tuple(sorted(sampling_extra.items())),
-           vertex_priority.is_on(), builtin)
+           vertex_priority.is_on(), builtin,
+           # The key is part of the identity too (as a fingerprint): a client
+           # built with an expired Vertex pass or a replaced key is never
+           # reused for the new one.
+           _key_fingerprint(api_key))
 
     cached = _LLM_CACHE.get(key)
     if cached is not None and _LLM_CACHE_URL.get(key) == base_url:
@@ -1352,9 +1379,14 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
     if not builtin:
         context_limits(client, context_window.client_options(client)[1])
     context_window.encoding_for(client)
-    _LLM_CACHE[key] = client
-    _LLM_CACHE_URL[key] = base_url
-    _LLM_CACHE_PARAMS[key] = sent_params
+    with _LLM_CACHE_LOCK:
+        # A reset during the build (key/model/settings change) means this
+        # client may carry the old settings: use it for this one call, but
+        # do not keep it.
+        if _LLM_CACHE_GEN == generation:
+            _LLM_CACHE[key] = client
+            _LLM_CACHE_URL[key] = base_url
+            _LLM_CACHE_PARAMS[key] = sent_params
     return client
 
 

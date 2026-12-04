@@ -31,9 +31,27 @@ import providers
 # Waits politely for the local model server; never blocks the UI.
 import threading as _threading
 import chat as _chat
-_threading.Thread(target=_chat.backfill_japanese_voice, daemon=True, name="ja-backfill").start()
+
+# Google Vertex: keep the sign-in pass fresh while it is the chosen provider.
+# Started BEFORE the startup jobs below: they wait for its first renewal, so
+# none of them builds a client with the expired pass an earlier run left in
+# api_key.txt (2026-12-05: that client stayed cached and every background
+# job got 401 for ~45 min). The page itself never waits.
+providers.start_vertex_keeper()
+
+
+def _after_first_renewal(job, *args):
+    def run():
+        providers.wait_first_renewal()
+        job(*args)
+    return run
+
+
+_threading.Thread(target=_after_first_renewal(_chat.backfill_japanese_voice),
+                  daemon=True, name="ja-backfill").start()
 # One-time: things already on her mind about you, from the last 30 days.
-_threading.Thread(target=_chat.seed_concerns_once, daemon=True, name="concerns-seed").start()
+_threading.Thread(target=_after_first_renewal(_chat.seed_concerns_once),
+                  daemon=True, name="concerns-seed").start()
 
 # Pictures attached but never sent (over a day old) are cleaned up.
 import attachments as _attachments
@@ -68,7 +86,8 @@ def _clean_unsent_attachments():
         print("[Amadeus] Speech model download not started:", repr(exc))
 
 
-_threading.Thread(target=_clean_unsent_attachments, daemon=True, name="attachments-cleanup").start()
+_threading.Thread(target=_after_first_renewal(_clean_unsent_attachments),
+                  daemon=True, name="attachments-cleanup").start()
 
 # Meaning checks (weather questions, file recall, the made-up weather net):
 # fetch their example vectors from the memory sidecar in the background.
@@ -112,9 +131,8 @@ tqdm.disable = True
 
 def run_flask():
     memory_plan_bridge.initialize()
-    # Google Vertex: keep the sign-in pass fresh while it is the chosen provider.
-    providers.start_vertex_keeper()
-    _threading.Thread(target=_store.resume_summaries, args=(_chat.summary_encoding,),
+    providers.start_vertex_keeper()   # already running (started above); a no-op
+    _threading.Thread(target=_after_first_renewal(_store.resume_summaries, _chat.summary_encoding),
                       daemon=True, name="summary-resume").start()
     application.run(port=application.config["BACKEND_PORT"])
 if __name__ == "__main__":

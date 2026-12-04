@@ -102,8 +102,16 @@ class _ReplyEvents(httpx.AsyncByteStream):
         self.stall = stall
         self.sent = 0
         self.closed = False
+        self._events = None
 
-    async def __aiter__(self):
+    def __aiter__(self):
+        # One pass, like a real connection: a second read (openai >= 3.6x
+        # drains the body after [DONE]) finds only what is left, never a replay.
+        if self._events is None:
+            self._events = self._produce()
+        return self._events
+
+    async def _produce(self):
         for part in self.parts:
             self.sent += 1
             delta = part if isinstance(part, dict) else {"content": part}

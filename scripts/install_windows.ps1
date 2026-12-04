@@ -3900,14 +3900,16 @@ function Test-CleanupStartup {
     try {
         foreach ($path in @($amPy, $cmPy, $voicePy, $activeMemoryVenv, $ToolsDir)) { Assert-OrdinaryPath $path }
         $paths = @((Get-ToolDir 'node'), (Join-Path (Get-ToolDir 'git') 'cmd'), (Get-ToolDir 'git-lfs'),
-            (Join-Path (Get-ToolDir 'ffmpeg') 'bin')) + $pathTools
+            (Join-Path (Get-ToolDir 'ffmpeg') 'bin'))
         foreach ($root in @($env:ProgramFiles, ${env:ProgramFiles(x86)}) | Where-Object { $_ }) {
             $paths += (Join-Path $root 'nodejs'), (Join-Path $root 'Git\cmd'), (Join-Path $root 'Git LFS')
         }
         $paths += (Join-Path $env:SystemRoot 'System32'), $env:SystemRoot
+        # Her folders must be ordinary (no links); the PC's own tool folders after "N" are the user's and may be
+        # links (nvm-windows, Scoop "current", winget Links), so they skip that rule (Antigravity review 2026-12-04).
         $env:Path = (@($paths | Where-Object {
             try { Assert-OrdinaryPath $_; $true } catch { $false }
-        })) -join ';'
+        }) + $pathTools) -join ';'
         foreach ($name in $isolated) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
         $env:PYTHONNOUSERSITE = '1'
         $env:HF_HOME = Get-HfHome
@@ -3919,7 +3921,7 @@ function Test-CleanupStartup {
         foreach ($tool in @('git.exe', 'git-lfs.exe', 'npm.cmd', 'node.exe')) {
             $exe = Get-Command $tool -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $exe) { Write-LogOnly ("  startup check: " + $tool + " was not found"); return $false }
-            Assert-OrdinaryPath $exe.Source
+            if ((Split-Path $exe.Source -Parent) -notin $pathTools) { Assert-OrdinaryPath $exe.Source }
             $argument = if ($tool -eq 'git-lfs.exe') { 'version' } else { '--version' }
             if (-not (Test-VersionCommand $exe.Source $argument)) { Write-LogOnly ("  startup check: " + $exe.Source + " did not run"); return $false }
         }

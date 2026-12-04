@@ -2303,8 +2303,8 @@ check_tools_space() {
 
 tools_on_path() (
     export PATH="$1/bin:$1:$1/ffmpeg/bin:$PATH"
-    command -v git >/dev/null && command -v curl >/dev/null && command -v git-lfs >/dev/null && \
-        command -v ffmpeg >/dev/null && command -v ffprobe >/dev/null
+    usable_tool git >/dev/null && usable_tool curl >/dev/null && usable_tool git-lfs >/dev/null &&
+        usable_tool ffmpeg >/dev/null && usable_tool ffprobe >/dev/null
 )
 
 # Isolate the helper from .pth files while repairing their paths.
@@ -2861,18 +2861,22 @@ exec "$(dirname "$0")/%s/bin/%s" "$@"' "$relative" "$tool")" ] ||
 SYSTEM_TOOL_DIRS="/usr/local/bin /usr/bin /bin /usr/sbin /sbin"
 case "$(uname -s)" in Darwin) SYSTEM_TOOL_DIRS="/opt/homebrew/bin $SYSTEM_TOOL_DIRS" ;; esac
 
+# Follows links without dirname/basename: the startup check runs it with a narrowed PATH.
 real_path() {
     local path="$1" folder count=0
+    case "$path" in */*) ;; *) path="./$path" ;; esac
     while [ -L "$path" ] && [ "$count" -lt 40 ]; do
-        folder="$(cd -P "$(dirname "$path")" 2>/dev/null && pwd)" || return 1
+        folder="$(cd -P "${path%/*}/" 2>/dev/null && pwd)" || return 1
         path="$(readlink "$path")" || return 1
         case "$path" in /*) ;; *) path="$folder/$path" ;; esac
         count=$((count + 1))
     done
-    folder="$(cd -P "$(dirname "$path")" 2>/dev/null && pwd)" || return 1
-    printf '%s/%s' "$folder" "$(basename "$path")"
+    [ ! -L "$path" ] || return 1
+    folder="$(cd -P "${path%/*}/" 2>/dev/null && pwd)" || return 1
+    printf '%s/%s' "$folder" "${path##*/}"
 }
 
+# A folder of hers on PATH: her tools, the kept ones after "N", the old ones during the checkout, the scratch toolbox.
 her_tool_folder() {
     local folder="${1%/}" root
     for root in "$INSTALL_DIR/runtime/tools" "${TOOLS_DIR:-}" "${KEPT_TOOLS_DIR:-}" "${OLD_TOOLS_DIR:-}" \
@@ -2883,16 +2887,33 @@ her_tool_folder() {
     return 1
 }
 
+# Where a system-folder link may lead inside the home or install folder: only her current tools (and the kept ones
+# after "N"), never an old folder a "Y" cleanup removes. Compared with links resolved (a linked home or install path).
+her_link_target() {
+    local real="$1" root resolved
+    for root in "$INSTALL_DIR/runtime/tools" "${TOOLS_DIR:-}" "${TMP:+$TMP/tools}"; do
+        [ -n "$root" ] && resolved="$(cd -P "$root" 2>/dev/null && pwd)" || continue
+        case "$real" in "$resolved"/*) return 0 ;; esac
+    done
+    if [ "${KEEP_OUTSIDE:-0}" = 1 ] && [ -n "${KEPT_TOOLS_DIR:-}" ] &&
+            resolved="$(cd -P "$KEPT_TOOLS_DIR" 2>/dev/null && pwd)"; then
+        case "$real" in "$resolved"/*) return 0 ;; esac
+    fi
+    return 1
+}
+
 # Prints the first copy of $1 on PATH that she may use; fails when there is none.
 usable_tool() {
-    local entry exe real home="${HOME_ROOT:-$HOME}"
-    local IFS=:
-    for entry in $PATH; do
+    local entry exe real home install entries=()
+    home="$(cd -P "${HOME_ROOT:-$HOME}" 2>/dev/null && pwd)" || home="${HOME_ROOT:-$HOME}"
+    install="$(cd -P "$INSTALL_DIR" 2>/dev/null && pwd)" || install="$INSTALL_DIR"
+    IFS=: read -r -a entries <<< "$PATH"
+    for entry in "${entries[@]}"; do
         [ -n "$entry" ] && exe="$entry/$1" && [ -f "$exe" ] && [ -x "$exe" ] || continue
         if her_tool_folder "$entry"; then printf '%s' "$exe"; return 0; fi
         case " $SYSTEM_TOOL_DIRS " in *" ${entry%/} "*) ;; *) continue ;; esac
         real="$(real_path "$exe")" || continue
-        case "$real" in "$home"/*|"$INSTALL_DIR"/*) her_tool_folder "$(dirname "$real")" || continue ;; esac
+        case "$real" in "$home"/*|"$install"/*) her_link_target "$real" || continue ;; esac
         printf '%s' "$exe"
         return 0
     done
@@ -3098,16 +3119,16 @@ cleanup_startup_check() (
     export PYTHONNOUSERSITE=1 HF_HOME="$EMBED_HOME" HF_HUB_CACHE="$EMBED_HOME/hub"
     hash -r
     for tool in git git-lfs node npm ffmpeg ffprobe; do
-        executable="$(type -P "$tool")" || startup_check_failed "$tool was not found" || return 1
+        executable="$(usable_tool "$tool")" || startup_check_failed "$tool was not found where she may use it" || return 1
         tool_paths+=("$executable")
     done
     "$app_py" -I -B -c '
 from pathlib import Path
 import sys
 
-runtime = Path(sys.argv[1])
-kept = (Path(sys.argv[2]),) if sys.argv[2] else ()
-home, install = Path(sys.argv[3]), Path(sys.argv[4])
+runtime = Path(sys.argv[1]).resolve()
+kept = (Path(sys.argv[2]).resolve(),) if sys.argv[2] else ()
+home, install = Path(sys.argv[3]).resolve(), Path(sys.argv[4]).resolve()
 # Her own copies, or a PC copy whose real file is outside the home folder and her install folder (usable_tool: a
 # distro npm links into /usr/lib or /usr/share - Linux tester v3.4.0 - and still counts).
 for tool in map(Path, sys.argv[5:]):
@@ -3588,7 +3609,7 @@ node_ok() {
 }
 # A Node.js on PATH counts only where usable_tool allows it (after "N" an nvm copy stopped the update's check).
 pc_node="$(usable_tool node)" || pc_node=""
-if [ "$PREFER_PRIVATE_MAC_TOOLS" = 1 ] && node_ok "$TOOLS_DIR/node/bin/node"; then
+if [ "$PREFER_PRIVATE_MAC_TOOLS" = 1 ] && node_ok "$TOOLS_DIR/node/bin/node" && [ -x "$TOOLS_DIR/node/bin/npm" ]; then
     NODE_BIN_DIR="$TOOLS_DIR/node/bin"
     log "  Node.js: using her own ($("$NODE_BIN_DIR/node" --version))."
 elif [ "$PREFER_PRIVATE_MAC_TOOLS" = 0 ] && [ -n "$pc_node" ] && node_ok "$pc_node" && [ -x "$(dirname "$pc_node")/npm" ]; then
@@ -3610,7 +3631,7 @@ else
     rm -f "$TMP/node.tar.gz"
     export PATH="$TOOLS_DIR/node/bin:$PATH"
     hash -r
-    node_ok || die "Node.js was installed but does not run on this Mac." "Send the install log."
+    node_ok "$TOOLS_DIR/node/bin/node" || die "Node.js was installed but does not run on this Mac." "Send the install log."
     NODE_BIN_DIR="$TOOLS_DIR/node/bin"
     log "  Node.js ready ($(node --version), in $TOOLS_DIR)."
 fi
@@ -3645,7 +3666,7 @@ ffmpeg_works() {
 # moves her tools in (the outside cleanup then removes Homebrew's when its date shows Amadeus installed it).
 homebrew_ffmpeg_on_path() {
     local exe root
-    exe="$(command -v ffmpeg 2>/dev/null)" || return 1
+    exe="$(usable_tool ffmpeg)" || return 1
     for root in /opt/homebrew /usr/local; do
         if [ "$exe" = "$root/bin/ffmpeg" ] && [ -d "$root/Cellar/ffmpeg" ]; then return 0; fi
     done

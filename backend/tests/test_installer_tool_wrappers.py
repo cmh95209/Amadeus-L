@@ -111,12 +111,16 @@ mkdir -p "$sys/bin" "$sys/lib/npm" "$nvm" "$hers"
 tool() { printf '#!/bin/sh\nexit 0\n' >"$1/$2"; chmod +x "$1/$2"; }
 tool "$nvm" node; tool "$nvm" git; tool "$sys/bin" git; tool "$hers" git-lfs; tool "$nvm" ffmpeg
 tool "$sys/lib/npm" npm-cli.js; ln -s ../lib/npm/npm-cli.js "$sys/bin/npm"
-SYSTEM_TOOL_DIRS="$sys/bin"; PATH="$nvm:$sys/bin:$hers:$PATH"
+mkdir -p "$HOME/.amadeus-tools"; tool "$HOME/.amadeus-tools" curl; ln -s "$HOME/.amadeus-tools/curl" "$sys/bin/curl"
+SYSTEM_TOOL_DIRS="$sys/bin"; PATH="$nvm:$sys/bin:$hers:$PATH"; KEEP_OUTSIDE=0
 for name in node git git-lfs ffmpeg npm; do printf '%s=%s\n' "$name" "$(usable_tool "$name" || echo NONE)"; done
+if [ -L "$sys/bin/curl" ]; then printf 'curl=%s
+' "$(usable_tool curl || echo NONE)"; else echo curl=NONE; fi
 """, installer)
                 lines = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
                 self.assertEqual(lines["node"], "NONE", output)            # nvm only: she gets her own
                 self.assertEqual(lines["ffmpeg"], "NONE", output)          # outside the system folders
+                self.assertEqual(lines["curl"], "NONE", output)            # "Y": a link into the old tools folder
                 self.assertTrue(lines["git"].endswith("/sys/bin/git"), output)   # skips the nvm copy first on PATH
                 self.assertTrue(lines["git-lfs"].endswith("/runtime/tools/bin/git-lfs"), output)
                 self.assertTrue(lines["npm"].endswith("/sys/bin/npm"), output)   # a distro-style link counts

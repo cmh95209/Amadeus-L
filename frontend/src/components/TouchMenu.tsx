@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { getTouchMenuStats } from "../api";
 import type { TouchMode, TouchSpot } from "../touchBursts";
 import {
-  readTouchGesture, saveTouchGesture, touchMenuAvailability, touchMenuRows, TOUCH_MENU_TUNABLES,
+  readMoreTouchOptions, readTouchGesture, saveTouchGesture, touchMenuAvailability, touchMenuRows, TOUCH_MENU_TUNABLES,
 } from "../touchMenu";
 import type { TouchGesture, TouchMenuMetadata } from "../touchMenu";
 
@@ -129,7 +129,7 @@ export function TouchMenu({ disabled, mode, onPick }: Props) {
                     {selected && touchMenuRows.filter((row) => row.group === key).map((row) => {
                       const [first, second] = row.spots;
                       const { visible, lockedTier, naturalOnly } = touchMenuAvailability(
-                        first, gesture, settings?.trust ?? 0, mode, settings?.metadata,
+                        first, gesture, settings?.trust ?? 0, mode, settings?.metadata, readMoreTouchOptions(),
                       );
                       if (!visible) return null;
                       const inactive = !!lockedTier || naturalOnly;

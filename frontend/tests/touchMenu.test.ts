@@ -5,7 +5,7 @@ import type { MenuItemId, TouchMenuMetadata } from "../src/touchMenu";
 
 const TOUCH_MENU_TEST_TUNABLES = {
   languages: ["ar", "de", "en", "es", "fr", "hi", "id", "ja", "ko", "ms", "pt-pt", "pt", "ru", "ta", "th", "vi", "zh"],
-  keys: ["Touch menu", "Show touch menu", "Quick", "Hold", "Natural only", "Left", "Right", "Close"],
+  keys: ["Touch menu", "Show touch menu", "More touch options (NSFW)", "Quick", "Hold", "Natural only", "Left", "Right", "Close"],
   trust: {
     hidden_trust: 110,
     items: {
@@ -45,6 +45,19 @@ for (const mode of ["natural", "pre-recorded"] as const) {
   assert.equal(touchMenuAvailability("right_breast", "quick", 110, mode, trust).visible, true);
   assert.deepEqual(touchMenuAvailability("head", "quick", 0, mode, undefined),
     { visible: true, lockedTier: null, naturalOnly: false });
+}
+
+// "More touch options (NSFW)" Off hides every level-110 touch, even at 110 trust; the rest stay as they are.
+for (const mode of ["natural", "pre-recorded"] as const) {
+  assert.equal(touchMenuAvailability("menu:jaw_trace", "quick", 110, mode, trust, false).visible, false);
+  assert.equal(touchMenuAvailability("menu:jaw_trace", "quick", 110, mode, trust, true).visible, true);
+  assert.equal(touchMenuAvailability("menu:hug", "quick", 110, mode, trust, false).visible, true);
+  assert.equal(touchMenuAvailability("menu:hug", "quick", 90, mode, trust, false).visible, true);
+  for (const spot of ["left_breast", "right_breast"] as const) {
+    assert.equal(touchMenuAvailability(spot, "quick", 110, mode, trust, false).visible, false);
+  }
+  assert.equal(touchMenuAvailability("lips", "hold", 110, mode, trust, false).visible, false);
+  assert.equal(touchMenuAvailability("lips", "quick", 110, mode, trust, false).visible, true);
 }
 
 const translate = (key: string, vars?: Record<string, string>) => key.replace("{1}", vars?.["1"] ?? "{1}");

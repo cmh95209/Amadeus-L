@@ -5,6 +5,10 @@ export const TOUCH_MENU_TUNABLES = {
   MENU_HOLD_MS: 2500,
   showKey: "amadeus.showTouchMenu",
   gestureKey: "amadeus.touchMenuGesture",
+  // "More touch options (NSFW)": saved per device, Off until the user turns it on.
+  moreKey: "amadeus.moreTouchOptions",
+  // Trust where the switch appears (matches backend touch_menu.HIDDEN_TRUST).
+  moreTrust: 110,
   groups: {
     head: "Head and face",
     upper: "Neck and upper body",
@@ -190,19 +194,20 @@ export function menuItemForSpot(spot: MenuSpot) {
 
 export function touchMenuAvailability(
   spot: InteractionName | MenuSpot, gesture: TouchGesture, trust: number,
-  mode: TouchMode | null, metadata: TouchMenuMetadata | undefined,
+  mode: TouchMode | null, metadata: TouchMenuMetadata | undefined, more = true,
 ) {
   if (isMenuSpot(spot)) {
     const item = metadata?.items[spot.slice("menu:".length) as MenuItemId];
     const locked = !!item && trust < item.min_trust;
     return {
-      visible: !!item && (!locked || item.min_trust !== metadata?.hidden_trust),
+      visible: !!item && (more ? !locked || item.min_trust !== metadata?.hidden_trust
+        : item.min_trust !== metadata?.hidden_trust),
       lockedTier: locked ? item.tier : null,
       naturalOnly: mode === "pre-recorded",
     };
   }
   const hidden = spot === "left_breast" || spot === "right_breast" || (spot === "lips" && gesture === "hold");
-  return { visible: !hidden || (!!metadata && trust >= metadata.hidden_trust), lockedTier: null, naturalOnly: false };
+  return { visible: !hidden || (more && !!metadata && trust >= metadata.hidden_trust), lockedTier: null, naturalOnly: false };
 }
 
 export function readShowTouchMenu() {
@@ -212,6 +217,16 @@ export function readShowTouchMenu() {
 
 export function saveShowTouchMenu(show: boolean) {
   try { localStorage.setItem(TOUCH_MENU_TUNABLES.showKey, show ? "1" : "0"); }
+  catch { /* The setting still works for this page. */ }
+}
+
+export function readMoreTouchOptions() {
+  try { return localStorage.getItem(TOUCH_MENU_TUNABLES.moreKey) === "1"; }
+  catch { return false; }
+}
+
+export function saveMoreTouchOptions(more: boolean) {
+  try { localStorage.setItem(TOUCH_MENU_TUNABLES.moreKey, more ? "1" : "0"); }
   catch { /* The setting still works for this page. */ }
 }
 

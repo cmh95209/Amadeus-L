@@ -203,7 +203,10 @@ const eyeOffIcon = (
 import { interactions, canHold, hasRecording, HOLD_MOTION } from "./interactions";
 import type { InteractionName } from "./interactions";
 import { readTouchFeedback, saveTouchFeedback } from "./touchAim";
-import { isMenuSpot, menuItemForSpot, readShowTouchMenu, saveShowTouchMenu } from "./touchMenu";
+import {
+  isMenuSpot, menuItemForSpot, readMoreTouchOptions, readShowTouchMenu, saveMoreTouchOptions, saveShowTouchMenu,
+  TOUCH_MENU_TUNABLES,
+} from "./touchMenu";
 import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "./touchBursts";
 import type { TouchBurst, TouchMode, TouchSpot } from "./touchBursts";
 import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "./touchDelivery";
@@ -672,6 +675,7 @@ export default function App() {
   const [touchMode, setTouchMode] = useState<TouchMode | null>(null);
   const [touchFeedback, setTouchFeedback] = useState(readTouchFeedback);
   const [showTouchMenu, setShowTouchMenu] = useState(readShowTouchMenu);
+  const [moreTouchOptions, setMoreTouchOptions] = useState(readMoreTouchOptions);
   const [touchSettingBusy, setTouchSettingBusy] = useState(false);
   const [touchNotice, setTouchNotice] = useState<boolean | string>(false);
   const [pendingTouches, dispatchPendingTouch] = useReducer(pendingTouchReducer, []);
@@ -864,6 +868,11 @@ export default function App() {
   function changeShowTouchMenu(enabled: boolean) {
     setShowTouchMenu(enabled);
     saveShowTouchMenu(enabled);
+  }
+
+  function changeMoreTouchOptions(enabled: boolean) {
+    setMoreTouchOptions(enabled);
+    saveMoreTouchOptions(enabled);
   }
 
   async function changeTouchMode(mode: TouchMode) {
@@ -5190,6 +5199,23 @@ export default function App() {
                     }}
                   />
                 </div>
+
+                {(statsInfo.find((stat) => stat.key === "trust")?.value ?? 0) >= TOUCH_MENU_TUNABLES.moreTrust && (
+                  <div className="settings-toggle-row">
+                    <span className="settings-label" id="more-touch-options">More touch options (NSFW)</span>
+                    <button
+                      type="button"
+                      className={`settings-toggle${moreTouchOptions ? " on" : ""}`}
+                      onClick={() => changeMoreTouchOptions(!moreTouchOptions)}
+                      role="switch"
+                      aria-labelledby="more-touch-options"
+                      aria-checked={moreTouchOptions}
+                    >
+                      <span className="settings-toggle-knob" aria-hidden="true" />
+                      <span>{moreTouchOptions ? "On" : "Off"}</span>
+                    </button>
+                  </div>
+                )}
               </div>
 
               <PickerSettings />

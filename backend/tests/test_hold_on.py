@@ -157,6 +157,29 @@ class AsideWriterTests(_Db):
         # Started only once per reply.
         chat._turn.aside_run = None
 
+    def test_a_long_chat_reaches_the_aside_as_a_trimmable_draft(self):
+        # The hold-on line must get the reply's history as a HistoryDraft, so
+        # the context window trims it (a plain list was sent whole: 48K pieces
+        # against a 16K model on a 2000-message chat, 2026-12-04).
+        rows = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"line {i}"}
+                for i in range(400)]
+        draft = chat.context_window.HistoryDraft(1, rows, summary="old story",
+                                                 recall_excluded_ids=(3,), proactive=True, now="now")
+        snap = chat._snapshot_aside_context(draft)
+        self.assertIsInstance(snap, chat.context_window.HistoryDraft)
+        self.assertEqual(snap.conversation_id, 1)
+        self.assertIsNone(snap.summary)      # never schedules summary work from the aside thread
+        self.assertEqual(snap.recall_excluded_ids, frozenset({3}))
+        self.assertTrue(snap.proactive)
+        self.assertEqual(list(snap), rows)
+        snap[0]["content"] = "changed"
+        self.assertEqual(rows[0]["content"], "line 0")   # the reply's own rows stay untouched
+        plain = chat._snapshot_aside_context(self.CONTEXT)
+        self.assertEqual(plain, self.CONTEXT)
+        self.assertIsNot(plain[0], self.CONTEXT[0])
+        prompt = chat._aside_messages("topic", draft, True)
+        self.assertIsNotNone(chat.context_window.prompt_owner(prompt))
+
     def test_she_is_shown_her_earlier_lines_and_retries_a_repeat(self):
         # Two earlier hold-on lines in this chat (2026-10-26: word for word the same).
         store.append_message("assistant", "Hang on.", conversation_id=1,

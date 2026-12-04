@@ -1165,6 +1165,17 @@ class _AsideRun:
         self.thread = None
 
 
+def _snapshot_aside_context(context):
+    messages = [dict(message) for message in context]
+    if isinstance(context, context_window.HistoryDraft):
+        return context_window.HistoryDraft(
+            context.conversation_id, messages, summary=None,
+            recall_excluded_ids=context.recall_excluded_ids,
+            proactive=context.proactive, now=context.now,
+        )
+    return messages
+
+
 def _maybe_start_aside(topic: str) -> None:
     """Start her hold-on line for this reply (once), if the live route asked."""
     reply_jobs.check_cancelled()
@@ -1177,9 +1188,11 @@ def _maybe_start_aside(topic: str) -> None:
         return
     run = _AsideRun()
     _turn.aside_run = run
-    run.thread = threading.Thread(target=copy_context().run,
-                                  args=(_write_aside, run, topic, list(context), conv, emit),
-                                  daemon=True)
+    run.thread = threading.Thread(
+        target=copy_context().run,
+        args=(_write_aside, run, topic, _snapshot_aside_context(context), conv, emit),
+        daemon=True,
+    )
     run.thread.start()
 
 
@@ -1200,10 +1213,8 @@ def _aside_messages(topic: str, context, local: bool, avoid=None):
     """Her prompt for the hold-on line: the same fixed blocks as her reply
     (the built-in model reuses them), the conversation, and the note on the
     latest user message (one message, so the roles still alternate)."""
-    ctx = [dict(m) for m in context]
-    conv = getattr(context, "conversation_id", None)
-    if isinstance(context, context_window.HistoryDraft):
-        ctx = context_window.HistoryDraft(conv, ctx, summary=None)
+    ctx = _snapshot_aside_context(context)
+    conv = getattr(ctx, "conversation_id", None)
     for m in reversed(ctx):
         if m.get("role") == "user" and isinstance(m.get("content"), str):
             m["content"] = m["content"] + ASIDE_NOTE.format(
@@ -2885,7 +2896,7 @@ def _is_local(client) -> bool:
         return False
 
 
-def _invoke_reply_model(client, messages, *, single_request=None):
+def _invoke_reply_model(client, messages, *, single_request=None, abort_check=None):
     """Invoke with the job's timing and close cancellable requests in place."""
     reply_jobs.check_cancelled()
     job = reply_jobs.active_job()
@@ -2894,6 +2905,23 @@ def _invoke_reply_model(client, messages, *, single_request=None):
     cl = globals().get("call_log")
 
     def send_reply():
+        stream = getattr(core, "astream_single", None) if abort_check and _is_local(core) else None
+        if stream is not None:
+            limit = (single_request if single_request is not None
+                     else options.get("timeout", getattr(core, "request_timeout", None)))
+            # Settings > Test clients carry an httpx.Timeout (short connect wait):
+            # keep it, with its total capped by the job's remaining time.
+            total = limit if isinstance(limit, (float, int)) else getattr(limit, "read", None)
+            timeout = reply_jobs.remaining(total if isinstance(total, (float, int)) else reply_timeout())
+            request_timeout = timeout
+            connect = getattr(limit, "connect", None)
+            if not isinstance(limit, (float, int)) and isinstance(connect, (float, int)):
+                request_timeout = type(limit)(timeout, connect=min(connect, timeout))
+            return reply_jobs.run_model_request(
+                lambda: stream(messages, **{**options, "timeout": request_timeout,
+                                            "abort_check": abort_check}),
+                timeout, interrupt=interrupt,
+            )
         if single_request is not None or interrupt:
             limit = single_request if single_request is not None else getattr(core, "request_timeout", None)
             timeout = reply_jobs.remaining(limit if isinstance(limit, (float, int)) else reply_timeout())
@@ -2922,13 +2950,15 @@ def _invoke_reply_model(client, messages, *, single_request=None):
         reply_jobs.check_cancelled()
 
 
-def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=None, refresh=None):
+def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=None, refresh=None,
+                   abort_check=None):
     reply_jobs.remaining()
     owner = context_window.prompt_owner(messages)
     if owner is None:
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Reply expired")
-        reply = _invoke_reply_model(client, context_window.provider_messages(messages))
+        reply = _invoke_reply_model(client, context_window.provider_messages(messages),
+                                    abort_check=abort_check)
         reply_jobs.remaining()
         return reply
     core, options = context_window.client_options(client, base_client=base_client)
@@ -2962,7 +2992,7 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     if not builtin and prompt_reuse.needs_append_only(
             str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
         wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
-    reply = _invoke_reply_model(client, wire)
+    reply = _invoke_reply_model(client, wire, abort_check=abort_check)
     reply_jobs.remaining()
     owner.last_history = history
     return reply
@@ -2976,10 +3006,48 @@ def _with_prompt_ids(pack, messages):
 
 
 _PLAIN_LABEL = re.compile(r"^\s*(?:JA|JP|Japanese|日本語|Amadeus|アマデウス)\s*[:：]\s*", re.I)
+_REPEAT_RETRY_NOTE = (
+    "(Internal note: your last line repeated what you just said. Answer in new words.)"
+)
+
+# --- TUNABLES: local plain reply stream ---
+_PLAIN_STREAM_MIN_CHARS = 80
+_PLAIN_STREAM_CHECK_INTERVAL = 20
+_PLAIN_STREAM_RETRY_PAUSE_S = 0.2
+# While she is still writing, a span must come back this many times before the
+# reply counts as a loop: a real line may name a thing three times, a loop keeps
+# going (a 4-character "……。" loop reaches it within ~20 characters).
+_PLAIN_STREAM_MIN_HITS = 5
 
 
 class NoModelReply(ValueError):
     """The model returned no dialogue, including when it blocked the request."""
+
+
+class _EarlyPlainReplyStop(ValueError):
+    """The stream was closed before the model finished writing."""
+
+
+class _RepeatedPlainReply(ValueError):
+    """The line was otherwise usable but repeated her previous one."""
+
+
+def _plain_stream_check():
+    next_check = _PLAIN_STREAM_MIN_CHARS
+
+    def check(text):
+        nonlocal next_check
+        why = ""
+        if _TOOL_CALL_TEXT.search(text):
+            why = "tool-call text in the reply"
+        elif len(text) >= next_check:
+            next_check = len(text) + _PLAIN_STREAM_CHECK_INTERVAL
+            if _repetition_cut(text, min_hits=_PLAIN_STREAM_MIN_HITS) is not None:
+                why = "repetition loop in the reply"
+        if why:
+            raise _EarlyPlainReplyStop(f"plain reply unusable ({why}): {text[:80]!r}")
+
+    return check
 
 
 def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=None,
@@ -2989,7 +3057,8 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
     cap, no Japanese, markup/tool-call text, a long loop)."""
     reply = initial_reply
     if reply is None:
-        reply = _invoke_prompt(client, messages, deadline=deadline, refresh=refresh)
+        reply = _invoke_prompt(client, messages, deadline=deadline, refresh=refresh,
+                               abort_check=_plain_stream_check())
     owner = context_window.prompt_owner(messages)
     if owner is not None:
         messages = owner.last_history.messages
@@ -2999,7 +3068,8 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
         text = text[1:-1].strip()
     meta = getattr(reply, "response_metadata", None) or {}
     why = _degenerate_field(text)
-    if getattr(reply, "tool_calls", None):
+    if (getattr(reply, "tool_calls", None) or meta.get("unexpected_tool_call")
+            or meta.get("finish_reason") in ("tool_calls", "function_call")):
         why = "unexpected tool call"
     if str(meta.get("finish_reason") or "").lower() in ("content_filter", "safety", "prohibited_content"):
         raise NoModelReply("plain reply was blocked")
@@ -3019,8 +3089,8 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
         why = why or "cut off at the output limit"
     elif not _has_japanese_script(text) or (strict and not _speaks_japanese(_clean_tts_text(text))):
         why = why or "no Japanese"
-    elif _repeats_last_line(text, messages):
-        why = why or "repeated her previous line"
+    elif not why and _repeats_last_line(text, messages):
+        raise _RepeatedPlainReply(f"plain reply unusable (repeated her previous line): {text[:80]!r}")
     if why:
         raise ValueError(f"plain reply unusable ({why}): {text[:80]!r}")
     return text
@@ -3035,23 +3105,39 @@ def _repeats_last_line(text: str, messages) -> bool:
             and difflib.SequenceMatcher(None, prev.strip(), text.strip()).ratio() > 0.9)
 
 
+def _with_repeat_retry_note(messages):
+    last = messages[-1] if messages else {}
+    if last.get("role") == "user":
+        content = last.get("content")
+        if isinstance(content, str):
+            return [*messages[:-1], {**last, "content": content + "\n\n" + _REPEAT_RETRY_NOTE}]
+        if isinstance(content, list):
+            parts = [*content, {"type": "text", "text": _REPEAT_RETRY_NOTE}]
+            return [*messages[:-1], {**last, "content": parts}]
+    return [*messages, {"role": "user", "content": _REPEAT_RETRY_NOTE}]
+
+
 def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initial_reply=None,
                  raise_unusable=False, strict=False, on_attempt=None):
     """_plain_jps with one retry. Strict callers raise on an unusable result.
     Other callers get None after two unusable lines and supply their own fallback."""
+    retry_note = False
+
     def refresh_prompt():
         nonlocal messages
         updated = refresh()
         if updated is not None:
             messages = updated
-        return updated
+            return _with_repeat_retry_note(updated) if retry_note else updated
+        return None
 
     for attempt in (1, 2):
         try:
             if on_attempt is not None:
                 reply_jobs.remaining()
                 on_attempt(attempt)
-            return _plain_jps(client, messages, deadline=deadline,
+            prompt = _with_repeat_retry_note(messages) if retry_note else messages
+            return _plain_jps(client, prompt, deadline=deadline,
                               refresh=refresh_prompt if refresh else None,
                               initial_reply=initial_reply if attempt == 1 else None,
                               strict=strict)
@@ -3061,6 +3147,9 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
             print(f"[Amadeus] {label}: plain reply attempt {attempt} unusable - {exc}")
             if raise_unusable and attempt == 2:
                 raise
+            retry_note = isinstance(exc, _RepeatedPlainReply)
+            if attempt == 1 and isinstance(exc, _EarlyPlainReplyStop):
+                time.sleep(reply_jobs.remaining(_PLAIN_STREAM_RETRY_PAUSE_S))
         except Exception as exc:
             if reply_errors.is_timeout(exc):
                 raise
@@ -3703,7 +3792,7 @@ def _honest_search_failure_pack(weather: bool = False, cause=None, detail: str =
 # assistant_reply_ENG = "<|tool_call>call:AmadeusPack{assistant_reply_ENG:" x ~200,
 # JPS empty, 66 s, no voice). _repetition_cut only ever saw the plain-text
 # salvage path, never the parsed pack's fields.
-_TOOL_CALL_TEXT = re.compile(r"<\|tool_call>|<tool_call\|>|call:Amadeus(?:Pack|Reply)\{")
+_TOOL_CALL_TEXT = re.compile(r"<\|tool_call>|<tool_call\|>|\bcall:Amadeus(?:Pack|Reply)\{")
 _LOOP_CHECK_MIN_CHARS = 600   # a real reply may repeat a phrase; a loop runs long
 
 
@@ -3789,18 +3878,29 @@ def _compact_index_to_char(text: str, idx: int):
     return None
 
 
-def _repetition_cut(text: str):
-    """Return the character index where a repetition cycle begins, or None
-    when the text is clean."""
-    text = (text or "").strip()
-    if len(text) < 80:
-        return None
+def _is_cjk_char(ch: str) -> bool:
+    """Japanese/Chinese text or its punctuation (incl. "…" and "。"), where a
+    loop shows as repeated characters rather than repeated words."""
+    return ch == "…" or "　" <= ch <= "鿿" or "＀" <= ch <= "￯"
 
+
+def _cjk_shingle(sh: str) -> bool:
+    """A character span that is mostly Japanese/Chinese text or punctuation.
+    Latin words, URLs and product names inside a Japanese line (or an English
+    line with one "…") are left to the word check."""
+    return sum(1 for ch in sh if _is_cjk_char(ch)) * 2 >= len(sh)
+
+
+def _repetition_cut(text: str, min_hits: int = 0):
+    """Return the character index where a repetition cycle begins, or None
+    when the text is clean. `min_hits` raises how often a span must repeat
+    (the live check while she is still writing uses it)."""
+    text = (text or "").strip()
     best = None  # (cut_index, hit_count)
 
     # --- English: word shingles --------------------------------------------
     toks = [(m.group(), m.start()) for m in re.finditer(r"\S+", text)]
-    if len(toks) >= 30:
+    if len(text) >= 80 and len(toks) >= 30:
         for n, need, spread in ((5, 3, 20), (4, 4, 16)):
             spans = {}
             for i in range(len(toks) - n + 1):
@@ -3808,22 +3908,24 @@ def _repetition_cut(text: str):
                 if sh.isascii():
                     spans.setdefault(sh, []).append(i)
             for pos in spans.values():
-                if len(pos) >= need and (pos[-1] - pos[0]) >= spread:
+                if len(pos) >= max(need, min_hits) and (pos[-1] - pos[0]) >= spread:
                     cut = toks[pos[1]][1]
                     if best is None or len(pos) > best[1]:
                         best = (cut, len(pos))
     if best is not None:
         return best[0]
 
-    # --- Japanese: character shingles --------------------------------------
+    # --- Non-ASCII: character shingles -------------------------------------
     compact = "".join(ch for ch in text if not ch.isspace())
-    if len(compact) >= 48 and any("\u3040" <= ch <= "\u30ff" for ch in compact):
+    if len(compact) >= 40 and any(_is_cjk_char(ch) for ch in compact):
         for n, need, spread in ((12, 3, 36), (10, 4, 30)):
             spans = {}
             for i in range(len(compact) - n + 1):
-                spans.setdefault(compact[i:i + n], []).append(i)
+                sh = compact[i:i + n]
+                if _cjk_shingle(sh):
+                    spans.setdefault(sh, []).append(i)
             for pos in spans.values():
-                if len(pos) >= need and (pos[-1] - pos[0]) >= spread:
+                if len(pos) >= max(need, min_hits) and (pos[-1] - pos[0]) >= spread:
                     cut = _compact_index_to_char(text, pos[1])
                     if cut is not None and (best is None or len(pos) > best[1]):
                         best = (cut, len(pos))

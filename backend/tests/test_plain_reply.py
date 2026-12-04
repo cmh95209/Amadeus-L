@@ -11,6 +11,8 @@ model, plain text 0-3/30). Cloud keeps the form (test_voice_first covers it).
   5. translation passes never translate nothing, and reject a request
      ("Please provide the Japanese text...") as a translation.
 """
+import asyncio
+import json
 import sys
 import tempfile
 import time
@@ -49,6 +51,252 @@ class _LocalFake(_FakeLLM):
     def invoke(self, messages):
         self.invoked.append(messages)
         return super().invoke(messages)
+
+
+class RepetitionTests(unittest.TestCase):
+    def test_kana_free_loops(self):
+        for text in ("……。\n" * 15, "……\n" * 20, "春風拂柳明月映窗" * 7):
+            with self.subTest(text=text):
+                self.assertIsNotNone(chat._repetition_cut(text))
+
+    def test_ordinary_prose_stays_clean(self):
+        lines = (
+            "そうね……窓を開けたら、雨の匂いがしたの。さっきまで暑かったのに不思議ね。"
+            "……今日は無理して出かけなくてもいいんじゃない？ 温かいお茶でも淹れようか。",
+            "あれ……机の端に置いたと思ってたのに。昨日読んでいた本、見なかった？"
+            "……あ、見つけた。あなたが貸してくれた栞も挟んであるわ。続きは夕飯のあとに読もうかな。",
+            "うん……そこまで考えてくれたんだ。ちょっと驚いたけど、嬉しい。"
+            "私なら先に連絡しておくかな……急がなくても大丈夫よ。落ち着いたら一緒に考えよう。",
+            "傍晚的雨停了，路燈照著濕漉漉的石板。店主把門口的花盆搬回窗下，"
+            "孩子們沿著河邊追逐，一艘小船慢慢轉進巷口。她站在橋上聽了一會兒風聲，才往車站走去。",
+            "The rain stopped just before sunset, so we waited on the porch until the steps "
+            "dried. I left the spare umbrella by the door because the forecast still looked uncertain.",
+        )
+        for text in lines:
+            with self.subTest(text=text):
+                self.assertIsNone(chat._repetition_cut(text))
+
+    def test_latin_names_and_one_ellipsis_are_left_to_the_word_check(self):
+        # Review 2026-12-04: a lone "…" or a product name inside a Japanese
+        # line must not turn on character matching over Latin words.
+        ja = ("iPhone 18 Pro Maxの発売日についてだけど、iPhone 18 Pro Maxは9月に発表されて、"
+              "iPhone 18 Pro Maxの価格は少し上がるみたいね。")
+        en = ("Well… understanding takes time: https://www.a.example https://www.b.example "
+              "https://www.c.example, and Genshin Impact, Genshin Impact, Genshin Impact.")
+        for text in (ja, en):
+            with self.subTest(text=text):
+                self.assertIsNone(chat._repetition_cut(text))
+                self.assertIsNone(chat._repetition_cut(text, min_hits=chat._PLAIN_STREAM_MIN_HITS))
+
+    def test_live_check_lets_a_name_repeat_three_times(self):
+        text = ("フューチャーガジェット研究所の話ね。フューチャーガジェット研究所は昔からあるの。"
+                "フューチャーガジェット研究所に行く？")
+        self.assertIsNone(chat._repetition_cut(text, min_hits=chat._PLAIN_STREAM_MIN_HITS))
+        self.assertIsNotNone(chat._repetition_cut("……。\n" * 20, min_hits=chat._PLAIN_STREAM_MIN_HITS))
+
+
+class _ReplyEvents(httpx.AsyncByteStream):
+    def __init__(self, parts, *, finish="stop", stall=None):
+        self.parts = parts
+        self.finish = finish
+        self.stall = stall
+        self.sent = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        for part in self.parts:
+            self.sent += 1
+            delta = part if isinstance(part, dict) else {"content": part}
+            yield self.event([{"index": 0, "delta": delta}])
+        if self.stall is not None:
+            await self.stall()
+        yield self.event([{"index": 0, "delta": {}, "finish_reason": self.finish}],
+                         timings={"prompt_n": 12, "cache_n": 34, "predicted_n": 9})
+        yield self.event([], usage={"prompt_tokens": 46, "completion_tokens": 9, "total_tokens": 55})
+        yield b"data: [DONE]\n\n"
+
+    @staticmethod
+    def event(choices, **extra):
+        data = {"id": "test", "object": "chat.completion.chunk", "created": 0,
+                "model": "test", "choices": choices, **extra}
+        return ("data: " + json.dumps(data) + "\n\n").encode()
+
+    async def aclose(self):
+        self.closed = True
+
+
+class PlainStreamTests(unittest.TestCase):
+    MESSAGES = [{"role": "system", "content": "Answer in Japanese."},
+                {"role": "user", "content": "こんにちは。"}]
+
+    def setUp(self):
+        llm = chat._llm_module
+        self.client = llm._ThoughtFreeChatOpenAI(
+            model="test", base_url=LOCAL, api_key="fake", timeout=llm.REPLY_TIMEOUT,
+            max_tokens=llm.BUILTIN_MAX_TOKENS,
+        )
+        self.client._amadeus_builtin = True
+        self.streams = []
+        self.payloads = []
+        self.timeouts = []
+        self.connects = []
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(
+            llm.openai, "DefaultAsyncHttpxClient",
+            side_effect=lambda: httpx.AsyncClient(transport=httpx.MockTransport(self.respond)),
+        ))
+        self.log = stack.enter_context(patch.object(llm.call_log, "emit"))
+        llm.timing.start_reports()
+        self.addCleanup(llm.timing.take_reports)
+
+    def respond(self, request):
+        self.payloads.append(json.loads(request.content))
+        self.timeouts.append(request.extensions["timeout"]["read"])
+        self.connects.append(request.extensions["timeout"]["connect"])
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              stream=self.streams[len(self.payloads) - 1])
+
+    def test_loop_closes_and_raises(self):
+        stream = _ReplyEvents(["……。\n"] * 200)
+        self.streams.append(stream)
+        with self.assertRaisesRegex(ValueError, "plain reply unusable \\(repetition loop in the reply\\)"):
+            chat._plain_jps(self.client, self.MESSAGES)
+        self.assertTrue(stream.closed)
+        self.assertLess(stream.sent, 30)
+        self.assertEqual(len(self.payloads), 1)
+        self.assertEqual(self.log.call_args.kwargs["provider"], "builtin")
+        self.assertIsNotNone(self.log.call_args.kwargs["error_kind"])
+
+    def test_tool_call_text_closes_before_the_length_threshold(self):
+        stream = _ReplyEvents(["<|tool_", "call>", JA])
+        self.streams.append(stream)
+        with self.assertRaisesRegex(ValueError, "tool-call text in the reply"):
+            chat._plain_jps(self.client, self.MESSAGES)
+        self.assertTrue(stream.closed)
+        self.assertEqual(stream.sent, 2)
+
+    def test_retry_pauses_after_close_and_reuses_prompt(self):
+        first = _ReplyEvents(["……\n"] * 200)
+        second = _ReplyEvents(["<think>", *["……。\n"] * 40, "</think>", "JA: 「", JA, "」"])
+        self.streams.extend((first, second))
+        with patch.object(chat.time, "sleep", side_effect=lambda _: self.assertTrue(first.closed)) as sleep:
+            self.assertEqual(chat._plain_reply(self.client, self.MESSAGES, "Test", raise_unusable=True), JA)
+        sleep.assert_called_once_with(chat._PLAIN_STREAM_RETRY_PAUSE_S)
+        self.assertEqual(self.payloads[0], self.payloads[1])
+        self.assertEqual(self.payloads[0]["messages"], self.MESSAGES)
+        self.assertTrue(self.payloads[0]["stream"])
+        self.assertEqual(self.payloads[0]["stream_options"], {"include_usage": True})
+        self.assertNotIn("tools", self.payloads[0])
+        self.assertEqual(self.payloads[0].get("max_completion_tokens",
+                                              self.payloads[0].get("max_tokens")), 1536)
+        self.assertTrue(second.closed)
+        self.assertEqual(second.sent, len(second.parts))
+        report = self.log.call_args.kwargs["report"]
+        self.assertEqual((report["new"], report["reused"], report["wrote"]), (12, 34, 9))
+
+    def test_finish_reason_and_job_timeout_are_preserved(self):
+        self.streams.append(_ReplyEvents([JA], finish="length"))
+        job = chat.reply_jobs.Job(1, None, time.monotonic() + 480)
+        with chat.reply_jobs.work(job), self.assertRaisesRegex(ValueError, "cut off at the output limit"):
+            chat._plain_jps(self.client, self.MESSAGES)
+        self.assertLessEqual(self.timeouts[0], 480)
+        self.assertGreater(self.timeouts[0], 470)
+
+    def test_structured_tool_call_closes_at_once(self):
+        call = {"tool_calls": [{"index": 0, "id": "c1", "type": "function",
+                                "function": {"name": "search", "arguments": ""}}]}
+        stream = _ReplyEvents([call, *[JA] * 50])
+        self.streams.append(stream)
+        with self.assertRaisesRegex(ValueError, "unexpected tool call"):
+            chat._plain_jps(self.client, self.MESSAGES)
+        self.assertTrue(stream.closed)
+        self.assertEqual(stream.sent, 1)
+
+    def test_settings_test_client_keeps_its_short_connect_wait(self):
+        llm = chat._llm_module
+        quick = llm._ThoughtFreeChatOpenAI(
+            model="test", base_url=LOCAL, api_key="fake", timeout=httpx.Timeout(240.0, connect=5.0),
+            max_tokens=llm.BUILTIN_MAX_TOKENS,
+        )
+        self.streams.append(_ReplyEvents([JA]))
+        self.assertEqual(chat._plain_jps(quick, self.MESSAGES, strict=True), JA)
+        self.assertEqual(self.connects[0], 5.0)
+        self.assertLessEqual(self.timeouts[0], 240.0)
+        self.assertGreater(self.timeouts[0], 230.0)
+
+    def test_touch_cancel_closes_stream_and_propagates_without_retry(self):
+        jobs = chat.reply_jobs
+        job = jobs.Job(1, None, time.monotonic() + 480, interrupt_model=True)
+        jobs.cancellable(job, None)
+        self.addCleanup(jobs.finish, job)
+
+        async def cancel():
+            self.assertEqual(jobs.cancel(1, job.id), "cancelled")
+            await asyncio.sleep(0)
+
+        stream = _ReplyEvents([JA], stall=cancel)
+        self.streams.append(stream)
+        with jobs.work(job), self.assertRaises(jobs.Cancelled):
+            chat._plain_reply(self.client, self.MESSAGES, "Touch")
+        self.assertTrue(stream.closed)
+        self.assertIsNone(job.cancel_request)
+        self.assertEqual(len(self.payloads), 1)
+
+    def test_cloud_and_initial_reply_do_not_stream(self):
+        client = SimpleNamespace(openai_api_base="https://model.example/v1",
+                                 invoke=Mock(return_value=SimpleNamespace(content=JA)),
+                                 astream_single=Mock())
+        self.assertEqual(chat._plain_jps(client, self.MESSAGES), JA)
+        client.invoke.assert_called_once_with(self.MESSAGES)
+        client.astream_single.assert_not_called()
+        initial = SimpleNamespace(content=JA)
+        self.assertEqual(chat._plain_jps(self.client, self.MESSAGES, initial_reply=initial), JA)
+        self.assertEqual(self.payloads, [])
+
+
+class RepeatRetryTests(unittest.TestCase):
+    PREVIOUS = "ふふ、いいよ。そう言ってもらえるのは、私にとっても嬉しいことだから。"
+
+    def test_note_follows_either_prompt_order(self):
+        right_now = {"role": "system", "content": chat._RIGHT_NOW_LABEL + "Today is Friday."}
+        for trailing in ([], [right_now]):
+            with self.subTest(trailing=trailing):
+                prompt = [{"role": "system", "content": "Instructions"},
+                          {"role": "assistant", "content": self.PREVIOUS},
+                          {"role": "user", "content": "Tell me more."}, *trailing]
+                fake = _LocalFake(plain_script=[self.PREVIOUS, JA])
+                self.assertEqual(chat._plain_reply(fake, prompt, "Test"), JA)
+                original, retry = fake.invoked
+                self.assertEqual(original, prompt)
+                if trailing:
+                    self.assertEqual(retry[:-1], original)
+                    self.assertEqual(retry[-1], {"role": "user", "content": chat._REPEAT_RETRY_NOTE})
+                else:
+                    self.assertEqual(retry[:-1], original[:-1])
+                    self.assertEqual(retry[-1]["content"], "Tell me more.\n\n" + chat._REPEAT_RETRY_NOTE)
+                    self.assertEqual(prompt[-1]["content"], "Tell me more.")
+
+    def test_note_survives_a_refresh_and_keeps_the_history_owner(self):
+        window = chat.context_window
+        owner = window.HistoryDraft(8, [], summary=None)
+        prompt = [{"role": "system", "content": "Instructions", "_window_owner": owner},
+                  {"role": "assistant", "content": self.PREVIOUS},
+                  {"role": "user", "content": "Tell me more."}]
+        refreshed = [*prompt[:-1], {"role": "user", "content": "Tell me about your day."}]
+        fake = _LocalFake(plain_script=[self.PREVIOUS, JA])
+        refresh = Mock(side_effect=[None, refreshed, None])
+        with patch.object(chat._llm_module, "context_limits", return_value=window.LOCAL_UNKNOWN_LIMITS), \
+                patch.object(window, "encoding_for", return_value=None), \
+                patch.object(store, "load_context_budget", return_value=0), \
+                patch.object(chat.prompt_reuse, "needs_append_only", return_value=False):
+            self.assertEqual(chat._plain_reply(fake, prompt, "Test", refresh=refresh), JA)
+        self.assertEqual(fake.invoked[1][:-1], fake.invoked[0][:-1])
+        self.assertEqual(fake.invoked[1][-1]["content"],
+                         "Tell me about your day.\n\n" + chat._REPEAT_RETRY_NOTE)
+        self.assertEqual(owner.last_history.messages, fake.invoked[1])
+        self.assertEqual(owner.last_history.conversation_id, 8)
+        self.assertEqual(refreshed[-1]["content"], "Tell me about your day.")
 
 
 class PlainReplyTests(unittest.TestCase):

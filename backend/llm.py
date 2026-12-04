@@ -11,6 +11,7 @@ from typing import ClassVar
 
 import openai
 import requests
+from langchain_core.messages import AIMessage
 from langchain_openai import ChatOpenAI
 from openai import AsyncOpenAI
 from pydantic import PrivateAttr
@@ -324,7 +325,8 @@ def _right_now_note_as_user(messages):
 class _ThoughtFreeChatOpenAI(ChatOpenAI):
     """ChatOpenAI whose replies never carry an inline Gemma 4 thought block
     (builtin_llm.strip_thoughts). Most calls go through _generate. Local touch
-    calls and cloud triage use one cancellable HTTP request.
+    calls and cloud triage can use one cancellable HTTP request. Local plain
+    replies stream so a bad line can be stopped as it is written.
 
     Cloud servers stall random requests for tens of seconds (measured 2026-11-12
     on the Google Vertex global endpoint: identical tiny requests answered in
@@ -383,6 +385,74 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 "root_async_client": sdk, "async_client": sdk.chat.completions,
             })
             return await client.ainvoke(messages, timeout=timeout, **kwargs)
+
+    async def astream_single(self, messages, *, timeout, abort_check, **kwargs):
+        """Read a local plain reply on this loop, closing the stream on error."""
+        started = time.monotonic()
+        provider = call_log.provider_name(
+            self.openai_api_base, builtin=self._amadeus_builtin, model=self.model_name,
+        )
+        before_reports = len(getattr(timing._local, "reports", None) or ())
+        error = None
+        timings = usage = finish_reason = None
+        text = ""
+        thoughts = []
+        has_tool_call = False
+        try:
+            payload = self._get_request_payload(messages, **{**kwargs, "stream": True})
+            # llama-server and other OpenAI-style servers send token counts in a
+            # stream only when asked (the [Timing] and call-log lines need them).
+            payload["stream_options"] = {**(payload.get("stream_options") or {}), "include_usage": True}
+            async with self.root_async_client.with_options(
+                http_client=openai.DefaultAsyncHttpxClient(), max_retries=0, timeout=timeout,
+            ) as sdk:
+                async with await sdk.chat.completions.create(**payload) as stream:
+                    async for event in stream:
+                        timings = getattr(event, "timings", None) or timings
+                        usage = event.usage or usage
+                        if not event.choices:
+                            continue
+                        choice = event.choices[0]
+                        finish_reason = choice.finish_reason or finish_reason
+                        delta = choice.delta
+                        if delta is None:
+                            continue
+                        reasoning = (getattr(delta, "reasoning_content", None)
+                                     or getattr(delta, "reasoning", None))
+                        if isinstance(reasoning, str) and reasoning:
+                            thoughts.append(reasoning)
+                        if getattr(delta, "tool_calls", None) or getattr(delta, "function_call", None):
+                            # A plain line never takes a tool call: stop now, not after the cap.
+                            has_tool_call = True
+                            finish_reason = finish_reason or "tool_calls"
+                            break
+                        if delta.content:
+                            text += delta.content
+                            abort_check(builtin_llm.strip_thoughts(text))
+            if finish_reason is None:
+                raise ValueError("plain reply stream ended before completion")
+            metadata = {"finish_reason": finish_reason}
+            if has_tool_call:
+                metadata["unexpected_tool_call"] = True
+            return AIMessage(content=builtin_llm.strip_thoughts(text), response_metadata=metadata)
+        except (reply_jobs.Cancelled, asyncio.CancelledError) as exc:
+            error = type(exc).__name__
+            raise
+        except Exception as exc:
+            error = type(exc).__name__
+            raise
+        finally:
+            if timings or usage:
+                timing.note_server_report({
+                    "timings": timings,
+                    "usage": usage.model_dump() if hasattr(usage, "model_dump") else usage,
+                    "choices": [{"message": {"reasoning_content": "".join(thoughts)}}],
+                })
+            call_log.emit(
+                job=call_log.current_job(), provider=provider,
+                report=_peek_last_report(before_reports), thinking=_thinking_label(self.extra_body),
+                elapsed_s=time.monotonic() - started, resent=False, error_kind=error,
+            )
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         # Cloud servers: her "right now" note goes out as a user message, so

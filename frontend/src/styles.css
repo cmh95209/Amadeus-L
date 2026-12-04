@@ -136,14 +136,15 @@ button {
 .touch-menu-backdrop {
   position: absolute;
   inset: 0;
-  z-index: 20;
+  /* Under pop-up windows (.modal-backdrop is 20), over her touch spots and effects. */
+  z-index: 17;
 }
 
 .touch-menu-trigger,
 .touch-menu-panel {
   position: absolute;
   right: 12px;
-  z-index: 21;
+  z-index: 18;
   color: #e6edf8;
   background: #111923;
   border: 1px solid #40536c;
@@ -272,7 +273,7 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
     right: 0;
     bottom: 0;
     left: 0;
-    z-index: 22;
+    z-index: 19;
     width: 100%;
     max-height: 80%;
     border-radius: 14px 14px 0 0;

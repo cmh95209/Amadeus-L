@@ -14,10 +14,10 @@ import memory as store
 
 
 class _NoSummary:
-    def batch_cutoff(self, targets, cutoff, headroom_cutoff, budget):
+    def batch_cutoff(self, targets, cutoff, headroom_cutoff):
         return cutoff
 
-    def select(self, omitted, cap, encoding, budget):
+    def select(self, omitted, cap, encoding, budget, **planned):
         return ""
 
 

@@ -59,8 +59,83 @@ class Job:
 _lock = threading.Lock()
 _jobs = {}
 _active = {}
+_background = None
+_foreground_generation = 0
 _job = ContextVar("reply_job", default=None)
 _trace = ContextVar("reply_trace", default=None)
+_background_context = ContextVar("background_cancellation", default=None)
+
+
+class BackgroundCancellation:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._interrupt = None
+
+    def cancel(self):
+        with self._lock:
+            if self._cancelled:
+                return
+            self._cancelled = True
+            if self._interrupt is not None:
+                self._interrupt()
+
+    def check(self):
+        with self._lock:
+            if self._cancelled:
+                raise Cancelled()
+
+    @contextmanager
+    def watch(self, interrupt):
+        with self._lock:
+            if self._cancelled:
+                raise Cancelled()
+            self._interrupt = interrupt
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._interrupt = None
+
+
+@contextmanager
+def background_work(cancellation, *, yield_to_foreground):
+    global _background
+    if yield_to_foreground:
+        with _lock:
+            if _jobs or _active:
+                raise Cancelled()
+            _background = cancellation
+    marker = _background_context.set(cancellation)
+    try:
+        yield
+    finally:
+        _background_context.reset(marker)
+        if yield_to_foreground:
+            with _lock:
+                if _background is cancellation:
+                    _background = None
+
+
+def background_cancellation():
+    return _background_context.get()
+
+
+def foreground_busy():
+    with _lock:
+        return bool(_jobs or _active)
+
+
+def foreground_generation():
+    with _lock:
+        return _foreground_generation
+
+
+def _foreground_started():
+    global _foreground_generation
+    _foreground_generation += 1
+    if _background is not None:
+        _background.cancel()
 
 
 def claim(conversation_id, request_id=None, *, recovery=False):
@@ -69,6 +144,7 @@ def claim(conversation_id, request_id=None, *, recovery=False):
             return None
         job = Job(conversation_id, request_id, time.monotonic() + REPLY_DEADLINE_S, recovery)
         _jobs[conversation_id] = job
+        _foreground_started()
         return job
 
 
@@ -80,6 +156,8 @@ def cancellable(job, on_outcome, on_cancel=None):
         with _lock:
             _active[job.id] = job
             job.armed = True
+            if _jobs.get(job.conversation_id) is not job:
+                _foreground_started()
 
 
 def current(conversation_id):

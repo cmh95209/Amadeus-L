@@ -114,6 +114,8 @@ def run_flask():
     memory_plan_bridge.initialize()
     # Google Vertex: keep the sign-in pass fresh while it is the chosen provider.
     providers.start_vertex_keeper()
+    _threading.Thread(target=_store.resume_summaries, args=(_chat.summary_encoding,),
+                      daemon=True, name="summary-resume").start()
     application.run(port=application.config["BACKEND_PORT"])
 if __name__ == "__main__":
     run_flask()

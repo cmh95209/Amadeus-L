@@ -3190,21 +3190,22 @@ _RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely; "
                     "the user did not write this):\n\n")
 
 
-def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
-                    conversation_id=None, *, label_clients=False):
-    # Cross-tab catch-up (cross_tab.py): last of the fixed blocks - it changes
-    # only when ANOTHER tab changes, so it keeps the reused prompt start.
-    catch_up = cross_tab.catch_up_block(conversation_id)
+def _identity_prompt_blocks():
     voice_rules = ja_voice.build_voice_rules()
     if voice_rules["content"].startswith("VOICE /"):
         voice_rules = {**voice_rules, "_window_required_content":
                        voice_rules["content"].partition("\n\n")[0]}
-    fixed = (store.load_default_personality_messages()
-             + [voice_rules]
-             + [rules_block]
+    return store.load_default_personality_messages() + [voice_rules]
+
+
+def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
+                    conversation_id=None, *, label_clients=False):
+    # Cross-tab catch-up changes only when another tab changes.
+    catch_up = cross_tab.catch_up_block(conversation_id)
+    fixed = (_identity_prompt_blocks() + [rules_block]
              + [web_block]
-             + [{"role": "system", "content": cross_tab.RECALL_INSTRUCTION}]
-             + _optional_context(catch_up))
+             + [{"role": "system", "content": cross_tab.RECALL_INSTRUCTION}])
+    fixed += _optional_context(catch_up)
     trust = stats.load_stat("trust")
     # Her short-term feelings (2026-10-30): one line after the closeness
     # block, only when one of them is away from normal - otherwise the
@@ -3225,9 +3226,10 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
     # On an append-only server (NInfer) every reply's note stays in the
     # prompt, so the long closeness text - it changes only with her trust
     # tier - stays in the instructions instead of repeating in each note.
+    steady_blocks = fixed + [closeness]
     keep_closeness = right_now and _append_only_server()
     if keep_closeness:
-        fixed = fixed + [closeness]
+        fixed = steady_blocks
     changing = (([] if keep_closeness else [closeness])
                 + [{"role": "system", "content": line} for line in (mood, mind) if line]
                 + list(changing))
@@ -3247,7 +3249,8 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
         instructions = fixed + changing
         messages = _merge_leading_system_messages(instructions + history)
     if isinstance(context, context_window.HistoryDraft):
-        messages[0] = {**_prompt_block(instructions), "_window_owner": context}
+        messages[0] = {**_prompt_block(instructions), "_window_owner": context,
+                       "_window_steady_content": _prompt_block(steady_blocks)["content"]}
     return messages
 
 
@@ -7727,19 +7730,38 @@ def backfill_japanese_voice() -> None:
 
 # ---------- ROLLING SUMMARY MERGE (tier-1 memory; registered on memory.py) ----------
 #
-# One SHORT plain call: fold the exchange that just left the verbatim window
-# into the per-conversation running summary. When the model server is down
-# (get_llm raises) or the reply is unusable, memory.py falls back to a plain
-# text fold, so the window always closes.
+# One plain-text call per fold, shrink, or legacy cleanup.
+
+def summary_encoding():
+    """Restore checkpoints using the selected model's tokenizer when available."""
+    try:
+        client = get_llm(API_KEY, LLM_Model)
+        return context_window.encoding_for(context_window.client_options(client)[0])
+    except reply_jobs.Cancelled:
+        raise
+    except Exception as exc:
+        print("[Amadeus] Summary tokenizer unavailable:", type(exc).__name__)
+        return None
+
 
 @chatgpt_llm.background_task
 def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
-                       *, shrink: bool = False) -> str:
+                       *, shrink: bool = False, clean: bool = False) -> str:
     if not chatgpt_llm.background_allowed():
         return ""  # memory.py can fold the exchange without a model
+    # Vertex's default summary client uses low reasoning. The reply setting
+    # does not affect background folds.
     llm = get_llm(API_KEY, LLM_Model)
-    out_cap = max(64, min(int(token_cap), int(summary_policy.OUTPUT_CAP_TOKENS)))
-    if shrink:
+    out_cap = max(1, token_cap if clean else min(token_cap, summary_policy.OUTPUT_CAP_TOKENS))
+    if clean:
+        prompt = (
+            "Clean this conversation summary. Remove incidental touch events, touch wording, "
+            "gesture timing, and quoted action stage directions. Keep the story, durable facts, "
+            "decisions, relationships, and unresolved questions in the same language. "
+            f"Return only the cleaned summary in plain prose, within {out_cap} tokens.\n\n"
+            + current_summary
+        )
+    elif shrink:
         prompt = (
             "You maintain a running summary of a chat conversation so its older "
             "parts can be dropped from context without being forgotten. "
@@ -7766,19 +7788,29 @@ def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
     if pronouns:
         prompt += " " + pronouns + " Use them when the summary refers to the user."
     core, options = context_window.client_options(llm)
+    output_allowance = getattr(_llm_module, "summary_output_allowance", lambda _, cap: cap)(core, out_cap)
+    local = _is_local(core)
+    messages = [{"role": "user", "content": prompt}]
     limits_for = getattr(_llm_module, "context_limits", None)
     limits = limits_for(core, options) if limits_for else context_window.UNKNOWN_LIMITS
     total = limits.total
     if total is None:
         total = store.load_context_budget() or context_window.DEFAULT_TOTAL_CAP_CLOUD
     encoding = context_window.encoding_for(core)
-    if (context_window.message_cost({"content": prompt}, encoding) + context_window.REQUEST_FRAMING
-            > context_window.input_ceiling(limits, total, out_cap)):
+    if (sum(context_window.message_cost(message, encoding) for message in messages)
+            + context_window.REQUEST_FRAMING > context_window.input_ceiling(limits, total, output_allowance)):
         raise context_window.PromptTooLarge()
     with call_log.tag("summary"):
-        reply = llm.bind(max_tokens=out_cap).invoke([{"role": "user", "content": prompt}])
-    content = reply.content if isinstance(reply.content, str) else str(reply.content)
+        if local:
+            content, finish_reason = _llm_module.invoke_local_summary(core, messages, output_allowance)
+        else:
+            reply = llm.bind(max_tokens=output_allowance).invoke(messages)
+            content = reply.content if isinstance(reply.content, str) else str(reply.content)
+            finish_reason = (getattr(reply, "response_metadata", None) or {}).get("finish_reason")
     text = _strip_thinking(content).strip().strip(chr(34)).strip()
+    if finish_reason == "length":
+        text = store._clip_summary(text, out_cap, encoding=context_window.fresh_encoding(encoding),
+                                   complete_only=True)
     if not text:
         raise ValueError("model returned an empty summary")
     return text

@@ -8,18 +8,21 @@ import sqlite3
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from dataclasses import dataclass
-from contextlib import contextmanager
+from dataclasses import dataclass, replace
+from bisect import bisect_right
+from contextlib import closing, contextmanager
 
 import client_context
 import action_lines
 import context_window as window
 import summary_policy
+import reply_jobs
 from chat_interactions import LEGACY_TOUCH_EVENTS
 
 DATA_DIR = "data"
 
 PATH_TO_MEMORY = os.path.join(DATA_DIR, "memory.db")
+DB_BUSY_TIMEOUT_S = 30.0
 # Greeting-flagged rows that are NOT greetings: her attach reactions.
 _NOT_ATTACH_SQL = "COALESCE(greeting_kind, '') != 'attach'"
 
@@ -53,7 +56,7 @@ class _TrackedConnection:
                 pass
 
 
-def _connect_db(timeout=30.0):
+def _connect_db(timeout=DB_BUSY_TIMEOUT_S):
     """Every connection waits up to 30 s for a database lock instead of
     failing. On a fresh install the FIRST request migrates the tables
     (ALTER + backfill), holding an exclusive lock briefly, while the startup
@@ -1974,33 +1977,50 @@ def _ensure_conversations(c: sqlite3.Cursor) -> None:
     _add_column(c, "conversations", "rolling_summary", "TEXT NOT NULL DEFAULT ''")
     _add_column(c, "conversations", "summary_covers", "INTEGER NOT NULL DEFAULT 0")
     _add_column(c, "conversations", "history_revision", "INTEGER NOT NULL DEFAULT 0")
-    if _add_column(c, "conversations", "summary_budget", "INTEGER NOT NULL DEFAULT 0"):
-        # Old summaries used a different coverage rule and did not track edits.
-        c.execute("UPDATE conversations SET rolling_summary = '', summary_covers = 0")
+    _add_column(c, "conversations", "summary_budget", "INTEGER NOT NULL DEFAULT 0")
 
 
 def _ensure_history_revision(c):
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS summary_progress (
+            conversation_id INTEGER PRIMARY KEY,
+            target INTEGER NOT NULL, cap INTEGER NOT NULL, budget INTEGER NOT NULL,
+            covered_mid INTEGER NOT NULL, pending_mid INTEGER NOT NULL,
+            offset INTEGER NOT NULL, fingerprint TEXT NOT NULL, text TEXT NOT NULL,
+            pieces INTEGER NOT NULL, rebuilding INTEGER NOT NULL
+        )
+    """)
+    c.execute("DROP TRIGGER IF EXISTS history_message_deleted")
+    c.execute("DROP TRIGGER IF EXISTS history_message_updated")
+    c.execute("DROP TRIGGER IF EXISTS summary_message_deleted")
+    c.execute("DROP TRIGGER IF EXISTS summary_message_updated")
     invalidate = """
         UPDATE conversations SET history_revision = history_revision + 1,
             rolling_summary = CASE WHEN OLD.id <= summary_covers THEN '' ELSE rolling_summary END,
             summary_budget = CASE WHEN OLD.id <= summary_covers THEN 0 ELSE summary_budget END,
+            summary_needs_cleaning = CASE WHEN OLD.id <= summary_covers THEN 0 ELSE summary_needs_cleaning END,
             summary_covers = CASE WHEN OLD.id <= summary_covers THEN 0 ELSE summary_covers END
         WHERE id = OLD.conversation_id;
+        DELETE FROM summary_progress WHERE conversation_id = OLD.conversation_id AND target >= OLD.id;
     """
     c.execute("""
-        CREATE TRIGGER IF NOT EXISTS history_message_deleted AFTER DELETE ON messages
-        WHEN OLD.role = 'user' OR OLD.active = 1 BEGIN
+        CREATE TRIGGER IF NOT EXISTS summary_source_deleted AFTER DELETE ON messages
+        WHEN OLD.touch IS NULL AND (OLD.role = 'user' OR OLD.active = 1) BEGIN
     """ + invalidate + " END")
     c.execute("""
-        CREATE TRIGGER IF NOT EXISTS history_message_updated
+        CREATE TRIGGER IF NOT EXISTS summary_source_updated
         AFTER UPDATE OF content, japanese, active, greeting, aside ON messages
-        WHEN (OLD.role = 'user' OR OLD.active = 1 OR NEW.active = 1) AND (
+        WHEN OLD.touch IS NULL AND (OLD.role = 'user' OR OLD.active = 1 OR NEW.active = 1) AND (
             COALESCE(NULLIF(OLD.japanese, ''), OLD.content)
                 IS NOT COALESCE(NULLIF(NEW.japanese, ''), NEW.content)
             OR OLD.active IS NOT NEW.active OR OLD.greeting IS NOT NEW.greeting
             OR OLD.aside IS NOT NEW.aside)
         BEGIN
     """ + invalidate + " END")
+    c.execute("""
+        CREATE TRIGGER IF NOT EXISTS summary_conversation_deleted AFTER DELETE ON conversations
+        BEGIN DELETE FROM summary_progress WHERE conversation_id = OLD.id; END
+    """)
 
 
 def _backfill_turns(c: sqlite3.Cursor) -> None:
@@ -2171,6 +2191,7 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     # references (lookups) go with their message. Existing chats are numbered once.
     if _add_column(c, "messages", "turn", "INTEGER"):
         _backfill_turns(c)
+    cleaning_added = _add_column(c, "conversations", "summary_needs_cleaning", "INTEGER NOT NULL DEFAULT 0")
     _ensure_history_revision(c)
     c.execute("CREATE TABLE IF NOT EXISTS action_line_migration "
               "(id INTEGER PRIMARY KEY CHECK(id = 1), cutoff INTEGER NOT NULL, policy TEXT NOT NULL)")
@@ -2185,17 +2206,18 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
         "UPDATE action_line_migration SET policy = ? WHERE id = 1 AND policy != ?",
         (summary_policy, summary_policy),
     ).rowcount
-    if migrated or policy_changed:
-        # A summary that covered a touch under the old rules may already
-        # contain its timing or wording. Rebuild it from the filtered source.
+    if cleaning_added or migrated or policy_changed:
+        # Keep the story available while older action notes are cleaned.
         c.execute(
-            "UPDATE conversations SET rolling_summary = '', summary_covers = 0, "
-            "summary_budget = 0, history_revision = history_revision + 1 "
-            "WHERE summary_covers > 0 AND (? OR EXISTS "
+            "UPDATE conversations SET summary_needs_cleaning = 1 "
+            "WHERE rolling_summary != '' AND (? OR EXISTS "
             "(SELECT 1 FROM messages m WHERE m.conversation_id = conversations.id "
             "AND m.touch IS NOT NULL AND m.id <= conversations.summary_covers))",
             (bool(policy_changed or action_lines.APPLY_TO_HISTORY),),
         )
+    if policy_changed:
+        c.execute("UPDATE conversations SET history_revision = history_revision + 1")
+        c.execute("DELETE FROM summary_progress")
     # Commit the migration work explicitly. Before this, whether the upgrade
     # stuck depended on WHICH caller happened to run it: paths that commit
     # (load_active_conversation) kept it, paths that close without committing
@@ -2370,23 +2392,24 @@ _SUMMARY_HEADER = (
     "recent ones below - those messages are no longer in your prompt, so treat "
     "this summary as your memory of them):\n"
 )
-_summary_merger: Callable[[str, str, int], str] | None = None
-_roll_lock = threading.Lock()
+_summary_merger: Callable[..., str] | None = None
+_roll_lock = threading.Condition()
 _roll_queue = {}
 _roll_latest = {}
 _roll_worker = None
+_roll_running = None
 
 
-def set_summary_merger(fn: Callable[[str, str, int], str] | None) -> None:
+def set_summary_merger(fn: Callable[..., str] | None) -> None:
     global _summary_merger
     _summary_merger = fn
 
 
 def _read_summary(c, conversation_id):
     return c.execute(
-        "SELECT rolling_summary, summary_covers, history_revision, summary_budget "
+        "SELECT rolling_summary, summary_covers, history_revision, summary_budget, summary_needs_cleaning "
         "FROM conversations WHERE id = ?", (conversation_id,),
-    ).fetchone() or ("", 0, -1, 0)
+    ).fetchone() or ("", 0, -1, 0, 0)
 
 
 def _rolling_summary_state(conversation_id=None) -> tuple:
@@ -2431,343 +2454,532 @@ class _SummaryJob:
     cutoff: int
     cap: int
     budget: int
-    seed: str
     exchanges: tuple[tuple[int, str], ...]
-    covered_pairs: tuple[tuple[int, str], ...] = ()
-    shrink_seed: bool = False
-    db_fingerprint: str = ""
-    is_rebuild: bool = False
+    source: tuple[tuple[int, str], ...]
+    fingerprint: str
+    needs_cleaning: bool
+    encoding: object = None
+
+    def fingerprint_through(self, mid):
+        return summary_policy.covered_fingerprint((i, text) for i, text in self.source if i <= mid)
 
 
-def _covered_db_fingerprint(conn, conversation_id: int, cutoff: int) -> str:
-    """Stable hash of active non-touch dialogue rows up to ``cutoff``."""
-    if cutoff <= 0:
-        return ""
+@dataclass(frozen=True)
+class _SummaryProgress:
+    covered_mid: int
+    pending_mid: int
+    offset: int
+    fingerprint: str
+    text: str
+    pieces: int
+    rebuilding: bool
+
+
+def _summary_source(rows):
+    return tuple((mid, f"{role}:{(japanese if role == 'assistant' and japanese else content) or ''}")
+                 for mid, role, content, japanese, *_, touch in rows if touch is None)
+
+
+def _covered_db_fingerprint(conn, conversation_id, cutoff):
     rows = conn.execute(
-        "SELECT id, role, COALESCE(NULLIF(japanese, ''), content) "
-        "FROM messages WHERE conversation_id = ? AND id <= ? AND touch IS NULL "
-        "AND (role = 'user' OR active = 1) ORDER BY id ASC",
-        (conversation_id, cutoff),
-    ).fetchall()
-    return summary_policy.covered_fingerprint(
-        (int(r[0]), f"{r[1]}:{r[2] or ''}") for r in rows
+        "SELECT id, role, content, japanese, touch FROM messages "
+        "WHERE conversation_id = ? AND id <= ? AND touch IS NULL "
+        "AND (role = 'user' OR active = 1) ORDER BY id", (conversation_id, cutoff),
     )
+    return summary_policy.covered_fingerprint(_summary_source(rows))
 
 
 class _SummarySnapshot:
-    def __init__(self, conversation_id, state, texts, exclude_ids, *, schedule=True):
+    def __init__(self, conversation_id, state, texts, source, exclude_ids, *,
+                 schedule=True, visible=True, checkpoint_target=0):
         self.key = (PATH_TO_MEMORY, conversation_id)
-        self.text, self.covers, self.revision, self.budget = state
+        self.text, self.covers, self.revision, self.budget, self.needs_cleaning = state
         self.texts = texts
-        self.exclude_ids = exclude_ids or ()
+        self.source = source
+        self.exclude_ids = exclude_ids
         self.schedule = schedule
+        self.visible = (visible and bool(self.text)
+                        and not any(mid <= self.covers for mid in self.exclude_ids))
+        self.checkpoint_target = checkpoint_target
 
-    def batch_cutoff(self, targets, cutoff, headroom_cutoff, budget):
+    def batch_cutoff(self, targets, cutoff, headroom_cutoff):
+        # A saved summary establishes the first exchange we still need verbatim.
+        covered = bisect_right(targets, self.covers) if self.visible else 0
+        if cutoff <= covered:
+            return covered
         with _roll_lock:
             pending = _roll_latest.get(self.key)
         if pending is not None and pending.revision == self.revision:
-            covers, previous_budget = pending.cutoff, pending.budget
-        else:
-            covers, previous_budget = self.covers, self.budget
-        if covers not in targets:
-            return headroom_cutoff
-        previous = targets.index(covers) + 1
-        if cutoff < previous and budget > previous_budget:
-            return cutoff
-        return previous if cutoff <= previous <= headroom_cutoff else headroom_cutoff
+            planned = bisect_right(targets, pending.cutoff)
+            if cutoff <= planned <= headroom_cutoff:
+                return planned
+        return headroom_cutoff
 
-    def select(self, omitted, cap, encoding, budget):
-        cutoff = omitted[-1] if omitted else 0
-        if (cutoff or self.covers) and not self._still_current():
+    def select(self, omitted, cap, encoding, budget, *, planned_cap=None, planned_encoding=None):
+        if not omitted and not self.visible and not self.needs_cleaning and not self.checkpoint_target:
+            with _roll_lock:
+                if self.key not in _roll_latest:
+                    return ""
+        if not self._still_current():
             return ""
-        valid = self.covers in omitted and not any(mid <= self.covers for mid in self.exclude_ids)
-        rendered = _SUMMARY_HEADER + self.text if valid and self.text else ""
-        if window.count_text(rendered, encoding) + 2 > cap:
-            rendered = ""
-
-        # An old greeting version excluded for a particular reply cannot be
-        # used to publish a different version of the conversation's summary.
-        if self.schedule and not any(mid <= cutoff for mid in self.exclude_ids):
-            self._schedule(omitted, cutoff, cap, rendered, budget)
-        return rendered
+        if self.schedule:
+            target = max((mid for mid in omitted if self.texts.get(mid)), default=0)
+            self._schedule(max(self.covers, target), cap if planned_cap is None else planned_cap,
+                           encoding if planned_cap is None else planned_encoding, budget)
+        if not self.visible:
+            return ""
+        text = _clip_summary(self.text, cap, encoding=encoding, prefix="\n\n" + _SUMMARY_HEADER)
+        return _SUMMARY_HEADER + text if text else ""
 
     def _still_current(self):
         if self.key[0] != PATH_TO_MEMORY:
             return False
-        conn = _connect_db()
-        try:
+        with closing(_connect_db()) as conn:
             row = conn.execute("SELECT history_revision FROM conversations WHERE id = ?",
                                (self.key[1],)).fetchone()
-            return bool(row and row[0] == self.revision)
-        finally:
-            conn.close()
+        return bool(row and row[0] == self.revision)
 
-    def _schedule(self, omitted, cutoff, cap, rendered, budget):
+    def _newer_job(self, job):
+        return job is not None and (job.revision > self.revision or (
+            job.revision == self.revision and job.source
+            and (not self.source or job.source[-1][0] > self.source[-1][0])))
+
+    def _revise_work(self, replacement=None):
         key = self.key
-        text_cap = max(0, cap - window.byte_tokens(_SUMMARY_HEADER) - 2)
-        if _summary_merger is not None and summary_policy.is_paused():
-            return
-
-        covered_pairs = tuple((mid, self.texts[mid]) for mid in omitted if self.texts.get(mid))
-        seed = ""
-        start = 0
-        shrink_seed = False
-        is_rebuild = False
-
-        # Prefer validated in-memory chunk progress from an interrupted batch
-        # before falling back to the persisted summary or a fresh rebuild.
-        progress = summary_policy.load_progress(key)
-        resumed = False
-        if (progress is not None and progress.covered_mid in omitted
-                and progress.covered_mid <= cutoff
-                and window.byte_tokens(progress.text) <= text_cap):
-            prog_idx = omitted.index(progress.covered_mid)
-            prog_pairs = tuple(
-                (mid, self.texts[mid]) for mid in omitted[:prog_idx + 1] if self.texts.get(mid)
-            )
-            if progress.fingerprint == summary_policy.covered_fingerprint(prog_pairs):
-                if (not rendered) or progress.covered_mid >= self.covers:
-                    seed = progress.text
-                    start = prog_idx + 1
-                    resumed = True
-
-        if not resumed:
-            valid_db = self.covers in omitted and bool(self.text) and not any(
-                mid <= self.covers for mid in self.exclude_ids
-            )
-            if rendered and window.byte_tokens(self.text) <= text_cap:
-                seed = self.text
-                start = omitted.index(self.covers) + 1
-            elif (valid_db and window.byte_tokens(self.text) > text_cap
-                  and summary_policy.SHRINK_ON_CAP_CHANGE and _summary_merger is not None):
-                # Cap shrank (e.g. Vertex -> Ninfer): shrink the existing valid
-                # summary in ONE call instead of rebuilding from message #1.
-                seed = self.text
-                start = omitted.index(self.covers) + 1
-                shrink_seed = True
-            else:
-                seed = ""
-                start = 0
-                is_rebuild = cutoff > 0 and text_cap > 0
-
-        exchanges = tuple((mid, self.texts[mid]) for mid in omitted[start:] if self.texts.get(mid))
-        job = _SummaryJob(
-            self.revision, cutoff, text_cap, budget,
-            seed,
-            exchanges,
-            covered_pairs=covered_pairs,
-            shrink_seed=shrink_seed,
-            is_rebuild=is_rebuild,
-        )
         with _roll_lock:
-            previous = _roll_latest.get(key)
-            if previous is not None and previous.revision > job.revision:
+            if replacement is None and not self.checkpoint_target and key not in _roll_latest:
                 return
-            if previous is not None and (previous.revision, previous.cutoff, previous.cap) == (
-                    job.revision, job.cutoff, job.cap):
-                return
-            needs_summary = cutoff > 0 and text_cap > 0
-            if (needs_summary and not (cutoff == self.covers and rendered)) or (
-                    self.covers and (not needs_summary or cutoff < self.covers)):
-                _enqueue_roll(key, job)
-            else:
-                _roll_latest.pop(key, None)
-                _roll_queue.pop(key, None)
+        with closing(_connect_db()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            with _roll_lock:
+                row = conn.execute("SELECT history_revision FROM conversations WHERE id = ?",
+                                   (key[1],)).fetchone()
+                if key[0] != PATH_TO_MEMORY or row is None or row[0] != self.revision:
+                    return
+                if self._newer_job(_roll_latest.get(key)):
+                    return
+                if replacement is None:
+                    _cancel_roll(key)
+                    conn.execute("DELETE FROM summary_progress WHERE conversation_id = ?", (key[1],))
+                else:
+                    target = replacement.cutoff
+                    conn.execute("DELETE FROM summary_progress WHERE conversation_id = ? AND target > ? "
+                                 "AND MAX(covered_mid, pending_mid) > ?", (key[1], target, target))
+                    conn.execute("UPDATE summary_progress SET target = ?, cap = ?, budget = ? "
+                                 "WHERE conversation_id = ? AND target > ?",
+                                 (target, replacement.cap, replacement.budget, key[1], target))
+                    self._queue_job(replacement)
+                conn.commit()
+
+    def _schedule(self, target, cap, encoding, budget, *, text_cap=None):
+        cap = (max(summary_policy.MIN_SUMMARY_TEXT_TOKENS, _summary_text_cap(cap, encoding))
+               if text_cap is None else text_cap)
+        if any(mid <= target for mid in self.exclude_ids):
+            return
+        if not target or (target <= self.covers and self.text and not self.needs_cleaning
+                          and window.count_text(self.text, encoding) <= cap):
+            if not self.exclude_ids:
+                self._revise_work()
+            return
+        job = _SummaryJob(
+            self.revision, target, cap, budget,
+            tuple((mid, text) for mid, text in self.texts.items() if mid <= target and text),
+            self.source, summary_policy.covered_fingerprint(
+                (mid, text) for mid, text in self.source if mid <= target),
+            self.needs_cleaning, encoding,
+        )
+        if self.checkpoint_target > target:
+            self._revise_work(job)
+        else:
+            with _roll_lock:
+                self._queue_job(job)
+
+    def _queue_job(self, job):
+        key = self.key
+        previous = _roll_latest.get(key)
+        if self._newer_job(previous):
+            return
+        if (previous is not None and previous.revision == job.revision and previous.cutoff == job.cutoff
+                and abs(previous.cap - job.cap) <= summary_policy.CAP_CHANGE_TOLERANCE_TOKENS):
+            if key in _roll_queue and (_roll_worker is None or not _roll_worker.is_alive()):
+                _start_roll_worker()
+            return
+        running = _roll_running
+        if running is not None and running[0] == key and running[1].cutoff > job.cutoff:
+            running[2].cancel()
+        _enqueue_roll(key, job)
+
+
+def _summary_text_cap(cap, encoding):
+    return max(0, cap - window.count_text("\n\n" + _SUMMARY_HEADER, encoding))
 
 
 def _enqueue_roll(key, job):
-    global _roll_worker
     _roll_latest[key] = job
-    _roll_queue[key] = job
-    if _roll_worker is None:
-        _roll_worker = threading.Thread(
-            target=_roll_worker_loop, daemon=True, name="rolling-summary")
-        _roll_worker.start()
+    _roll_queue[key] = (job, 0, False)
+    _roll_lock.notify()
+    if _roll_worker is None or not _roll_worker.is_alive():
+        _start_roll_worker()
 
 
-def _summary_chunks(exchanges):
-    """Pack chronological text in bounded estimated-token chunks."""
-    if not exchanges:
-        return
-    if isinstance(exchanges[0], tuple):
-        for _, chunk in summary_policy.chunk_exchanges(exchanges):
-            yield chunk
+def _start_roll_worker():
+    global _roll_worker
+    try:
+        worker = threading.Thread(target=_roll_worker_loop, daemon=True, name="rolling-summary")
+        worker.start()
+    except RuntimeError as exc:
+        print("[Amadeus] Rolling summary worker could not start:", type(exc).__name__)
     else:
-        for _, chunk in summary_policy.chunk_exchanges(enumerate(exchanges, start=1)):
-            yield chunk
+        _roll_worker = worker
 
 
-def _clip_summary(text, cap, *, tail=False):
+_SENTENCE_END = re.compile(r"""[。！？.!?]+['"’”」』）)]*(?=\s|$)|[。！？]+['"’”」』）)]*""")
+
+
+def _clip_summary(text, cap, *, encoding=None, tail=False, prefix="", complete_only=False):
     if cap <= 0:
         return ""
-    data = text.encode("utf-8")
-    if len(data) <= cap:
+
+    def fits(candidate):
+        return window.count_text(prefix + candidate, encoding) <= cap
+
+    if not complete_only and fits(text):
         return text
-    data = data[-cap:] if tail else data[:cap]
-    return data.decode("utf-8", errors="ignore").strip()
+    boundaries = [match.end() for match in _SENTENCE_END.finditer(text)]
+    if tail:
+        for start in boundaries:
+            candidate = text[start:].strip()
+            if candidate and fits(candidate):
+                return candidate
+    for end in reversed(boundaries):
+        if fits(text[:end]):
+            return text[:end].strip()
+    if tail:
+        # Raw dialogue fallback also has line boundaries.
+        return next((line for line in reversed(text.splitlines()) if fits(line)), "")
+    return ""
 
 
-def _merge_summary_text(current, chunk, cap, *, shrink=False):
+def _merge_summary_text(current, chunk, cap, *, encoding=None, shrink=False, clean=False):
     merger = _summary_merger
-    if merger is not None and (chunk or (shrink and current)):
-        if shrink:
-            try:
-                merged = (merger(current, "", cap, shrink=True) or "").strip()
-            except TypeError:
-                merged = (merger(current, "", cap) or "").strip()
+    if merger is not None:
+        if clean:
+            merged = merger(current, "", cap, clean=True)
+            if not merged:  # optional ChatGPT background use is unavailable
+                return None
+        elif shrink:
+            merged = merger(current, "", cap, shrink=True)
         else:
-            merged = (merger(current, chunk, cap) or "").strip()
+            merged = merger(current, chunk, cap)
         if merged:
-            return _clip_summary(merged, cap)
-        # Deliberate empty return (e.g. ChatGPT background disallowed): fall
-        # through to plain text fold. Real exceptions propagate to abort cleanly.
-    return _clip_summary((current + "\n" + chunk).strip(), cap, tail=True)
+            text = _clip_summary(merged.strip(), cap, encoding=window.fresh_encoding(encoding))
+            if not text:
+                raise ValueError("model summary exceeded its room without a sentence boundary")
+            return text
+    return _clip_summary((current + "\n" + chunk).strip(), cap, encoding=encoding, tail=True)
 
 
 def _job_is_current(key, job):
     return _roll_latest.get(key) is job and key[0] == PATH_TO_MEMORY
 
 
-def _publish_summary(key, job, text, *, db_fingerprint=""):
-    # Use the captured path. Two requests can supersede each other while the
-    # model works, and SQLite's revision guard (plus covered-row fingerprint
-    # when only newer messages > cutoff changed) covers edits in other threads.
-    conn = sqlite3.connect(key[0], timeout=30.0)
-    try:
+def _cancel_roll(key):
+    """Remove a job and interrupt its current model call under _roll_lock."""
+    _roll_queue.pop(key, None)
+    _roll_latest.pop(key, None)
+    if _roll_running is not None and _roll_running[0] == key:
+        _roll_running[2].cancel()
+    _roll_lock.notify()
+
+
+def _cancel_stale_summary(conn, conv):
+    """Cancel work on the older revision after the edit commits."""
+    key = (PATH_TO_MEMORY, conv)
+    row = conn.execute("SELECT history_revision FROM conversations WHERE id = ?", (conv,)).fetchone()
+    revision = None if row is None else row[0]
+    with _roll_lock:
+        job = _roll_latest.get(key)
+        if job is not None and (revision is None or job.revision < revision):
+            _roll_queue.pop(key, None)
+            _roll_latest.pop(key, None)
+            _roll_lock.notify()
+        running = _roll_running
+        if (running is not None and running[0] == key
+                and (revision is None or running[1].revision < revision)):
+            running[2].cancel()
+
+
+def _commit_history_mutation(conn, conv):
+    conn.commit()
+    if conv is not None:
+        _cancel_stale_summary(conn, conv)
+
+
+def _load_summary_work(key, job):
+    with closing(sqlite3.connect(key[0], timeout=DB_BUSY_TIMEOUT_S)) as conn:
+        conn.execute("BEGIN")
+        state = _read_summary(conn, key[1])
+        if (state[2] != job.revision
+                or _covered_db_fingerprint(conn, key[1], job.cutoff) != job.fingerprint):
+            return None, False
+        row = conn.execute(
+            "SELECT covered_mid, pending_mid, offset, fingerprint, text, pieces, rebuilding "
+            "FROM summary_progress WHERE conversation_id = ?", (key[1],),
+        ).fetchone()
+    text, covers, _, _, cleaning = state
+    progress = _SummaryProgress(*row) if row else None
+    if (progress and max(progress.pending_mid, progress.covered_mid) <= job.cutoff
+            and (not progress.pending_mid or any(
+                mid == progress.pending_mid and progress.offset < len(text) for mid, text in job.exchanges))
+            and progress.covered_mid >= covers and progress.fingerprint == job.fingerprint_through(
+                progress.pending_mid or progress.covered_mid)):
+        return progress, cleaning
+    return _SummaryProgress(covers, 0, 0, job.fingerprint_through(covers), text, 0, not text), cleaning
+
+
+def _save_summary_work(key, job, progress, *, publish=False, done=False, cleaned=False):
+    """Checkpoint and publish in one transaction, using the captured chat revision."""
+    with closing(sqlite3.connect(key[0], timeout=DB_BUSY_TIMEOUT_S)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         with _roll_lock:
-            if not _job_is_current(key, job):
-                return
-            row = conn.execute(
-                "SELECT history_revision FROM conversations WHERE id = ?",
-                (key[1],),
-            ).fetchone()
-            if not row:
-                return
-            live_rev = row[0]
-            can_write = (live_rev == job.revision)
-            if not can_write and db_fingerprint and job.cutoff > 0:
-                can_write = (_covered_db_fingerprint(conn, key[1], job.cutoff) == db_fingerprint)
-            if can_write:
+            row = conn.execute("SELECT history_revision, summary_covers FROM conversations WHERE id = ?",
+                               (key[1],)).fetchone()
+            latest = _roll_latest.get(key)
+            # A larger target can use the already-running fold's checkpoint.
+            extended = (key[0] == PATH_TO_MEMORY and latest is not None
+                        and latest.revision == job.revision and latest.cutoff > job.cutoff)
+            if row is None or row[0] != job.revision or not (_job_is_current(key, job) or extended):
+                raise reply_jobs.Cancelled()
+            if publish and progress.text and not progress.offset and progress.covered_mid >= row[1]:
                 conn.execute(
                     "UPDATE conversations SET rolling_summary = ?, summary_covers = ?, "
-                    "summary_budget = ? WHERE id = ? AND history_revision = ?",
-                    (text, job.cutoff if text else 0, job.budget, key[1], live_rev),
+                    "summary_budget = ?, summary_needs_cleaning = CASE WHEN ? THEN 0 "
+                    "ELSE summary_needs_cleaning END WHERE id = ?",
+                    (progress.text, progress.covered_mid, job.budget, cleaned, key[1]),
                 )
-                conn.commit()
-                summary_policy.clear_progress(key)
-    finally:
-        conn.close()
+            if done and not extended:
+                conn.execute("DELETE FROM summary_progress WHERE conversation_id = ?", (key[1],))
+            else:
+                pending = latest if extended else job
+                conn.execute(
+                    "INSERT OR REPLACE INTO summary_progress VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (key[1], pending.cutoff, pending.cap, pending.budget, progress.covered_mid,
+                     progress.pending_mid, progress.offset, progress.fingerprint, progress.text,
+                     progress.pieces, progress.rebuilding),
+                )
+            conn.commit()
 
 
-def _wait_idle_debounce(key, job) -> bool:
-    """Wait briefly before calling the live LLM so active replies go first."""
-    merger = _summary_merger
-    if merger is None or not getattr(merger, "_amadeus_live_merger", False):
+def _local_summary_quiet():
+    import cm_bridge
+    import voice_gate
+    return not (reply_jobs.foreground_busy() or voice_gate.busy() or cm_bridge.learning_requested())
+
+
+def _run_summary_burst(key, job, local, quota, provider_key):
+    import voice_gate
+
+    progress, cleaning = _load_summary_work(key, job)
+    if progress is None:
         return True
-    wait_s = summary_policy.debounce_seconds()
-    if wait_s <= 0:
-        return True
-    deadline = time.monotonic() + wait_s
-    while time.monotonic() < deadline:
+    encoding = window.fresh_encoding(job.encoding)
+
+    def merge(seed, chunk, **options):
+        if not local and _summary_merger is not None:
+            voice_gate.wait_quiet()
+        interruption = reply_jobs.BackgroundCancellation()
+        global _roll_running
         with _roll_lock:
             if not _job_is_current(key, job):
-                return False
-        time.sleep(min(0.25, max(0.01, deadline - time.monotonic())))
-    with _roll_lock:
-        return _job_is_current(key, job)
+                raise reply_jobs.Cancelled()
+            _roll_running = (key, job, interruption)
+        try:
+            with reply_jobs.background_work(interruption, yield_to_foreground=local):
+                if local and not _local_summary_quiet():
+                    raise reply_jobs.Cancelled()
+                result = _merge_summary_text(seed, chunk, job.cap, encoding=window.fresh_encoding(job.encoding),
+                                             **options)
+                interruption.check()
+        finally:
+            with _roll_lock:
+                _roll_running = None
+        if _summary_merger is not None:
+            summary_policy.record_success(provider_key)
+        return result
+
+    _save_summary_work(key, job, progress)
+    # A cleanup always rewrites the visible seed at its existing coverage.
+    if cleaning and progress.text and not progress.offset and _summary_merger is not None:
+        text = merge(progress.text, "", clean=True)
+        if text is not None:
+            progress = replace(progress, text=text)
+            clean_done = progress.covered_mid >= job.cutoff
+            _save_summary_work(key, job, progress, publish=True, done=clean_done, cleaned=True)
+            if clean_done:
+                return True
+        if quota == 1 and job.cutoff > progress.covered_mid:
+            return False
+        if quota is not None:
+            quota = max(1, quota - 1)
+
+    if window.count_text(progress.text, encoding) > job.cap and _summary_merger is not None:
+        text = merge(progress.text, "", shrink=True)
+        progress = replace(progress, text=text)
+        shrink_done = progress.covered_mid >= job.cutoff and not progress.offset
+        _save_summary_work(key, job, progress, publish=shrink_done, done=shrink_done)
+        if shrink_done:
+            return True
+        if quota == 1:
+            return False
+        if quota is not None:
+            quota -= 1
+
+    resume_mid, resume_offset = progress.pending_mid, progress.offset
+    exchanges = ((mid, text[resume_offset:] if mid == resume_mid else text)
+                 for mid, text in job.exchanges if mid > progress.covered_mid
+                 and (not resume_mid or mid >= resume_mid))
+    limit = min(summary_policy.INPUT_CHUNK_TOKENS, max(
+        summary_policy.MIN_CHUNK_TOKENS, int(job.budget * summary_policy.CHUNK_BUDGET_SHARE)))
+    if _summary_merger is None or not getattr(_summary_merger, "_amadeus_live_merger", False):
+        limit = summary_policy.INPUT_CHUNK_TOKENS  # no provider input constraint for offline folds
+    for index, (mid, offset, chunk) in enumerate(
+            summary_policy.iter_pieces(exchanges, limit, encoding=job.encoding)):
+        if quota is not None and index >= quota:
+            return False
+        text = merge(progress.text, chunk)
+        done = mid == job.cutoff and not offset
+        progress = _SummaryProgress(
+            progress.covered_mid if offset else mid, mid if offset else 0,
+            offset + (resume_offset if mid == resume_mid else 0) if offset else 0,
+            job.fingerprint_through(mid), text, progress.pieces + 1, progress.rebuilding,
+        )
+        publish = bool(progress.rebuilding and not offset
+                       and progress.pieces >= summary_policy.PUBLISH_EVERY_PIECES)
+        if publish:
+            progress = replace(progress, pieces=0)
+        _save_summary_work(key, job, progress, publish=done or publish, done=done)
+        if done:
+            return True
+    _save_summary_work(key, job, progress, publish=True, done=True)
+    return True
 
 
 def _roll_worker_loop():
     global _roll_worker
+    drained = False
+    try:
+        _drain_roll_queue()
+        drained = True
+    except reply_jobs.Cancelled:
+        pass
+    except Exception as exc:
+        print("[Amadeus] Rolling summary worker stopped:", type(exc).__name__)
+    finally:
+        with _roll_lock:
+            if _roll_worker is threading.current_thread():
+                _roll_worker = None
+                # A prompt may have enqueued work while the old thread exited.
+                if drained and _roll_queue:
+                    _start_roll_worker()
+
+
+def _drain_roll_queue():
+    last_activity = None
+    quiet_since = time.monotonic()
     while True:
         with _roll_lock:
             if not _roll_queue:
-                _roll_worker = None
                 return
-            key = next(iter(_roll_queue))
-            job = _roll_queue.pop(key)
+            key = min(_roll_queue, key=lambda k: _roll_queue[k][1])
+            job, ready_at, idle = _roll_queue[key]
+            if not _job_is_current(key, job):
+                _roll_queue.pop(key)
+                if _roll_latest.get(key) is job:
+                    _roll_latest.pop(key)
+                continue
+
+        waiting = False
+        retry = None
+        provider_key = None
+        local = False
+        debounce = 0
         try:
-            if _summary_merger is not None and summary_policy.is_paused():
-                continue
-            if not _wait_idle_debounce(key, job):
-                continue
-
-            db_fp = ""
-            if job.cutoff > 0 and key[0] == PATH_TO_MEMORY:
-                try:
-                    c_fp = sqlite3.connect(key[0], timeout=10.0)
-                    try:
-                        db_fp = _covered_db_fingerprint(c_fp, key[1], job.cutoff)
-                    finally:
-                        c_fp.close()
-                except Exception:
-                    db_fp = ""
-
-            text = job.seed
-            completed_all = True
-            if job.cap and job.cutoff:
-                import voice_gate
-                live_merger = bool(getattr(_summary_merger, "_amadeus_live_merger", False))
-                chunks = summary_policy.chunk_exchanges(job.exchanges)
-                if job.is_rebuild and _summary_merger is not None and len(chunks) > summary_policy.REBUILD_MAX_CHUNKS:
-                    chunks = chunks[-summary_policy.REBUILD_MAX_CHUNKS:]
-
-                if job.shrink_seed and text:
-                    with _roll_lock:
-                        if not _job_is_current(key, job):
-                            completed_all = False
-                    if completed_all:
-                        if _summary_merger is not None:
-                            voice_gate.wait_quiet()
-                        text = _merge_summary_text(text, "", job.cap, shrink=True)
-                        if _summary_merger is not None:
-                            summary_policy.record_success()
-
-                burst_cap = summary_policy.max_chunks_per_burst() if live_merger else None
-                processed = 0
-                for chunk_last_mid, chunk_text in chunks:
-                    with _roll_lock:
-                        if not _job_is_current(key, job):
-                            completed_all = False
-                            break
-                    if burst_cap is not None and processed >= burst_cap:
-                        completed_all = False
-                        break
-                    if _summary_merger is not None:
-                        voice_gate.wait_quiet()
-                    text = _merge_summary_text(text, chunk_text, job.cap)
-                    if _summary_merger is not None:
-                        summary_policy.record_success()
-                    processed += 1
-                    # Save validated chunk progress so a superseding turn never
-                    # discards completed chunks and never publishes mid-batch.
-                    if job.covered_pairs and chunk_last_mid > 0:
-                        upto = [p for p in job.covered_pairs if p[0] <= chunk_last_mid]
-                        if upto:
-                            summary_policy.save_progress(
-                                key,
-                                chunk_last_mid,
-                                summary_policy.covered_fingerprint(upto),
-                                text,
-                                job.cap,
-                                job.budget,
-                            )
-            if completed_all:
-                _publish_summary(key, job, text, db_fingerprint=db_fp)
+            merger = _summary_merger
+            live = bool(getattr(merger, "_amadeus_live_merger", False))
+            if merger is not None:
+                provider_key = summary_policy.current_provider_key()
+                local = live and summary_policy.is_local_provider(provider_key)
+            now = time.monotonic()
+            needs_quiet = local or job.needs_cleaning
+            if needs_quiet:
+                activity = reply_jobs.foreground_generation()
+                if activity != last_activity or not _local_summary_quiet():
+                    quiet_since, last_activity = now, activity
+            with _roll_lock:
+                if not _job_is_current(key, job):
+                    continue
+                debounce = summary_policy.debounce_seconds(local) if live else 0
+                if ready_at == 0 and debounce:
+                    ready_at = now + debounce
+                    _roll_queue[key] = job, ready_at, idle
+                ready_at = max(ready_at, quiet_since + debounce if needs_quiet else 0)
+                if ready_at > now or (needs_quiet and not _local_summary_quiet()):
+                    delay = ready_at - now if ready_at > now else summary_policy.IDLE_POLL_S
+                    _roll_lock.wait(min(summary_policy.IDLE_POLL_S, delay))
+                    waiting = True
+                    continue
+                _roll_queue.pop(key)
+            if provider_key is not None and summary_policy.is_paused(provider_key):
+                if local:
+                    retry = summary_policy.retry_delay(provider_key)
+            else:
+                quota = (1 if idle else summary_policy.max_chunks_per_burst(True)) if local else None
+                if not _run_summary_burst(key, job, local, quota, provider_key):
+                    retry = debounce
+        except reply_jobs.Cancelled:
+            # The next dispatch checks the revision with the usual busy
+            # timeout. Chat mutations can already have removed this job.
+            if local:
+                retry = debounce
         except Exception as exc:
-            if _summary_merger is not None:
-                perm, cooldown = summary_policy.record_error(exc)
-                if perm:
+            if provider_key is not None:
+                permanent, cooldown = summary_policy.record_error(exc, provider_key)
+                if permanent:
                     print(f"[Amadeus] Rolling summary paused until settings change: {type(exc).__name__}")
                 else:
                     print(f"[Amadeus] Rolling summary backed off for {int(cooldown)}s: {type(exc).__name__}")
+                    if local:
+                        retry = cooldown
             else:
                 print("[Amadeus] Rolling summary failed:", type(exc).__name__)
         finally:
             with _roll_lock:
-                if _roll_latest.get(key) is job:
-                    _roll_latest.pop(key)
+                if not waiting and _roll_latest.get(key) is job:
+                    if retry is not None and key[0] == PATH_TO_MEMORY:
+                        _roll_queue[key] = (job, time.monotonic() + retry, True)
+                    else:
+                        _roll_queue.pop(key, None)
+                        _roll_latest.pop(key)
+
+
+def resume_summaries(load_encoding=None):
+    """Resume durable work and enqueue legacy cleanup after backend startup."""
+    with closing(_connect_db()) as conn:
+        _ensure_messages_table(conn)
+        rows = conn.execute(
+            "SELECT c.id, p.target, p.cap, p.budget FROM conversations c "
+            "LEFT JOIN summary_progress p ON p.conversation_id = c.id "
+            "WHERE p.target IS NOT NULL OR c.summary_needs_cleaning = 1 "
+            "ORDER BY c.id"
+        ).fetchall()
+    encoding = load_encoding() if rows and load_encoding is not None else None
+    for conv, target, cap, budget in rows:
+        snapshot = _prompt_snapshot(conv, None, None, answering_id=target, proactive=True).summary
+        if target is None:
+            target, budget = snapshot.covers, snapshot.budget
+            cap = max(summary_policy.OUTPUT_CAP_TOKENS,
+                      window.count_text(snapshot.text, window.fresh_encoding(encoding)))
+        snapshot._schedule(target, cap, encoding, budget, text_cap=cap)
 
 
 def build_prompt_messages(exclude_ids=None, conversation_id=None, now=None,
@@ -3548,11 +3760,14 @@ def reset_memory(conversation_id=None) -> None:
     _ensure_messages_table(c)
 
     c.execute("DELETE FROM messages WHERE conversation_id = ?", (conv,))
+    c.execute("UPDATE conversations SET rolling_summary = '', summary_covers = 0, summary_budget = 0, "
+              "summary_needs_cleaning = 0, history_revision = history_revision + 1 WHERE id = ?", (conv,))
+    c.execute("DELETE FROM summary_progress WHERE conversation_id = ?", (conv,))
     _delete_touch_outcomes(c, conv)
     _delete_lookups(c, "conversation_id = ?", (conv,))
     files = _delete_attachments(c, "conversation_id = ?", (conv,))
 
-    conn.commit()
+    _commit_history_mutation(conn, conv)
     conn.close()
     remove_attachment_files(files)
 
@@ -4075,13 +4290,15 @@ def update_message_content(message_id: int, content: str, japanese: str | None =
     conn = _connect_db()
     c = conn.cursor()
     _ensure_messages_table(c)
+    row = c.execute("SELECT conversation_id FROM messages WHERE id = ? AND touch IS NULL",
+                    (message_id,)).fetchone()
     if japanese is None:
         c.execute("UPDATE messages SET content = ? WHERE id = ?", (content, message_id))
     else:
         c.execute("UPDATE messages SET content = ?, japanese = ?, audio = NULL WHERE id = ?",
                   (content, japanese, message_id))
     ok = c.rowcount > 0
-    conn.commit()
+    _commit_history_mutation(conn, row[0] if row else None)
     conn.close()
     return ok
 
@@ -4157,7 +4374,7 @@ def delete_message(message_id: int, *, paired_ids=None) -> bool:
         c.execute("DELETE FROM messages WHERE id = ?", (mid,))
         _delete_lookups(c, "message_id = ?", (mid,))
         files += _delete_attachments(c, "message_id = ?", (mid,))
-    conn.commit()
+    _commit_history_mutation(conn, conv if touch is None else None)
     conn.close()
     remove_attachment_files(files)
     if touch and paired_ids is not None:
@@ -4191,8 +4408,10 @@ def set_message_active(message_id: int, active: bool) -> None:
     conn = _connect_db()
     c = conn.cursor()
     _ensure_messages_table(c)
+    row = c.execute("SELECT conversation_id FROM messages WHERE id = ? AND touch IS NULL",
+                    (message_id,)).fetchone()
     c.execute("UPDATE messages SET active = ? WHERE id = ?", (1 if active else 0, int(message_id)))
-    conn.commit()
+    _commit_history_mutation(conn, row[0] if row else None)
     conn.close()
 
 
@@ -4224,7 +4443,7 @@ def activate_version(message_id: int):
         ph = ",".join("?" * len(turn))
         c.execute("UPDATE messages SET active = 0 WHERE id IN (" + ph + ")", turn)
     c.execute("UPDATE messages SET active = 1 WHERE id = ?", (int(message_id),))
-    conn.commit()
+    _commit_history_mutation(conn, conv)
     conn.close()
     return int(message_id)
 
@@ -4358,7 +4577,7 @@ def undo_last_assistant(conversation_id=None):
         ph = ",".join("?" * len(survivors))
         c.execute("UPDATE messages SET active = 0 WHERE id IN (" + ph + ")", survivors)
         c.execute("UPDATE messages SET active = 1 WHERE id = ?", (next_shown,))
-        conn.commit()
+        _commit_history_mutation(conn, conv)
         conn.close()
         remove_attachment_files(files)
         return {"action": "deleted_version", "deleted_id": shown_id,
@@ -4368,7 +4587,7 @@ def undo_last_assistant(conversation_id=None):
         prev_id = turn[turn.index(shown_id) - 1]
         c.execute("UPDATE messages SET active = 0 WHERE id = ?", (shown_id,))
         c.execute("UPDATE messages SET active = 1 WHERE id = ?", (prev_id,))
-        conn.commit()
+        _commit_history_mutation(conn, conv)
         conn.close()
         return {"action": "switch", "deleted_id": None, "activated_id": prev_id}
     # The first version is viewed (or it is the only one): remove the whole turn.
@@ -4384,7 +4603,7 @@ def undo_last_assistant(conversation_id=None):
             break
         c.execute("DELETE FROM messages WHERE id = ?", (prev[0],))
         deleted.insert(0, prev[0])
-    conn.commit()
+    _commit_history_mutation(conn, conv)
     conn.close()
     return {"action": "deleted", "deleted_id": turn[-1], "deleted_ids": deleted}
 
@@ -4575,7 +4794,7 @@ def delete_conversation(conversation_id: int) -> bool:
         active_saved = int((load_active_conversation_raw() or "").strip())
     except ValueError:
         active_saved = None
-    conn.commit()
+    _commit_history_mutation(conn, conv)
     conn.close()
     remove_attachment_files(files)
 
@@ -4641,6 +4860,7 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
     conn.commit()
     c.execute("BEGIN")
     state = _read_summary(c, conv)
+    checkpoint = c.execute("SELECT target FROM summary_progress WHERE conversation_id = ?", (conv,)).fetchone()
     cutoff = action_line_cutoff(c)
     rows = c.execute(
         "SELECT id, role, content, japanese, created_at, aside, greeting, client, touch FROM messages "
@@ -4648,6 +4868,7 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
         "AND (? IS NULL OR id <= ?) ORDER BY id ASC",
         (conv, answering_id, answering_id),
     ).fetchall()
+    source = _summary_source(rows)
     excluded = set(exclude_ids or ())
     rows = _merge_asides([row for row in rows if row[0] not in excluded])
     shown = _attachments_by_message(c, [r[0] for r in rows if r[1] == "user"])
@@ -4685,7 +4906,7 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
             base = (base.strip() + " " + labels).strip()
         note = None if mid == last_user or touch else _time_note(created_at, prev_created_at, now_local)
         message = {"role": role, "content": note + " " + base if note else base,
-                   "_window_ids": ids}
+                   "_window_ids": ids, "_window_steady_content": durable}
         ts = _created_at_timestamp(created_at)
         if ts is not None:
             message["_window_created_at"] = ts
@@ -4700,8 +4921,11 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
         # already-stored newest user row, without participating in history IDs.
         out.append({"role": "user", "content": action_lines.prompt(unstored_user),
                     "_window_incoming": True})
+    visible = answering_id is None or state[1] <= answering_id
+    schedule = unstored_user is None and visible
     summary = _SummarySnapshot(conv, state, {k: "\n".join(v) for k, v in texts.items()},
-                               excluded, schedule=unstored_user is None)
+                               source, excluded, schedule=schedule, visible=visible,
+                               checkpoint_target=checkpoint[0] if checkpoint else 0)
     return window.HistoryDraft(conv, out, summary, recall_excluded_ids=excluded,
                                proactive=proactive, now=now_local)
 
@@ -4712,8 +4936,10 @@ def set_message_japanese(message_id: int, japanese_text: str) -> None:
     conn = _connect_db()
     c = conn.cursor()
     _ensure_messages_table(c)
+    row = c.execute("SELECT conversation_id FROM messages WHERE id = ? AND touch IS NULL",
+                    (message_id,)).fetchone()
     c.execute("UPDATE messages SET japanese = ? WHERE id = ?", (japanese_text, message_id))
-    conn.commit()
+    _commit_history_mutation(conn, row[0] if row else None)
     conn.close()
 
 

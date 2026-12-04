@@ -552,6 +552,28 @@ class WithPicturesTests(TempStore):
         self.assertEqual(images(final[1]), [])
         self.assertEqual(len(images(final[-2])), 1)
         self.assertIn(attachments.PICTURE_RULE, final[-1]["content"])
+        self.assertNotIn("_window_turn_picture_parts", attached[-2])
+
+    def test_recalled_off_desk_picture_is_only_budgeted_for_this_turn(self):
+        a = self.upload()
+        attachments.claim([a["id"]], self.user_msg(""), 1)
+        attachments.remove(a["id"])
+        self.her_msg()
+        self.user_msg("look at picture 1 again")
+        draft = store.build_prompt_messages(conversation_id=1)
+        messages = prompt(*draft)
+        messages[0]["_window_owner"] = draft
+        with patch.object(attachments.meaning, "other_media", return_value=False), \
+                patch.object(attachments.meaning, "asks_to_look_again", return_value=True), \
+                patch.object(attachments, "_recalled_last", {}):
+            attached = attachments.with_pictures(messages, 1, see=True)
+        latest = attached[-2]
+        self.assertEqual(latest["_window_turn_picture_parts"], latest["content"][1:])
+        self.assertEqual(len(images(latest)), 1)
+        self.assertIn(attachments.PICTURE_RULE, attached[-1]["_window_turn_picture_notes"])
+        wire = window.provider_messages(attached)
+        self.assertNotIn("_window_turn_picture_parts", wire[-2])
+        self.assertNotIn("_window_turn_picture_notes", wire[-1])
 
     def test_desk_picture_stays_in_its_message(self):
         a = self.upload()

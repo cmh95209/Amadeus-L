@@ -110,18 +110,36 @@ def save_turn(
                      name="cm-sidecar-save").start()
 
 
+_learning_lock = threading.Lock()
+_learning_requests = 0
+
+
+def learning_requested() -> bool:
+    """Track explicit learning requests owned by this backend process."""
+    with _learning_lock:
+        return _learning_requests > 0
+
+
 def learn_now(chat_id, min_new: int = 0) -> None:
     """Fire-and-forget: ask the memory service to learn from one chat now
     (cross-tab learn-on-leave) - it skips the chat when fewer than min_new
     messages wait to be learned. Silent failure, never blocks."""
+    global _learning_requests
+
     def _work() -> None:
+        global _learning_requests
         try:
             query = urllib.parse.urlencode({"chat_id": str(chat_id),
                                             "min_new": int(min_new)})
             _post_json("/extract?" + query, {}, CM_TIMEOUT_SAVE)
         except Exception as e:
             print("[Amadeus] cm-sidecar learn-now skipped:", repr(e))
+        finally:
+            with _learning_lock:
+                _learning_requests -= 1
 
+    with _learning_lock:
+        _learning_requests += 1
     threading.Thread(target=_work, daemon=True, name="cm-sidecar-learn").start()
 
 

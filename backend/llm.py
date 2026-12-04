@@ -1,3 +1,4 @@
+import asyncio
 import ipaddress
 import os
 import socket
@@ -10,6 +11,7 @@ from typing import ClassVar
 
 import requests
 from langchain_openai import ChatOpenAI
+from openai import AsyncOpenAI
 from pydantic import PrivateAttr
 
 import builtin_llm
@@ -1156,6 +1158,61 @@ def reply_timeout(reasoning=None):
     if chatgpt_llm.active():
         return chatgpt_llm.REPLY_TIMEOUT
     return THINKING_REPLY_TIMEOUT if reasoning in THINKING_BUDGETS else REPLY_TIMEOUT
+
+
+def summary_output_allowance(client, visible_tokens):
+    """Vertex charges its reasoning tokens against the same output limit."""
+    if "aiplatform.googleapis.com" in str(getattr(client, "openai_api_base", "") or ""):
+        body = getattr(client, "extra_body", None) or {}
+        return visible_tokens + THINKING_BUDGETS.get(body.get("reasoning_effort"), 0)
+    return visible_tokens
+
+
+async def _stream_local_summary(client, payload):
+    # Own the HTTP client on this event loop. SDK stream cancellation closes
+    # the request both while awaiting headers and while reading llama-server SSE.
+    with_key = client.openai_api_key.get_secret_value()
+    async with AsyncOpenAI(base_url=client.openai_api_base, api_key=with_key,
+                           timeout=client.request_timeout, max_retries=0,
+                           default_headers=client.default_headers) as http:
+        async with await http.chat.completions.create(**payload) as stream:
+            text = []
+            finish_reason = None
+            async for event in stream:
+                if event.choices:
+                    choice = event.choices[0]
+                    if choice.delta.content:
+                        text.append(choice.delta.content)
+                    finish_reason = choice.finish_reason or finish_reason
+            if finish_reason is None:
+                raise ValueError("summary stream ended before completion")
+            return "".join(text), finish_reason
+
+
+def invoke_local_summary(client, messages, max_tokens):
+    cancellation = reply_jobs.background_cancellation() or reply_jobs.BackgroundCancellation()
+    payload = client._get_request_payload(messages, stream=True, max_tokens=max_tokens)
+
+    async def run():
+        loop, task = asyncio.get_running_loop(), asyncio.current_task()
+        with cancellation.watch(lambda: loop.call_soon_threadsafe(task.cancel)):
+            return await _stream_local_summary(client, payload)
+
+    started = time.monotonic()
+    error = None
+    try:
+        text, finish_reason = asyncio.run(run())
+        return builtin_llm.strip_thoughts(text), finish_reason
+    except (reply_jobs.Cancelled, asyncio.CancelledError):
+        error = "Cancelled"
+        raise reply_jobs.Cancelled() from None
+    except Exception as exc:
+        error = type(exc).__name__
+        raise
+    finally:
+        call_log.emit(provider=call_log.provider_name(client.openai_api_base,
+                                                     builtin=client._amadeus_builtin),
+                      elapsed_s=time.monotonic() - started, error_kind=error)
 
 
 def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: str = None,

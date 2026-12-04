@@ -165,6 +165,50 @@ so providers can reuse (and discount) the start of the prompt:
 Pictures are added after building (`attachments.with_pictures`). Stored history uses
 text labels. With consent, ChatGPT attachment reactions can also use media previews.
 
+### Running summary
+
+The history planner sizes summary storage from the connection's input capacity
+and accounts for fixed instructions, closeness, tools and the recall reserve.
+Verbatim history starts after the saved summary's coverage. A larger budget gives
+new exchanges more room and preserves the same summary. Unpinned pictures and
+incoming text above `STEADY_USER_TEXT_TOKENS` (512) can displace extra exchanges
+from the current prompt. Those exchanges can return verbatim on a later turn.
+Pinned pictures stay in the steady accounting because they can recur. Cross-tab
+catch-up reads the same summary.
+
+The worker folds exchanges from oldest to newest. It captures the source and its
+fingerprint with the prompt snapshot, then checkpoints each completed piece in
+SQLite's `summary_progress` table. A large exchange carries a character offset
+until the whole exchange is covered. Each piece gets a fresh tokenizer budget.
+Startup resumes checkpointed work. A new plan cancels obsolete folds and removes
+their checkpoints when the exchanges can stay verbatim.
+Rebuilds publish usable partials at complete exchange boundaries, and publication
+keeps coverage moving forward. Chat edits, deletes and undo cancel jobs from an
+older revision and retain checkpoints whose source ends before the changed row.
+Touch rows stay outside the summary source. A policy migration flags legacy
+summaries for one idle cleaning pass and keeps the existing story available.
+
+The local worker waits for foreground replies, speech and explicit memory-helper
+learning requests to settle. After its initial burst it processes one piece per
+quiet interval. Foreground admission cancels the summary task on its owning event
+loop. Closing the SDK's streaming HTTP connection releases the local model request,
+and the next quiet interval resumes from the last checkpoint. Local folding,
+shrinking and cleaning use a short neutral prompt and the normal reply timeout. The
+client strips inline model thoughts before summary text is processed. Cloud
+summaries retain their batch and consent behavior. Vertex reserves output room
+for the summary client's low reasoning level.
+
+#### Summary policy tunables
+
+| Tunable | Default | Effect |
+|---|---:|---|
+| `CHUNK_BUDGET_SHARE` | `0.5` | Bounds dialogue in a live fold so the seed and instructions fit beside it |
+| `MIN_CHUNK_TOKENS` | `64` | Minimum live piece limit on small connections |
+| `MIN_SUMMARY_TEXT_TOKENS` | `64` | Minimum stored text allowance when the current prompt has little display room |
+| `CAP_CHANGE_TOLERANCE_TOKENS` | `32` | Tolerates small cap changes while a job already covers that boundary |
+| `PUBLISH_EVERY_PIECES` | `3` | Publishes a rebuild after this many pieces, at the next complete exchange |
+| `IDLE_POLL_S` | `0.25` | Checks foreground and voice activity while local work waits |
+
 ## 4. Where settings and user data live
 
 | What | Where | Notes |
@@ -191,10 +235,10 @@ memory data in an issue, log paste or test fixture.
 |---|---|
 | `main.py` | process entry: patches, UTF-8 console, default refresh, starts the Flask app |
 | `api.py` | HTTP routes, conversation-scoped chat admission, saved request replay, Ask again, typed/touch progress streams and recovery routes |
-| `reply_jobs.py` | worker ownership, cooperative deadlines, context-scoped status and cancellation serialized with reply saves |
+| `reply_jobs.py` | worker ownership, cooperative deadlines, reply-save cancellation, and foreground preemption of local summaries |
 | `client_context.py` | validated device metadata and response-prompt labels |
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
-| `memory.py` | SQLite store (`memory.db`): messages, tabs, versions, presence, attachments index and UI reply outcomes; most setting readers; `build_prompt_messages`; rolling summary |
+| `memory.py` | SQLite storage for messages, tabs, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
@@ -238,7 +282,7 @@ memory data in an issue, log paste or test fixture.
 | `timing.py` | "[Timing]" log lines per reply stage (measure only) |
 | `call_log.py` | privacy-safe one-line per-model-call telemetry (job, provider, tokens, thinking, duration, re-sent) |
 | `resend_policy.py` | cloud stalled-request resend policy (interactive jobs only, adaptive patience, rolling budget) |
-| `summary_policy.py` | rolling-summary pacing, estimated-token chunking, in-memory progress, and error-pause policy |
+| `summary_policy.py` | rolling-summary pacing, token-based chunking, provider identification and error pauses |
 | `source_tags.py` | labels saying where each prompt item came from |
 | `live_lookup.py` | her `get_weather` tool and the "nothing looked up yet" note |
 | `weather.py` | live weather and air quality from Open-Meteo |

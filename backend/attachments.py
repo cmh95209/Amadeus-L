@@ -2333,9 +2333,10 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
         [source_tags.item_name(a) for a in own + d_own + v_own],
         [source_tags.item_name(a) for a in again + d_again + v_again])
 
-    def add_turn_text(texts):
+    def add_turn_text(texts, *, turn_only=()):
         # The sources line first, then the rules (they keep the end spot).
-        _add_turn_text(out, last, ([src] if src else []) + x_text + list(texts))
+        notes = ([src] if src else []) + x_text + list(texts)
+        _add_turn_text(out, last, notes, turn_only=turn_only)
     # Shown under her reply: "Watched: Video 1 (16 stills + what is said) · Read: ...
     # · Recalled: Video 2 (9 stills + what is said)"
     _turn.reads = " · ".join((["Watched: " + "; ".join(watched)] if watched else [])
@@ -2392,12 +2393,13 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
         # Not "shown again": a picture brought back by a wrong guess made her
         # say "why did you send this?" (2026-11-06).
         placed.setdefault(last, []).append((a, store.picture_label(a, a.get("_note", PICTURE_AGAIN_NOTE))))
-    shown = 0
+    shown = transient = 0
     desk_ids = {row["id"] for row in desk}
     for i, entries in placed.items():
         text = words.get(i, _text(out[i].get("content"))).strip()
         parts = [{"type": "text", "text": text}] if text else []
         desk_parts = []
+        turn_parts = []
         for row, label in entries:
             try:
                 url = _data_url(row)
@@ -2411,11 +2413,16 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
             parts.extend(rendered)
             if row["id"] in desk_ids:
                 desk_parts.extend(rendered)
+            if i == last and (not row.get("on_desk") or row.get("_other_chat")):
+                turn_parts.extend(rendered)
+                transient += 1
             shown += 1
         if any(p["type"] == "image_url" for p in parts):
             out[i]["content"] = parts
         if planned and desk_parts and "_window_exchange" in out[i]:
             out[i]["_window_desk_parts"] = desk_parts
+        if planned and turn_parts:
+            out[i]["_window_turn_picture_parts"] = turn_parts
     if not shown:
         if docs or x_text:
             add_turn_text(doc_text)
@@ -2429,7 +2436,12 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
             else missing_picture_note(text_of_newest, conv, False))
     if note:
         turn_text.append(note)
-    add_turn_text(turn_text)
+    turn_only = []
+    if planned and shown == transient:
+        turn_only.append(PICTURE_RULE)
+        if src and not (d_own or d_again or v_own or v_again):
+            turn_only.append(src)
+    add_turn_text(turn_text, turn_only=turn_only)
     return _insert_documents(out, docs)
 
 
@@ -2439,7 +2451,7 @@ def _sent_label(row) -> str:
     return store.picture_label({**row, "caption": None})
 
 
-def _add_turn_text(out, last, texts) -> None:
+def _add_turn_text(out, last, texts, *, turn_only=()) -> None:
     """Text for THIS turn only (the picture rule, a missing-picture note):
     into her RIGHT NOW note when her prompt ends with one (her built-in
     model) - the user's message itself then looks the same next turn; else
@@ -2447,6 +2459,8 @@ def _add_turn_text(out, last, texts) -> None:
     if len(out) - 1 > last and out[-1].get("role") == "system" \
             and isinstance(out[-1].get("content"), str):
         out[-1] = {**out[-1], "content": out[-1]["content"] + "\n\n" + "\n".join(texts)}
+        if turn_only:
+            out[-1]["_window_turn_picture_notes"] = turn_only
         return
     def with_notes(content):
         if isinstance(content, list):
@@ -2454,6 +2468,8 @@ def _add_turn_text(out, last, texts) -> None:
         return "\n".join([t for t in [_text(content).strip()] if t] + list(texts))
 
     out[last]["content"] = with_notes(out[last].get("content"))
+    if turn_only:
+        out[last]["_window_turn_picture_notes"] = turn_only
     if "_window_required_content" in out[last]:
         out[last]["_window_required_content"] = with_notes(out[last]["_window_required_content"])
 

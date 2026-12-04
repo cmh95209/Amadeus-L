@@ -1,36 +1,25 @@
-"""Rolling-summary pacing, chunking, progress, and error-pause policy.
-
-Keeps background rolling summaries quiet, language-fair, and cache-friendly:
-- Chunks are measured in estimated tokens (not UTF-8 bytes), so Japanese,
-  Chinese, Hindi, and Tamil chats do not pay ~3x more summary calls.
-- Output token caps are separate from input chunk size.
-- Permanent model/server errors (400/401/403/404, ModelNotFound) immediately
-  stop the summary worker and pause that (server, model) until settings change.
-- Transient errors (timeouts, 429, 5xx) stop the current run and back off
-  exponentially.
-- Completed chunk progress is held in memory per (db, conversation) validated
-  against a source fingerprint of covered messages so new replies never discard
-  finished chunks and never rewrite the visible summary mid-batch (protecting
-  NInfer prompt-cache reuse).
-"""
+"""Rolling-summary pacing, token sizing, and provider error pauses."""
 from __future__ import annotations
 
 import hashlib
 import threading
 import time
-from dataclasses import dataclass
 from typing import Iterable, Optional
 
 import context_window as window
 
 # ============================== TUNABLES =====================================
-INPUT_CHUNK_TOKENS = 4000       # estimated tokens per merge chunk (input)
+INPUT_CHUNK_TOKENS = 4000       # maximum tokens of dialogue in one merge
 OUTPUT_CAP_TOKENS = 1200        # max tokens requested for one merged summary
-REBUILD_MAX_CHUNKS = 3          # from-scratch rebuild folds at most the newest N chunks
-SHRINK_ON_CAP_CHANGE = True     # shrink existing valid summary in 1 call instead of full rebuild
+CHUNK_BUDGET_SHARE = 0.5        # leave the rest of steady verbatim room for instructions and the seed
+MIN_CHUNK_TOKENS = 64          # keep pieces usable on very small prompt budgets
+MIN_SUMMARY_TEXT_TOKENS = 64   # save usable text even when this turn has no room to show it
+CAP_CHANGE_TOLERANCE_TOKENS = 32  # keep the current job through small tokenizer differences
+PUBLISH_EVERY_PIECES = 3        # publish during a rebuild at the next complete exchange boundary
 IDLE_DEBOUNCE_LOCAL_S = 15.0    # wait for quiet before starting summary on local/Ninfer
 IDLE_DEBOUNCE_CLOUD_S = 5.0     # wait briefly on cloud before starting summary
 LOCAL_MAX_CHUNKS_PER_BURST = 2  # cap consecutive chunks per worker wake on local servers
+IDLE_POLL_S = 0.25             # how often the worker checks foreground and voice activity
 TRANSIENT_BACKOFF_BASE_S = 60.0
 TRANSIENT_BACKOFF_MAX_S = 600.0
 # =============================================================================
@@ -48,17 +37,6 @@ _PERMANENT_ERROR_NAMES = frozenset({
 _lock = threading.Lock()
 # provider_key -> {"permanent": bool, "until": float, "failures": int, "error": str}
 _pause_state: dict[tuple[str, str], dict] = {}
-# (db_path, conversation_id) -> _ChunkProgress
-_progress: dict[tuple[str, int], "_ChunkProgress"] = {}
-
-
-@dataclass(frozen=True)
-class _ChunkProgress:
-    covered_mid: int
-    fingerprint: str
-    text: str
-    text_cap: int
-    budget: int
 
 
 def is_permanent_error(exc: BaseException) -> bool:
@@ -73,28 +51,25 @@ def is_permanent_error(exc: BaseException) -> bool:
 
 
 def current_provider_key() -> tuple[str, str]:
-    """Current configured (server_url, model) for error-pause keying."""
-    try:
-        import llm
-        import memory as store
-        server = str(store.load_llm_server() or llm._server_url() or "").strip()
-        model = str(store.load_llm_model() or "").strip()
-        return (server, model)
-    except Exception:
-        return ("", "")
+    """Use the selected provider/model without probing any server ports."""
+    import builtin_llm
+    import chatgpt_llm
+    import llm
+    import memory as store
+
+    if chatgpt_llm.active():
+        return ("chatgpt", chatgpt_llm.selected_model() or chatgpt_llm.DEFAULT_MODEL)
+    if builtin_llm.active():
+        return ("builtin:" + builtin_llm.server_url(), builtin_llm.model_name())
+    return (llm._configured_server_url(), store.load_llm_model())
 
 
-def is_local_provider() -> bool:
+def is_local_provider(provider_key=None) -> bool:
     """True when the active LLM server is local/LAN/built-in."""
-    try:
-        import llm
-        import memory as store
-        if store.load_llm_provider() == "builtin":
-            return True
-        server = str(store.load_llm_server() or llm._server_url() or "").strip()
-        return bool(server and llm._is_local_host(server))
-    except Exception:
-        return False
+    import llm
+
+    server, _ = current_provider_key() if provider_key is None else provider_key
+    return server.startswith("builtin:") or llm._is_local_host(server)
 
 
 def is_paused(provider_key: Optional[tuple[str, str]] = None,
@@ -150,6 +125,14 @@ def record_success(provider_key: Optional[tuple[str, str]] = None) -> None:
         _pause_state.pop(key, None)
 
 
+def retry_delay(provider_key):
+    with _lock:
+        entry = _pause_state.get(provider_key)
+        if entry is None:
+            return 0.0
+        return None if entry["permanent"] else max(0.0, entry["until"] - time.monotonic())
+
+
 def clear_pause() -> None:
     """Clear all error pauses (called when provider/model/server settings change)."""
     with _lock:
@@ -178,76 +161,42 @@ def covered_fingerprint(pairs: Iterable[tuple[int, str]]) -> str:
     return h.hexdigest()
 
 
-def save_progress(key: tuple[str, int], covered_mid: int, fingerprint: str,
-                  text: str, text_cap: int, budget: int) -> None:
-    if covered_mid <= 0 or not text:
-        return
-    with _lock:
-        _progress[key] = _ChunkProgress(
-            covered_mid=int(covered_mid),
-            fingerprint=str(fingerprint),
-            text=text,
-            text_cap=int(text_cap),
-            budget=int(budget),
-        )
+def chunk_exchanges(items: Iterable[tuple[int, str]], max_tokens: Optional[int] = None):
+    return [(mid, text) for mid, _, text in iter_pieces(items, max_tokens)]
 
 
-def load_progress(key: tuple[str, int]) -> Optional[_ChunkProgress]:
-    with _lock:
-        return _progress.get(key)
-
-
-def clear_progress(key: Optional[tuple[str, int]] = None) -> None:
-    with _lock:
-        if key is None:
-            _progress.clear()
-        else:
-            _progress.pop(key, None)
-
-
-def chunk_exchanges(items: Iterable[tuple[int, str]],
-                    max_tokens: Optional[int] = None) -> list[tuple[int, str]]:
-    """Pack ``(last_mid, exchange_text)`` chronologically into token-bounded chunks.
-
-    Returns a list of ``(chunk_last_mid, chunk_text)`` measured in estimated
-    tokens (``context_window._estimate_text``), fair across Latin and non-Latin
-    scripts. Splits even a single huge exchange safely.
-    """
-    limit = max(64, int(INPUT_CHUNK_TOKENS if max_tokens is None else max_tokens))
-    chunks: list[tuple[int, str]] = []
-    buf: list[str] = []
-    size = 0
+def iter_pieces(items: Iterable[tuple[int, str]], max_tokens: Optional[int] = None, *, encoding=None):
+    """Yield (exchange ID, offset within it, text). A zero offset closes it."""
+    limit = max(1, INPUT_CHUNK_TOKENS if max_tokens is None else max_tokens)
+    encoding = window.fresh_encoding(encoding)
+    buf = ""
     last_mid = 0
-
-    def flush():
-        nonlocal buf, size
-        joined = "".join(buf).strip()
-        if joined:
-            chunks.append((last_mid, joined))
-        buf, size = [], 0
-
     for mid, exchange in items:
-        if not exchange:
-            continue
-        piece = exchange + "\n"
-        cost = window._estimate_text(piece)
-        if cost <= limit:
-            if buf and size + cost > limit:
-                flush()
-            buf.append(piece)
-            size += cost
-            last_mid = int(mid)
-            continue
-        # Single exchange larger than limit: split by character chunks.
-        if buf:
-            flush()
-        last_mid = int(mid)
-        for ch in piece:
-            ch_cost = window._estimate_text(ch)
-            if buf and size + ch_cost > limit:
-                flush()
-            buf.append(ch)
-            size += ch_cost
+        if window.count_text(buf + exchange + "\n", encoding) > limit:
+            if buf:
+                yield last_mid, 0, buf.rstrip()
+                encoding = window.fresh_encoding(encoding)
+                buf = ""
+            offset = 0
+            while window.count_text(exchange[offset:], encoding) > limit:
+                end = offset + _fitting_prefix(exchange[offset:], limit, encoding)
+                yield mid, end, exchange[offset:end]
+                encoding = window.fresh_encoding(encoding)
+                offset = end
+            exchange = exchange[offset:]
+        buf += exchange + "\n"
+        last_mid = mid
     if buf:
-        flush()
-    return chunks
+        yield last_mid, 0, buf.rstrip()
+
+
+def _fitting_prefix(text, limit, encoding):
+    """Find a fitting character boundary for an oversized exchange."""
+    low, high = 1, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if window.count_text(text[:mid], encoding) <= limit:
+            low = mid
+        else:
+            high = mid - 1
+    return low

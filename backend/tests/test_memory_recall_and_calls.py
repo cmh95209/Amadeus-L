@@ -369,7 +369,6 @@ class TrackBSidecarFusionAndRankingTests(unittest.TestCase):
 class TrackASummaryAndCallsTests(unittest.TestCase):
     def setUp(self):
         summary_policy.clear_pause()
-        summary_policy.clear_progress()
         resend_policy.reset_state()
         chat.clear_forced_tool_cache()
         self.tmp = tempfile.TemporaryDirectory()

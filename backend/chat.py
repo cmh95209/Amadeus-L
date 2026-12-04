@@ -12,7 +12,6 @@ import re
 import threading
 import unicodedata
 import time
-import contextlib
 import concurrent.futures
 import difflib
 import inspect
@@ -2893,22 +2892,26 @@ def _invoke_reply_model(client, messages, *, single_request=None):
     interrupt = bool(job and job.interrupt_model)
     core, options = context_window._binding(client)
     cl = globals().get("call_log")
-    tag = (cl.tag("reply") if cl is not None and cl.current_job() == "other"
-           else contextlib.nullcontext())
+
+    def send_reply():
+        if single_request is not None or interrupt:
+            limit = single_request if single_request is not None else getattr(core, "request_timeout", None)
+            timeout = reply_jobs.remaining(limit if isinstance(limit, (float, int)) else reply_timeout())
+            send = getattr(core, "ainvoke_single", None) or core.ainvoke
+            return reply_jobs.run_model_request(
+                lambda: send(messages, **{**options, "timeout": timeout}), timeout, interrupt=interrupt,
+            )
+        if job is not None and _is_local(core):
+            limit = options.get("timeout", getattr(core, "request_timeout", None))
+            timeout = reply_jobs.remaining(limit if isinstance(limit, (float, int)) else reply_timeout())
+            return client.invoke(messages, timeout=timeout)
+        return client.invoke(messages)
+
     try:
-        with tag:
-            if single_request is not None or interrupt:
-                limit = single_request if single_request is not None else getattr(core, "request_timeout", None)
-                timeout = reply_jobs.remaining(limit if isinstance(limit, (float, int)) else reply_timeout())
-                send = getattr(core, "ainvoke_single", None) or core.ainvoke
-                return reply_jobs.run_model_request(
-                    lambda: send(messages, **{**options, "timeout": timeout}), timeout, interrupt=interrupt,
-                )
-            if job is not None and _is_local(core):
-                limit = options.get("timeout", getattr(core, "request_timeout", None))
-                timeout = reply_jobs.remaining(limit if isinstance(limit, (float, int)) else reply_timeout())
-                return client.invoke(messages, timeout=timeout)
-            return client.invoke(messages)
+        if cl is not None and cl.current_job() == "other":
+            with cl.tag("reply"):
+                return send_reply()
+        return send_reply()
     except (reply_jobs.Cancelled, TimeoutError):
         raise
     except Exception as exc:

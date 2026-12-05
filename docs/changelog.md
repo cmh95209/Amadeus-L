@@ -1,5 +1,20 @@
 # Changelog
 
+## v3.4.3 — Touch Reply Fix — December 2026
+
+**To upgrade to v3.4.3, please re-run the installer/updater files or use the PowerShell installer command. v3.4.0, v3.4.1 and v3.4.2 users can also update from the launcher / In-App Settings > System to get the latest app.**
+
+**For Linux and Mac users, please download the latest installer below or use the installer command. It contains some bug fixes that existed on old installer files.**
+
+**Amadeus-L v3.4.3 - A small fix** for touch replies not showing in the chat until you refresh the page. This happened if an old failed touch message was still in your chat.
+
+New to v3.4.2 or v3.4.1? They brought a **Touch Menu** with 20+ new interactions, plus fixes for translations, Vertex AI sign-in, the built-in model, memory and the installer. See the full notes on the release page.
+
+**Full changelog:**
+
+**v3.4.3 Fix**
+1. Fixed touch replies not showing in the chat until you refreshed the page, when an old failed touch message was still in your chat. Her voice still played, but the text appeared further up the chat.
+
 ## v3.4.2 — Touch, Translation, Vertex and Installer Fixes — December 2026
 
 **To upgrade to v3.4.2, please re-run the installer/updater files or use the PowerShell installer command. v3.4.0 and v3.4.1 users can also update from the launcher / In-App Settings > System to get the latest app.**

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR LINUX   v3.4.2  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR LINUX   v3.4.3  (resumable / safe to re-run)
 #  This is the official Linux installer, served from the fork to new Linux
 #  installs. It follows the macOS installer (install_macos.sh) step for step,
 #  with the Windows installer's graphics-card rules for her built-in model.
@@ -44,6 +44,10 @@
 #     --hardware-check-only [--json]   only show which model this PC gets
 #     --skip-llm-download       all screens, but no model downloads
 #     --llm-screens-only        ONLY the model screens + its settings file
+#
+#  WHAT'S NEW IN v3.4.3 (December 2026):
+#   - A small app fix (touch replies always show in the chat); the
+#     installer itself works the same as in v3.4.2.
 #
 #  WHAT'S NEW IN v3.4.2 (December 2026):
 #   - Updates reuse her memory model already on the computer instead of
@@ -233,7 +237,7 @@ copy_install_log() {
 # ----------------------------------------------------------------------------
 REPO_URL="https://github.com/cmh95209/Amadeus-L"
 BRANCH="main"
-INSTALLER_VERSION="v3.4.2"
+INSTALLER_VERSION="v3.4.3"
 LEGACY_BRANCH="feature/character-memory-spike"
 GPT_REPO_URL="https://github.com/RVC-Boss/GPT-SoVITS.git"
 # Her voice's model files: only the 8 she loads (about 1.2 GB), pinned to

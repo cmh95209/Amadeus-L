@@ -1,9 +1,13 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.4.2  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.4.3  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
 #  This is the official installer for this fork. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.4.3 (December 2026):
+#   - A small app fix (touch replies always show in the chat); the
+#     installer itself works the same as in v3.4.2.
 #
 #  WHAT'S NEW IN v3.4.2 (December 2026):
 #   - Updates reuse her memory model already on the computer instead of
@@ -312,7 +316,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.4.2"
+$InstallerVersion = "v3.4.3"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{

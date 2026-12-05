@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import type { MemoryMessage, TouchJob } from "../src/api";
 import { replyProgressText } from "../src/replyProgress";
-import { pendingTouchReducer, placeTouchOutcomes } from "../src/touchMessages";
+import { mergeTouchRows, pendingTouchReducer, placeTouchOutcomes } from "../src/touchMessages";
 import type { PendingTouch, TouchOutcome } from "../src/touchMessages";
 
 const neck = { spot: "neck" as const, count: 1, hold_ms: null };
@@ -80,6 +80,42 @@ const job = (id: string, step: string, extra: Partial<TouchJob> = {}, requestId 
   ];
   assert.deepEqual(placeTouchOutcomes(messages, same).slice(-2).map((m) => m.touch_outcome_id), ["first", "second"]);
   assert.deepEqual(placeTouchOutcomes(messages, []), messages);
+}
+
+{
+  // A new touch reply goes after every saved row, whatever unnumbered rows sit in between.
+  const saved = (id: number): MemoryMessage => ({ id, role: id % 2 ? "user" : "assistant", content: `m${id}` });
+  const bubble = (id: string, outcome: "failed" | "cancelled"): MemoryMessage =>
+    ({ role: "user", content: "", is_touch: true, reply_outcome: outcome, touch_outcome_id: id });
+  const reply = [
+    { id: 11, role: "user", content: "", is_touch: true },
+    { id: 12, role: "assistant", content: "touch reply", is_touch: true },
+  ] as (MemoryMessage & { id: number })[];
+  const key = (list: MemoryMessage[]) => list.map((m) => m.touch_outcome_id ?? m.id ?? `pending:${m.content}`);
+  const none = new Set<number>();
+
+  // An old failed bubble in the middle of the chat stays there; the reply lands at the bottom.
+  const failedMiddle = [saved(1), saved(2), bubble("old", "failed"), saved(3), saved(4)];
+  assert.deepEqual(key(mergeTouchRows(failedMiddle, reply, none)), [1, 2, "old", 3, 4, 11, 12]);
+
+  // A cancelled bubble just before the bottom: the reply goes after it.
+  const cancelledEnd = [saved(1), saved(2), bubble("gone", "cancelled")];
+  assert.deepEqual(key(mergeTouchRows(cancelledEnd, reply, none)), [1, 2, "gone", 11, 12]);
+
+  // Normal case: no unnumbered rows; a reply older than a saved row still slots in by number.
+  assert.deepEqual(key(mergeTouchRows([saved(1), saved(2)], reply, none)), [1, 2, 11, 12]);
+  assert.deepEqual(key(mergeTouchRows([saved(1), saved(2), saved(20)], reply, none)), [1, 2, 11, 12, 20]);
+
+  // A typed message still being sent (no id yet) at the bottom stays last, also past an old bubble.
+  const typing: MemoryMessage = { role: "user", content: "typing" };
+  assert.deepEqual(key(mergeTouchRows([saved(1), saved(2), typing], reply, none)), [1, 2, 11, 12, "pending:typing"]);
+  assert.deepEqual(key(mergeTouchRows([saved(1), bubble("old", "failed"), saved(2), typing], reply, none)),
+    [1, "old", 2, 11, 12, "pending:typing"]);
+
+  // Rows already shown or deleted are not added again.
+  const once = mergeTouchRows(failedMiddle, reply, none);
+  assert.equal(mergeTouchRows(once, reply, none), once);
+  assert.deepEqual(key(mergeTouchRows(failedMiddle, reply, new Set([12]))), [1, 2, "old", 3, 4, 11]);
 }
 
 console.log("touchRecovery.test.ts: ok");

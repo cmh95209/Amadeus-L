@@ -190,7 +190,11 @@ export function mergeTouchRows(messages: MemoryMessage[], rows: (MemoryMessage &
                                deleted: ReadonlySet<number>): MemoryMessage[] {
   return rows.reduce((current, row) => {
     if (deleted.has(row.id) || current.some((message) => message.id === row.id)) return current;
-    const next = current.findIndex((message) => message.id == null || message.id > row.id);
+    // A newer saved row or a typed message still being sent marks the place.
+    // Failed/cancelled touch bubbles have no id either, but they belong where
+    // the old touch happened and must not pull a new reply up the chat.
+    const next = current.findIndex((message) => message.id == null
+      ? !message.touch_outcome_id : message.id > row.id);
     return next < 0 ? [...current, row] : [...current.slice(0, next), row, ...current.slice(next)];
   }, messages);
 }

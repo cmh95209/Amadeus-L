@@ -234,8 +234,12 @@ class UploadTests(TempStore):
 
     def test_routes(self):
         client = api.application.test_client()
-        r = client.post("/attachments/video", json={"name": "a.mp4", "size": 6, "conversation_id": 1})
+        stem = "A long video title " * 8
+        r = client.post("/attachments/video", json={"name": stem + ".MP4", "size": 6, "conversation_id": 1})
+        self.assertEqual(r.status_code, 200)
         uid = r.get_json()["upload_id"]
+        info, _, _ = video._upload_info(uid)
+        self.assertEqual(info["name"], stem[:116] + ".MP4")
         r = client.put(f"/attachments/video/{uid}?offset=0", data=b"abc")
         self.assertEqual((r.status_code, r.get_json()["received"]), (200, 3))
         r = client.put(f"/attachments/video/{uid}?offset=0", data=b"abc")

@@ -371,6 +371,27 @@ class RouteTests(DocStore):
         super().setUp()
         self.client = api.application.test_client()
 
+    def test_long_upload_names_keep_their_file_type(self):
+        stem = "Erlang Shen 長いファイル名 长文件名 " * 8
+        for suffix, content, expected_text in (
+            (".PDF", text_pdf("Budget overview"), "Budget overview"),
+            (".docx", word_file(), "Trip plan for the weekend"),
+            (".txt", b"Shopping list", "Shopping list"),
+            (".exe", b"x", None),
+        ):
+            with self.subTest(suffix=suffix):
+                data = {"file": (io.BytesIO(content), stem + suffix), "conversation_id": "1"}
+                response = self.client.post("/attachments", data=data, content_type="multipart/form-data")
+                self.assertEqual(response.status_code, 200)
+                item, = response.get_json()["items"]
+                self.assertEqual(item["name"], stem[:120 - len(suffix)] + suffix)
+                if expected_text is None:
+                    self.assertEqual((item["ok"], item["error"]), (False, "unsupported"))
+                else:
+                    self.assertEqual((item["ok"], item["kind"]), (True, "document"))
+                    view = self.client.get(item["text_url"]).get_json()
+                    self.assertIn(expected_text, view["text"])
+
     def test_upload_text_view_and_original(self):
         data = {"file": [(io.BytesIO(text_pdf("Budget overview")), "budget.pdf"),
                          (io.BytesIO(b"<script>alert(1)</script>"), "page.html"),

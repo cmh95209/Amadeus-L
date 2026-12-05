@@ -51,6 +51,7 @@ except ImportError:  # pragma: no cover - the upload route answers honestly
 REACTION_DOCUMENT_TOKENS = 800  # Text preview per waiting document.
 
 MAX_FILE_BYTES = 20 * 1024 * 1024      # per file (MH P2: no count limit)
+MAX_FILENAME_CHARS = 120
 MAX_SIDE = 1568                        # longest side she is shown
 THUMB_SIDE = 320
 MAX_PIXELS = 80_000_000                # a bigger "picture" is refused unopened
@@ -111,7 +112,14 @@ class AttachmentError(ValueError):
 def _clean_name(name) -> str:
     base = os.path.basename(str(name or "").replace("\\", "/"))
     base = re.sub(r"[\x00-\x1f\x7f]", "", base).strip()
-    return base[:120] or "picture"
+    if len(base) <= MAX_FILENAME_CHARS:
+        return base or "picture"
+    # Document and video upload checks use the cleaned filename.
+    stem, extension = os.path.splitext(base)
+    stem_limit = MAX_FILENAME_CHARS - len(extension)
+    if stem_limit <= 0:
+        return base[:MAX_FILENAME_CHARS]
+    return stem[:stem_limit] + extension
 
 
 def _is_heic(name: str, data: bytes) -> bool:

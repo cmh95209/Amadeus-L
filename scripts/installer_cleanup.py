@@ -613,6 +613,8 @@ def resolved_model_files(root, *, copied_blobs=False, shared=None, auxiliary=Non
         if path == ref:
             files[relative] = path
         elif relative.parent == Path("blobs") and (not linked(info) or file_link(info)):
+            if copied_blobs and path.name.endswith(".incomplete") and stat.S_ISREG(info.st_mode) and not linked(info):
+                continue  # A half-finished download Hugging Face left behind: never copied, never part of the model.
             blobs.add(path)
         elif path == tree_path:
             if auxiliary is not None:
@@ -624,6 +626,8 @@ def resolved_model_files(root, *, copied_blobs=False, shared=None, auxiliary=Non
                 target = read_link_target(path)
                 if target.parent != root / "blobs":
                     raise ValueError("the model snapshot link points outside its cache blobs")
+                if target.name.endswith(".incomplete"):
+                    raise ValueError("the model snapshot points at a half-finished download")
                 ordinary(target, leaf_link=True)
                 blob_info = metadata(target)
                 if not blob_info:
@@ -1607,7 +1611,8 @@ def hf_cache_shaped(relative):
     if len(parts) == 2 and parts[0] == "refs":
         return True
     if len(parts) == 2 and parts[0] == "blobs":
-        return bool(re.fullmatch(r"[a-f0-9]{40,64}(?:\.incomplete)?", parts[1]))
+        # huggingface_hub 1.33 also writes <etag>.<8 hex>.incomplete temporaries.
+        return bool(re.fullmatch(r"[a-f0-9]{40,64}(?:(?:\.[a-f0-9]{8})?\.incomplete)?", parts[1]))
     if len(parts) == 2 and parts[0] == "trees":
         return bool(re.fullmatch(revision + r"\.json", parts[1]))
     if len(parts) >= 3 and parts[0] in {"snapshots", ".no_exist"} and re.fullmatch(revision, parts[1]):

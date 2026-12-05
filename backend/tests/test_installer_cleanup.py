@@ -1371,6 +1371,44 @@ def test_refused_shared_model_copy_shows_its_real_size_and_keeps_the_shared_data
     assert old.exists() and target.exists()
 
 
+def test_copy_skips_a_half_finished_download_left_next_to_a_complete_model(pc):
+    # WSL test PC (2026-12-05): an interrupted download left blobs/<hash>.<id>.incomplete next to a complete model,
+    # and the copy refused with "unverified extra blobs" (one needless 1.2 GB download). The leftover is skipped,
+    # never copied, and the old folder's cleanup still removes it with the rest.
+    source_hf = pc.home / ".cache" / "huggingface"
+    old = make_model(source_hf)
+    (old / "blobs").mkdir()
+    leftover = old / "blobs" / ("0437e45c" * 8 + ".5fc7e5f5.incomplete")
+    leftover.write_bytes(b"partial")
+    current = pc.hf_home / "hub" / cleanup.MODEL
+    current.parent.mkdir(parents=True)
+    cleanup.copy_embedder(old, current)
+    assert not (current / "blobs").exists()
+    for name in ("model.safetensors", "config.json", "tokenizer.json", "modules.json"):
+        assert (current / "snapshots/abcdef0" / name).read_text(encoding="utf-8") == name
+    (old.parent / ".locks" / cleanup.MODEL).mkdir(parents=True)
+    write_log(pc, f"Downloading the memory model into {source_hf}...", "Her memory's search model is in place.")
+    cleanup.cleanup(pc)
+    assert not old.exists() and not leftover.exists() and current.is_dir()
+
+
+@pytest.mark.parametrize("needed", ["missing", "linked"])
+def test_copy_still_refuses_when_a_needed_model_file_is_the_half_finished_one(pc, needed):
+    old = make_model(pc.home / ".cache" / "huggingface")
+    (old / "blobs").mkdir()
+    leftover = old / "blobs" / ("ab" * 32 + ".incomplete")
+    leftover.write_bytes(b"partial")
+    snapshot = old / "snapshots/abcdef0/model.safetensors"
+    snapshot.unlink()
+    if needed == "linked":
+        file_symlink(snapshot, Path(os.path.relpath(leftover, snapshot.parent)))
+    stage = pc.hf_home / "hub" / (cleanup.MODEL + ".stage")
+    stage.parent.mkdir(parents=True)
+    with pytest.raises(ValueError, match="half-finished" if needed == "linked" else "incomplete"):
+        cleanup.copy_embedder(old, stage)
+    assert not stage.exists()
+
+
 @pytest.mark.parametrize("new_reference", [False, True])
 def test_interrupted_shared_blob_removal_rescans_the_hub_on_resume(pc, monkeypatch, new_reference):
     old, target, _, _, _ = make_shared_model(pc)

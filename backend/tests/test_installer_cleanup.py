@@ -1291,7 +1291,8 @@ def test_copy_flattens_shared_blobs_and_cleanup_only_counts_unreferenced_payload
     assert f"Removed: older copy of her memory model ({freed:.2f} GB" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("change", ["outside", "wrong-shard", "wrong-hash", "missing-tree", "wrong-xet", "dir", "linked-shard"])
+@pytest.mark.parametrize("change", ["outside", "wrong-shard", "wrong-hash", "no-tree-wrong-hash", "wrong-xet", "dir",
+                                    "linked-shard"])
 def test_shared_blob_validation_rejects_unverified_layouts_for_copy_and_cleanup(pc, change):
     old, target, blob, _, tree = make_shared_model(pc)
     current = make_model(pc.hf_home)
@@ -1304,8 +1305,9 @@ def test_shared_blob_validation_rejects_unverified_layouts_for_copy_and_cleanup(
         file_symlink(blob, other)
     elif change == "wrong-hash":
         target.write_bytes(b"x" * target.stat().st_size)
-    elif change == "missing-tree":
+    elif change == "no-tree-wrong-hash":
         tree.unlink()
+        target.write_bytes(b"x" * target.stat().st_size)
     elif change == "wrong-xet":
         tree.write_text(tree.read_text(encoding="utf-8").replace(target.name, "a" * 64), encoding="utf-8")
     elif change == "dir":
@@ -1323,6 +1325,50 @@ def test_shared_blob_validation_rejects_unverified_layouts_for_copy_and_cleanup(
     # The old copy may go (finding H: her own copy is complete), but its links are only unlinked: the shared
     # data they point at stays (an EMPTY folder in its place goes with the then-empty cache shell).
     assert target.exists() or change == "dir"
+
+
+@pytest.mark.parametrize("used_by", [None, "models--owner--other"])
+def test_shared_store_without_revision_tree_is_verified_by_checksum(pc, monkeypatch, capsys, used_by):
+    # Report #5 (2026-12-05): huggingface_hub 1.33 links into its shared store and writes NO trees/<rev>.json.
+    # The real SHA-256 proves the file: the copy works (no second download) and the cleanup retires the old copy.
+    old, target, blob, snapshot, tree = make_shared_model(pc)
+    tree.unlink()
+    tree.parent.rmdir()
+    if used_by:
+        link = old.parent / used_by / "blobs/also-used"
+        link.parent.mkdir(parents=True)
+        file_symlink(link, Path(os.path.relpath(target, link.parent)))
+    current = pc.hf_home / "hub" / cleanup.MODEL
+    current.parent.mkdir(parents=True)
+    contents = target.read_bytes()
+    cleanup.copy_embedder(old, current)
+    assert (current / snapshot.relative_to(old)).read_bytes() == contents
+    monkeypatch.setattr(cleanup, "GIB", 1)
+    freed = cleanup.size_of(old) + (0 if used_by else len(contents))
+    cleanup.cleanup(pc)
+    out = capsys.readouterr().out
+    assert not old.exists() and "Left to remove" not in out
+    assert target.exists() == bool(used_by)
+    assert f"Removed: older copy of her memory model ({freed:.2f} GB" in out
+
+
+def test_refused_shared_model_copy_shows_its_real_size_and_keeps_the_shared_data(pc, monkeypatch, capsys):
+    # A refused old copy is mostly links: the summary counts the shared file behind them once and says that the
+    # printed command removes only the links, with no delete command for the shared data.
+    old, target, blob, snapshot, _ = make_shared_model(pc)
+    extra = old / "blobs" / ("e" * 64)
+    file_symlink(extra, Path(os.path.relpath(target, extra.parent)))   # a second link to the same shared file
+    current = make_model(pc.hf_home)
+    (current / "snapshots/abcdef0/model.safetensors").unlink()           # her copy is incomplete: refused
+    monkeypatch.setattr(cleanup, "GIB", 1)
+    assert cleanup.shared_model_files(old) == {target: target.stat().st_size}
+    cleanup.cleanup(pc)
+    out = capsys.readouterr().out
+    line = next(row for row in out.splitlines() if "Left to remove: older copy of her memory model" in row)
+    assert f"({cleanup.size_of(old) + target.stat().st_size:.2f} GB" in line
+    assert "removes only its links" in out and str(target) in out
+    assert not any(str(target) in row and ("rm " in row or "Remove-Item" in row) for row in out.splitlines())
+    assert old.exists() and target.exists()
 
 
 @pytest.mark.parametrize("new_reference", [False, True])

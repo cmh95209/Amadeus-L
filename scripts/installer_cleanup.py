@@ -567,9 +567,10 @@ def shared_model_blob(root, blob, snapshot_name, tree, shared, mounts):
     sha256 = blob.name
     if not re.fullmatch(r"[0-9a-f]{64}", sha256):
         raise ValueError("the shared model blob has no payload SHA-256")
-    if target.name != sha256:
+    if target.name != sha256 and tree:
+        # Xet names the shared object separately from the LFS payload SHA-256. A revision tree that exists must
+        # vouch for that name; without one (huggingface_hub 1.33 writes none) the SHA-256 check below proves it.
         entry = tree.get("files", {}).get(snapshot_name.as_posix()) if tree.get("format_version") == 1 else None
-        # Xet names the shared object separately from the LFS payload SHA-256.
         if (not isinstance(entry, dict) or entry.get("xet_hash") != target.name
                 or entry.get("lfs_sha256") != sha256 or entry.get("size") != info.st_size
                 or entry.get("lfs_size") != info.st_size):
@@ -1278,6 +1279,24 @@ def candidates(home, user_packages, machine_packages):
 
 def size_of(path):
     return sum(info.st_size for _, info in tree_files(path, allow_links=True) if not linked(info)) / GIB
+
+
+def shared_model_files(path):
+    """The files in Hugging Face's shared blob store (hub/blobs/xx/<hash>) that an old model copy's links point at,
+    each once, with their sizes. Only counted and named, never removed here."""
+    hub, found = path.parent, {}
+    try:
+        for link, info in tree_files(path, allow_links=True):
+            if not file_link(info):
+                continue
+            target = read_link_target(link)
+            if link.parent == path / "blobs" and shared_blob_name(hub, target):
+                blob = metadata(target)
+                if blob and stat.S_ISREG(blob.st_mode) and not linked(blob):
+                    found[target] = blob.st_size
+    except (OSError, ValueError):
+        return {}
+    return found
 
 
 def legacy_conda_roots(install, home):
@@ -2597,7 +2616,7 @@ SHARED_CACHES_DONE = "shared_caches_cleared.txt"
 
 
 def show_result(kind, path, size, *, removed=False, reason="", registration=None, scope="user",
-                incomplete=False, remaining=(), waiting=False, record=None):
+                incomplete=False, remaining=(), waiting=False, record=None, shared=()):
     amount = f"{size:.2f} GB" if size is not None else "size unavailable"
     if (removed or incomplete) and kind not in CACHE_KINDS:
         OLD_ITEMS_FOUND.append(kind)
@@ -2612,6 +2631,9 @@ def show_result(kind, path, size, *, removed=False, reason="", registration=None
         else:
             prompt = "Run as administrator" if WINDOWS and scope == "machine" else "Run"
             print(f"    {prompt}: {manual(kind, path, registration, scope, record)}")
+        if shared:
+            print("    That removes only its links. The model data itself stays in Hugging Face's shared store, "
+                  "because other models may use it: " + ", ".join(str(file) for file in shared))
     else:
         print(f"  Kept: {LABELS[kind]} ({path}) - {reason}")
 
@@ -3515,8 +3537,16 @@ def cleanup(args):
                 continue
             remaining = vendor_remainders(kind, path, scope, record) if record else ()
             waiting = bool(record and is_vendor(record) and record.get("phase") in (None, "removal-in-progress"))
+            shared = shared_model_files(path) if kind == "embedder" and metadata(path) else {}
+            if shared:
+                # size_of skips links: the model data behind them counts once each.
+                try:
+                    base = size_of(path) if size is None else size
+                except (OSError, ValueError):
+                    base = size or 0.0
+                size = base + sum(shared.values()) / GIB
             show_result(kind, path, size, reason=str(exc), registration=registration, scope=scope, incomplete=True,
-                        remaining=remaining, waiting=waiting, record=record)
+                        remaining=remaining, waiting=waiting, record=record, shared=sorted(shared))
 
     # Inno's Git LFS uninstaller can use Git to deregister its filters.
     order = sorted(eligible, key=lambda item: item[0] == "win-git")

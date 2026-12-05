@@ -1,5 +1,24 @@
 # Changelog
 
+## v3.4.2 — Touch, Translation, Vertex and Installer Fixes — December 2026
+
+**To upgrade to v3.4.2, please re-run the installer/updater files or use the PowerShell installer command. v3.4.0 and v3.4.1 users can also update from the launcher / In-App Settings > System to get the latest app.**
+
+**For Linux and Mac users, please download the latest installer below or use the installer command. It contains some bug fixes that existed on old installer files.**
+
+**Amadeus-L v3.4.2 - A quick bug fix patch** for touch interactions and translations when your translation language isn't English, sign-in errors for Vertex AI users, and some issues with the installer downloading her memory model again on every update, especially for Linux and Mac users.
+
+New to v3.4.1? It brought a **Touch Menu** with 20+ new interactions to unlock as her trust grows, along with major fixes for the built-in model, memory and the installer. See the full notes on the release page.
+
+**Full changelog:**
+
+**v3.4.2 Fixes**
+1. Fixed touch interactions failing with an error when your translation language isn't English.
+2. The translation line now comes out in your chosen language the first time, for replies, greetings and touches on cloud models.
+3. Built-in model: touch reactions no longer fail when she gets stuck on a loop, like getting tickled and laughing too hard. Okabe Rintarou-san, don't tickle her too hard later, okay? 
+4. Vertex AI: fixed sign-in (401) errors in her background work, such as chat summaries and memory, after starting the app or waking your PC from sleep.
+5. Installer: updating no longer downloads her memory model (1.2 GB) again on Linux, Mac and some Windows PCs, and the old copy is now cleaned up properly.
+
 ## v3.4.1 — Touch Menu, Built-in Model and Update Fixes — December 2026
 
 **To upgrade to v3.4.1, please re-run the installer/updater files or use the PowerShell installer command. v3.4.0 users can also update from the launcher / In-App Settings > System to get the latest app.**

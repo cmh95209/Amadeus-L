@@ -1,9 +1,13 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.4.1  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.4.2  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
 #  This is the official installer for this fork. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.4.2 (December 2026):
+#   - Updates reuse her memory model already on the computer instead of
+#     downloading it again, and clean up the old copy properly.
 #
 #  WHAT'S NEW IN v3.4.1 (December 2026):
 #   - Updates no longer fail when git, Node.js or other tools came from the
@@ -308,7 +312,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.4.1"
+$InstallerVersion = "v3.4.2"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{

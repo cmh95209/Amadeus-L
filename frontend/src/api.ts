@@ -4,7 +4,7 @@ import { currentDevice } from "./clientContext";
 import type { ClientDevice } from "./clientContext";
 import { normalizeSources } from "./sources";
 import type { SourceEntry } from "./sources";
-import type { PictureInfo } from "./attachments";
+import type { PictureInfo, RecalledAttachment } from "./attachments";
 import type { TouchBurst, TouchMode } from "./touchBursts";
 import type { TouchDetail } from "./touchMessages";
 import type { TouchMenuMetadata } from "./touchMenu";
@@ -47,6 +47,7 @@ export type MemoryMessage = {
   sources?: SourceEntry[];
   /** What she read of a long document for this reply ("Read: Document 1: notes + pages 54-55"). */
   doc_reads?: string;
+  recalled_attachments?: RecalledAttachment[];
   /** Her "hold on, let me check" line before a web answer (own line, no Regenerate). */
   is_aside?: boolean;
   is_touch?: boolean;
@@ -74,6 +75,7 @@ export type MessageReply = {
   sources?: SourceEntry[];
   /** What she read of a long document ("" / absent when none). */
   docReads?: string;
+  recalledAttachments?: RecalledAttachment[];
 };
 
 // On the PC the backend is at 127.0.0.1:5050. Opened from another device through
@@ -255,6 +257,7 @@ async function readMessageTurn(response: Response, hooks: StreamHooks): Promise<
       typeof data.conversation_id === "number" ? data.conversation_id : undefined,
     sources: normalizeSources(data.sources),
     docReads: typeof data.doc_reads === "string" ? data.doc_reads : undefined,
+    recalledAttachments: Array.isArray(data.recalled_attachments) ? data.recalled_attachments : undefined,
   };
   return { reply, text: Promise.resolve(reply.response), pending: new Promise<void>(() => undefined),
            translationFailed: Promise.resolve(false), complete: Promise.resolve(true) };
@@ -274,6 +277,7 @@ type VoiceFirstEvent = {
   message?: string;
   sources?: unknown;
   doc_reads?: string;
+  recalled_attachments?: RecalledAttachment[];
   translation_failed?: boolean;
   incomplete?: boolean;
 };
@@ -295,6 +299,7 @@ function replyFromEvent(event: VoiceFirstEvent, response: string): MessageReply 
     conversationId:
       typeof event.conversation_id === "number" ? event.conversation_id : undefined,
     ...(typeof event.doc_reads === "string" && event.doc_reads ? { docReads: event.doc_reads } : {}),
+    ...(Array.isArray(event.recalled_attachments) ? { recalledAttachments: event.recalled_attachments } : {}),
   };
 }
 

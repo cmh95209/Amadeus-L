@@ -2146,6 +2146,7 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     # What she read of a long document for this reply ("Document 1: notes +
     # pages 54-55"), shown under the reply (attachments Phase 4b, 2026-10-29).
     _add_column(c, "messages", "doc_reads", "TEXT")
+    _add_column(c, "messages", "recalled_attachments", "TEXT")
     # Her "hold on, let me check" line before a web answer (2026-10-25): a
     # line of hers of its own, never a version of the answer after it.
     _add_column(c, "messages", "aside", "INTEGER DEFAULT 0")
@@ -3202,7 +3203,7 @@ def _message_item(row) -> Dict[str, str]:
             if shown:
                 item["sources"] = shown
         if doc_reads:
-            item["doc_reads"] = str(doc_reads)
+            item.update(_read_details_for_ui(doc_reads, row[20] if len(row) > 20 else None))
     return item
 
 
@@ -3235,7 +3236,7 @@ def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=
     c.execute(
         "SELECT id, role, content, created_at, audio, japanese, active, conversation_id, "
         "greeting, greeting_group, greeting_kind, sources, aside, doc_reads, client, request_id, "
-        "touch, touch_detail, reply_outcome, reply_to "
+        "touch, touch_detail, reply_outcome, reply_to, recalled_attachments "
         "FROM messages WHERE conversation_id = ? ORDER BY id ASC",
         (conv,),
     )
@@ -4246,28 +4247,50 @@ def set_message_sources(message_id: int, sources: list) -> None:
 
 
 # post: the reply row remembers what she read of a long document ("" = nothing)
-def set_message_doc_reads(message_id: int, text: str) -> None:
+def set_message_doc_reads(message_id: int, text: str, recalled=None) -> None:
     if not text:
         return
     conn = _connect_db()
     try:
         c = conn.cursor()
         _ensure_messages_table(c)
-        c.execute("UPDATE messages SET doc_reads = ? WHERE id = ?", (str(text)[:300], int(message_id)))
+        c.execute("UPDATE messages SET doc_reads = ?, recalled_attachments = ? WHERE id = ?",
+                  (str(text)[:300], json.dumps(recalled, ensure_ascii=False) if recalled else None,
+                   int(message_id)))
         conn.commit()
     finally:
         conn.close()
 
 
-def load_message_doc_reads(message_id) -> str:
+def _read_details_for_ui(text, saved_recalled) -> dict:
+    result = {"doc_reads": str(text or "")}
+    try:
+        entries = json.loads(saved_recalled) if saved_recalled else []
+    except (TypeError, ValueError):
+        entries = []
+    if isinstance(entries, list):
+        recalled = [entry for entry in entries if isinstance(entry, dict)
+                    and type(entry.get("id")) is int and entry["id"] > 0
+                    and isinstance(entry.get("label"), str) and entry["label"]]
+        if recalled:
+            result["recalled_attachments"] = recalled
+    return result
+
+
+def load_message_read_details(message_id) -> dict:
     conn = _connect_db()
     try:
         c = conn.cursor()
         _ensure_messages_table(c)
-        row = c.execute("SELECT doc_reads FROM messages WHERE id = ?", (int(message_id),)).fetchone()
+        row = c.execute("SELECT doc_reads, recalled_attachments FROM messages WHERE id = ? "
+                        "AND role = 'assistant'", (int(message_id),)).fetchone()
     finally:
         conn.close()
-    return str(row[0]) if row and row[0] else ""
+    return _read_details_for_ui(*(row or (None, None)))
+
+
+def load_message_doc_reads(message_id) -> str:
+    return load_message_read_details(message_id)["doc_reads"]
 
 
 # post: the reply's saved sources ([] when none or unreadable). Never modifies memory.

@@ -56,7 +56,7 @@ class ReplyRecoveryTests(_FreshAppTests):
                                wait_en=Mock(return_value="Hi."))
         with patch.object(self.api, "_register_speech"), \
                 patch.object(self.api.timing, "line_ready"), \
-                patch.object(self.memory, "load_message_doc_reads", return_value=[]), \
+                patch.object(self.memory, "load_message_read_details", return_value={"doc_reads": ""}), \
                 patch.object(self.api.time, "monotonic", return_value=100):
             first, second = list(self.api._voice_first_events(turn, {}, 90))
         self.assertEqual((first["phase"], second["phase"]), ("voice", "text"))

@@ -1069,6 +1069,18 @@ def attachments_desk():
     return jsonify({"status": "ok", "items": memory.attachments_for_ui(attachments.desk(conv))})
 
 
+@application.route("/memory/<int:message_id>/recalled-attachments/<int:attachment_id>", methods=["GET"])
+def recalled_attachment(message_id, attachment_id):
+    details = memory.load_message_read_details(message_id)
+    if any(item["id"] == attachment_id for item in details.get("recalled_attachments", [])):
+        row = attachments.get(attachment_id)
+        if row and row["message_id"] is not None and attachments.file_path(attachment_id):
+            response = jsonify(memory.attachments_for_ui([row])[0])
+            response.headers["Cache-Control"] = "no-store"
+            return response
+    return jsonify({"message": "This attachment is no longer available."}), 404
+
+
 @application.route("/attachments/capabilities", methods=["GET"])
 def attachments_capabilities():
     response = jsonify(attachments.capabilities(request.args.get("conversation_id", type=int)))
@@ -1176,7 +1188,7 @@ def _reply_payload(conv, user_id, assistant_id, display, spoken):
         "speech_id": speech_id, "user_id": user_id, "assistant_id": assistant_id,
         "conversation_id": conv,
         "sources": memory.sources_for_ui(memory.load_message_sources(assistant_id)),
-        "doc_reads": memory.load_message_doc_reads(assistant_id),
+        **memory.load_message_read_details(assistant_id),
     }
 
 
@@ -1340,7 +1352,7 @@ def _voice_first_events(turn, content, started):
     yield {"phase": "voice", "speech_id": speech_id, "user_id": turn.user_id,
              "assistant_id": turn.assistant_id, "conversation_id": turn.conv_id,
              "japanese": turn.pack.assistant_reply_JPS,
-             "doc_reads": memory.load_message_doc_reads(turn.assistant_id)}
+             **memory.load_message_read_details(turn.assistant_id)}
     # In early-voice mode on a processor, English waits until speech finishes.
     # A rate limit can also put translation into its own background retry.
     pending = getattr(turn, "en_pending", None)

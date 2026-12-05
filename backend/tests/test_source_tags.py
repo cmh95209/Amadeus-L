@@ -74,7 +74,7 @@ class VideoRecallTests(VideoStore):
         self.assertEqual(len(attachments.referenced_videos(text, 1, newest)), 1)
 
     def test_recalled_video_is_tagged_and_shown_as_recalled(self):
-        self.mall_video()
+        video = self.mall_video()
         self.user_msg("can you look at the mall video again?")
         with patch("builtins.print") as log:
             out = attachments.with_pictures(prompt(*self.history()), 1, see=True)
@@ -83,8 +83,10 @@ class VideoRecallTests(VideoStore):
         self.assertIn("did NOT send it again", out[-1]["content"])
         self.assertIn("RECALLED", out[-1]["content"])
         self.assertTrue(out[-1]["content"].endswith(attachments.VIDEO_RULE))
-        self.assertEqual(attachments.take_turn_reads(),
-                         "Recalled: Video 1 (3 stills + what is said)")
+        label = "Video 1 (3 stills + what is said)"
+        self.assertEqual(attachments.take_turn_read_details(),
+                         (f"Recalled: {label}", [{"id": video["id"], "label": label}]))
+        self.assertEqual(attachments.take_turn_read_details(), ("", []))
         # Why it came back: the app's log only, never her prompt.
         logged = " ".join(str(c.args) for c in log.call_args_list)
         self.assertIn("Recall: Video 1 - matched words: mall", logged)

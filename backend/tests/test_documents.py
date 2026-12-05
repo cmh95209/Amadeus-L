@@ -371,6 +371,52 @@ class RouteTests(DocStore):
         super().setUp()
         self.client = api.application.test_client()
 
+    def test_recalled_file_links_to_the_exact_sent_attachment(self):
+        source_chat = store.create_conversation("Earlier chat")
+        original_message = self.user_msg("The source file", conv=source_chat)
+        source = self.doc("Source file content", "source.txt", source_chat)
+        source, = attachments.claim([source["id"]], original_message, source_chat)
+        self.assertEqual(attachments.remove(source["id"]), "off_desk")
+        local = self.doc("Different file content", "budget.txt")
+        local, = attachments.claim([local["id"]], self.user_msg("A different file"), 1)
+        self.assertEqual(local["chat_no"], source["chat_no"])
+        attachments.remove(local["id"])
+        self.her_msg()
+        question = "Can you tell me about that file from the other chat?"
+        asked = self.user_msg(question)
+
+        with patch("cross_files.pick", return_value=({**source, "_other_chat": True}, "note")):
+            attachments.with_pictures(prompt({"role": "user", "content": question}), 1, see=False)
+        label = "Document 1 from another chat"
+        reads, recalled = attachments.take_turn_read_details()
+        self.assertEqual((reads, recalled), (f"Recalled: {label}", [{"id": source["id"], "label": label}]))
+        answer = store.append_message("assistant", "Here it is", conversation_id=1, reply_to=asked)
+        store.set_message_doc_reads(answer, reads, recalled)
+        reply = api._reply_payload(1, asked, answer, "Here it is", "")
+        self.assertEqual(reply["recalled_attachments"], recalled)
+        history = self.client.post("/getMemory", json={"conversation_id": 1}).get_json()["messages"]
+        saved = next(row for row in history if row["id"] == answer)
+        self.assertEqual(saved["doc_reads"], reads)
+        self.assertEqual(saved["recalled_attachments"], recalled)
+
+        endpoint = f"/memory/{answer}/recalled-attachments/"
+        opened = self.client.get(endpoint + str(source["id"])).get_json()
+        self.assertEqual(opened["name"], "source.txt")
+        self.assertFalse(opened["on_desk"])
+        self.assertEqual(self.client.get(opened["text_url"]).get_json()["text"], "Source file content")
+        self.assertEqual(self.client.get(endpoint + str(local["id"])).status_code, 404)
+
+        # Another reply version can have a different recall without changing this one.
+        second = store.append_message("assistant", "Another version", conversation_id=1, reply_to=asked)
+        store.set_message_doc_reads(second, "Recalled: Document 1",
+                                    [{"id": local["id"], "label": "Document 1"}])
+        self.assertEqual(store.load_message_read_details(answer)["recalled_attachments"], recalled)
+        self.assertEqual(store.load_message_read_details(second)["recalled_attachments"][0]["id"], local["id"])
+
+        store.delete_message(original_message)
+        self.assertEqual(self.client.get(endpoint + str(source["id"])).status_code, 404)
+        self.assertEqual(store.load_message_doc_reads(answer), reads)
+
     def test_upload_text_view_and_original(self):
         data = {"file": [(io.BytesIO(text_pdf("Budget overview")), "budget.pdf"),
                          (io.BytesIO(b"<script>alert(1)</script>"), "page.html"),
@@ -563,6 +609,7 @@ class LongDocTests(DocStore):
         store.set_message_doc_reads(her, "Read: Document 1: notes + pages 54-55")
         rows = {r["id"]: r for r in store.load_memory_raw(1)}
         self.assertEqual(rows[her]["doc_reads"], "Read: Document 1: notes + pages 54-55")
+        self.assertNotIn("recalled_attachments", rows[her])
         self.assertEqual(store.load_message_doc_reads(her), "Read: Document 1: notes + pages 54-55")
 
 

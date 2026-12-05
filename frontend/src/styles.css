@@ -3112,6 +3112,23 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   font-size: 11px;
 }
 
+.recalled-attachment {
+  min-height: 24px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.recalled-attachment:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
 .document-text {
   margin: 0;
   padding: 14px 18px 18px;

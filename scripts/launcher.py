@@ -2804,11 +2804,10 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
             say("  Amadeus is back" + (f" - without her {' and '.join(missing)} "
                                        f"(details: {LOG_DIR})." if missing else "."))
         for name, process in (
-            ("GPT-SoVITS", gpt),
             ("backend", backend),
             ("WebUI", frontend),
         ):
-            if process is None:   # her voice did not come back after a restart
+            if process is None:
                 continue
             return_code = process.poll()
             if return_code is not None:
@@ -2816,6 +2815,15 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
                     f"{name} stopped unexpectedly with exit code {return_code}. "
                     f"Details: {LOG_DIR}"
                 )
+        # Her voice engine is optional: if it exits unexpectedly, warn once and
+        # keep Amadeus running so the user can turn it back on in Settings.
+        if gpt is not None and gpt.poll() is not None:
+            code = gpt.returncode
+            gpt = None
+            say(f"  WARNING: her voice engine stopped (exit {code}) - she "
+                "works silently until you turn it on again in Settings -> Preferences. "
+                f"Details: {LOG_DIR / 'gptsovits.log'}")
+            note(f"GPT-SoVITS exited unexpectedly (exit {code}); continuing without voice.")
         # The memory sidecar is OPTIONAL: if it dies the app keeps working
         # (the bridge degrades to the no-memory baseline), so a dead sidecar
         # warns once instead of tearing the whole stack down.

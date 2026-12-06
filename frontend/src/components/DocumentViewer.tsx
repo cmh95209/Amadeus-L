@@ -2,43 +2,52 @@ import { useEffect, useRef, useState } from "react";
 
 import { absoluteUrl, getDocumentText, pagesText } from "../attachments";
 import type { DocumentView, PictureInfo } from "../attachments";
+import { ViewerActionBar, ViewerNavArrows, useViewerKeys } from "./ViewerActions";
+import type { ViewerNavProps } from "./ViewerActions";
 
 /** One document as she read it (E4 a): its text - only the part she was
  *  given when it was cut - and a link to the original file. Esc or a click
  *  outside closes it. */
-export function DocumentViewer({ doc, onClose }: { doc: PictureInfo; onClose: () => void }) {
+export function DocumentViewer({
+  doc,
+  onClose,
+  onPrev,
+  onNext,
+  positionLabel,
+  onShowInChat,
+  showOriginalDeleted,
+  onDeleteDetached,
+  deleting,
+}: { doc: PictureInfo; onClose: () => void } & ViewerNavProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<DocumentView | null>(null);
   const [problem, setProblem] = useState("");
 
   useEffect(() => {
     closeButton.current?.focus();
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [onClose]);
+  }, [doc.id]);
+  useViewerKeys(onClose, onPrev, onNext);
 
   useEffect(() => {
     let live = true;
+    setView(null);
+    setProblem("");
     getDocumentText(doc)
       .then((data) => { if (live) setView(data); })
       .catch((error) => { if (live) setProblem(error instanceof Error ? error.message : "Could not open it."); });
     return () => { live = false; };
   }, [doc]);
 
-  const shown = view ?? doc;
-  const title = [shown.number != null ? `Document ${shown.number}` : "", shown.name].filter(Boolean).join(" - ");
+  const shown: PictureInfo = view ? { ...doc, ...view } : doc;
+  const label = shown.amadeus_label || (shown.number != null ? `Document ${shown.number}` : "");
+  const title = [label, shown.name].filter(Boolean).join(" - ");
   return (
     <div className="picture-viewer document-viewer" role="dialog" aria-modal="true" aria-label={title || "Document"}
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <ViewerNavArrows onPrev={onPrev} onNext={onNext} />
       <article>
         <header>
-          <h2>{title || "Document"}</h2>
+          <h2 translate="no">{title || "Document"}</h2>
           {shown.pages != null && (
             <p className="document-meta">
               {shown.notes?.state === "done"
@@ -51,6 +60,14 @@ export function DocumentViewer({ doc, onClose }: { doc: PictureInfo; onClose: ()
               {shown.caption ? ` · ${shown.caption}` : ""}
             </p>
           )}
+          <ViewerActionBar
+            item={shown}
+            positionLabel={positionLabel}
+            onShowInChat={onShowInChat}
+            showOriginalDeleted={showOriginalDeleted}
+            onDeleteDetached={onDeleteDetached}
+            deleting={deleting}
+          />
           {shown.original_url && (
             <a href={absoluteUrl(shown.original_url)} target="_blank" rel="noreferrer">Open the original</a>
           )}

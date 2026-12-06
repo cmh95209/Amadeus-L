@@ -2,31 +2,38 @@ import { useEffect, useRef, useState } from "react";
 
 import { absoluteUrl, getVideoInfo, speechNote } from "../attachments";
 import type { PictureInfo, VideoView } from "../attachments";
+import { ViewerActionBar, ViewerNavArrows, useViewerKeys } from "./ViewerActions";
+import type { ViewerNavProps } from "./ViewerActions";
 
 /** One video (video plan Phase 2): the player (the PC's copy - it plays in
  *  every browser, phone .mov too) and what is said in it, with times. Esc or
  *  a click outside closes it. */
-export function VideoViewer({ video, onClose }: { video: PictureInfo; onClose: () => void }) {
+export function VideoViewer({
+  video,
+  onClose,
+  onPrev,
+  onNext,
+  positionLabel,
+  onShowInChat,
+  showOriginalDeleted,
+  onDeleteDetached,
+  deleting,
+}: { video: PictureInfo; onClose: () => void } & ViewerNavProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const [view, setView] = useState<VideoView | null>(null);
   const [problem, setProblem] = useState("");
 
   useEffect(() => {
     closeButton.current?.focus();
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", escape);
-    return () => window.removeEventListener("keydown", escape);
-  }, [onClose]);
+  }, [video.id]);
+  useViewerKeys(onClose, onPrev, onNext);
 
   // Still being prepared / speech still being written: ask again until done.
   useEffect(() => {
     let live = true;
     let timer: number | undefined;
+    setView(null);
+    setProblem("");
     const load = () => {
       getVideoInfo(video)
         .then((data) => {
@@ -45,9 +52,9 @@ export function VideoViewer({ video, onClose }: { video: PictureInfo; onClose: (
     };
   }, [video]);
 
-  const shown = view ?? video;
-  const title = [shown.number != null ? `Video ${shown.number}` : "", shown.name, shown.length]
-    .filter(Boolean).join(" - ");
+  const shown: PictureInfo = view ? { ...video, ...view } : video;
+  const label = shown.amadeus_label || (shown.number != null ? `Video ${shown.number}` : "");
+  const title = [label, shown.name, shown.length].filter(Boolean).join(" - ");
   const src = absoluteUrl(shown.video_url ?? undefined);
   const preparing = view?.video?.state === "preparing";
   const failed = view?.video?.state === "failed";
@@ -56,10 +63,19 @@ export function VideoViewer({ video, onClose }: { video: PictureInfo; onClose: (
     <div className="picture-viewer document-viewer video-viewer" role="dialog" aria-modal="true"
       aria-label={title || "Video"}
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <ViewerNavArrows onPrev={onPrev} onNext={onNext} />
       <article>
         <header>
-          <h2>{title || "Video"}</h2>
+          <h2 translate="no">{title || "Video"}</h2>
           {shown.caption && <p className="document-meta">{shown.caption}</p>}
+          <ViewerActionBar
+            item={shown}
+            positionLabel={positionLabel}
+            onShowInChat={onShowInChat}
+            showOriginalDeleted={showOriginalDeleted}
+            onDeleteDetached={onDeleteDetached}
+            deleting={deleting}
+          />
         </header>
         <div className="video-body">
           {src && !failed

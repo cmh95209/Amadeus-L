@@ -40,6 +40,15 @@ export type PictureInfo = {
   gif?: boolean;
   media_type?: "gif" | "sticker";
   media_pack?: string | null;
+  /** Exact label Amadeus uses when recalling this file ("Picture 3", "Document 2", "Video 1"). */
+  amadeus_label?: string;
+  conversation_id?: number | null;
+  conversation_title?: string;
+  message_id?: number | null;
+  message_exists?: boolean;
+  bytes?: number | null;
+  created_at?: string;
+  detached?: boolean;
 };
 
 export type VideoProgress = {

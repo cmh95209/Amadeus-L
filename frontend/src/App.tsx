@@ -77,6 +77,14 @@ import {
 } from "./audio/voicePacing";
 import type { VoicePlayback } from "./audio/voicePacing";
 import {
+  VOICE_VOLUME_TUNABLES,
+  clampVolume,
+  loadVoiceMuted,
+  loadVoiceVolume,
+  saveVoiceMuted,
+  saveVoiceVolume,
+} from "./audio/voiceVolume";
+import {
   API_BASE,
   getCurrentModel,
   getPersonality,
@@ -126,6 +134,9 @@ import {
   speakMessage,
   getVoiceRetention,
   setVoiceRetention,
+  getVoiceEngineStatus,
+  setVoiceEngineEnabled,
+  type VoiceEngineStatus,
   getContextBudgetInfo,
   DEFAULT_PROMPT_CAP,
   type ContextBudgetInfo,
@@ -356,6 +367,13 @@ export default function App() {
   // being written. (Replaces the "Start her voice early" switch, 2026-11-08.)
   const [voicePlayback, setVoicePlayback] = useState<VoicePlayback>(() => loadVoicePlayback());
   const voiceEarly = voiceStartsEarly(voicePlayback);
+  // Settings -> Preferences -> Voice & sound (audio/voiceVolume.ts + backend/voice_engine.py).
+  const [voiceVolume, setVoiceVolume] = useState<number>(() => loadVoiceVolume());
+  const [voiceMuted, setVoiceMuted] = useState<boolean>(() => loadVoiceMuted());
+  const [voiceEngine, setVoiceEngine] = useState<VoiceEngineStatus | null>(null);
+  const [voiceEngineBusy, setVoiceEngineBusy] = useState(false);
+  const [voiceEngineError, setVoiceEngineError] = useState("");
+  const voiceEngineActive = voiceEngine ? voiceEngine.enabled && voiceEngine.state !== "stopping" : true;
   // 0..1 while her voice is being prepared before it plays (footer bar).
   const [voicePreparing, setVoicePreparing] = useState<number | null>(null);
   // Non-null when AudioContext stayed paused and the line waits for a tap.
@@ -980,6 +998,58 @@ export default function App() {
       // Storage blocked: the choice still works for this visit.
     }
   }, [voicePlayback, voiceEarly]);
+
+  useEffect(() => {
+    saveVoiceVolume(voiceVolume);
+  }, [voiceVolume]);
+
+  useEffect(() => {
+    saveVoiceMuted(voiceMuted);
+  }, [voiceMuted]);
+
+  const voiceEngineTransitioning =
+    voiceEngine?.state === "starting" || voiceEngine?.state === "stopping";
+  useEffect(() => {
+    let alive = true;
+    const poll = async () => {
+      try {
+        const next = await getVoiceEngineStatus();
+        if (alive) setVoiceEngine(next);
+      } catch {
+        // backend unreachable: keep last known state
+      }
+    };
+    void poll();
+    if (!voiceEngineTransitioning && !(settingsOpen && settingsSection === "preferences")) {
+      return () => { alive = false; };
+    }
+    const id = window.setInterval(() => void poll(), voiceEngineTransitioning ? 1500 : 5000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [voiceEngineTransitioning, settingsOpen, settingsSection]);
+
+  async function toggleVoiceEngine() {
+    if (voiceEngineBusy || !voiceEngine || !voiceEngine.launcher) return;
+    if (voiceEngine.state === "starting" || voiceEngine.state === "stopping") return;
+    const nextEnabled = !voiceEngine.enabled;
+    setVoiceEngineError("");
+    setVoiceEngineBusy(true);
+    if (!nextEnabled) {
+      characterRef.current?.stopSpeech("other");
+    }
+    try {
+      const updated = await setVoiceEngineEnabled(nextEnabled);
+      setVoiceEngine(updated);
+    } catch (error) {
+      setVoiceEngineError(
+        error instanceof Error ? error.message : "Could not change the voice engine.",
+      );
+    } finally {
+      setVoiceEngineBusy(false);
+    }
+  }
 
   // Chat replies arrive with her Japanese line, but greetings and touch
   // reactions are added locally without it. While the Japanese line is
@@ -3161,6 +3231,14 @@ export default function App() {
   }
 
   async function replayVoice(message: MemoryMessage) {
+    if (voiceMuted) {
+      setStatus("Her voice is muted. Unmute to replay.");
+      return;
+    }
+    if (voiceEngine && !voiceEngine.enabled && !message.audio_url) {
+      setStatus("Her voice engine is off. Turn it on in Settings to replay.");
+      return;
+    }
     const seq = ++replaySeqRef.current;
     await runReplayVoice(message, {
       player: characterRef.current,
@@ -3515,6 +3593,9 @@ export default function App() {
               ref={characterRef}
               onSpeechError={setStatus}
               voicePlayback={voicePlayback}
+              voiceVolume={voiceVolume}
+              voiceMuted={voiceMuted}
+              voiceEnabled={voiceEngineActive}
               onVoicePreparing={setVoicePreparing}
               onPendingSpeech={setPendingSpeech}
             />
@@ -3690,6 +3771,29 @@ export default function App() {
               title="Refresh page"
             >
               ↻
+            </button>
+
+            <button
+              type="button"
+              className={`ghost-button mute-button${voiceMuted ? " muted" : ""}`}
+              onClick={() => setVoiceMuted((v) => !v)}
+              aria-pressed={voiceMuted}
+              aria-label={voiceMuted ? "Unmute her voice" : "Mute her voice"}
+              title={voiceMuted ? "Unmute her voice" : "Mute her voice"}
+            >
+              {voiceMuted ? (
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                  <line x1="23" y1="9" x2="17" y2="15" />
+                  <line x1="17" y1="9" x2="23" y2="15" />
+                </svg>
+              ) : (
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                  <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                  <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                  <path d="M19.07 4.93a10 10 0 0 1 0 14.14" />
+                </svg>
+              )}
             </button>
 
             <button
@@ -4869,6 +4973,118 @@ export default function App() {
             </div>
 
             <div hidden={settingsSection !== "preferences"}>
+              <div className="settings-section">
+                <h4 className="settings-section-title">Voice & sound</h4>
+
+                <div className="settings-field volume-field">
+                  <div className="volume-head">
+                    <SettingsLabel
+                      htmlFor="voice-volume"
+                      tip="Adjust how loud her voice is (up to 150% with anti-clipping)."
+                    >
+                      Volume
+                    </SettingsLabel>
+                    <span className="volume-value" aria-live="polite">
+                      {voiceMuted ? "Muted" : `${voiceVolume}%`}
+                    </span>
+                  </div>
+                  <input
+                    id="voice-volume"
+                    type="range"
+                    className="sampling-slider volume-slider"
+                    min={VOICE_VOLUME_TUNABLES.min}
+                    max={VOICE_VOLUME_TUNABLES.max}
+                    step={VOICE_VOLUME_TUNABLES.step}
+                    value={voiceVolume}
+                    aria-label="Voice volume"
+                    aria-valuetext={voiceMuted ? "Muted" : `${voiceVolume}%`}
+                    onChange={(event) => {
+                      const next = clampVolume(Number(event.target.value));
+                      setVoiceVolume(next);
+                      if (voiceMuted && next > 0) setVoiceMuted(false);
+                    }}
+                  />
+                  <div className="volume-scale" aria-hidden="true">
+                    <span>0%</span>
+                    <span>100%</span>
+                    <span>150%</span>
+                  </div>
+                </div>
+
+                <div className="settings-toggle-row">
+                  <div className="settings-toggle-text">
+                    <div className="settings-label-line">
+                      <span className="settings-label" id="mute-voice-label">Mute her voice</span>
+                      <InfoIcon>Silence her voice without stopping the voice engine.</InfoIcon>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`settings-toggle${voiceMuted ? " on" : ""}`}
+                    onClick={() => setVoiceMuted((v) => !v)}
+                    role="switch"
+                    aria-labelledby="mute-voice-label"
+                    aria-checked={voiceMuted}
+                  >
+                    <span className="settings-toggle-knob" aria-hidden="true" />
+                    <span>{voiceMuted ? "Muted" : "Off"}</span>
+                  </button>
+                </div>
+
+                <div className="settings-toggle-row">
+                  <div className="settings-toggle-text">
+                    <div className="settings-label-line">
+                      <span className="settings-label" id="voice-engine-label">Voice engine</span>
+                      <InfoIcon>Turn off to stop the voice engine (GPT-SoVITS) and save CPU, GPU, and memory.</InfoIcon>
+                    </div>
+                    <span className="settings-help">
+                      {!voiceEngine
+                        ? "Checking voice engine..."
+                        : !voiceEngine.launcher
+                          ? "Start Amadeus with its launcher to turn the voice engine on or off here."
+                          : voiceEngine.state === "starting"
+                            ? "Starting her voice engine..."
+                            : voiceEngine.state === "stopping"
+                              ? "Stopping her voice engine..."
+                              : voiceEngine.state === "running"
+                                ? "Running (GPT-SoVITS)"
+                                : voiceEngine.state === "off"
+                                  ? "Off — saving CPU/GPU resources"
+                                  : voiceEngine.state === "failed"
+                                    ? (voiceEngine.message || "Her voice engine did not start.")
+                                    : "Offline"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className={`settings-toggle${voiceEngine?.enabled ? " on" : ""}`}
+                    onClick={() => void toggleVoiceEngine()}
+                    role="switch"
+                    aria-labelledby="voice-engine-label"
+                    aria-checked={Boolean(voiceEngine?.enabled)}
+                    disabled={
+                      voiceEngineBusy ||
+                      !voiceEngine ||
+                      !voiceEngine.launcher ||
+                      voiceEngine.state === "starting" ||
+                      voiceEngine.state === "stopping"
+                    }
+                  >
+                    <span className="settings-toggle-knob" aria-hidden="true" />
+                    <span>
+                      {voiceEngine?.state === "starting"
+                        ? "Starting..."
+                        : voiceEngine?.state === "stopping"
+                          ? "Stopping..."
+                          : voiceEngine?.enabled
+                            ? "On"
+                            : "Off"}
+                    </span>
+                  </button>
+                </div>
+                {voiceEngineError && <p className="settings-error" role="alert">{voiceEngineError}</p>}
+              </div>
+
               <div className="settings-section">
                 <h4 className="settings-section-title">Main Languages</h4>
                 <div className="settings-language-fields">

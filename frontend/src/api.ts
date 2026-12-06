@@ -641,7 +641,7 @@ export const setCheckAtStart = (enabled: boolean): Promise<UpdateStatus> =>
 export const startUpdate = (): Promise<{ ok: true; update_session: string }> => postUpdate("start");
 
 export type PartState =
-  "ready" | "offline" | "waiting" | "stopping" | "starting" | "failed" | "off";
+  "ready" | "offline" | "waiting" | "stopping" | "starting" | "failed" | "off" | "disabled";
 
 export type RestartStatus = {
   state: "requested" | "running" | "done" | "partial" | "failed";
@@ -682,6 +682,43 @@ export async function requestShutdown(): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: "{}",
   }));
+}
+
+export type VoiceEngineState =
+  "running" | "starting" | "stopping" | "off" | "offline" | "failed";
+
+export type VoiceEngineStatus = {
+  enabled: boolean;
+  running: boolean;
+  state: VoiceEngineState;
+  launcher: boolean;
+  message: string;
+};
+
+export async function getVoiceEngineStatus(): Promise<VoiceEngineStatus> {
+  const data = await parseResponse(await fetch(`${API_BASE}/voice/engine`, { cache: "no-store" }));
+  return {
+    enabled: Boolean(data.enabled),
+    running: Boolean(data.running),
+    state: (typeof data.state === "string" ? data.state : "offline") as VoiceEngineState,
+    launcher: Boolean(data.launcher),
+    message: typeof data.message === "string" ? data.message : "",
+  };
+}
+
+export async function setVoiceEngineEnabled(enabled: boolean): Promise<VoiceEngineStatus> {
+  const data = await parseResponse(await fetch(`${API_BASE}/voice/engine`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  }));
+  return {
+    enabled: Boolean(data.enabled),
+    running: Boolean(data.running),
+    state: (typeof data.state === "string" ? data.state : enabled ? "starting" : "stopping") as VoiceEngineState,
+    launcher: Boolean(data.launcher),
+    message: typeof data.message === "string" ? data.message : "",
+  };
 }
 
 // Remote access through Tailscale (backend/remote_access.py). "funnel" is

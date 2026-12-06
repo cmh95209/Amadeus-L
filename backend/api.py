@@ -40,6 +40,7 @@ import context_window
 import cross_tab
 import display_lang
 import greeting_cooldown
+import voice_engine
 import voice_lang
 import defaults_refresh
 import feelings
@@ -1377,6 +1378,10 @@ def speech(speech_id):
     if item is None or time.monotonic() - item[0] > 300:
         return jsonify({"message": "Speech request not found"}), 404
 
+    if not voice_engine.is_enabled():
+        voice_gate.finished(speech_id)
+        return jsonify({"message": "Voice engine is turned off.", "voice_disabled": True}), 503
+
     _, jps_text, assistant_id = item[:3]
     fixed_english = item[3] if len(item) > 3 else ""
     # What she speaks is decided HERE, at request time (voice_lang): the
@@ -1452,6 +1457,37 @@ def voice_diag_route():
         return "", status
     _, rec_status = voice_diag.record(parsed)
     return "", rec_status
+
+
+@application.route("/voice/engine", methods=["GET"])
+def get_voice_engine_route():
+    """Live voice engine status + persisted on/off preference (voice_engine.py)."""
+    return jsonify(voice_engine.get_status())
+
+
+@application.route("/voice/engine", methods=["POST"])
+def set_voice_engine_route():
+    """Start or stop GPT-SoVITS via the launcher and save the preference."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
+        return jsonify({"message": "Expected a JSON object with boolean 'enabled'."}), 400
+    action = "start" if data["enabled"] else "stop"
+    try:
+        result = voice_engine.request_action(action)
+    except OSError as exc:
+        print("[Flask] Voice engine toggle failed:", repr(exc))
+        return jsonify({"message": "Could not update the voice engine."}), 500
+    if not result["ok"]:
+        reason = result["reason"]
+        if reason == "no-launcher":
+            message = ("Voice engine control works only when Amadeus was started "
+                       "with its launcher (start it once more after this update).")
+        else:
+            message = "Her voice engine is already starting or stopping."
+        return jsonify({"message": message, "reason": reason,
+                        **({"status": result["status"]} if "status" in result else {})}), 409
+    print(f"[Flask] Voice engine {action} requested from Settings.")
+    return jsonify({"ok": True, **result["status"]})
 
 
 @application.route("/reaction_audio/<path:filename>", methods=["GET"])

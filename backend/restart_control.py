@@ -110,10 +110,22 @@ def port_open(port: int, timeout: float = 0.3) -> bool:
 def system_status(folder: Path | None = None, probe=None) -> dict:
     """What Settings shows: whether a restart is possible, each part's live
     state (her brain is answering this very request), and the latest restart."""
+    import voice_engine
     folder = folder or launcher_dir()
     probe = probe or port_open
     parts = {"brain": "ready"}
     for part, port in PART_PORTS.items():
-        parts[part] = "ready" if probe(port) else "offline"
+        if part == "voice":
+            v = voice_engine.get_status(folder=folder, probe=probe)
+            if v["state"] == "running":
+                parts[part] = "ready"
+            elif v["state"] == "off":
+                parts[part] = "disabled"
+            elif v["state"] in ("starting", "stopping", "failed"):
+                parts[part] = v["state"]
+            else:
+                parts[part] = "offline"
+        else:
+            parts[part] = "ready" if probe(port) else "offline"
     return {"launcher": folder is not None, "shutdown": shutdown_supported(),
             "parts": parts, "restart": load_status(folder)}

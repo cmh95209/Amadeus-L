@@ -2327,13 +2327,24 @@ def handle_voice_engine_request(
     status_path: Path | None = None,
     wait=None,
     terminate=None,
-    clear=None,
+    port_in_use=None,
     now=time.time,
 ) -> subprocess.Popen | None:
-    """Stop or start GPT-SoVITS in place without restarting brain or memory."""
+    """Stop or start GPT-SoVITS in place without restarting brain or memory.
+
+    Never kills an unrelated process on port 9880 (only terminates the
+    launcher-owned `gpt` process tree) and catches spawn errors so a voice
+    failure never brings down the whole app.
+    """
     wait = wait or wait_for_port
     terminate = terminate or terminate_process_tree
-    clear = clear or clear_port
+    if port_in_use is None:
+        def port_in_use(port: int) -> bool:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                    return True
+            except OSError:
+                return False
     started = now()
 
     if action == "stop":
@@ -2343,10 +2354,6 @@ def handle_voice_engine_request(
         )
         if gpt is not None:
             terminate(gpt)
-        try:
-            clear("GPT-SoVITS", GPT_PORT)
-        except RuntimeError as exc:
-            note(f"Voice engine stop: {exc}")
         write_voice_engine_status(
             {"state": "off", "action": "stop", "started": started, "finished": now(), "message": ""},
             status_path,
@@ -2370,17 +2377,24 @@ def handle_voice_engine_request(
             terminate(gpt)
             gpt = None
 
-    try:
-        clear("GPT-SoVITS", GPT_PORT)
-    except RuntimeError as exc:
-        note(f"Voice engine start clear: {exc}")
+    if port_in_use(GPT_PORT):
+        msg = f"Port {GPT_PORT} is already used by another program."
+        note(f"Voice engine start aborted: {msg}")
+        write_voice_engine_status(
+            {"state": "failed", "action": "start", "started": started, "finished": now(),
+             "message": msg},
+            status_path,
+        )
+        return None
 
-    proc = start_voice()
+    proc = None
     try:
+        proc = start_voice()
         wait("GPT-SoVITS", GPT_PORT, proc, timeout=RESTART_TIMEOUTS["voice"])
-    except (TimeoutError, RuntimeError) as exc:
+    except Exception as exc:
         note(f"Voice engine did not start ({exc}).")
-        terminate(proc)
+        if proc is not None:
+            terminate(proc)
         write_voice_engine_status(
             {"state": "failed", "action": "start", "started": started, "finished": now(),
              "message": "Her voice engine did not start."},
@@ -2461,7 +2475,12 @@ def restart_services(parts: dict, starters: dict, *, status_path: Path | None = 
 
     if brain_only:
         for part in ("voice", "memory"):
-            mark(part, "ready" if new.get(part) is not None else "off")
+            if new.get(part) is not None:
+                mark(part, "ready")
+            elif part == "voice" and starters.get("voice") is None:
+                mark(part, "disabled")
+            else:
+                mark(part, "off")
         status.update(state="done", finished=now())
         write_restart_status(status, status_path)
         return new

@@ -107,18 +107,15 @@ class VoiceEngineUnitTests(unittest.TestCase):
         self.assertIsNone(launcher.take_voice_engine_request(req_path))
 
         terminated = []
-        cleared = []
         proc = FakeProc(alive=True)
         result = launcher.handle_voice_engine_request(
             "stop", proc, lambda: FakeProc(),
             status_path=status_path,
             terminate=lambda p: terminated.append(p),
-            clear=lambda name, port: cleared.append((name, port)),
             now=lambda: 1000.0,
         )
         self.assertIsNone(result)
         self.assertEqual(terminated, [proc])
-        self.assertEqual(cleared, [("GPT-SoVITS", launcher.GPT_PORT)])
         saved = json.loads(status_path.read_text(encoding="utf-8"))
         self.assertEqual(saved["state"], "off")
 
@@ -130,7 +127,7 @@ class VoiceEngineUnitTests(unittest.TestCase):
             status_path=status_path,
             wait=lambda name, port, p, timeout: waited.append((name, port, p)),
             terminate=lambda p: terminated.append(p),
-            clear=lambda name, port: cleared.append((name, port)),
+            port_in_use=lambda _p: False,
             now=lambda: 2000.0,
         )
         self.assertIs(result, started_proc)
@@ -151,13 +148,43 @@ class VoiceEngineUnitTests(unittest.TestCase):
             status_path=status_path,
             wait=fail_wait,
             terminate=lambda p: terminated.append(p),
-            clear=lambda *_a: None,
+            port_in_use=lambda _p: False,
             now=lambda: 3000.0,
         )
         self.assertIsNone(result)
         self.assertEqual(terminated, [bad_proc])
         saved = json.loads(status_path.read_text(encoding="utf-8"))
         self.assertEqual(saved["state"], "failed")
+
+    def test_launcher_handle_start_spawn_error_and_port_conflict(self):
+        status_path = self.runtime_dir / voice_engine.STATUS_NAME
+
+        def fail_spawn():
+            raise OSError("missing python")
+
+        res = launcher.handle_voice_engine_request(
+            "start", None, fail_spawn,
+            status_path=status_path,
+            port_in_use=lambda _p: False,
+            now=lambda: 4000.0,
+        )
+        self.assertIsNone(res)
+        saved = json.loads(status_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved["state"], "failed")
+
+        # Port already in use by another program: refuse without spawning
+        spawned = []
+        res2 = launcher.handle_voice_engine_request(
+            "start", None, lambda: (spawned.append(1), FakeProc())[1],
+            status_path=status_path,
+            port_in_use=lambda _p: True,
+            now=lambda: 5000.0,
+        )
+        self.assertIsNone(res2)
+        self.assertEqual(spawned, [])
+        saved2 = json.loads(status_path.read_text(encoding="utf-8"))
+        self.assertEqual(saved2["state"], "failed")
+        self.assertIn("9880", saved2["message"])
 
     def test_launcher_restart_skips_voice_when_disabled(self):
         status_path = self.runtime_dir / "restart_status.json"
@@ -239,6 +266,39 @@ class VoiceEngineApiTests(unittest.TestCase):
             r = self.client.get(f"/speech/{speech_id}")
         self.assertEqual(r.status_code, 503)
         self.assertTrue(r.json["voice_disabled"])
+
+    def test_register_speech_skips_voice_gate_when_muted_or_disabled(self):
+        import voice_gate
+        voice_gate._reset_for_tests()
+        self.addCleanup(voice_gate._reset_for_tests)
+
+        # Muted (expect_voice=False) does not register a voice_gate ticket
+        with patch.object(voice_engine, "_DEFAULT_DATA_DIR", self.data_dir):
+            self.api._register_speech("muted-1", "テスト", None, expect_voice=False)
+            self.assertFalse(voice_gate.busy())
+
+            # Voice engine disabled also skips voice_gate
+            voice_engine.set_enabled(False, self.data_dir)
+            self.api._register_speech("disabled-1", "テスト", None, expect_voice=True)
+            self.assertFalse(voice_gate.busy())
+
+    def test_speak_message_serves_saved_clip_when_disabled_and_503_when_missing(self):
+        voice_engine.set_enabled(False, self.data_dir)
+        gen_dir = self.root / "generated"
+        gen_dir.mkdir(parents=True, exist_ok=True)
+        (gen_dir / "voice_77.wav").write_bytes(b"RIFF....WAVE")
+
+        with patch.object(voice_engine, "_DEFAULT_DATA_DIR", self.data_dir), \
+             patch.object(self.api, "_GENERATED_DIR", gen_dir), \
+             patch.object(self.api.memory, "get_message_voice", return_value=("テスト", None)), \
+             patch.object(self.api.memory, "set_message_audio"):
+            r_saved = self.client.post("/memory/77/speak")
+            self.assertEqual(r_saved.status_code, 200)
+            self.assertIn("audio_url", r_saved.json)
+
+            r_missing = self.client.post("/memory/78/speak")
+            self.assertEqual(r_missing.status_code, 503)
+            self.assertTrue(r_missing.json["voice_disabled"])
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 {
-  "error.touch_retry_requires_natural": "请切换到自然模式，再重试这次触碰。",
+ "error.touch_retry_requires_natural": "请切换到自然模式，再重试这次触碰。",
  "page": {
+  "Could not change the voice engine.": "无法切换语音引擎。",
   "Voice & sound": "语音与声音",
   "Volume": "音量",
   "Voice volume": "语音音量",

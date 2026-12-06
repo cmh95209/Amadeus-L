@@ -2543,11 +2543,17 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   font-variant-numeric: tabular-nums;
 }
 .settings-modal .volume-scale {
+  position: relative;
   display: flex;
   justify-content: space-between;
   font-size: 11px;
   color: #7c899c;
   margin-top: 4px;
+}
+.settings-modal .volume-scale-mid {
+  position: absolute;
+  left: 66.67%;
+  transform: translateX(-50%);
 }
 .settings-modal .sampling-note { margin-top: 6px; }
 .settings-modal .sampling-note-warn { color: #d8b97b; }

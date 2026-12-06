@@ -190,7 +190,7 @@ export type StreamHooks = {
 
 export async function sendMessage(
   userInput: string, hooks: StreamHooks = {}, attachmentIds: number[] = [],
-  voiceEarly = false, options?: { conversationId: number; requestId: string; signal?: AbortSignal },
+  voiceEarly = false, options?: { conversationId: number; requestId: string; signal?: AbortSignal; voiceMuted?: boolean },
 ): Promise<MessageTurn> {
   const response = await fetch(`${API_BASE}/`, {
     method: "POST",
@@ -209,6 +209,7 @@ export async function sendMessage(
       // Right away): on a processor voice the backend then writes the
       // English line after she has spoken, so the two never share the PC.
       ...(voiceEarly ? { voice_early: true } : {}),
+      ...(options?.voiceMuted ? { voice_muted: true } : {}),
     }),
     signal: options?.signal,
   });
@@ -217,12 +218,17 @@ export async function sendMessage(
 }
 
 export async function askAgain(
-  conversationId: number, messageId: number, hooks: StreamHooks, voiceEarly: boolean, signal?: AbortSignal,
+  conversationId: number, messageId: number, hooks: StreamHooks, voiceEarly: boolean,
+  signal?: AbortSignal, voiceMuted = false,
 ): Promise<MessageTurn> {
   const response = await fetch(`${API_BASE}/conversations/${conversationId}/messages/${messageId}/ask-again`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ voice_early: voiceEarly, live_reply: true }),
+    body: JSON.stringify({
+      voice_early: voiceEarly,
+      live_reply: true,
+      ...(voiceMuted ? { voice_muted: true } : {}),
+    }),
     signal,
   });
   return readMessageTurn(response, hooks);

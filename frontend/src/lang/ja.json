@@ -1,6 +1,7 @@
 {
-  "error.touch_retry_requires_natural": "このタッチをやり直すには、自然モードに切り替えてください。",
+ "error.touch_retry_requires_natural": "このタッチをやり直すには、自然モードに切り替えてください。",
  "page": {
+  "Could not change the voice engine.": "音声エンジンを切り替えられませんでした。",
   "Voice & sound": "音声とサウンド",
   "Volume": "音量",
   "Voice volume": "音声の音量",

@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import threading
 import time
 from pathlib import Path
 
@@ -32,6 +33,7 @@ STALE_TRANSITION_SECONDS = 4 * 60
 _BACKEND_DIR = Path(__file__).resolve().parent
 _DEFAULT_DATA_DIR = _BACKEND_DIR / "data"
 _FALSE_VALUES = {"0", "false", "off", "no"}
+_action_lock = threading.Lock()
 
 
 def _enabled_file(data_dir: Path | None = None) -> Path:
@@ -163,32 +165,35 @@ def request_action(
         return {"ok": False, "reason": "no-launcher"}
     target = Path(folder) if folder is not None else launcher_dir()
     assert target is not None
-    stamp = now if now is not None else time.time()
-    if transition_in_progress(load_transition_status(target), stamp):
+    with _action_lock:
+        stamp = now if now is not None else time.time()
+        if transition_in_progress(load_transition_status(target), stamp):
+            return {
+                "ok": False,
+                "reason": "busy",
+                "status": get_status(target, data_dir, probe=probe, now=stamp),
+            }
+
+        status_doc = {
+            "state": "requested",
+            "action": action,
+            "started": stamp,
+            "finished": None,
+            "message": "",
+        }
+        target.mkdir(parents=True, exist_ok=True)
+        tmp_status = target / (STATUS_NAME + ".tmp")
+        tmp_status.write_text(json.dumps(status_doc), encoding="utf-8")
+        os.replace(tmp_status, target / STATUS_NAME)
+
+        tmp_req = target / (REQUEST_NAME + ".tmp")
+        tmp_req.write_text(json.dumps({"action": action, "at": stamp}), encoding="utf-8")
+        os.replace(tmp_req, target / REQUEST_NAME)
+
+        # Persist preference only after the launcher command is queued atomically.
+        set_enabled(action == "start", data_dir=data_dir)
+
         return {
-            "ok": False,
-            "reason": "busy",
+            "ok": True,
             "status": get_status(target, data_dir, probe=probe, now=stamp),
         }
-
-    set_enabled(action == "start", data_dir=data_dir)
-    status_doc = {
-        "state": "requested",
-        "action": action,
-        "started": stamp,
-        "finished": None,
-        "message": "",
-    }
-    target.mkdir(parents=True, exist_ok=True)
-    tmp_status = target / (STATUS_NAME + ".tmp")
-    tmp_status.write_text(json.dumps(status_doc), encoding="utf-8")
-    os.replace(tmp_status, target / STATUS_NAME)
-
-    tmp_req = target / (REQUEST_NAME + ".tmp")
-    tmp_req.write_text(json.dumps({"action": action, "at": stamp}), encoding="utf-8")
-    os.replace(tmp_req, target / REQUEST_NAME)
-
-    return {
-        "ok": True,
-        "status": get_status(target, data_dir, probe=probe, now=stamp),
-    }

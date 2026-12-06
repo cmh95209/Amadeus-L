@@ -373,7 +373,8 @@ export default function App() {
   const [voiceEngine, setVoiceEngine] = useState<VoiceEngineStatus | null>(null);
   const [voiceEngineBusy, setVoiceEngineBusy] = useState(false);
   const [voiceEngineError, setVoiceEngineError] = useState("");
-  const voiceEngineActive = voiceEngine ? voiceEngine.enabled && voiceEngine.state !== "stopping" : true;
+  const voiceEngineSeqRef = useRef(0);
+  const voiceEngineActive = voiceEngine ? voiceEngine.state === "running" : true;
   // 0..1 while her voice is being prepared before it plays (footer bar).
   const [voicePreparing, setVoicePreparing] = useState<number | null>(null);
   // Non-null when AudioContext stayed paused and the line waits for a tap.
@@ -1012,21 +1013,24 @@ export default function App() {
   useEffect(() => {
     let alive = true;
     const poll = async () => {
+      const seq = ++voiceEngineSeqRef.current;
       try {
         const next = await getVoiceEngineStatus();
-        if (alive) setVoiceEngine(next);
+        if (alive && seq === voiceEngineSeqRef.current) setVoiceEngine(next);
       } catch {
         // backend unreachable: keep last known state
       }
     };
     void poll();
-    if (!voiceEngineTransitioning && !(settingsOpen && settingsSection === "preferences")) {
-      return () => { alive = false; };
-    }
-    const id = window.setInterval(() => void poll(), voiceEngineTransitioning ? 1500 : 5000);
+    const onFocus = () => void poll();
+    window.addEventListener("focus", onFocus);
+    const id = (voiceEngineTransitioning || (settingsOpen && settingsSection === "preferences"))
+      ? window.setInterval(() => void poll(), voiceEngineTransitioning ? 1500 : 5000)
+      : null;
     return () => {
       alive = false;
-      window.clearInterval(id);
+      window.removeEventListener("focus", onFocus);
+      if (id !== null) window.clearInterval(id);
     };
   }, [voiceEngineTransitioning, settingsOpen, settingsSection]);
 
@@ -1034,6 +1038,7 @@ export default function App() {
     if (voiceEngineBusy || !voiceEngine || !voiceEngine.launcher) return;
     if (voiceEngine.state === "starting" || voiceEngine.state === "stopping") return;
     const nextEnabled = !voiceEngine.enabled;
+    const seq = ++voiceEngineSeqRef.current;
     setVoiceEngineError("");
     setVoiceEngineBusy(true);
     if (!nextEnabled) {
@@ -1041,7 +1046,7 @@ export default function App() {
     }
     try {
       const updated = await setVoiceEngineEnabled(nextEnabled);
-      setVoiceEngine(updated);
+      if (seq === voiceEngineSeqRef.current) setVoiceEngine(updated);
     } catch (error) {
       setVoiceEngineError(
         error instanceof Error ? error.message : "Could not change the voice engine.",
@@ -2337,9 +2342,9 @@ export default function App() {
         },
       };
       const turn = savedUser?.id != null
-        ? await askAgain(conv, savedUser.id, hooks, voiceEarly, stream.signal)
+        ? await askAgain(conv, savedUser.id, hooks, voiceEarly, stream.signal, voiceMuted)
         : await sendMessage(text, hooks, attachmentIds, voiceEarly,
-          { conversationId: conv, requestId: pendingId!, signal: stream.signal });
+          { conversationId: conv, requestId: pendingId!, signal: stream.signal, voiceMuted });
       acknowledged = turn.reply.assistantId != null;
       if (pending && acknowledged) {
         removePendingTurn(conv, pending.id);
@@ -3235,10 +3240,6 @@ export default function App() {
       setStatus("Her voice is muted. Unmute to replay.");
       return;
     }
-    if (voiceEngine && !voiceEngine.enabled && !message.audio_url) {
-      setStatus("Her voice engine is off. Turn it on in Settings to replay.");
-      return;
-    }
     const seq = ++replaySeqRef.current;
     await runReplayVoice(message, {
       player: characterRef.current,
@@ -3778,7 +3779,7 @@ export default function App() {
               className={`ghost-button mute-button${voiceMuted ? " muted" : ""}`}
               onClick={() => setVoiceMuted((v) => !v)}
               aria-pressed={voiceMuted}
-              aria-label={voiceMuted ? "Unmute her voice" : "Mute her voice"}
+              aria-label="Mute her voice"
               title={voiceMuted ? "Unmute her voice" : "Mute her voice"}
             >
               {voiceMuted ? (
@@ -5006,7 +5007,7 @@ export default function App() {
                   />
                   <div className="volume-scale" aria-hidden="true">
                     <span>0%</span>
-                    <span>100%</span>
+                    <span className="volume-scale-mid">100%</span>
                     <span>150%</span>
                   </div>
                 </div>

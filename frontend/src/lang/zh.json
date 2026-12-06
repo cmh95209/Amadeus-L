@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "请切换到自然模式，再重试这次触碰。",
+ "error.touch_retry_requires_natural": "请切换到自然模式，再重试这次触碰。",
  "page": {
   "Tap to hear her": "轻触听她说话",
   "Loading her voice...": "正在加载她的声音...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — 礼貌（{1}-san）",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — 可爱 / 亲昵（{1}-chan）",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — 俏皮的“前辈”（{1}-senpai）",
-  "様 — over-the-top formal ({1}-sama)": "様 — 过分正式（{1}-sama）"
+  "様 — over-the-top formal ({1}-sama)": "様 — 过分正式（{1}-sama）",
+  "Prompt cache": "提示词缓存",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "在 Google 服务器上保持 Amadeus 的提示词常驻，可减少约 80% 的重复输入费用。",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "开启期间按分钟收取极少存储费；仅支持自动缓存的模型会自动跳过。",
+  "Keep cache for": "缓存保留时间",
+  "Longer timers avoid recreating the cache during short breaks.": "较长的保留时间可避免短暂停顿后重新创建缓存。",
+  "{1} minutes": "{1} 分钟",
+  "Could not read the Prompt cache setting": "无法读取提示词缓存设置",
+  "Could not confirm the Prompt cache setting": "无法确认提示词缓存设置",
+  "Could not save Prompt cache.": "无法保存提示词缓存设置。"
  },
  "her": {
   "Mm—hey, that tickles.": "唔……喂，有点痒。",

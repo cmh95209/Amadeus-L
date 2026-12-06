@@ -24,6 +24,7 @@ import summary_policy
 import chatgpt_llm
 import cloud_retry
 import context_window
+import gemini_cache
 import memory
 import reply_jobs
 import timing
@@ -714,7 +715,14 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             budget = left / (1 + (self.max_retries or 0))
             kwargs["timeout"] = min(timeout, budget) if isinstance(timeout, (int, float)) else budget
         try:
-            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+            if self._busy_retry and gemini_cache.should_handle(self):
+                cached_result = gemini_cache.try_generate(self, messages, stop=stop, **kwargs)
+                if cached_result is not None:
+                    return cached_result
+            result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+            if self._busy_retry and gemini_cache.should_handle(self):
+                gemini_cache.maybe_warm(self, messages, stop=stop, **kwargs)
+            return result
         finally:
             reply_jobs.check_cancelled()
 

@@ -59,6 +59,7 @@ import voice_gate
 import providers
 import reply_errors
 import reply_jobs
+import gemini_cache
 import vertex_auth
 import vertex_priority
 
@@ -2728,6 +2729,29 @@ def set_llm_vertex_priority():
     return jsonify({"on": vertex_priority.is_on()})
 
 
+# Google Vertex / Gemini API explicit "Prompt cache" switch (Settings -> Custom
+# Model, off by default): keeps Amadeus's stable prompt prefix in Google's
+# server cache for a short TTL so subsequent turns pay ~90% less on cached
+# input tokens. Persisted in backend/data/gemini_cache.json (gemini_cache.py).
+@application.route("/llm/gemini/cache", methods=["GET"])
+def get_llm_gemini_cache():
+    return jsonify(gemini_cache.load_settings())
+
+
+@application.route("/llm/gemini/cache", methods=["POST"])
+def set_llm_gemini_cache():
+    data = request.get_json(silent=True) or {}
+    on = data.get("on") if "on" in data else None
+    ttl = data.get("ttl_minutes") if "ttl_minutes" in data else None
+    if on is None and ttl is None:
+        return jsonify({"message": "Expected 'on' and/or 'ttl_minutes'"}), 400
+    try:
+        saved = gemini_cache.save_settings(on=on, ttl_minutes=ttl)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify(saved)
+
+
 @application.route("/llm/provider", methods=["POST"])
 def llm_set_provider():
     """Switch the active provider (address auto-filled from the table; an
@@ -2743,6 +2767,7 @@ def llm_set_provider():
         result = providers.activate(provider, address if isinstance(address, str) else "")
     except (ValueError, vertex_auth.VertexSignInError) as exc:
         return jsonify({"message": str(exc)}), 400
+    gemini_cache.clear_all(async_delete=True)
     if isinstance(model, str) and model.strip():
         saved_model = vertex_auth.model_name(model) if provider == "vertex" else model.strip()
         setLLMModel(saved_model)

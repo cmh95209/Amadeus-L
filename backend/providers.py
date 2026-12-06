@@ -46,7 +46,13 @@ PROVIDERS = [
 ]
 # What Vertex serves today (the sign-in flow needs no /models probe: the
 # pass either works or Google says why).
-VERTEX_MODELS = ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.1-pro-preview"]
+VERTEX_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
+    "gemini-4-argon",
+    "gemini-3.5-flash",
+    "gemini-3.1-pro-preview",
+]
 
 # api.py wires these once at import: set_key_hook saves the key
 # (api_key.txt + the in-memory key + a rebuilt client, chat.setKey); the

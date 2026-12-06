@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "Chuyển sang chế độ Tự nhiên để thử lại thao tác chạm này.",
+ "error.touch_retry_requires_natural": "Chuyển sang chế độ Tự nhiên để thử lại thao tác chạm này.",
  "page": {
   "Tap to hear her": "Chạm để nghe cô ấy nói",
   "Loading her voice...": "Đang tải giọng cô ấy...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — lịch sự ({1}-san)",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — dễ thương / trìu mến ({1}-chan)",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — \"senpai\" đùa vui ({1}-senpai)",
-  "様 — over-the-top formal ({1}-sama)": "様 — trang trọng quá mức ({1}-sama)"
+  "様 — over-the-top formal ({1}-sama)": "様 — trang trọng quá mức ({1}-sama)",
+  "Prompt cache": "Bộ nhớ đệm prompt",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "Giữ sẵn prompt của Amadeus trên máy chủ Google để giảm khoảng 80% chi phí đầu vào lặp lại.",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "Phí lưu trữ nhỏ theo phút khi bật. Tự động bỏ qua với các mô hình chỉ dùng bộ nhớ đệm tự động.",
+  "Keep cache for": "Giữ bộ nhớ đệm trong",
+  "Longer timers avoid recreating the cache during short breaks.": "Thời gian dài hơn giúp tránh tạo lại bộ nhớ đệm khi tạm nghỉ ngắn.",
+  "{1} minutes": "{1} phút",
+  "Could not read the Prompt cache setting": "Không thể đọc cài đặt bộ nhớ đệm prompt",
+  "Could not confirm the Prompt cache setting": "Không thể xác nhận cài đặt bộ nhớ đệm prompt",
+  "Could not save Prompt cache.": "Không thể lưu bộ nhớ đệm prompt."
  },
  "her": {
   "Mm—hey, that tickles.": "Ừm… Này, nhột đấy.",

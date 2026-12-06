@@ -140,6 +140,9 @@ import {
   getVertexLocations,
   getVertexPriority,
   setVertexPriority as saveVertexPriority,
+  getGeminiCache,
+  setGeminiCache as saveGeminiCache,
+  type GeminiCacheSettings,
   activateProvider,
   getBuiltinModel,
   loadBuiltinModel,
@@ -488,6 +491,8 @@ export default function App() {
   // yet, or an older backend without the route (the row is then hidden);
   // once the backend reports it, flipping it saves at once (no Save button).
   const [vertexPriority, setVertexPriority] = useState<boolean | null>(null);
+  // Explicit context caching for Vertex AI and Gemini API (off by default).
+  const [geminiCache, setGeminiCache] = useState<GeminiCacheSettings | null>(null);
   // A counter that drops the answer of a check the user outgrew (they
   // switched provider while it was still running).
   const providerSeq = useRef(0);
@@ -1157,6 +1162,11 @@ export default function App() {
           setVertexRegion("");
           setVertexRegions([]);
         }
+        if (id === "vertex" || id === "gemini") {
+          void loadGeminiCache();
+        } else {
+          setGeminiCache(null);
+        }
         const address = id === "custom" ? listing.address : id === "auto" ? "" : row.url;
         if (id !== "vertex") setServerAddressState(address);
         if (shouldAutoProbe(row, listing.vertex)) {
@@ -1577,6 +1587,11 @@ export default function App() {
       setVertexRegion("");
       setVertexRegions([]);
     }
+    if (id === "vertex" || id === "gemini") {
+      void loadGeminiCache();
+    } else {
+      setGeminiCache(null);
+    }
     setProviderTest(null);
     setTestModel("");
     // The Model box belongs to the provider in use: another row starts
@@ -1758,6 +1773,48 @@ export default function App() {
       setVertexPriority(vertexPriority);
       setVertexError(
         error instanceof Error ? error.message : "Could not save Priority.");
+    }
+  }
+
+  async function loadGeminiCache() {
+    try {
+      setGeminiCache(await getGeminiCache());
+    } catch {
+      setGeminiCache(null);
+    }
+  }
+
+  async function toggleGeminiCache() {
+    if (geminiCache === null || providerBusy || settingsBusy) return;
+    const previous = geminiCache;
+    const next = { ...previous, on: !previous.on };
+    setGeminiCache(next);
+    setVertexError("");
+    setKeyHelpError("");
+    try {
+      setGeminiCache(await saveGeminiCache({ on: next.on }));
+    } catch (error) {
+      setGeminiCache(previous);
+      const msg = error instanceof Error ? error.message : "Could not save Prompt cache.";
+      if (selectedProvider?.kind === "vertex") setVertexError(msg);
+      else setKeyHelpError(msg);
+    }
+  }
+
+  async function changeGeminiCacheTtl(minutes: number) {
+    if (geminiCache === null || providerBusy || settingsBusy) return;
+    const previous = geminiCache;
+    const next = { ...previous, ttl_minutes: minutes };
+    setGeminiCache(next);
+    setVertexError("");
+    setKeyHelpError("");
+    try {
+      setGeminiCache(await saveGeminiCache({ ttl_minutes: minutes }));
+    } catch (error) {
+      setGeminiCache(previous);
+      const msg = error instanceof Error ? error.message : "Could not save Prompt cache.";
+      if (selectedProvider?.kind === "vertex") setVertexError(msg);
+      else setKeyHelpError(msg);
     }
   }
 
@@ -4568,6 +4625,44 @@ export default function App() {
                           From Google Cloud: enable the Vertex AI API, then create a
                           service account and download its JSON key file.
                         </p>
+                      )}
+                    </>
+                  )}
+                  {(selectedProvider?.id === "vertex" || selectedProvider?.id === "gemini") && geminiCache !== null && (
+                    <>
+                      <div className="settings-toggle-row" aria-label="Prompt cache">
+                        <div className="settings-toggle-text">
+                          <div className="settings-label-line">
+                            <span className="settings-label">Prompt cache</span>
+                            <InfoIcon>Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.</InfoIcon>
+                          </div>
+                          <span className="settings-help">Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.</span>
+                        </div>
+                        <button
+                          type="button"
+                          className={`settings-toggle${geminiCache.on ? " on" : ""}`}
+                          onClick={() => void toggleGeminiCache()}
+                          aria-pressed={geminiCache.on}
+                          disabled={settingsBusy || providerBusy}
+                        >
+                          <span className="settings-toggle-knob" aria-hidden="true" />
+                          <span>{geminiCache.on ? "On" : "Off"}</span>
+                        </button>
+                      </div>
+                      {geminiCache.on && (
+                        <div className="settings-field">
+                          <SettingsLabel htmlFor="gemini-cache-ttl" tip="Longer timers avoid recreating the cache during short breaks.">Keep cache for</SettingsLabel>
+                          <select
+                            id="gemini-cache-ttl"
+                            value={geminiCache.ttl_minutes}
+                            disabled={settingsBusy || providerBusy}
+                            onChange={(event) => void changeGeminiCacheTtl(Number(event.target.value))}
+                          >
+                            {geminiCache.ttl_options.map((mins) => (
+                              <option key={mins} value={mins}>{`${mins} minutes`}</option>
+                            ))}
+                          </select>
+                        </div>
                       )}
                     </>
                   )}

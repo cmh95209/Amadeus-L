@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "สลับเป็นโหมดธรรมชาติเพื่อลองสัมผัสนี้อีกครั้ง",
+ "error.touch_retry_requires_natural": "สลับเป็นโหมดธรรมชาติเพื่อลองสัมผัสนี้อีกครั้ง",
  "page": {
   "Tap to hear her": "แตะเพื่อฟังเสียงเธอ",
   "Loading her voice...": "กำลังโหลดเสียงของเธอ...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — สุภาพ ({1}-san)",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — น่ารัก / เอ็นดู ({1}-chan)",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — \"รุ่นพี่\" แบบหยอกๆ ({1}-senpai)",
-  "様 — over-the-top formal ({1}-sama)": "様 — ทางการเกินเหตุ ({1}-sama)"
+  "様 — over-the-top formal ({1}-sama)": "様 — ทางการเกินเหตุ ({1}-sama)",
+  "Prompt cache": "แคชพรอมป์ต์",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "เก็บพรอมป์ต์ของ Amadeus ไว้พร้อมบนเซิร์ฟเวอร์ Google ช่วยลดค่าอินพุตซ้ำได้ราว 80%",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "มีค่าจัดเก็บเล็กน้อยต่อนาทีขณะเปิดใช้งาน และจะข้ามอัตโนมัติในรุ่นที่ใช้เฉพาะแคชอัตโนมัติ",
+  "Keep cache for": "เก็บแคชไว้",
+  "Longer timers avoid recreating the cache during short breaks.": "ตั้งเวลานานขึ้นช่วยหลีกเลี่ยงการสร้างแคชใหม่เมื่อพักสั้นๆ",
+  "{1} minutes": "{1} นาที",
+  "Could not read the Prompt cache setting": "ไม่สามารถอ่านการตั้งค่าแคชพรอมป์ต์ได้",
+  "Could not confirm the Prompt cache setting": "ไม่สามารถยืนยันการตั้งค่าแคชพรอมป์ต์ได้",
+  "Could not save Prompt cache.": "ไม่สามารถบันทึกการตั้งค่าแคชพรอมป์ต์ได้"
  },
  "her": {
   "Mm—hey, that tickles.": "อืม… นี่ จั๊กจี้นะ",

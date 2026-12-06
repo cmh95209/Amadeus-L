@@ -1759,6 +1759,45 @@ export async function setVertexPriority(on: boolean): Promise<boolean> {
   return data.on;
 }
 
+export interface GeminiCacheSettings {
+  on: boolean;
+  ttl_minutes: number;
+  ttl_options: number[];
+}
+
+/** Explicit context caching for Google Vertex AI and Google Gemini API
+ * (Settings -> Custom Model; off by default). Rejects against an older
+ * backend without the route. */
+export async function getGeminiCache(): Promise<GeminiCacheSettings> {
+  const data = await parseResponse(
+    await fetch(`${API_BASE}/llm/gemini/cache`, { cache: "no-store" })
+  );
+  if (typeof data.on !== "boolean" || typeof data.ttl_minutes !== "number") {
+    throw new Error("Could not read the Prompt cache setting");
+  }
+  const ttl_options = Array.isArray(data.ttl_options)
+    ? data.ttl_options.filter((n: unknown): n is number => typeof n === "number")
+    : [15, 30, 60];
+  return { on: data.on, ttl_minutes: data.ttl_minutes, ttl_options };
+}
+
+export async function setGeminiCache(
+  patch: { on?: boolean; ttl_minutes?: number }
+): Promise<GeminiCacheSettings> {
+  const data = await parseResponse(await fetch(`${API_BASE}/llm/gemini/cache`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  }));
+  if (typeof data.on !== "boolean" || typeof data.ttl_minutes !== "number") {
+    throw new Error("Could not confirm the Prompt cache setting");
+  }
+  const ttl_options = Array.isArray(data.ttl_options)
+    ? data.ttl_options.filter((n: unknown): n is number => typeof n === "number")
+    : [15, 30, 60];
+  return { on: data.on, ttl_minutes: data.ttl_minutes, ttl_options };
+}
+
 /** Make one provider the active brain: the address comes from the table
  * (a custom address may ride along), and - when given - the model name is
  * saved with it. Omitting the model keeps today's "no model yet" behaviour. */

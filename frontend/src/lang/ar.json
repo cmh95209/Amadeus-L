@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "بدّل إلى وضع التفاعل الطبيعي لإعادة محاولة هذه اللمسة.",
+ "error.touch_retry_requires_natural": "بدّل إلى وضع التفاعل الطبيعي لإعادة محاولة هذه اللمسة.",
  "page": {
   "Tap to hear her": "اضغط لسماعها",
   "Loading her voice...": "جارٍ تحميل صوتها...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — مهذب ({1}-san)",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — لطيف / حنون ({1}-chan)",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — \"سينباي\" مازح ({1}-senpai)",
-  "様 — over-the-top formal ({1}-sama)": "様 — رسمي بشكل مبالغ ({1}-sama)"
+  "様 — over-the-top formal ({1}-sama)": "様 — رسمي بشكل مبالغ ({1}-sama)",
+  "Prompt cache": "ذاكرة التخزين المؤقت للأوامر",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "تُبقي أوامر أماديوس جاهزة على خادم Google لخفض تكلفة الإدخال المتكرر بنحو 80%.",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "تُفرض رسوم تخزين بسيطة بالدقيقة أثناء التفعيل. يتم تجاوزها تلقائيًا مع النماذج التي تعتمد التخزين التلقائي فقط.",
+  "Keep cache for": "الاحتفاظ بالذاكرة المؤقتة لمدة",
+  "Longer timers avoid recreating the cache during short breaks.": "المؤقتات الأطول تتجنب إعادة إنشاء الذاكرة المؤقتة أثناء الاستراحات القصيرة.",
+  "{1} minutes": "{1} دقيقة",
+  "Could not read the Prompt cache setting": "تعذر قراءة إعداد ذاكرة التخزين المؤقت",
+  "Could not confirm the Prompt cache setting": "تعذر تأكيد إعداد ذاكرة التخزين المؤقت",
+  "Could not save Prompt cache.": "تعذر حفظ إعداد ذاكرة التخزين المؤقت."
  },
  "her": {
   "Mm—hey, that tickles.": "همم... مهلاً، هذا يدغدغني.",

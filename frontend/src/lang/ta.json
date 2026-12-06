@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "இந்தத் தொடுதலை மீண்டும் முயற்சிக்க இயல்பு முறைக்கு மாறவும்.",
+ "error.touch_retry_requires_natural": "இந்தத் தொடுதலை மீண்டும் முயற்சிக்க இயல்பு முறைக்கு மாறவும்.",
  "page": {
   "Tap to hear her": "அவள் குரலைக் கேட்கத் தட்டவும்",
   "Loading her voice...": "அவள் குரல் ஏற்றப்படுகிறது...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — மரியாதையாக ({1}-san)",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — அழகாக / அன்பாக ({1}-chan)",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — விளையாட்டான \"சென்பாய்\" ({1}-senpai)",
-  "様 — over-the-top formal ({1}-sama)": "様 — மிகையான மரியாதை ({1}-sama)"
+  "様 — over-the-top formal ({1}-sama)": "様 — மிகையான மரியாதை ({1}-sama)",
+  "Prompt cache": "ப்ராம்ட் கேஷ்",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "மீண்டும் அனுப்பும் உள்ளீட்டு செலவை ~80% குறைக்க Amadeus ப்ராம்ட்டை Google சர்வரில் தயாராக வைத்திருக்கும்.",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "செயலில் இருக்கும்போது நிமிடத்திற்கு சிறிய சேமிப்புக் கட்டணம் உண்டு. தானியங்கி கேஷ் மட்டுமே உள்ள மாடல்களில் தானாகத் தவிர்க்கப்படும்.",
+  "Keep cache for": "கேஷ் வைத்திருக்கும் நேரம்",
+  "Longer timers avoid recreating the cache during short breaks.": "நீண்ட நேரம் வைத்திருந்தால் சிறிய இடைவேளைகளில் கேஷை மீண்டும் உருவாக்கத் தேவையில்லை.",
+  "{1} minutes": "{1} நிமிடங்கள்",
+  "Could not read the Prompt cache setting": "ப்ராம்ட் கேஷ் அமைப்பைப் படிக்க முடியவில்லை",
+  "Could not confirm the Prompt cache setting": "ப்ராம்ட் கேஷ் அமைப்பை உறுதிப்படுத்த முடியவில்லை",
+  "Could not save Prompt cache.": "ப்ராம்ட் கேஷைச் சேமிக்க முடியவில்லை."
  },
  "her": {
   "Mm—hey, that tickles.": "ம்… ஏய், கூச்சமாக இருக்கிறது.",

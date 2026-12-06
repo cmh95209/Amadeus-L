@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "Переключитесь в естественный режим, чтобы повторить это касание.",
+ "error.touch_retry_requires_natural": "Переключитесь в естественный режим, чтобы повторить это касание.",
  "page": {
   "Tap to hear her": "Нажмите, чтобы услышать её",
   "Loading her voice...": "Загрузка её голоса...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — вежливо ({1}-сан)",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — мило / ласково ({1}-тян)",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — шутливое «сэмпай» ({1}-сэмпай)",
-  "様 — over-the-top formal ({1}-sama)": "様 — чрезмерно официально ({1}-сама)"
+  "様 — over-the-top formal ({1}-sama)": "様 — чрезмерно официально ({1}-сама)",
+  "Prompt cache": "Кэш промпта",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "Держит промпт Amadeus готовым на сервере Google, снижая затраты на повторный ввод примерно на 80%.",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "Небольшая поминутная плата за хранение, пока кэш активен. Автоматически пропускается для моделей только с автокэшем.",
+  "Keep cache for": "Хранить кэш",
+  "Longer timers avoid recreating the cache during short breaks.": "Более длительный таймер позволяет не пересоздавать кэш при коротких паузах.",
+  "{1} minutes": "{1} мин",
+  "Could not read the Prompt cache setting": "Не удалось прочитать настройку кэша промпта",
+  "Could not confirm the Prompt cache setting": "Не удалось подтвердить настройку кэша промпта",
+  "Could not save Prompt cache.": "Не удалось сохранить настройку кэша промпта."
  },
  "her": {
   "Mm—hey, that tickles.": "М-м… Эй, щекотно же.",

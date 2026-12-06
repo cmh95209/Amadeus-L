@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "このタッチをやり直すには、自然モードに切り替えてください。",
+ "error.touch_retry_requires_natural": "このタッチをやり直すには、自然モードに切り替えてください。",
  "page": {
   "Tap to hear her": "タップして声を聞く",
   "Loading her voice...": "声を読み込み中...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — 丁寧（{1}さん）",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — かわいい / 親愛（{1}ちゃん）",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — ちゃめっ気のある「先輩」（{1}先輩）",
-  "様 — over-the-top formal ({1}-sama)": "様 — 大げさに丁寧（{1}様）"
+  "様 — over-the-top formal ({1}-sama)": "様 — 大げさに丁寧（{1}様）",
+  "Prompt cache": "プロンプトキャッシュ",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "アマデウスのプロンプトを Google のサーバー上に保持し、繰り返しの入力コストを約 80% 削減します。",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "有効中は分単位のわずかな保管料がかかります。自動キャッシュのみのモデルでは自動でスキップされます。",
+  "Keep cache for": "キャッシュの保持時間",
+  "Longer timers avoid recreating the cache during short breaks.": "保持時間を長めにすると、短い休憩のたびにキャッシュを作り直さずに済みます。",
+  "{1} minutes": "{1} 分",
+  "Could not read the Prompt cache setting": "プロンプトキャッシュ設定を読み込めませんでした",
+  "Could not confirm the Prompt cache setting": "プロンプトキャッシュ設定を確認できませんでした",
+  "Could not save Prompt cache.": "プロンプトキャッシュを保存できませんでした。"
  },
  "her": {
   "Mm—hey, that tickles.": "んっ……ちょっと、くすぐったいんだけど。",

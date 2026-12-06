@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "Mude para o modo Natural para tentar este toque novamente.",
+ "error.touch_retry_requires_natural": "Mude para o modo Natural para tentar este toque novamente.",
  "page": {
   "Tap to hear her": "Toque para ouvi-la",
   "Loading her voice...": "Carregando a voz dela...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — educado ({1}-san)",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — fofo / carinhoso ({1}-chan)",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — \"senpai\" brincalhão ({1}-senpai)",
-  "様 — over-the-top formal ({1}-sama)": "様 — formal demais ({1}-sama)"
+  "様 — over-the-top formal ({1}-sama)": "様 — formal demais ({1}-sama)",
+  "Prompt cache": "Cache de prompt",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "Mantém o prompt da Amadeus pronto no servidor do Google para cortar em ~80% o custo de entrada repetida.",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "Pequena taxa de armazenamento por minuto enquanto ativo. Ignorado automaticamente em modelos que só usam cache automático.",
+  "Keep cache for": "Manter cache por",
+  "Longer timers avoid recreating the cache during short breaks.": "Tempos mais longos evitam recriar o cache durante pausas curtas.",
+  "{1} minutes": "{1} minutos",
+  "Could not read the Prompt cache setting": "Não foi possível ler a configuração de cache de prompt",
+  "Could not confirm the Prompt cache setting": "Não foi possível confirmar a configuração de cache de prompt",
+  "Could not save Prompt cache.": "Não foi possível salvar o cache de prompt."
  },
  "her": {
   "Mm—hey, that tickles.": "Hum… Ei, isso faz cócegas.",

@@ -257,6 +257,7 @@ memory data in an issue, log paste or test fixture.
 | `providers.py` | the provider list in Settings, per-provider keys and connection tests using each provider's reply format |
 | `vertex_auth.py` | Google Vertex AI sign-in (service-account JSON -> short-lived token) |
 | `vertex_priority.py` | the Vertex "Priority" switch (request headers) |
+| `gemini_cache.py` | explicit context caching for Google Vertex AI and Gemini API (`cachedContents` + native `:generateContent`, TTL refresh, fallback) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |
 | `reply_errors.py` | plain error messages when a reply cannot be completed |
 | `builtin_llm.py` | talking to the built-in model (mode, file choice, fixed alias) |

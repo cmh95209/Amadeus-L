@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "इस स्पर्श को फिर से आज़माने के लिए प्राकृतिक मोड पर जाएँ।",
+ "error.touch_retry_requires_natural": "इस स्पर्श को फिर से आज़माने के लिए प्राकृतिक मोड पर जाएँ।",
  "page": {
   "Tap to hear her": "उसे सुनने के लिए टैप करें",
   "Loading her voice...": "उसकी आवाज़ लोड हो रही है...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — विनम्र ({1}-san)",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — प्यारा / स्नेह भरा ({1}-chan)",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — मज़ाकिया \"सेनपाई\" ({1}-senpai)",
-  "様 — over-the-top formal ({1}-sama)": "様 — हद से ज़्यादा औपचारिक ({1}-sama)"
+  "様 — over-the-top formal ({1}-sama)": "様 — हद से ज़्यादा औपचारिक ({1}-sama)",
+  "Prompt cache": "प्रॉम्प्ट कैश",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "दोहराए जाने वाले इनपुट खर्च को ~80% तक कम करने के लिए Amadeus का प्रॉम्प्ट Google सर्वर पर तैयार रखता है।",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "चालू रहने पर प्रति मिनट छोटा स्टोरेज शुल्क लगता है। केवल ऑटोमैटिक कैशिंग वाले मॉडल पर यह अपने-आप छूट जाता है।",
+  "Keep cache for": "कैश रखने का समय",
+  "Longer timers avoid recreating the cache during short breaks.": "लंबा समय चुनने से छोटे ब्रेक के दौरान कैश दोबारा नहीं बनाना पड़ता।",
+  "{1} minutes": "{1} मिनट",
+  "Could not read the Prompt cache setting": "प्रॉम्प्ट कैश सेटिंग पढ़ी नहीं जा सकी",
+  "Could not confirm the Prompt cache setting": "प्रॉम्प्ट कैश सेटिंग की पुष्टि नहीं हो सकी",
+  "Could not save Prompt cache.": "प्रॉम्प्ट कैश सहेजा नहीं जा सका।"
  },
  "her": {
   "Mm—hey, that tickles.": "हूँ... अरे, गुदगुदी हो रही है।",

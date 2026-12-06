@@ -1,5 +1,5 @@
 {
-  "error.touch_retry_requires_natural": "Beralih ke mode Natural untuk mencoba lagi sentuhan ini.",
+ "error.touch_retry_requires_natural": "Beralih ke mode Natural untuk mencoba lagi sentuhan ini.",
  "page": {
   "Tap to hear her": "Ketuk untuk mendengarnya",
   "Loading her voice...": "Memuat suaranya...",
@@ -1247,7 +1247,16 @@
   "さん — polite ({1}-san)": "さん — sopan ({1}-san)",
   "ちゃん — cute / affectionate ({1}-chan)": "ちゃん — imut / sayang ({1}-chan)",
   "先輩 — playful \"senior\" ({1}-senpai)": "先輩 — \"senpai\" bercanda ({1}-senpai)",
-  "様 — over-the-top formal ({1}-sama)": "様 — terlalu formal ({1}-sama)"
+  "様 — over-the-top formal ({1}-sama)": "様 — terlalu formal ({1}-sama)",
+  "Prompt cache": "Cache prompt",
+  "Keeps Amadeus's prompt ready on Google's server to cut repeat input costs by ~80%.": "Menyimpan prompt Amadeus siap pakai di server Google untuk memangkas biaya input berulang ~80%.",
+  "Small per-minute storage fee while active. Automatically skipped on models that only use automatic caching.": "Biaya penyimpanan kecil per menit saat aktif. Otomatis dilewati pada model yang hanya mendukung cache otomatis.",
+  "Keep cache for": "Simpan cache selama",
+  "Longer timers avoid recreating the cache during short breaks.": "Durasi lebih lama menghindari pembuatan ulang cache saat jeda singkat.",
+  "{1} minutes": "{1} menit",
+  "Could not read the Prompt cache setting": "Tidak dapat membaca pengaturan cache prompt",
+  "Could not confirm the Prompt cache setting": "Tidak dapat mengonfirmasi pengaturan cache prompt",
+  "Could not save Prompt cache.": "Tidak dapat menyimpan cache prompt."
  },
  "her": {
   "Mm—hey, that tickles.": "Hm... Hei, geli.",

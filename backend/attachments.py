@@ -430,8 +430,10 @@ def pending(ids) -> list:
     clean = sorted({int(i) for i in ids or [] if isinstance(i, int) and not isinstance(i, bool)})
     if not clean:
         return []
-    return store.attachments_where("message_id IS NULL AND id IN (" + ",".join("?" * len(clean))
-                                   + ")", clean)
+    return store.attachments_where(
+        "message_id IS NULL AND COALESCE(detached, 0) = 0 AND id IN (" + ",".join("?" * len(clean)) + ")",
+        clean,
+    )
 
 
 def claim(ids, message_id: int, conversation_id: int) -> list:
@@ -474,7 +476,7 @@ def claim(ids, message_id: int, conversation_id: int) -> list:
             chars, tokens = reads.get(r["id"], (None, None))
             c.execute("UPDATE attachments SET message_id = ?, conversation_id = ?, on_desk = 1, "
                       "chat_no = ?, turn = ?, read_chars = ?, read_tokens = ? "
-                      "WHERE id = ? AND message_id IS NULL",
+                      "WHERE id = ? AND message_id IS NULL AND COALESCE(detached, 0) = 0",
                       (int(message_id), conv, top[r["kind"]], turn, chars, tokens, r["id"]))
         conn.commit()
     finally:
@@ -535,7 +537,9 @@ def cleanup_unsent(now=None) -> int:
     conn = store._connect_db()
     try:
         c = conn.cursor()
-        files = store._delete_attachments(c, "message_id IS NULL AND created_at < ?", (cutoff,))
+        files = store._delete_attachments(
+            c, "message_id IS NULL AND COALESCE(detached, 0) = 0 AND created_at < ?", (cutoff,),
+        )
         gone = c.rowcount
         known = set()
         for row in c.execute("SELECT path, thumb, original, kind, id FROM attachments").fetchall():
@@ -594,8 +598,9 @@ def room_tokens(conversation_id=None, waiting: bool = True, skip=()) -> int:
     are not counted. Can be negative."""
     conv = store.load_active_conversation() if conversation_id is None else int(conversation_id)
     budget = store.effective_context_budget()
-    rows = desk(conv) + (store.attachments_where("conversation_id = ? AND message_id IS NULL",
-                                                 (conv,)) if waiting else [])
+    rows = desk(conv) + (store.attachments_where(
+        "conversation_id = ? AND message_id IS NULL AND COALESCE(detached, 0) = 0", (conv,)
+    ) if waiting else [])
     skip = set(skip or ())
     return budget - _text_floor(budget) - sum(_cost(r) for r in rows if r["id"] not in skip)
 
@@ -2099,7 +2104,8 @@ def missing_picture_note(text: str, conv: int, has_any_shown: bool):
     text = text or ""
     pic_word = bool(_PIC_WORD_RE.search(text))
     showing = bool(_SHOWING_RE.search(text))
-    waiting = bool(store.attachments_where("conversation_id = ? AND message_id IS NULL", (int(conv),)))
+    waiting = bool(store.attachments_where(
+        "conversation_id = ? AND message_id IS NULL AND COALESCE(detached, 0) = 0", (int(conv),)))
     if waiting and (pic_word or showing):
         return NOT_SENT_NOTE
     if (pic_word or showing) and _last_line_is_reaction(conv):
@@ -2949,7 +2955,9 @@ def may_comment_on_withdraw(conversation_id) -> bool:
     conv = int(conversation_id)
     if load_reaction_setting() == REACT_OFF:
         return False
-    if store.attachments_where("conversation_id = ? AND message_id IS NULL", (conv,)):
+    if store.attachments_where(
+        "conversation_id = ? AND message_id IS NULL AND COALESCE(detached, 0) = 0", (conv,)
+    ):
         return False
     conn = store._connect_db()
     try:

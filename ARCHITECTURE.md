@@ -332,8 +332,8 @@ memory data in an issue, log paste or test fixture.
 | `audio/SpeechPlayer.ts`, `audio/voicePacing.ts`, `audio/voiceDiagnostics.ts`, `audio/replayVoice.ts` | playing her voice smoothly, waking Web Audio, Tap-to-hear fallback, Replay handling and playback diagnostics |
 | `greetingFlow.ts` | placing greetings and the status bar text (`deriveFooter`) |
 | `attachments.ts`, `useAttachments.ts` | pictures, documents, videos in the composer |
-| `gallery.ts`, `components/GalleryModal.tsx` | main-toolbar Gallery modal: category tabs, chat filter, Amadeus labels, pagination, detached cleanup |
-| `chatSearch.ts`, `searchHighlight.ts`, `components/ChatSearchBar.tsx` | Telegram/WhatsApp-style chat search bar, match highlighting, and cross-chat / meaning results |
+| `gallery.ts`, `components/GalleryModal.tsx`, `components/ViewerActions.tsx`, `modalFocus.ts` | main-toolbar Gallery modal: category tabs, chat filter, Amadeus labels, pagination, detached cleanup, viewer navigation, and modal focus trapping |
+| `chatSearch.ts`, `searchHighlight.ts`, `searchCaseFold.ts`, `components/ChatSearchBar.tsx` | Telegram/WhatsApp-style chat search bar, Unicode case-folding highlight matcher, and cross-chat / meaning results |
 | `components/DeleteMessageDialog.tsx` | in-app confirmation dialog when deleting a message that has attachments (keep-in-Gallery choice) |
 | `sources.ts`, `components/SourcesBar.tsx` | the "where this came from" chips |
 | `providers.ts`, `components/ModelPicker.tsx` | Settings: model provider and model |

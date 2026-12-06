@@ -41,16 +41,20 @@ def _count_occurrences(text: str, needle: str) -> int:
 
 
 def _make_snippet(text: str, needle: str = "") -> str:
-    clean = " ".join((text or "").split())
+    clean = (text or "").strip()
     if not clean:
         return ""
     if len(clean) <= SNIPPET_MAX_CHARS:
         return clean
     if not needle:
         return clean[:SNIPPET_MAX_CHARS - 1].rstrip() + "…"
-    pos = clean.lower().find(needle.lower())
-    if pos < 0:
-        pos = min(len(clean), max(0, clean.casefold().find(needle)))
+    folded_pos = clean.casefold().find(needle)
+    pos = 0
+    if folded_pos >= 0:
+        for pos, character in enumerate(clean):
+            folded_pos -= len(character.casefold())
+            if folded_pos < 0:
+                break
     start = max(0, pos - SNIPPET_CONTEXT_CHARS)
     end = min(len(clean), start + SNIPPET_MAX_CHARS)
     if end - start < SNIPPET_MAX_CHARS and start > 0:
@@ -125,8 +129,9 @@ def _active_messages(conversation_id=None) -> list[dict]:
             "conversation_id": conv_id,
             "conversation_title": conv_titles.get(conv_id, ""),
             "role": role,
-            "content": content or "",
-            "japanese": (japanese or "").strip() if role == "assistant" else "",
+            # The vector index hashes the original SQLite values, including NULL and whitespace.
+            "content": content,
+            "japanese": japanese,
             "created_at": created_at or "",
             "is_touch": touch is not None,
             "is_greeting": bool(greeting),
@@ -150,8 +155,8 @@ def _attachment_match(row: dict, needle: str) -> str:
 
 
 def _keyword_hit(row: dict, needle: str) -> dict | None:
-    content = row["content"]
-    japanese = row["japanese"]
+    content = row["content"] or ""
+    japanese = (row["japanese"] or "").strip() if row["role"] == "assistant" else ""
     c_hits = _count_occurrences(content, needle)
     j_hits = _count_occurrences(japanese, needle)
     att_hit = _attachment_match(row, needle)

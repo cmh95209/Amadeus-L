@@ -837,10 +837,10 @@ def remove_attachment(attachment_id):
     out = {"status": "ok", "result": result}
     # ?react=1: a card taken back after her reaction to it - she notices it
     # in her own words (MH 2026-10-27). Never blocks the removal itself.
-    if (result == "deleted" and not (row or {}).get("detached")
+    if (result == "deleted" and row is not None and row.get("message_id") is None and not row.get("detached")
             and request.args.get("react") == "1"
             and chatgpt_llm.background_allowed() and has_api_key()):
-        conv = (row or {}).get("conversation_id")
+        conv = row.get("conversation_id")
         try:
             line = None if reply_jobs.current(conv) else chat.generate_withdraw_reaction(
                 row, conv, client=client_context.request_device(request.args.get("client"), request.headers))

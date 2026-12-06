@@ -4202,6 +4202,10 @@ mark.search-hit.active {
   margin-top: 8px;
 }
 
+.viewer-jump-notice {
+  flex-basis: 100%;
+}
+
 .viewer-meta-chips {
   display: flex;
   flex-wrap: wrap;

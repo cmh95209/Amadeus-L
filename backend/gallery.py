@@ -154,6 +154,8 @@ def list_items(
         ui["gallery_category"] = item_cat
         if not message_exists:
             ui["message_id"] = None
+            ui["detached"] = True
+            ui["on_desk"] = False
 
     return {
         "status": "ok",
@@ -181,6 +183,8 @@ def delete_item(attachment_id: int, *, allow_attached: bool = False) -> dict | N
         c = conn.cursor()
         store._ensure_messages_table(c)
         store._ensure_attachments_table(c)
+        conn.commit()
+        c.execute("BEGIN IMMEDIATE")
         row = c.execute(
             "SELECT a.id, a.message_id, COALESCE(a.detached, 0), m.id "
             "FROM attachments a LEFT JOIN messages m ON m.id = a.message_id "

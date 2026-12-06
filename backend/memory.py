@@ -4400,7 +4400,7 @@ def delete_message(message_id: int, *, paired_ids=None, keep_attachments: bool =
     _commit_history_mutation(conn, conv if touch is None else None)
     conn.close()
     remove_attachment_files(files)
-    if touch and paired_ids is not None:
+    if paired_ids is not None and (touch is not None or len(ids) > 1):
         paired_ids.extend(ids)
     return True
 

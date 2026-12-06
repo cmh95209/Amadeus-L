@@ -15,18 +15,20 @@ export function DocumentViewer({
   onNext,
   positionLabel,
   onShowInChat,
+  jumpNotice,
   showOriginalDeleted,
   onDeleteDetached,
   deleting,
 }: { doc: PictureInfo; onClose: () => void } & ViewerNavProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<DocumentView | null>(null);
   const [problem, setProblem] = useState("");
 
   useEffect(() => {
     closeButton.current?.focus();
   }, [doc.id]);
-  useViewerKeys(onClose, onPrev, onNext);
+  useViewerKeys(modalRef, onClose, onPrev, onNext);
 
   useEffect(() => {
     let live = true;
@@ -42,7 +44,7 @@ export function DocumentViewer({
   const label = shown.amadeus_label || (shown.number != null ? `Document ${shown.number}` : "");
   const title = [label, shown.name].filter(Boolean).join(" - ");
   return (
-    <div className="picture-viewer document-viewer" role="dialog" aria-modal="true" aria-label={title || "Document"}
+    <div ref={modalRef} tabIndex={-1} className="picture-viewer document-viewer" role="dialog" aria-modal="true" aria-label={title || "Document"}
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <ViewerNavArrows onPrev={onPrev} onNext={onNext} />
       <article>
@@ -64,6 +66,7 @@ export function DocumentViewer({
             item={shown}
             positionLabel={positionLabel}
             onShowInChat={onShowInChat}
+            jumpNotice={jumpNotice}
             showOriginalDeleted={showOriginalDeleted}
             onDeleteDetached={onDeleteDetached}
             deleting={deleting}

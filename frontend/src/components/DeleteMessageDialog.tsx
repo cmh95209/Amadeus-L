@@ -1,4 +1,20 @@
 import { useEffect, useRef, useState } from "react";
+import { trapModalTab } from "../modalFocus";
+
+export type DeleteAttachmentKind = "picture" | "video" | "document" | "mixed";
+
+const ATTACHMENT_NOTE = {
+  picture: "This message has 1 attached picture.",
+  video: "This message has 1 attached video.",
+  document: "This message has 1 attached document.",
+};
+
+const REPLY_OPTION: Record<DeleteAttachmentKind, string> = {
+  picture: "Also delete her reply about this picture",
+  video: "Also delete her reply about this video",
+  document: "Also delete her reply about this document",
+  mixed: "Also delete her reply about these files",
+};
 
 export type DeleteAttachmentChoice = {
   deleteAttachments: boolean;
@@ -8,14 +24,14 @@ export type DeleteAttachmentChoice = {
 /** Small in-app dialog when deleting a message that has attachments (Option 1A). */
 export function DeleteMessageDialog({
   attachmentCount,
-  kindLabel,
+  kind,
   hasHerReply,
   busy,
   onConfirm,
   onCancel,
 }: {
   attachmentCount: number;
-  kindLabel: string;
+  kind: DeleteAttachmentKind;
   hasHerReply: boolean;
   busy?: boolean;
   onConfirm: (choice: DeleteAttachmentChoice) => void;
@@ -24,10 +40,15 @@ export function DeleteMessageDialog({
   const [deleteAttachments, setDeleteAttachments] = useState(true);
   const [deleteHerReply, setDeleteHerReply] = useState(false);
   const cancelRef = useRef<HTMLButtonElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     cancelRef.current?.focus();
+  }, []);
+
+  useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (modalRef.current) trapModalTab(event, modalRef.current);
       if (event.key === "Escape" && !busy) {
         event.preventDefault();
         event.stopPropagation();
@@ -45,10 +66,12 @@ export function DeleteMessageDialog({
       onMouseDown={() => { if (!busy) onCancel(); }}
     >
       <div
+        ref={modalRef}
         className="modal delete-dialog"
         role="dialog"
         aria-modal="true"
         aria-labelledby="delete-message-title"
+        tabIndex={-1}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="modal-heading">
@@ -65,7 +88,9 @@ export function DeleteMessageDialog({
         </div>
 
         <p className="delete-dialog-note">
-          This message has {attachmentCount} attached {plural ? "files" : kindLabel}.
+          {plural || kind === "mixed"
+            ? `This message has ${attachmentCount} attached files.`
+            : ATTACHMENT_NOTE[kind]}
         </p>
 
         <label className="delete-dialog-check">
@@ -76,9 +101,11 @@ export function DeleteMessageDialog({
             onChange={(event) => setDeleteAttachments(event.target.checked)}
           />
           <span>
-            Also delete {plural ? "its attached files" : "the attached file"} from Gallery
+            {plural ? "Also delete its attached files from Gallery" : "Also delete the attached file from Gallery"}
             <small className="delete-dialog-hint">
-              Uncheck to keep {plural ? "them" : "it"} in Gallery (marked as original message deleted).
+              {plural
+                ? "Uncheck to keep them in Gallery (marked as original message deleted)."
+                : "Uncheck to keep it in Gallery (marked as original message deleted)."}
             </small>
           </span>
         </label>
@@ -91,7 +118,7 @@ export function DeleteMessageDialog({
               disabled={busy}
               onChange={(event) => setDeleteHerReply(event.target.checked)}
             />
-            <span>Also delete her reply about this {kindLabel}</span>
+            <span>{REPLY_OPTION[kind]}</span>
           </label>
         )}
 

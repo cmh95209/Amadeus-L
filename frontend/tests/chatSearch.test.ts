@@ -35,6 +35,11 @@ assert.deepEqual(splitHighlightRuns("வணக்கம் நண்பரே", 
 ]);
 
 assert.deepEqual(splitHighlightRuns("No match here", ""), [{ text: "No match here", hit: false }]);
+assert.deepEqual(splitHighlightRuns("📍 Straße", "STRASSE"), [
+  { text: "📍 ", hit: false },
+  { text: "Straße", hit: true },
+]);
+assert.deepEqual(splitHighlightRuns("ß", "s"), [{ text: "ß", hit: true }]);
 
 // Arrow stepping wrap-around
 assert.equal(stepMatchIndex(0, 5, -1), 4);

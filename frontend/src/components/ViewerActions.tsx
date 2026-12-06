@@ -1,14 +1,17 @@
 import { useEffect } from "react";
+import type { RefObject } from "react";
 
 import { absoluteUrl } from "../attachments";
 import type { PictureInfo } from "../attachments";
 import { formatBytes } from "../gallery";
+import { trapModalTab } from "../modalFocus";
 
 export type ViewerNavProps = {
   onPrev?: () => void;
   onNext?: () => void;
   positionLabel?: string;
   onShowInChat?: () => void;
+  jumpNotice?: string;
   showOriginalDeleted?: boolean;
   onDeleteDetached?: () => void;
   deleting?: boolean;
@@ -16,9 +19,11 @@ export type ViewerNavProps = {
 
 /** Keyboard handler for full-screen viewers: Esc closes ONLY the viewer (capture phase),
  *  Left/Right flip through Gallery neighbors when available. */
-export function useViewerKeys(onClose: () => void, onPrev?: () => void, onNext?: () => void) {
+export function useViewerKeys(modalRef: RefObject<HTMLDivElement | null>, onClose: () => void,
+  onPrev?: () => void, onNext?: () => void) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (modalRef.current) trapModalTab(event, modalRef.current);
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
@@ -37,7 +42,7 @@ export function useViewerKeys(onClose: () => void, onPrev?: () => void, onNext?:
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [onClose, onPrev, onNext]);
+  }, [modalRef, onClose, onPrev, onNext]);
 }
 
 export function ViewerNavArrows({ onPrev, onNext }: { onPrev?: () => void; onNext?: () => void }) {
@@ -73,12 +78,13 @@ export function ViewerActionBar({
   item,
   positionLabel,
   onShowInChat,
+  jumpNotice,
   showOriginalDeleted,
   onDeleteDetached,
   deleting,
 }: { item: PictureInfo } & Pick<
   ViewerNavProps,
-  "positionLabel" | "onShowInChat" | "showOriginalDeleted" | "onDeleteDetached" | "deleting"
+  "positionLabel" | "onShowInChat" | "jumpNotice" | "showOriginalDeleted" | "onDeleteDetached" | "deleting"
 >) {
   const downloadHref = absoluteUrl(item.original_url || item.url);
   const sizeText = formatBytes(item.bytes);
@@ -141,6 +147,7 @@ export function ViewerActionBar({
           </button>
         )}
       </div>
+      {jumpNotice && <p className="settings-error viewer-jump-notice" role="status">{jumpNotice}</p>}
     </div>
   );
 }

@@ -150,6 +150,31 @@ class GalleryTests(unittest.TestCase):
         self.assertEqual(del_resp.status_code, 409)
         self.assertEqual(len(self.client.get("/gallery").get_json()["items"]), 1)
 
+    def test_attachment_delete_removes_detached_file_without_reaction(self):
+        pic_id, msg_id = self._send_picture("detached.jpg")
+        file_path = attachments.file_path(pic_id)
+        self.assertTrue(store.delete_message(msg_id, keep_attachments=True))
+
+        with patch.object(api, "has_api_key") as check_key:
+            response = self.client.delete(f"/attachments/{pic_id}?react=1")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.get_json(), {"status": "ok", "result": "deleted"})
+        check_key.assert_not_called()
+        self.assertIsNone(attachments.get(pic_id))
+        self.assertFalse(os.path.exists(file_path))
+        self.assertEqual(self.client.get("/gallery").get_json()["items"], [])
+
+    def test_delete_reply_reports_all_removed_versions(self):
+        _, question = self._send_picture()
+        older = store.append_message("assistant", "An older reply", conversation_id=1, reply_to=question)
+        newer = store.append_message("assistant", "A newer reply", conversation_id=1, reply_to=question)
+        with patch.object(api, "_unlink_voice") as cleanup:
+            response = self.client.delete(f"/memory/{older}")
+        self.assertEqual(response.status_code, 200)
+        self.assertCountEqual(response.get_json()["deleted_ids"], [older, newer])
+        self.assertCountEqual([call.args[0] for call in cleanup.call_args_list], [older, newer])
+        self.assertTrue(store.message_row_exists(question))
+
     def test_pagination_and_sort_orders(self):
         p1, _ = self._send_picture("small.jpg", conv=1)
         p2, _ = self._send_picture("big.jpg", conv=1)

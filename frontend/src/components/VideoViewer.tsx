@@ -15,18 +15,20 @@ export function VideoViewer({
   onNext,
   positionLabel,
   onShowInChat,
+  jumpNotice,
   showOriginalDeleted,
   onDeleteDetached,
   deleting,
 }: { video: PictureInfo; onClose: () => void } & ViewerNavProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
   const [view, setView] = useState<VideoView | null>(null);
   const [problem, setProblem] = useState("");
 
   useEffect(() => {
     closeButton.current?.focus();
   }, [video.id]);
-  useViewerKeys(onClose, onPrev, onNext);
+  useViewerKeys(modalRef, onClose, onPrev, onNext);
 
   // Still being prepared / speech still being written: ask again until done.
   useEffect(() => {
@@ -60,7 +62,7 @@ export function VideoViewer({
   const failed = view?.video?.state === "failed";
   const note = view ? speechNote(view) : "";
   return (
-    <div className="picture-viewer document-viewer video-viewer" role="dialog" aria-modal="true"
+    <div ref={modalRef} tabIndex={-1} className="picture-viewer document-viewer video-viewer" role="dialog" aria-modal="true"
       aria-label={title || "Video"}
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <ViewerNavArrows onPrev={onPrev} onNext={onNext} />
@@ -72,6 +74,7 @@ export function VideoViewer({
             item={shown}
             positionLabel={positionLabel}
             onShowInChat={onShowInChat}
+            jumpNotice={jumpNotice}
             showOriginalDeleted={showOriginalDeleted}
             onDeleteDetached={onDeleteDetached}
             deleting={deleting}

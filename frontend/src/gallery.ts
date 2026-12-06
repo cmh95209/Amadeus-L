@@ -98,22 +98,20 @@ export function formatBytes(bytes: number | null | undefined): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-const MONTH_NAMES = [
-  "January", "February", "March", "April", "May", "June",
-  "July", "August", "September", "October", "November", "December",
-];
-
 export function monthKey(createdAt: string | null | undefined): string {
   const match = String(createdAt || "").match(/^(\d{4})-(\d{2})/);
   return match ? `${match[1]}-${match[2]}` : "unknown";
 }
 
-export function formatMonthLabel(key: string): string {
+export function formatMonthLabel(key: string, locale = "en"): string {
   const match = key.match(/^(\d{4})-(\d{2})$/);
   if (!match) return "Earlier";
-  const idx = Number(match[2]) - 1;
-  const name = MONTH_NAMES[idx];
-  return name ? `${name} ${match[1]}` : key;
+  const month = Number(match[2]);
+  if (month < 1 || month > 12) return key;
+  const date = new Date(`${key}-01T00:00:00Z`);
+  return new Intl.DateTimeFormat(locale, {
+    calendar: "gregory", timeZone: "UTC", month: "long", year: "numeric",
+  }).format(date);
 }
 
 export function groupGalleryByMonth(items: GalleryItem[]): { key: string; label: string; items: GalleryItem[] }[] {

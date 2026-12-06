@@ -503,21 +503,26 @@ def release(message_id: int) -> None:
 
 
 def remove(attachment_id) -> str:
-    """The user's X: a card not sent yet is deleted ("deleted"); a sent one
-    only leaves her desk ("off_desk") - it stays in the message it came with.
-    "" when there is no such attachment."""
-    row = get(attachment_id)
-    if row is None:
-        return ""
+    """Delete unsent or detached files, or take a sent file off her desk.
+
+    Return "deleted", "off_desk", or "" when there is no such attachment.
+    """
+    attachment_id = int(attachment_id)
     conn = store._connect_db()
     try:
         c = conn.cursor()
-        if row["message_id"] is None:
-            files = store._delete_attachments(c, "id = ?", (row["id"],))
+        store._ensure_attachments_table(c)
+        conn.commit()
+        c.execute("BEGIN IMMEDIATE")
+        row = c.execute("SELECT message_id FROM attachments WHERE id = ?", (attachment_id,)).fetchone()
+        if row is None:
+            return ""
+        if row[0] is None:
+            files = store._delete_attachments(c, "id = ?", (attachment_id,))
             conn.commit()
             store.remove_attachment_files(files)
             return "deleted"
-        c.execute("UPDATE attachments SET on_desk = 0 WHERE id = ?", (row["id"],))
+        c.execute("UPDATE attachments SET on_desk = 0 WHERE id = ?", (attachment_id,))
         conn.commit()
         return "off_desk"
     finally:

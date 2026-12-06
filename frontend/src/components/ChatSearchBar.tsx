@@ -61,7 +61,12 @@ export function ChatSearchBar({
 
   const hasQuery = query.trim().length > 0;
   const notice = mode === "meaning" ? meaningNoticeText(meaningStatus) : "";
-  const showDropdown = hasQuery && (scope === "all" || mode === "meaning") && results.length > 0;
+  const showDropdown = hasQuery && !searching && (scope === "all" || mode === "meaning") && results.length > 0;
+  const chronological = scope === "chat" && mode === "keyword";
+  const prevTitle = mode === "meaning" ? "Previous result (Shift+Enter)"
+    : chronological ? "Older match (Enter)" : "Newer match (Shift+Enter)";
+  const nextTitle = mode === "meaning" ? "Next result (Enter)"
+    : chronological ? "Newer match (Shift+Enter)" : "Older match (Enter)";
 
   let counterText = "";
   if (hasQuery) {
@@ -87,16 +92,16 @@ export function ChatSearchBar({
             aria-label="Search messages"
             onChange={(event) => onQueryChange(event.target.value)}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === "Escape") {
                 event.preventDefault();
                 onClose();
               } else if (event.key === "Enter") {
                 event.preventDefault();
-                if (results.length === 0) return;
+                if (results.length === 0 || searching) return;
                 // In single-chat keyword mode (ordered oldest -> newest, starting at newest),
                 // Enter steps backward to older matches like Telegram/WhatsApp.
-                const newestFirstInChat = scope === "chat" && mode === "keyword";
-                if (newestFirstInChat) {
+                if (chronological) {
                   if (event.shiftKey) onNext();
                   else onPrev();
                 } else {
@@ -129,9 +134,9 @@ export function ChatSearchBar({
             <button
               type="button"
               className="ghost-button chat-search-arrow"
-              disabled={results.length === 0}
-              aria-label="Previous match"
-              title={mode === "meaning" ? "Previous result (Shift+Enter)" : "Older match (Shift+Enter)"}
+              disabled={results.length === 0 || searching}
+              aria-label={prevTitle}
+              title={prevTitle}
               onClick={onPrev}
             >
               ▲
@@ -139,9 +144,9 @@ export function ChatSearchBar({
             <button
               type="button"
               className="ghost-button chat-search-arrow"
-              disabled={results.length === 0}
-              aria-label="Next match"
-              title={mode === "meaning" ? "Next result (Enter)" : "Newer match (Enter)"}
+              disabled={results.length === 0 || searching}
+              aria-label={nextTitle}
+              title={nextTitle}
               onClick={onNext}
             >
               ▼

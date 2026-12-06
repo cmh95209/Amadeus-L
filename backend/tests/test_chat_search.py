@@ -117,10 +117,14 @@ class ChatSearchTests(unittest.TestCase):
             self.assertEqual([r["id"] for r in res["results"]], [m2])
 
         # Online -> merges exact keyword match (m2) and semantic match (m1)
-        active = {r["id"]: r for r in chat_search._active_messages(1)}
+        conn = store._connect_db()
+        try:
+            indexed = {r["id"]: r for r in transcript_vector_index.source_rows(conn, [m1, m2])}
+        finally:
+            conn.close()
         fake_hits = {
-            m1: (transcript_vector_index.content_hash(active[m1]), 0.72),
-            m2: (transcript_vector_index.content_hash(active[m2]), 0.81),
+            m1: (transcript_vector_index.content_hash(indexed[m1]), 0.72),
+            m2: (transcript_vector_index.content_hash(indexed[m2]), 0.81),
         }
         fake_job = SimpleNamespace(hits=lambda _excluded: fake_hits, status="ok")
         with patch.object(transcript_vector_index, "begin_query", return_value=fake_job):
@@ -129,6 +133,29 @@ class ChatSearchTests(unittest.TestCase):
             self.assertEqual([r["id"] for r in res["results"]], [m2, m1])
             self.assertEqual(res["results"][0]["match_kind"], "both")
             self.assertEqual(res["results"][1]["match_kind"], "meaning")
+
+    def test_meaning_hash_matches_index_for_null_and_whitespace_japanese(self):
+        user = store.append_message("user", "Look at that comet", conversation_id=1)
+        japanese = "  彗星が見えるね。\n"
+        assistant = store.append_message("assistant", "I see it too", conversation_id=1, japanese=japanese)
+        conn = store._connect_db()
+        try:
+            indexed = {r["id"]: r for r in transcript_vector_index.source_rows(conn, [user, assistant])}
+        finally:
+            conn.close()
+        self.assertIsNone(indexed[user]["japanese"])
+        self.assertEqual(indexed[assistant]["japanese"], japanese)
+
+        digests = {mid: transcript_vector_index.content_hash(row) for mid, row in indexed.items()}
+        active = {r["id"]: r for r in chat_search._active_messages(1)}
+        self.assertEqual({mid: transcript_vector_index.content_hash(active[mid]) for mid in digests}, digests)
+        fake_hits = {user: (digests[user], 0.85), assistant: (digests[assistant], 0.80)}
+        fake_job = SimpleNamespace(hits=lambda _excluded: fake_hits, status="ok")
+        with patch.object(transcript_vector_index, "begin_query", return_value=fake_job):
+            res = chat_search.search("astronomy", conversation_id=1, mode="meaning")
+        self.assertEqual(res["meaning_status"], "ok")
+        self.assertEqual([(r["id"], r["match_kind"]) for r in res["results"]],
+                         [(user, "meaning"), (assistant, "meaning")])
 
 
 if __name__ == "__main__":

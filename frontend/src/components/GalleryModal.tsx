@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import type { Conversation } from "../api";
 import { absoluteUrl, isDocument, isVideo, pagesText } from "../attachments";
@@ -10,9 +10,12 @@ import {
   fetchGallery,
   fileExtensionBadge,
   formatBytes,
+  formatMonthLabel,
   groupGalleryByMonth,
 } from "../gallery";
 import type { GalleryCategory, GalleryCounts, GalleryItem, GallerySort } from "../gallery";
+import { currentLanguage, subscribe } from "../i18n";
+import { trapModalTab } from "../modalFocus";
 import { PlayMark } from "./PictureStrip";
 
 const EMPTY_COUNTS: GalleryCounts = { all: 0, photos: 0, videos: 0, documents: 0, media: 0 };
@@ -22,6 +25,7 @@ export function GalleryModal({
   conversations,
   viewerOpen,
   reloadToken,
+  jumpNotice,
   onClose,
   onOpenItem,
   onShowInChat,
@@ -31,8 +35,9 @@ export function GalleryModal({
   conversations: Conversation[];
   viewerOpen: boolean;
   reloadToken: number;
+  jumpNotice: string;
   onClose: () => void;
-  onOpenItem: (item: GalleryItem, list: GalleryItem[], index: number) => void;
+  onOpenItem: (item: GalleryItem, list: GalleryItem[]) => void;
   onShowInChat: (item: GalleryItem) => void;
   onItemsChanged?: (items: GalleryItem[]) => void;
 }) {
@@ -49,19 +54,37 @@ export function GalleryModal({
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const modalRef = useRef<HTMLDivElement>(null);
+  const moreRequest = useRef<AbortController | null>(null);
+  const itemsChanged = useRef(onItemsChanged);
+
+  useLayoutEffect(() => {
+    itemsChanged.current = onItemsChanged;
+  }, [onItemsChanged]);
+
+  function cancelLoadMore() {
+    moreRequest.current?.abort();
+    moreRequest.current = null;
+  }
 
   useEffect(() => {
-    modalRef.current?.focus();
-  }, []);
+    if (viewerOpen) return;
+    const modal = modalRef.current;
+    if (!modal) return;
+    if (!modal.contains(document.activeElement)) modal.focus();
+    const onKey = (event: KeyboardEvent) => trapModalTab(event, modal);
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [viewerOpen]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(queryInput), GALLERY_FILTER_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [queryInput]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const controller = new AbortController();
     setLoading(true);
+    setLoadingMore(false);
     setError("");
     fetchGallery(
       {
@@ -75,25 +98,34 @@ export function GalleryModal({
       controller.signal,
     )
       .then((res) => {
+        if (controller.signal.aborted) return;
         setItems(res.items);
         setCounts(res.counts);
         setTotal(res.total);
         setHasMore(res.has_more);
-        onItemsChanged?.(res.items);
+        itemsChanged.current?.(res.items);
       })
       .catch((err) => {
         if (controller.signal.aborted) return;
+        setItems([]);
+        setHasMore(false);
         setError(err instanceof Error ? err.message : "Could not load gallery");
       })
       .finally(() => {
         if (!controller.signal.aborted) setLoading(false);
       });
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      cancelLoadMore();
+    };
   }, [scopeConvId, category, debouncedQuery, sort, reloadToken]);
 
   async function loadMore() {
-    if (loadingMore || !hasMore) return;
+    if (loading || moreRequest.current || !hasMore || queryInput !== debouncedQuery) return;
+    const controller = new AbortController();
+    moreRequest.current = controller;
     setLoadingMore(true);
+    setError("");
     try {
       const res = await fetchGallery({
         conversationId: scopeConvId,
@@ -102,27 +134,28 @@ export function GalleryModal({
         sort,
         offset: items.length,
         limit: GALLERY_PAGE_SIZE,
-      });
+      }, controller.signal);
+      if (controller.signal.aborted) return;
       const next = [...items, ...res.items];
       setItems(next);
       setCounts(res.counts);
       setTotal(res.total);
       setHasMore(res.has_more);
-      onItemsChanged?.(next);
+      itemsChanged.current?.(next);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not load more files");
+      if (!controller.signal.aborted) {
+        setError(err instanceof Error ? err.message : "Could not load more files");
+      }
     } finally {
-      setLoadingMore(false);
+      if (moreRequest.current === controller) {
+        moreRequest.current = null;
+        setLoadingMore(false);
+      }
     }
   }
 
-  const indexById = useMemo(() => {
-    const map = new Map<number, number>();
-    items.forEach((item, idx) => map.set(item.id, idx));
-    return map;
-  }, [items]);
-
   const groups = useMemo(() => groupGalleryByMonth(items), [items]);
+  const language = useSyncExternalStore(subscribe, currentLanguage);
   const showingAllChats = scopeConvId === null;
 
   return (
@@ -157,6 +190,7 @@ export function GalleryModal({
               value={scopeConvId == null ? "all" : String(scopeConvId)}
               onChange={(event) => {
                 const value = event.target.value;
+                cancelLoadMore();
                 setScopeConvId(value === "all" ? null : Number(value));
               }}
             >
@@ -186,7 +220,11 @@ export function GalleryModal({
                 type="button"
                 className={`gallery-tab${category === tab.value ? " active" : ""}`}
                 aria-pressed={category === tab.value}
-                onClick={() => setCategory(tab.value)}
+                onClick={() => {
+                  if (tab.value === category) return;
+                  cancelLoadMore();
+                  setCategory(tab.value);
+                }}
               >
                 <span>{tab.label}</span>
                 <span className="gallery-tab-count">{counts[tab.value] ?? 0}</span>
@@ -201,13 +239,20 @@ export function GalleryModal({
               value={queryInput}
               placeholder="Filter by name, caption, or label (e.g. Picture 3)…"
               aria-label="Filter gallery"
-              onChange={(event) => setQueryInput(event.target.value)}
+              onChange={(event) => {
+                cancelLoadMore();
+                setLoadingMore(false);
+                setQueryInput(event.target.value);
+              }}
             />
             <select
               className="gallery-select gallery-sort"
               aria-label="Sort gallery"
               value={sort}
-              onChange={(event) => setSort(event.target.value as GallerySort)}
+              onChange={(event) => {
+                cancelLoadMore();
+                setSort(event.target.value as GallerySort);
+              }}
             >
               {GALLERY_SORTS.map((opt) => (
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -217,6 +262,7 @@ export function GalleryModal({
         </div>
 
         <div className="gallery-body">
+          {jumpNotice && !viewerOpen && <p className="settings-error" role="status">{jumpNotice}</p>}
           {error && <p className="settings-error" role="alert">{error}</p>}
 
           {loading ? (
@@ -232,17 +278,20 @@ export function GalleryModal({
           ) : (
             <>
               {groups.map((group) => {
-                const docItems = group.items.filter((item) => isDocument(item));
-                const mediaItems = group.items.filter((item) => !isDocument(item));
-                const pureDocs = category === "documents";
+                // Keep the server's sort order while giving adjacent media their grid.
+                const runs: GalleryItem[][] = [];
+                for (const item of group.items) {
+                  const run = runs.at(-1);
+                  if (run && isDocument(run[0]) === isDocument(item)) run.push(item);
+                  else runs.push([item]);
+                }
                 return (
-                  <section key={group.key} className="gallery-group">
-                    <h4 className="gallery-group-title">{group.label}</h4>
+                  <section key={group.items[0].id} className="gallery-group">
+                    <h4 className="gallery-group-title">{language === "en" ? group.label : formatMonthLabel(group.key, language)}</h4>
 
-                    {!pureDocs && mediaItems.length > 0 && (
-                      <div className="gallery-grid">
-                        {mediaItems.map((item) => {
-                          const idx = indexById.get(item.id) ?? 0;
+                    {runs.map((run) => !isDocument(run[0]) ? (
+                      <div key={run[0].id} className="gallery-grid">
+                        {run.map((item) => {
                           const thumb = absoluteUrl(
                             item.media_type === "sticker"
                               ? (item.original_url || item.url || item.thumb_url)
@@ -259,7 +308,7 @@ export function GalleryModal({
                                 className="gallery-tile-open"
                                 title={[item.amadeus_label, item.name, item.caption].filter(Boolean).join(" — ")}
                                 aria-label={`Open ${item.amadeus_label || item.name}`}
-                                onClick={() => onOpenItem(item, items, idx)}
+                                onClick={() => onOpenItem(item, items)}
                               >
                                 <div className="gallery-tile-media">
                                   {thumb ? (
@@ -285,9 +334,9 @@ export function GalleryModal({
                                     {[
                                       showingAllChats ? item.conversation_title : "",
                                       formatBytes(item.bytes),
-                                      item.detached ? "Message deleted" : "",
                                     ].filter(Boolean).join(" · ")}
                                   </span>
+                                  {item.detached && <span className="gallery-tile-sub">Message deleted</span>}
                                 </div>
                               </button>
                               {item.message_exists && item.message_id != null && (
@@ -305,18 +354,15 @@ export function GalleryModal({
                           );
                         })}
                       </div>
-                    )}
-
-                    {docItems.length > 0 && (
-                      <div className="gallery-docs">
-                        {docItems.map((item) => {
-                          const idx = indexById.get(item.id) ?? 0;
+                    ) : (
+                      <div key={run[0].id} className="gallery-docs">
+                        {run.map((item) => {
                           return (
                             <div key={item.id} className="gallery-doc-row">
                               <button
                                 type="button"
                                 className="gallery-doc-open"
-                                onClick={() => onOpenItem(item, items, idx)}
+                                onClick={() => onOpenItem(item, items)}
                               >
                                 <span className="gallery-doc-ext" aria-hidden="true">
                                   {fileExtensionBadge(item.name)}
@@ -330,13 +376,15 @@ export function GalleryModal({
                                     {item.on_desk && <span className="gallery-desk-inline">On desk</span>}
                                     {item.detached && <span className="gallery-deleted-inline">Message deleted</span>}
                                   </span>
-                                  <span className="gallery-doc-sub" translate="no">
-                                    {[
-                                      item.pages != null ? pagesText(item) : "",
-                                      formatBytes(item.bytes),
-                                      showingAllChats ? item.conversation_title : "",
-                                      item.created_at,
-                                    ].filter(Boolean).join(" · ")}
+                                  <span className="gallery-doc-sub">
+                                    {item.pages != null && <span>{pagesText(item)} · </span>}
+                                    <span translate="no">
+                                      {[
+                                        formatBytes(item.bytes),
+                                        showingAllChats ? item.conversation_title : "",
+                                        item.created_at,
+                                      ].filter(Boolean).join(" · ")}
+                                    </span>
                                   </span>
                                   {item.caption && (
                                     <span className="gallery-doc-caption" translate="no">{item.caption}</span>
@@ -360,7 +408,7 @@ export function GalleryModal({
                           );
                         })}
                       </div>
-                    )}
+                    ))}
                   </section>
                 );
               })}
@@ -370,7 +418,7 @@ export function GalleryModal({
                   <button
                     type="button"
                     className="ghost-button"
-                    disabled={loadingMore}
+                    disabled={loadingMore || queryInput !== debouncedQuery}
                     onClick={() => void loadMore()}
                   >
                     {loadingMore ? "Loading…" : `Load more (${items.length} of ${total})`}

@@ -410,12 +410,14 @@ function reactionFrom(data: Record<string, unknown> | undefined | null): Reactio
  *  after your message (hold-on line, the reply and all its versions) up to
  *  your next message. Greetings / attach reactions are their own lines. */
 export function herReplyIds(messages: { id?: number; role: string; is_greeting?: boolean;
-  is_touch?: boolean; version_ids?: number[] }[], index: number): number[] {
+  is_touch?: boolean; reply_to?: number; version_ids?: number[] }[], index: number): number[] {
+  const questionId = messages[index]?.id;
   const ids: number[] = [];
   for (let i = index + 1; i < messages.length; i++) {
     const m = messages[i];
     if (m.is_touch) continue;
     if (m.role === "user" || m.is_greeting) break;
+    if (m.reply_to != null && m.reply_to !== questionId) continue;
     for (const id of m.version_ids?.length ? m.version_ids : m.id != null ? [m.id] : []) {
       if (!ids.includes(id)) ids.push(id);
     }

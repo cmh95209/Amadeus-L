@@ -38,7 +38,7 @@ import { VideoViewer } from "./components/VideoViewer";
 import { GalleryModal } from "./components/GalleryModal";
 import { ChatSearchBar } from "./components/ChatSearchBar";
 import { DeleteMessageDialog } from "./components/DeleteMessageDialog";
-import type { DeleteAttachmentChoice } from "./components/DeleteMessageDialog";
+import type { DeleteAttachmentChoice, DeleteAttachmentKind } from "./components/DeleteMessageDialog";
 import { deleteGalleryFile } from "./gallery";
 import type { GalleryItem } from "./gallery";
 import {
@@ -685,8 +685,9 @@ export default function App() {
   const [viewerPicture, setViewerPicture] = useState<PictureInfo | null>(null);
   const [viewerSource, setViewerSource] = useState<"bubble" | "gallery" | "other">("other");
   const [viewerGalleryList, setViewerGalleryList] = useState<GalleryItem[]>([]);
-  const [viewerGalleryIndex, setViewerGalleryIndex] = useState(-1);
+  const viewerGalleryIndex = viewerGalleryList.findIndex((item) => item.id === viewerPicture?.id);
   const [galleryOpen, setGalleryOpen] = useState(false);
+  const [jumpNotice, setJumpNotice] = useState("");
   const [galleryReloadToken, setGalleryReloadToken] = useState(0);
   const [deletingGalleryFile, setDeletingGalleryFile] = useState(false);
 
@@ -694,7 +695,7 @@ export default function App() {
   const [deleteDialog, setDeleteDialog] = useState<{
     message: MemoryMessage;
     hers: number[];
-    kindLabel: string;
+    kind: DeleteAttachmentKind;
   } | null>(null);
   const [deleteDialogBusy, setDeleteDialogBusy] = useState(false);
 
@@ -1068,6 +1069,7 @@ export default function App() {
     setSearchError("");
     searchConversations(q, { conversationId: searchTargetConvId, mode: searchMode }, controller.signal)
       .then((res) => {
+        if (controller.signal.aborted) return;
         setSearchResults(res.results);
         setSearchTotal(res.total);
         setSearchTruncated(res.truncated);
@@ -1110,6 +1112,7 @@ export default function App() {
     const targetIndex = visibleMessages.findIndex((m) => m.id === target.messageId);
     if (targetIndex < 0) {
       pendingJumpRef.current = null;
+      suppressAutoScrollRef.current = false;
       setStatus("That message is no longer in this chat");
       return;
     }
@@ -3226,18 +3229,19 @@ export default function App() {
   }
 
   async function switchConversation(id: number, options?: { quiet?: boolean }) {
-    if (id === activeConvId || sessionsBusy || loading) return;
-    resetTouchScope();
+    if (id === displayedConvIdRef.current) return true;
+    if (sessionsBusy || loading || loadingRef.current) return false;
     // Captured BEFORE the switch: once the target is activated the backend
     // can no longer tell which tab the user came from.
     const previousId = activeConvId;
-    characterRef.current?.stopSpeech("chat_switch");
     setSessionsBusy(true);
     setStatus("Switching conversation...");
     try {
+      resetTouchScope();
+      characterRef.current?.stopSpeech("chat_switch");
+      const fresh = await getMemory(id);
       await activateConversation(id);
       setEditingId(null);
-      const fresh = await getMemory(id);
       showConversation(id);
       setMessages(fresh);
       setStatus("Online");
@@ -3246,8 +3250,10 @@ export default function App() {
       if (!options?.quiet) {
         void fireSwitchGreeting(id, previousId);
       }
+      return true;
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Could not switch conversations");
+      return false;
     } finally {
       setSessionsBusy(false);
     }
@@ -3468,12 +3474,14 @@ export default function App() {
     const index = messages.indexOf(message);
     const hers = message.role === "user" && message.attachments?.length && index >= 0
       ? herReplyIds(messages, index) : [];
-    const kindLabel = message.attachments?.every(isDocument) ? "document"
-      : message.attachments?.every(isVideo) ? "video" : "picture";
     // Messages with attachments open one in-app dialog so you can choose
     // whether to keep their files in Gallery (Option 1A).
     if (message.role === "user" && message.attachments?.length) {
-      setDeleteDialog({ message, hers, kindLabel });
+      const kinds = new Set(message.attachments.map((item) =>
+        isDocument(item) ? "document" : isVideo(item) ? "video" : "picture",
+      ));
+      const kind = kinds.size === 1 ? kinds.values().next().value ?? "mixed" : "mixed";
+      setDeleteDialog({ message, hers, kind });
       return;
     }
     if (!window.confirm("Remove this message from the conversation?")) return;
@@ -3498,13 +3506,14 @@ export default function App() {
     setDeleteDialogBusy(true);
     try {
       const keepAttachments = !choice.deleteAttachments;
-      const removed = new Set(await deleteMessage(message.id, keepAttachments));
-      for (const id of choice.deleteHerReply ? hers : []) await deleteMessage(id);
-      if (choice.deleteHerReply || (message.total_versions ?? 1) > 1) {
-        setMessages(await getMemory(displayedConvIdRef.current));
-      } else {
-        setMessages((current) => current.filter((m) => m.id == null || !removed.has(m.id)));
+      const removed = new Set<number>();
+      // Delete the reply while its original user row still separates legacy reply groups.
+      for (const id of choice.deleteHerReply ? hers : []) {
+        if (removed.has(id)) continue;
+        (await deleteMessage(id)).forEach((deletedId) => removed.add(deletedId));
       }
+      (await deleteMessage(message.id, keepAttachments)).forEach((id) => removed.add(id));
+      setMessages((current) => current.filter((m) => m.id == null || !removed.has(m.id)));
       void pictures.refreshDesk();
       void refreshConversations();
       setGalleryReloadToken((n) => n + 1);
@@ -3516,36 +3525,42 @@ export default function App() {
       setDeleteDialog(null);
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Could not remove the message");
+      const conv = displayedConvIdRef.current;
+      const fresh = await getMemory(conv).catch(() => null);
+      if (fresh && displayedConvIdRef.current === conv) {
+        setMessages(fresh);
+        setDeleteDialog((current) => current && {
+          ...current,
+          hers: current.hers.filter((id) => fresh.some((row) => row.id === id || row.version_ids?.includes(id))),
+        });
+      }
     } finally {
       setDeleteDialogBusy(false);
     }
   }
 
   function closeViewer() {
+    setJumpNotice("");
     setViewerPicture(null);
     setViewerSource("other");
     setViewerGalleryList([]);
-    setViewerGalleryIndex(-1);
   }
 
   function openBubblePicture(picture: PictureInfo) {
     setViewerSource("bubble");
     setViewerGalleryList([]);
-    setViewerGalleryIndex(-1);
     setViewerPicture(picture);
   }
 
   function openDeskPicture(picture: PictureInfo) {
     setViewerSource("other");
     setViewerGalleryList([]);
-    setViewerGalleryIndex(-1);
     setViewerPicture(picture);
   }
 
-  function openGalleryPicture(item: GalleryItem, list: GalleryItem[], index: number) {
+  function openGalleryPicture(item: GalleryItem, list: GalleryItem[]) {
     setViewerSource("gallery");
     setViewerGalleryList(list);
-    setViewerGalleryIndex(index);
     setViewerPicture(item);
   }
 
@@ -3553,22 +3568,34 @@ export default function App() {
     if (viewerSource !== "gallery" || viewerGalleryList.length === 0) return;
     const next = viewerGalleryIndex + delta;
     if (next < 0 || next >= viewerGalleryList.length) return;
-    setViewerGalleryIndex(next);
     setViewerPicture(viewerGalleryList[next]);
   }
 
   function jumpToMessage(conversationId: number | null | undefined, messageId: number | null | undefined) {
-    if (messageId == null) return;
+    if (messageId == null) return false;
     const targetConv = conversationId ?? displayedConvIdRef.current ?? activeConvId;
-    if (targetConv == null) return;
+    if (targetConv == null) return false;
+    const crossChat = targetConv !== displayedConvIdRef.current;
+    if (crossChat && (loading || loadingRef.current || sessionsBusy)) {
+      setJumpNotice(sessionsBusy ? "Wait until the current chat finishes switching"
+        : "Wait until she finishes replying before switching chats");
+      return false;
+    }
     closeViewer();
     setGalleryOpen(false);
+    const jump = { conversationId: targetConv, messageId };
     suppressAutoScrollRef.current = true;
-    pendingJumpRef.current = { conversationId: targetConv, messageId };
+    pendingJumpRef.current = jump;
     setJumpSeq((seq) => seq + 1);
-    if (targetConv !== displayedConvIdRef.current) {
-      void switchConversation(targetConv, { quiet: true });
+    if (crossChat) {
+      void switchConversation(targetConv, { quiet: true }).then((switched) => {
+        if (!switched && pendingJumpRef.current === jump) {
+          pendingJumpRef.current = null;
+          suppressAutoScrollRef.current = false;
+        }
+      });
     }
+    return true;
   }
 
   async function handleDeleteDetachedFile(item: PictureInfo) {
@@ -3580,9 +3607,8 @@ export default function App() {
       const nextList = viewerGalleryList.filter((entry) => entry.id !== item.id);
       setGalleryReloadToken((n) => n + 1);
       if (viewerSource === "gallery" && nextList.length > 0) {
-        const nextIdx = Math.min(viewerGalleryIndex, nextList.length - 1);
+        const nextIdx = Math.max(0, Math.min(viewerGalleryIndex, nextList.length - 1));
         setViewerGalleryList(nextList);
-        setViewerGalleryIndex(nextIdx);
         setViewerPicture(nextList[nextIdx]);
       } else {
         closeViewer();
@@ -3596,6 +3622,7 @@ export default function App() {
   }
 
   function closeSearch() {
+    setJumpNotice("");
     setSearchOpen(false);
     setSearchQuery("");
     setSearchDebouncedQuery("");
@@ -3609,8 +3636,7 @@ export default function App() {
   }
 
   function focusSearchHit(hit: SearchHit, index: number) {
-    setSearchActiveIndex(index);
-    jumpToMessage(hit.conversation_id, hit.id);
+    if (jumpToMessage(hit.conversation_id, hit.id)) setSearchActiveIndex(index);
   }
 
   function stepSearch(delta: -1 | 1) {
@@ -4005,6 +4031,7 @@ export default function App() {
               type="button"
               className="ghost-button gallery-button"
               onClick={() => {
+                setJumpNotice("");
                 setGalleryReloadToken((n) => n + 1);
                 setGalleryOpen(true);
               }}
@@ -4038,8 +4065,8 @@ export default function App() {
             total={searchTotal}
             truncated={searchTruncated}
             activeIndex={searchActiveIndex}
-            searching={searchBusy}
-            error={searchError}
+            searching={searchBusy || searchQuery !== searchDebouncedQuery}
+            error={searchError || (!galleryOpen && !viewerPicture ? jumpNotice : "")}
             meaningStatus={searchMeaningStatus}
             onPrev={() => stepSearch(-1)}
             onNext={() => stepSearch(1)}
@@ -5709,15 +5736,12 @@ export default function App() {
           conversations={conversations}
           viewerOpen={viewerPicture !== null}
           reloadToken={galleryReloadToken}
-          onClose={() => setGalleryOpen(false)}
+          jumpNotice={jumpNotice}
+          onClose={() => { setJumpNotice(""); setGalleryOpen(false); }}
           onOpenItem={openGalleryPicture}
           onShowInChat={(item) => jumpToMessage(item.conversation_id, item.message_id)}
           onItemsChanged={(next) => {
-            if (viewerSource === "gallery" && viewerPicture) {
-              setViewerGalleryList(next);
-              const idx = next.findIndex((entry) => entry.id === viewerPicture.id);
-              setViewerGalleryIndex(idx);
-            }
+            if (viewerSource === "gallery" && viewerPicture) setViewerGalleryList(next);
           }}
         />
       )}
@@ -5726,7 +5750,7 @@ export default function App() {
       {deleteDialog && (
         <DeleteMessageDialog
           attachmentCount={deleteDialog.message.attachments?.length ?? 1}
-          kindLabel={deleteDialog.kindLabel}
+          kind={deleteDialog.kind}
           hasHerReply={deleteDialog.hers.length > 0}
           busy={deleteDialogBusy}
           onConfirm={(choice) => void confirmDeleteWithAttachments(choice)}
@@ -5752,6 +5776,7 @@ export default function App() {
           onPrev,
           onNext,
           positionLabel,
+          jumpNotice,
           onShowInChat: canJump
             ? () => jumpToMessage(viewerPicture.conversation_id, viewerPicture.message_id)
             : undefined,

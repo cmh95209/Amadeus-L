@@ -130,6 +130,12 @@ const chatRows = [
 ];
 assert.deepEqual(herReplyIds(chatRows, 0), [2, 3, 4]);
 assert.deepEqual(herReplyIds(chatRows, 3), [6]);
+assert.deepEqual(herReplyIds([
+  { id: 1, role: "user" },
+  { id: 2, role: "user" },
+  { id: 3, role: "assistant", reply_to: 1 },
+  { id: 4, role: "assistant", reply_to: 2 },
+], 1), [4]);
 assert.deepEqual(herReplyIds([{ id: 1, role: "user" }, { id: 2, role: "assistant", is_greeting: true }], 0), []);
 assert.deepEqual(herReplyIds([{ id: 1, role: "user" }], 0), []);
 assert.deepEqual(herReplyIds([

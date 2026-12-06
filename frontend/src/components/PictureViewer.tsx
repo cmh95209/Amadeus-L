@@ -13,21 +13,23 @@ export function PictureViewer({
   onNext,
   positionLabel,
   onShowInChat,
+  jumpNotice,
   showOriginalDeleted,
   onDeleteDetached,
   deleting,
 }: { picture: PictureInfo; onClose: () => void } & ViewerNavProps) {
   const closeButton = useRef<HTMLButtonElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     closeButton.current?.focus();
   }, [picture.id]);
-  useViewerKeys(onClose, onPrev, onNext);
+  useViewerKeys(modalRef, onClose, onPrev, onNext);
 
   const src = absoluteUrl(picture.original_url || picture.url || picture.thumb_url);
   const label = picture.amadeus_label || (picture.number != null ? `Picture ${picture.number}` : "");
   const title = [label, picture.caption || picture.name].filter(Boolean).join(" - ");
   return (
-    <div className="picture-viewer" role="dialog" aria-modal="true" aria-label={title || "Picture"}
+    <div ref={modalRef} tabIndex={-1} className="picture-viewer" role="dialog" aria-modal="true" aria-label={title || "Picture"}
       onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
       <ViewerNavArrows onPrev={onPrev} onNext={onNext} />
       <figure>
@@ -39,6 +41,7 @@ export function PictureViewer({
               item={picture}
               positionLabel={positionLabel}
               onShowInChat={onShowInChat}
+              jumpNotice={jumpNotice}
               showOriginalDeleted={showOriginalDeleted}
               onDeleteDetached={onDeleteDetached}
               deleting={deleting}

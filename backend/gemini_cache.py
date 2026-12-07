@@ -1016,14 +1016,14 @@ def _parse_generate_response(data: dict, endpoint: EndpointInfo) -> ChatResult:
 
 # ---------- public hooks called by llm._ThoughtFreeChatOpenAI ---------------
 
-def _prepare_call(client, messages, stop=None, **kwargs):
+def _prepare_call(client, messages, stop=None, *, ignore_unsupported: bool = False, **kwargs):
     """Build native Gemini pieces from LangChain inputs, or None if ineligible."""
     base_url = str(getattr(client, "openai_api_base", "") or "")
     model = str(getattr(client, "model_name", "") or "")
     endpoint = parse_endpoint(base_url, model, _secret_api_key(client))
     if endpoint is None:
         return None
-    if (endpoint.kind, endpoint.short_model) in _unsupported_models:
+    if not ignore_unsupported and (endpoint.kind, endpoint.short_model) in _unsupported_models:
         return None
     try:
         payload = client._get_request_payload(messages, stop=stop, **kwargs)
@@ -1167,6 +1167,89 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
     if not isinstance(data, dict):
         return None
     return _parse_generate_response(data, endpoint)
+
+
+def try_generate_native_flex(client, messages, stop=None, **kwargs) -> ChatResult | None:
+    """Execute a Vertex AI Flex call via native `:generateContent`.
+
+    Vertex AI rejects Flex headers on its OpenAI-compatible `/chat/completions`
+    endpoint ("Flex API is not supported with chatCompletions API"), but serves
+    Flex (`trafficType: ON_DEMAND_FLEX`, ~50% discount) on native `:generateContent`.
+    Returns ChatResult on success, or None to fall back to the OpenAI-compat path.
+    """
+    prep = _prepare_call(client, messages, stop=stop, ignore_unsupported=True, **kwargs)
+    if prep is None:
+        return None
+    endpoint: EndpointInfo = prep["endpoint"]
+    if endpoint.kind != "vertex":
+        return None
+    job_name = call_log.current_job()
+    tier = google_tier.tier_for(endpoint.base_url, endpoint.short_model, job_name)
+    if tier != "flex":
+        return None
+
+    body: dict[str, Any] = {"contents": prep["merged_contents"]}
+    if prep["system_instruction"]:
+        body["systemInstruction"] = prep["system_instruction"]
+    if prep["tools"]:
+        body["tools"] = prep["tools"]
+    if prep["tool_config"]:
+        body["toolConfig"] = prep["tool_config"]
+    gen_cfg = _build_generation_config(endpoint, prep["payload"], client)
+    if gen_cfg:
+        body["generationConfig"] = gen_cfg
+
+    timeout = kwargs.get("timeout", getattr(client, "request_timeout", 120.0))
+    timeout = max(float(timeout or 0.0), google_tier.FLEX_TIMEOUT_S)
+    left = reply_jobs.remaining()
+    if left is not None:
+        timeout = min(timeout, left) if isinstance(timeout, (int, float)) else left
+    if not isinstance(timeout, (int, float)) or timeout <= 0:
+        timeout = google_tier.FLEX_TIMEOUT_S
+
+    reply_jobs.check_cancelled()
+    try:
+        resp = requests.post(
+            endpoint.generate_url,
+            headers=endpoint.headers(include_priority=True, tier="flex"),
+            json=body,
+            timeout=timeout,
+        )
+        if (resp.status_code in (400, 422)
+                and google_tier.is_tier_rejection(resp.status_code, resp.text)):
+            google_tier.note_rejected(endpoint.base_url, endpoint.short_model, "flex")
+            resp = requests.post(
+                endpoint.generate_url,
+                headers=endpoint.headers(include_priority=False),
+                json=body,
+                timeout=timeout,
+            )
+    except requests.RequestException as exc:
+        reply_jobs.check_cancelled()
+        print(f"[Amadeus] Vertex native Flex network fallback: {type(exc).__name__}")
+        return None
+
+    reply_jobs.check_cancelled()
+
+    if resp.status_code in (429, 503):
+        raise GeminiHttpError(resp.status_code, (resp.text or "")[:300], response=resp)
+
+    if resp.status_code != 200:
+        print(
+            f"[Amadeus] Vertex native Flex fallback (HTTP {resp.status_code}): "
+            f"{(resp.text or '')[:160]}"
+        )
+        return None
+
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+
+    result = _parse_generate_response(data, endpoint)
+    if should_handle(client):
+        maybe_warm(client, messages, stop=stop, **kwargs)
+    return result
 
 
 def maybe_warm(client, messages, stop=None, **kwargs) -> bool:

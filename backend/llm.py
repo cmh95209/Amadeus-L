@@ -785,6 +785,13 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 cached_result = gemini_cache.try_generate(self, messages, stop=stop, **kwargs)
                 if cached_result is not None:
                     return cached_result
+            if (self._amadeus_tier == "flex"
+                    and google_tier.is_vertex_url(self.openai_api_base)):
+                flex_result = gemini_cache.try_generate_native_flex(
+                    self, messages, stop=stop, **kwargs
+                )
+                if flex_result is not None:
+                    return flex_result
             result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
             if self._busy_retry and gemini_cache.should_handle(self):
                 gemini_cache.maybe_warm(self, messages, stop=stop, **kwargs)

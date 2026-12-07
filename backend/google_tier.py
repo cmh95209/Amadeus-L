@@ -121,6 +121,10 @@ def _host_kind(base_url: str) -> str:
     return ""
 
 
+def is_vertex_url(base_url: str) -> bool:
+    return _host_kind(base_url) == "vertex"
+
+
 def _norm_model(model: str) -> str:
     s = str(model or "").strip().lower()
     for prefix in ("google/", "models/"):

@@ -264,6 +264,59 @@ class GoogleTierTests(unittest.TestCase):
         evict.assert_not_called()
         self.assertIsNotNone(out)
 
+    def test_vertex_native_flex_routes_through_generate_content(self):
+        google_tier.save(replies="flex", background="flex")
+        calls = []
+
+        class _Resp:
+            def __init__(self, status_code, body):
+                self.status_code = status_code
+                self._body = body
+                self.text = json.dumps(body)
+
+            def json(self):
+                return self._body
+
+        def fake_post(url, headers=None, json=None, timeout=None):
+            calls.append({"url": url, "headers": dict(headers or {}), "json": dict(json or {}), "timeout": timeout})
+            return _Resp(
+                200,
+                {
+                    "candidates": [{"content": {"parts": [{"text": "flex ok"}]}}],
+                    "usageMetadata": {
+                        "promptTokenCount": 10,
+                        "candidatesTokenCount": 2,
+                        "trafficType": "ON_DEMAND_FLEX",
+                    },
+                },
+            )
+
+        endpoint = gemini_cache.parse_endpoint(
+            "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi",
+            "google/gemini-3.8-flash",
+            "tok",
+        )
+        prep = {
+            "endpoint": endpoint,
+            "payload": {},
+            "system_instruction": {"parts": [{"text": "sys"}]},
+            "merged_contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+            "content_hashes": ("h0",),
+            "tools": None,
+            "tool_config": None,
+            "scope": "scope-1",
+        }
+        with mock.patch.object(gemini_cache, "_prepare_call", return_value=prep), \
+             mock.patch.object(gemini_cache.requests, "post", side_effect=fake_post), \
+             mock.patch.object(gemini_cache, "should_handle", return_value=False):
+            with call_log.tag("summary"):
+                out = gemini_cache.try_generate_native_flex(mock.MagicMock(), [])
+        self.assertIsNotNone(out)
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(calls[0]["url"].endswith(":generateContent"))
+        self.assertEqual(calls[0]["headers"].get("X-Vertex-AI-LLM-Shared-Request-Type"), "flex")
+        self.assertEqual(calls[0]["timeout"], google_tier.FLEX_TIMEOUT_S)
+
 
 class HelperLlmTests(unittest.TestCase):
     def setUp(self):

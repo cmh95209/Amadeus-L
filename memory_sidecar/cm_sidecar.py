@@ -693,6 +693,97 @@ def _sidecar_background_tier() -> str:
     return "priority" if _sidecar_priority_on() else "standard"
 
 
+def _sidecar_vertex_native_flex_url(server: str, model: str) -> Optional[str]:
+    """Convert a Vertex OpenAI-compat endpoint URL into its native :generateContent URL."""
+    m = re.search(r"/projects/([^/]+)/locations/([^/]+)/", str(server or ""))
+    if not m:
+        return None
+    proj, loc = m.group(1), m.group(2)
+    short = str(model or "").strip()
+    if short.startswith("google/"):
+        short = short[len("google/"):]
+    if not short:
+        return None
+    host = "aiplatform.googleapis.com" if loc == "global" else f"{loc}-aiplatform.googleapis.com"
+    return f"https://{host}/v1/projects/{proj}/locations/{loc}/publishers/google/models/{short}:generateContent"
+
+
+def _sidecar_call_vertex_native_flex(
+    server: str, api_key: str, model: str, messages: list,
+    *, temperature: float, max_tokens: Optional[int], level: str,
+):
+    """Run a sidecar Vertex Flex call via native :generateContent (Vertex rejects
+    Flex on /chat/completions). Returns (text, usage_dict) or None to fall back."""
+    url = _sidecar_vertex_native_flex_url(server, model)
+    if not url:
+        return None
+    sys_parts = []
+    contents = []
+    for msg in messages:
+        role = str(msg.get("role") or "user")
+        content = msg.get("content") or ""
+        text = content if isinstance(content, str) else str(content)
+        if role == "system":
+            if text.strip():
+                sys_parts.append({"text": text})
+        else:
+            g_role = "model" if role == "assistant" else "user"
+            if contents and contents[-1]["role"] == g_role:
+                contents[-1]["parts"].append({"text": text})
+            else:
+                contents.append({"role": g_role, "parts": [{"text": text}]})
+    if not contents:
+        return None
+    payload: dict = {"contents": contents}
+    if sys_parts:
+        payload["systemInstruction"] = {"parts": sys_parts}
+    gen_cfg: dict = {}
+    if temperature is not None:
+        gen_cfg["temperature"] = float(temperature)
+    if max_tokens:
+        gen_cfg["maxOutputTokens"] = int(max_tokens)
+    if level in ("low", "medium", "high"):
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": level.upper()}
+    elif level == "off":
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+    if gen_cfg:
+        payload["generationConfig"] = gen_cfg
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        **_SIDECAR_FLEX_HEADERS,
+    }
+    resp = requests.post(url, headers=headers, json=payload, timeout=600.0)
+    if resp.status_code in (429, 503):
+        err = RuntimeError(f"Vertex native Flex HTTP {resp.status_code}: {(resp.text or '')[:200]}")
+        err.status_code = resp.status_code
+        err.response = resp
+        raise err
+    if resp.status_code in (400, 422):
+        msg = (resp.text or "").lower()
+        if any(h in msg for h in _SIDECAR_TIER_REJECT_HINTS):
+            _sidecar_note_tier_rejected(server, model, "flex")
+        return None
+    if resp.status_code != 200:
+        return None
+    data = resp.json()
+    cands = data.get("candidates") or []
+    parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+    text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
+    usage = data.get("usageMetadata") or {}
+    report = None
+    if isinstance(usage, dict) and "promptTokenCount" in usage:
+        report = {
+            "usage": {
+                "prompt_tokens": usage.get("promptTokenCount"),
+                "completion_tokens": (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0),
+                "prompt_tokens_details": {"cached_tokens": usage.get("cachedContentTokenCount") or 0},
+            }
+        }
+    return text, report
+
+
 def _sidecar_tier_headers(server: str, model: str = "") -> dict:
     """Vertex AI service-tier headers for background sidecar learning."""
     if "aiplatform.googleapis.com" not in server:
@@ -874,6 +965,20 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                     body[field] = body.pop("thinking_budget_tokens")
             # A connection can change while the capability probe is waiting.
             ensure_current_provider()
+            # Vertex AI rejects Flex on /chat/completions; use native :generateContent instead.
+            native_flex_fn = globals().get("_sidecar_call_vertex_native_flex")
+            tier_fn = globals().get("_sidecar_background_tier")
+            rej_fn = globals().get("_sidecar_tier_rejected")
+            if ("aiplatform.googleapis.com" in server
+                    and callable(native_flex_fn) and callable(tier_fn)
+                    and tier_fn() == "flex"
+                    and not (callable(rej_fn) and rej_fn(server, self.config.model, "flex"))):
+                native_out = native_flex_fn(
+                    server, self.config.api_key, self.config.model, messages,
+                    temperature=kw["temperature"], max_tokens=kw["max_tokens"], level=level,
+                )
+                if native_out is not None:
+                    return native_out
             try:
                 return self._client.chat.completions.create(
                     extra_body=body, **kw)
@@ -913,6 +1018,10 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 resp = attempt()
             else:
                 resp = _sidecar_call_with_backoff(attempt)
+            if isinstance(resp, tuple) and len(resp) == 2:
+                text_out, report_dict = resp
+                resp = report_dict
+                return text_out or ""
             return resp.choices[0].message.content or ""
         except Exception as exc:
             err_kind = type(exc).__name__

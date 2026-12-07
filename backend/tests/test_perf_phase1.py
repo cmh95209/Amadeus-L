@@ -118,7 +118,7 @@ class SingleCallCloudRoutingTests(unittest.TestCase):
 
         with patch.object(api, "has_api_key", return_value=True), \
              patch.object(chat.store, "load_web_access", return_value=False), \
-             patch.object(api.summary_policy, "is_local_provider", return_value=is_local), \
+             patch.object(api.summary_policy, "is_main_local_provider", return_value=is_local), \
              patch.object(api.display_lang, "get", return_value=lang), \
              patch.object(api.memory, "load_active_conversation", return_value=1), \
              patch.object(api.memory, "load_request_turn", return_value=(None, None)), \

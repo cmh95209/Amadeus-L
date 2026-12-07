@@ -40,6 +40,7 @@ HELPER_JOBS = frozenset({
     "web_reader",
     "name_reading",
     "concerns_seed",
+    "voice_backfill",
     "translation",
 })
 
@@ -50,17 +51,18 @@ BACKGROUND_JOBS = frozenset({
     "summary",
     "sidecar_extract",
     "sidecar_profile_refresh",
+    "doc_summary",
+    "concerns_seed",
+    "voice_backfill",
 })
 
 # User-waiting helper jobs fall back cleanly to the main model if the helper
 # is unavailable or lacks vision (e.g. picture captions on a text-only helper).
 INTERACTIVE_JOBS = frozenset({
     "caption",
-    "doc_summary",
     "web_triage",
     "web_reader",
     "name_reading",
-    "concerns_seed",
     "translation",
 })
 # =============================================================================
@@ -221,10 +223,14 @@ def save(*, mode=None, model=None, server_url=None, api_key=None, clear_key: boo
         raise ValueError(f"Helper mode must be one of: {', '.join(MODES)}")
     new_model = prev["model"] if model is None else str(model or "").strip()
     new_url = prev["server_url"] if server_url is None else str(server_url or "").strip().rstrip("/")
+    url_changed = new_url != prev["server_url"].rstrip("/")
     if clear_key:
         new_key = ""
     elif api_key is not None:
         new_key = str(api_key or "").strip()
+    elif url_changed:
+        # Never forward an old server's API key to a different server URL.
+        new_key = ""
     else:
         new_key = prev["api_key"]
 
@@ -371,8 +377,15 @@ def test_custom_server(server_url: str, api_key: str = "", model: str = "") -> d
         if saved["server_url"].rstrip("/") == url:
             key = saved["api_key"]
     probe = llm.test_server(url, key)
+    models = [
+        m for m in (probe.get("models") or [])
+        if isinstance(m, str) and not (len(key) >= 6 and key in m)
+    ]
+    err = probe.get("error")
+    if isinstance(err, str) and len(key) >= 6 and key in err:
+        err = err.replace(key, "[redacted]")
     if not probe.get("reachable"):
-        return {"ok": False, "models": [], "error": probe.get("error") or "Server not reachable"}
-    if probe.get("error"):
-        return {"ok": False, "models": probe.get("models") or [], "error": probe["error"]}
-    return {"ok": True, "models": probe.get("models") or [], "error": None}
+        return {"ok": False, "models": [], "error": err or "Server not reachable"}
+    if err:
+        return {"ok": False, "models": models, "error": err}
+    return {"ok": True, "models": models, "error": None}

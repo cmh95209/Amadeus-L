@@ -298,6 +298,19 @@ class HelperLlmTests(unittest.TestCase):
             self.assertFalse(helper_llm.uses_builtin())
             self.assertFalse(helper_llm.load_public()["active_for_main"])
 
+        # Changing Helper server URL without passing a new key clears the old key
+        with mock.patch("builtin_llm.active", return_value=False), \
+             mock.patch("builtin_server.load"), \
+             mock.patch("builtin_server.unload"), \
+             mock.patch("llm.reset_llm"):
+            switched = helper_llm.save(
+                mode="custom_server",
+                server_url="http://127.0.0.1:9090/v1",
+                model="other-model",
+            )
+            self.assertFalse(switched["has_key"])
+            self.assertEqual(helper_llm.load_raw()["api_key"], "")
+
     def test_builtin_helper_starts_and_unloads_server_and_blocks_background_if_not_ready(self):
         with mock.patch("builtin_llm.active", return_value=False), \
              mock.patch.object(helper_llm, "builtin_available", return_value=True), \
@@ -350,10 +363,11 @@ class HelperLlmTests(unittest.TestCase):
             helper_llm.save(mode="builtin")
             self.assertFalse(helper_llm.uses_chatgpt())
             self.assertTrue(helper_llm.background_allowed())
-            # summary_policy treats it as local now!
+            # summary_policy treats background summaries as local, while main replies stay cloud!
             with mock.patch("builtin_llm.server_url", return_value="http://127.0.0.1:8091/v1"), \
                  mock.patch("builtin_llm.model_name", return_value="gemma.gguf"):
                 self.assertTrue(summary_policy.is_local_provider())
+                self.assertFalse(summary_policy.is_main_local_provider())
 
     def test_memory_plan_bridge_routes_to_app_for_local_helper_and_uses_chatgpt_helper_model(self):
         with mock.patch("builtin_llm.active", return_value=False), \

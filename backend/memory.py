@@ -2795,7 +2795,7 @@ def _run_summary_burst(key, job, local, quota, provider_key):
             _roll_running = (key, job, interruption)
         try:
             with reply_jobs.background_work(interruption, yield_to_foreground=local):
-                if local and not _local_summary_quiet():
+                if (local or _summary_merger is not None) and not _local_summary_quiet():
                     raise reply_jobs.Cancelled()
                 result = _merge_summary_text(seed, chunk, job.cap, encoding=window.fresh_encoding(job.encoding),
                                              **options)

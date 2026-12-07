@@ -7435,19 +7435,27 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
         except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
             raise
         except Exception as exc:
-            if getattr(exc, "amadeus_retried", False):
+            if helper_llm.effective_mode() != "same":
+                # Configured helper failed at invocation (e.g. offline custom server):
+                # fall back cleanly to the main reply model so the user gets their translation.
+                try:
+                    en = _translate_reply_en(_reply_llm(), jps, context_lines)
+                except Exception:
+                    raise exc
+            elif getattr(exc, "amadeus_retried", False):
                 raise
-            if not _is_rate_limited(exc) or _is_daily_quota_exhausted(exc):
+            elif not _is_rate_limited(exc) or _is_daily_quota_exhausted(exc):
                 raise
-            wait = _translate_retry_wait(exc)
-            print(f"[Amadeus] Voice-first: English line rate-limited (429); "
-                  f"waiting {wait:.0f}s, then retrying once.")
-            turn._set_pending()
-            if wait > reply_jobs.remaining(wait + 1):
-                raise reply_jobs.Deadline("The reply took too long.")
-            time.sleep(wait)
-            reply_jobs.check_cancelled()
-            en = _translate_reply_en(llm, jps, context_lines)
+            else:
+                wait = _translate_retry_wait(exc)
+                print(f"[Amadeus] Voice-first: English line rate-limited (429); "
+                      f"waiting {wait:.0f}s, then retrying once.")
+                turn._set_pending()
+                if wait > reply_jobs.remaining(wait + 1):
+                    raise reply_jobs.Deadline("The reply took too long.")
+                time.sleep(wait)
+                reply_jobs.check_cancelled()
+                en = _translate_reply_en(llm, jps, context_lines)
     except reply_jobs.Cancelled:
         raise
     except Exception as exc:
@@ -8126,7 +8134,7 @@ def backfill_japanese_voice() -> None:
         # Give the local model server up to ~3 minutes to come online.
         for _ in range(9):
             try:
-                llm = _translation_llm()
+                llm = _translation_llm("voice_backfill")
                 break
             except Exception:
                 threading.Event().wait(20)

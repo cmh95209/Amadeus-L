@@ -651,6 +651,29 @@ _SIDECAR_FLEX_HEADERS = {
     "X-Vertex-AI-LLM-Request-Type": "shared",
     "X-Vertex-AI-LLM-Shared-Request-Type": "flex",
 }
+_SIDECAR_REJECTED_TIERS: set[tuple[str, str, str]] = set()
+_SIDECAR_TIER_REJECT_HINTS = (
+    "service_tier", "servicetier", "x-vertex-ai-llm-shared-request-type",
+    "shared-request-type", "flex", "priority",
+)
+
+
+def _sidecar_tier_rejected(server: str, model: str, tier: str) -> bool:
+    if tier not in ("flex", "priority"):
+        return False
+    return (server.rstrip("/").lower(), (model or "").strip().lower(), tier) in _SIDECAR_REJECTED_TIERS
+
+
+def _sidecar_note_tier_rejected(server: str, model: str, tier: str) -> None:
+    if tier in ("flex", "priority"):
+        _SIDECAR_REJECTED_TIERS.add((server.rstrip("/").lower(), (model or "").strip().lower(), tier))
+
+
+def _sidecar_is_tier_rejection(exc) -> bool:
+    if getattr(exc, "status_code", None) not in (400, 422):
+        return False
+    msg = str(exc or "").lower()
+    return any(h in msg for h in _SIDECAR_TIER_REJECT_HINTS)
 
 
 def _sidecar_background_tier() -> str:
@@ -670,11 +693,14 @@ def _sidecar_background_tier() -> str:
     return "priority" if _sidecar_priority_on() else "standard"
 
 
-def _sidecar_tier_headers(server: str) -> dict:
+def _sidecar_tier_headers(server: str, model: str = "") -> dict:
     """Vertex AI service-tier headers for background sidecar learning."""
     if "aiplatform.googleapis.com" not in server:
         return {}
     tier = _sidecar_background_tier()
+    rej_fn = globals().get("_sidecar_tier_rejected")
+    if callable(rej_fn) and rej_fn(server, model, tier):
+        return {}
     if tier == "priority":
         return dict(_SIDECAR_PRIORITY_HEADERS)
     if tier == "flex":
@@ -682,11 +708,14 @@ def _sidecar_tier_headers(server: str) -> dict:
     return {}
 
 
-def _sidecar_tier_body(server: str) -> dict:
+def _sidecar_tier_body(server: str, model: str = "") -> dict:
     """Gemini Developer API service_tier body field for background sidecar learning."""
     if "generativelanguage.googleapis.com" not in server:
         return {}
     tier = _sidecar_background_tier()
+    rej_fn = globals().get("_sidecar_tier_rejected")
+    if callable(rej_fn) and rej_fn(server, model, tier):
+        return {}
     return {"service_tier": tier} if tier in ("flex", "priority") else {}
 
 
@@ -823,9 +852,10 @@ class NonThinkingLLM(OpenAICompatibleLLM):
         body = _reasoning_body(server, level)
         tier_body_fn = globals().get("_sidecar_tier_body")
         if callable(tier_body_fn):
-            body.update(tier_body_fn(server))
+            body.update(tier_body_fn(server, self.config.model))
         tier_hdrs_fn = globals().get("_sidecar_tier_headers")
-        headers = tier_hdrs_fn(server) if callable(tier_hdrs_fn) else _sidecar_priority_headers(server)
+        headers = (tier_hdrs_fn(server, self.config.model)
+                   if callable(tier_hdrs_fn) else _sidecar_priority_headers(server))
         if headers:
             kw["extra_headers"] = headers
 
@@ -851,6 +881,22 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 if getattr(e, "status_code", None) not in (400, 422):
                     raise
                 ensure_current_provider()
+                is_tier_rej = globals().get("_sidecar_is_tier_rejection")
+                had_tier = ("extra_headers" in kw) or ("service_tier" in body)
+                if had_tier and callable(is_tier_rej) and is_tier_rej(e):
+                    tier_now = _sidecar_background_tier()
+                    note_rej = globals().get("_sidecar_note_tier_rejected")
+                    if callable(note_rej):
+                        note_rej(server, self.config.model, tier_now)
+                    tier_free_kw = {k: v for k, v in kw.items() if k != "extra_headers"}
+                    tier_free_body = {k: v for k, v in body.items() if k != "service_tier"}
+                    try:
+                        return self._client.chat.completions.create(
+                            extra_body=tier_free_body, **tier_free_kw)
+                    except Exception as e2:
+                        if getattr(e2, "status_code", None) not in (400, 422):
+                            raise
+                        return self._client.chat.completions.create(**tier_free_kw)
                 plain_kw = {k: v for k, v in kw.items() if k != "extra_headers"}
                 return self._client.chat.completions.create(**plain_kw)
 

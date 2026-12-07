@@ -67,12 +67,30 @@ def current_provider_key() -> tuple[str, str]:
 
 
 def is_local_provider(provider_key=None) -> bool:
-    """True when the active LLM server is local/LAN/built-in."""
+    """True when the effective background/summary LLM server is local/LAN/built-in."""
     import llm
 
     server, _ = current_provider_key() if provider_key is None else provider_key
     if server.startswith("builtin:"):
         return True
+    checker = getattr(llm, "_is_local_host", None)
+    if callable(checker):
+        return bool(checker(server))
+    return server.startswith(("http://localhost", "http://127.0.0.1"))
+
+
+def is_main_local_provider() -> bool:
+    """True when the MAIN reply brain (ignoring any Helper model) is local/built-in."""
+    import builtin_llm
+    import chatgpt_llm
+    import llm
+
+    if chatgpt_llm.active():
+        return False
+    if builtin_llm.active():
+        return True
+    fn = getattr(llm, "_configured_server_url", None)
+    server = fn() if callable(fn) else "http://localhost:8080/v1"
     checker = getattr(llm, "_is_local_host", None)
     if callable(checker):
         return bool(checker(server))

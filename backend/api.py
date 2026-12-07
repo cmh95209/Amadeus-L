@@ -1283,7 +1283,7 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
             not web_on
             and not bool(content.get("voice_early"))
             and display_lang.get() != "ja"
-            and not summary_policy.is_local_provider()
+            and not summary_policy.is_main_local_provider()
         )
         if web_on or single_call_cloud:
             timing_label = ("her reply (web access on, both lines)" if web_on

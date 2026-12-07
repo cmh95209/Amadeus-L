@@ -621,6 +621,7 @@ def _store_descs(pairs, gen: int) -> None:
 def _desc_warm_worker() -> None:
     global _desc_warming
     busy_retries = 0
+    exited_cleanly = False
     try:
         while True:
             with _desc_lock:
@@ -632,6 +633,7 @@ def _desc_warm_worker() -> None:
                         chunk.append(item)
                 if not chunk:
                     _desc_warming = False
+                    exited_cleanly = True
                     return
             got = _embed(chunk, DESC_WARM_TIMEOUT, background=True)
             if got is EMBED_BUSY:
@@ -650,8 +652,9 @@ def _desc_warm_worker() -> None:
             if isinstance(got, list) and len(got) == len(chunk):
                 _store_descs(zip(chunk, got), gen)
     finally:
-        with _desc_lock:
-            _desc_warming = False
+        if not exited_cleanly:
+            with _desc_lock:
+                _desc_warming = False
 
 
 def warm_descriptions(descriptions) -> bool:

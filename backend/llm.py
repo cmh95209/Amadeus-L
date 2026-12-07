@@ -546,10 +546,26 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 tier=self._amadeus_tier,
             )
         if cloud and not self._busy_retry:
-            # The Settings "Test" client: a quick, honest answer, no waiting
-            # (a 429 there reports "rate limited" at once, as before).
-            return self._generate_body(messages, patience_now(), stop,
-                                       run_manager, **kwargs)
+            # The Settings "Test" / single-call client: a quick, honest answer, no 429 waiting,
+            # while still falling back cleanly if Google rejects a requested Flex/Priority tier.
+            try:
+                return self._generate_body(messages, patience_now(), stop,
+                                           run_manager, **kwargs)
+            except Exception as exc:
+                if (self._amadeus_tier != "standard"
+                        and google_tier.is_tier_rejection(exc)):
+                    google_tier.note_rejected(self.openai_api_base, self.model_name, self._amadeus_tier)
+                    fallback = get_llm_for(
+                        self.openai_api_base,
+                        self.openai_api_key.get_secret_value() if hasattr(self.openai_api_key, "get_secret_value") else str(self.openai_api_key or ""),
+                        self.model_name,
+                        reasoning=self._amadeus_reasoning,
+                        builtin=self._amadeus_builtin,
+                        single_call_timeout=self.request_timeout,
+                        tier="standard",
+                    )
+                    return fallback._generate_body(messages, 0.0, stop, run_manager, **kwargs)
+                raise
         if cloud:
             # A "busy" answer (429 / 503) from the cloud provider: wait with
             # backoff and try the whole attempt again (cloud_retry, the

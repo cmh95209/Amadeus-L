@@ -45,6 +45,7 @@ import reply_jobs
 import recall_diag
 import recall_policy
 import call_log
+import cloud_retry
 import summary_policy
 import display_lang
 
@@ -6465,10 +6466,17 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
     _begin_turn_sources(picture_conv)
     _turn.reply_context = message_context   # for her hold-on line
 
-    web_on = store.load_web_access()
+    web_override = getattr(_turn, "web_on", None)
+    web_on = store.load_web_access() if web_override is None else bool(web_override)
     # Local replies use the same Japanese rules with or without web tools.
     plain = _is_local(llm)
     pack_rules = _lang_rules(_PLAIN_RULES_JA if plain else _PACK_RULES)
+    if not plain and isinstance(llm, chatgpt_llm.ChatGPTClient):
+        pack_rules = {**pack_rules, "content": (
+            "Every sentence in assistant_reply_JPS must be natural spoken Japanese from start to finish. "
+            "Understand the user in whichever language they write. Use Japanese grammar and wording "
+            "throughout the voice line, even if the user's language shares characters with Japanese.\n\n"
+            + pack_rules["content"])}
 
     # Character book: her appearance/outfit are NOT in the base prompt (saves ~230
     # tokens every turn). Load them only when the user's latest message asks how
@@ -6560,6 +6568,8 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
             raise
         except Exception as e:
+            if getattr(e, "amadeus_retried", False) or cloud_retry.is_daily_quota(e):
+                raise
             # The server may REJECT a sampling parameter (strict cloud compat
             # layers answer 400 to unknown fields). Remember it for this host,
             # rebuild the client without it, and give the normal path ONE clean
@@ -6571,7 +6581,9 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                     return _out(out)
                 except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
                     raise
-                except Exception:
+                except Exception as retry_exc:
+                    if getattr(retry_exc, "amadeus_retried", False) or cloud_retry.is_daily_quota(retry_exc):
+                        raise
                     pass  # the retry also failed; the ladder below handles it
             # Fallback: if structured output fails, degrade gracefully
             print("[Amadeus] Packed response parse failed:", repr(e))
@@ -6786,6 +6798,8 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
         except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
             raise
         except Exception as e:
+            if getattr(e, "amadeus_retried", False) or cloud_retry.is_daily_quota(e):
+                raise
             # Same ladder as the single-call path, with the JA-only twins: one
             # clean retry after a rejected sampling parameter, one forced
             # AmadeusReply retry, then salvage / honest fallback.
@@ -6797,7 +6811,9 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                         return _out(_jps_of(out))
                 except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
                     raise
-                except Exception:
+                except Exception as retry_exc:
+                    if getattr(retry_exc, "amadeus_retried", False) or cloud_retry.is_daily_quota(retry_exc):
+                        raise
                     pass  # the retry also failed; the ladder below handles it
             print("[Amadeus] Voice-first: packed response parse failed:", repr(e))
             # A local server can drop the connection; force a fresh client before
@@ -6992,6 +7008,8 @@ def _after_picture_turn(conv, user_id, user_text, her_line, her_id=None) -> None
 
     @chatgpt_llm.background_task
     def work():
+        # Voice on the processor: wait so captioning does not compete with speech.
+        voice_gate.wait_quiet()
         try:
             client = _translation_llm() if chatgpt_llm.background_allowed() else None
         except Exception as exc:
@@ -7817,6 +7835,11 @@ def run_trust_rescore() -> None:
         return
     # Voice on the processor: not while she is speaking (voice_gate).
     voice_gate.wait_quiet()
+    if (not summary_policy.is_local_provider()
+            and summary_policy.CLOUD_BUSY_COOLDOWN_S > 0
+            and cloud_retry.recently_busy(summary_policy.CLOUD_BUSY_COOLDOWN_S)):
+        print("[Amadeus] Trust rescore skipped (cloud recently rate-limited)")
+        return
     try:
         recent = store.load_memory_raw(for_learning=True)[-16:]
         if len(recent) < 2:

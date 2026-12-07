@@ -51,6 +51,7 @@ import restart_control
 from update_routes import routes as update_routes
 import speech_text
 import stats
+import summary_policy
 import timing
 import touch_menu
 import touch_reactions
@@ -1275,19 +1276,33 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
         started = timing.now()
         timing.start_reports()
 
-        if chat.store.load_web_access():
+        web_on = bool(chat.store.load_web_access())
+        single_call_cloud = (
+            not web_on
+            and not bool(content.get("voice_early"))
+            and display_lang.get() != "ja"
+            and not summary_policy.is_local_provider()
+        )
+        if web_on or single_call_cloud:
+            timing_label = ("her reply (web access on, both lines)" if web_on
+                            else "her reply (single call, both lines)")
+
             def finish(result):
                 pack, user_id, assistant_id, conv_id = result
-                timing.line_ready(assistant_id, started, "her reply (web access on, both lines)")
+                timing.line_ready(assistant_id, started, timing_label)
                 return _reply_payload(conv_id, user_id, assistant_id,
                                       pack.assistant_reply_ENG, pack.assistant_reply_JPS)
 
             def work():
-                return getOutputPacked(user_input, attachment_ids, **options)
+                chat._turn.web_on = web_on
+                try:
+                    return getOutputPacked(user_input, attachment_ids, **options)
+                finally:
+                    chat._turn.web_on = None
 
-            def live_web(emit):
+            def live_packed(emit):
                 chat._turn.aside_emit = (lambda mid, pack: _emit_aside(emit, mid, pack)
-                                         ) if existing_user_id is None else None
+                                         ) if (web_on and existing_user_id is None) else None
                 try:
                     result = work()
                     reply_jobs.report("preparing_voice")
@@ -1295,10 +1310,17 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
                 finally:
                     chat._turn.aside_emit = None
 
-            response = (_live_reply_stream(job, live_web) if live else
-                        _web_stream(work, finish, with_aside=existing_user_id is None, job=job))
-            handed_off = True
-            return response
+            if live:
+                response = _live_reply_stream(job, live_packed)
+                handed_off = True
+                return response
+            if web_on:
+                response = _web_stream(work, finish, with_aside=existing_user_id is None, job=job)
+                handed_off = True
+                return response
+            with reply_jobs.work(job):
+                result = work()
+            return _sse_response((_sse(finish(result)),))
 
         if live:
             def live_voice(_emit):

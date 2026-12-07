@@ -44,6 +44,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 import builtin_llm
+import call_log
 import memory as store
 import reply_jobs
 import timing
@@ -69,6 +70,11 @@ MIN_PREFIX_TOKENS = 4096
 ROLLOVER_TAIL_TOKENS = 8192
 # Maximum simultaneous live caches kept per backend process (oldest evicted).
 MAX_ACTIVE_CACHES = 3
+
+# Only interactive conversation jobs may create or extend explicit caches.
+# Background/one-off jobs (summary, trust_feelings, attach_reaction, etc.)
+# must never pay cache-creation cost or evict the active reply cache.
+WARM_JOBS = frozenset({"reply", "greeting"})
 
 # HTTP timeouts for control-plane cache calls (never block foreground chat).
 CREATE_TIMEOUT_S = 30.0
@@ -1143,6 +1149,8 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
 def maybe_warm(client, messages, stop=None, **kwargs) -> bool:
     """After a normal uncached call succeeds, warm an explicit cache in the
     background if the reusable prefix meets MIN_PREFIX_TOKENS."""
+    if call_log.current_job() not in WARM_JOBS:
+        return False
     prep = _prepare_call(client, messages, stop=stop, **kwargs)
     if prep is None:
         return False

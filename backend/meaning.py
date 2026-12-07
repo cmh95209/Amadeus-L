@@ -298,16 +298,18 @@ def _all_examples() -> list:
     return list(dict.fromkeys(out))
 
 
-def _http_embed(texts, timeout, *, with_fingerprint=False):
+def _http_embed(texts, timeout, *, with_fingerprint=False, background=False):
     wait_seconds = max(0.0, float(timeout) - EMBED_WAIT_MARGIN)
+    payload = {"texts": list(texts), "wait_seconds": wait_seconds}
+    if background:
+        payload["background"] = True
     req = urllib.request.Request(
-        SIDECAR_URL + "/embed", data=json.dumps({"texts": list(texts),
-                                                 "wait_seconds": wait_seconds}).encode("utf-8"),
+        SIDECAR_URL + "/embed", data=json.dumps(payload).encode("utf-8"),
         headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = json.loads(resp.read().decode("utf-8"))
     if not data.get("ok"):
-        if with_fingerprint and data.get("note") == "embedder busy":
+        if (with_fingerprint or background) and data.get("note") == "embedder busy":
             return EMBED_BUSY
         if data.get("ok") is False:
             raise ConnectionError("Embedding service unavailable")
@@ -316,20 +318,20 @@ def _http_embed(texts, timeout, *, with_fingerprint=False):
     return (data.get("embedding_fingerprint"), vectors) if with_fingerprint else vectors
 
 
-def _embed_vectors(texts, timeout):
+def _embed_vectors(texts, timeout, *, background=False):
     if _embed_fn is not None:
         return [list(v) for v in _embed_fn(list(texts))]
-    return _http_embed(texts, timeout)
+    return _http_embed(texts, timeout, background=background)
 
 
-def _embed(texts, timeout, *, with_fingerprint=False):
-    """Return vectors or None. Fingerprint mode can return (fingerprint, vectors) or EMBED_BUSY."""
+def _embed(texts, timeout, *, with_fingerprint=False, background=False):
+    """Return vectors or None. Fingerprint/background mode can return EMBED_BUSY."""
     try:
         if not with_fingerprint:
-            return _embed_vectors(texts, timeout)
+            return _embed_vectors(texts, timeout, background=background)
         if _embed_fn is not None:
             return "test-embedder", _embed_vectors(texts, timeout)
-        return _http_embed(texts, timeout, with_fingerprint=True)
+        return _http_embed(texts, timeout, with_fingerprint=True, background=background)
     except Exception:
         return None
 
@@ -351,7 +353,29 @@ def _warm() -> bool:
         _examples.update(got)
         _ready = True
     print(f"[Amadeus] Meaning checks ready ({len(got)} examples).")
+    if _embed_fn is None:
+        _warm_recent_file_descriptions()
     return True
+
+
+def _warm_recent_file_descriptions() -> None:
+    """Best-effort startup warming of recent attachment descriptions so live
+    cross-chat recall is already cached before the user's first message."""
+    try:
+        import attachments
+        import cross_files
+        import memory as store
+        from datetime import datetime, timedelta
+        since = (datetime.now() - timedelta(days=cross_files.DAYS)).strftime("%Y-%m-%d")
+        rows = store.attachments_where(
+            "conversation_id IS NOT NULL AND message_id IS NOT NULL AND created_at >= ?",
+            (since,),
+        )[-cross_files.MAX_FILES:]
+        descs = [attachments.describe(r) for r in rows]
+        if descs:
+            warm_descriptions(descs)
+    except Exception:
+        pass
 
 
 def start() -> None:
@@ -369,19 +393,25 @@ def start() -> None:
 
 def use_embedder(fn) -> None:
     """Tests / measuring: embed with fn(list of texts) -> vectors, now."""
-    global _embed_fn, _started
+    global _embed_fn, _started, _desc_gen
     _embed_fn, _started = fn, True
     _recent_vecs.clear()
-    _desc_cache.clear()
+    with _desc_lock:
+        _desc_gen += 1
+        _desc_cache.clear()
+        _desc_pending.clear()
     _warm()
 
 
 def reset() -> None:
-    global _embed_fn, _started, _ready
+    global _embed_fn, _started, _ready, _desc_gen
     _embed_fn, _started, _ready = None, False, False
     _examples.clear()
     _recent_vecs.clear()
-    _desc_cache.clear()
+    with _desc_lock:
+        _desc_gen += 1
+        _desc_cache.clear()
+        _desc_pending.clear()
 
 
 def available() -> bool:
@@ -565,27 +595,130 @@ def other_media(text: str):
 
 
 _desc_cache = {}
-DESC_KEEP = 400            # file descriptions remembered (they never change)
-BATCH_TIMEOUT = 4.0        # describing many files at once (the first time only)
+_desc_lock = threading.Lock()
+_desc_pending = []             # deduplicated FIFO of descriptions queued for background warming
+_desc_warming = False
+_desc_gen = 0
+DESC_KEEP = 400                # file descriptions remembered (they never change)
+BATCH_TIMEOUT = 4.0            # synchronous batch cap (tests / explicit blocking calls)
+DESC_WARM_CHUNK = 8            # small background chunk so CPU yields quickly to /context
+DESC_WARM_TIMEOUT = 15.0       # generous per-chunk timeout (never abandon live sidecar work)
+DESC_WARM_RETRY_S = 2.0        # pause between retries when sidecar embedder is busy
+DESC_WARM_MAX_RETRIES = 12     # bounded retry cap per chunk when embedder stays busy
+DESC_WARM_MAX_PENDING = 400    # cap queued warming items
+DESC_NONBLOCKING = True        # live HTTP replies never block on uncached descriptions
 
 
-def fits(text: str, descriptions):
+def _store_descs(pairs, gen: int) -> None:
+    with _desc_lock:
+        if gen != _desc_gen:
+            return
+        _desc_cache.update(pairs)
+        while len(_desc_cache) > DESC_KEEP:
+            _desc_cache.pop(next(iter(_desc_cache)))
+
+
+def _desc_warm_worker() -> None:
+    global _desc_warming
+    busy_retries = 0
+    try:
+        while True:
+            with _desc_lock:
+                gen = _desc_gen
+                chunk = []
+                while _desc_pending and len(chunk) < DESC_WARM_CHUNK:
+                    item = _desc_pending.pop(0)
+                    if item and item not in _desc_cache:
+                        chunk.append(item)
+                if not chunk:
+                    _desc_warming = False
+                    return
+            got = _embed(chunk, DESC_WARM_TIMEOUT, background=True)
+            if got is EMBED_BUSY:
+                busy_retries += 1
+                if busy_retries <= DESC_WARM_MAX_RETRIES:
+                    with _desc_lock:
+                        if gen == _desc_gen:
+                            existing = set(_desc_pending)
+                            requeue = [c for c in chunk if c not in _desc_cache and c not in existing]
+                            _desc_pending[:0] = requeue
+                    time.sleep(DESC_WARM_RETRY_S)
+                    continue
+                busy_retries = 0
+                continue
+            busy_retries = 0
+            if isinstance(got, list) and len(got) == len(chunk):
+                _store_descs(zip(chunk, got), gen)
+    finally:
+        with _desc_lock:
+            _desc_warming = False
+
+
+def warm_descriptions(descriptions) -> bool:
+    """Queue uncached file descriptions for background warming via sidecar
+    background admission. Returns True when a background worker is running."""
+    global _desc_warming
+    if not ENABLED:
+        return False
+    cleaned = [((d or "").strip()) for d in (descriptions or ())]
+    start_worker = False
+    with _desc_lock:
+        pending_set = set(_desc_pending)
+        for d in cleaned:
+            if not d or d in _desc_cache or d in pending_set:
+                continue
+            if len(_desc_pending) >= DESC_WARM_MAX_PENDING:
+                break
+            _desc_pending.append(d)
+            pending_set.add(d)
+        if _desc_pending and not _desc_warming:
+            _desc_warming = True
+            start_worker = True
+        running = _desc_warming
+    if start_worker:
+        try:
+            threading.Thread(target=_desc_warm_worker, daemon=True,
+                             name="meaning-desc-warm").start()
+        except RuntimeError:
+            with _desc_lock:
+                _desc_warming = False
+            return False
+    return running
+
+
+def _use_nonblocking(block) -> bool:
+    if block is not None:
+        return not block
+    return bool(DESC_NONBLOCKING and _embed_fn is None)
+
+
+def fits(text: str, descriptions, *, block=None):
     """[how close the message is to each description (0..1)], or None.
-    New descriptions go to the sidecar in one batch; known ones are kept."""
+    On live HTTP calls (block=False), never stalls a reply on uncached file
+    descriptions: queues background chunked warming and returns None until
+    every non-empty candidate description is cached (avoiding partial-set
+    margin inflation)."""
     v = _vec(text)
     if v is None:
         return None
     descs = [(d or "").strip() for d in descriptions]
-    missing = list(dict.fromkeys(d for d in descs if d and d not in _desc_cache))
-    for i in range(0, len(missing), 64):
-        chunk = missing[i:i + 64]
-        got = _embed(chunk, BATCH_TIMEOUT)
-        if not got or len(got) != len(chunk):
+    with _desc_lock:
+        gen = _desc_gen
+        snapshot = {d: _desc_cache.get(d) for d in descs if d}
+    missing = list(dict.fromkeys(d for d in descs if d and snapshot.get(d) is None))
+    if missing:
+        if _use_nonblocking(block):
+            warm_descriptions(missing)
             return None
-        _desc_cache.update(zip(chunk, got))
-    while len(_desc_cache) > DESC_KEEP:
-        _desc_cache.pop(next(iter(_desc_cache)))
-    return [(_dot(v, _desc_cache[d]) if d in _desc_cache else 0.0) for d in descs]
+        for i in range(0, len(missing), 64):
+            chunk = missing[i:i + 64]
+            got = _embed(chunk, BATCH_TIMEOUT)
+            if not got or len(got) != len(chunk):
+                return None
+            _store_descs(zip(chunk, got), gen)
+            for item, vec in zip(chunk, got):
+                snapshot[item] = vec
+    return [(_dot(v, vec) if (vec := snapshot.get(d)) is not None else 0.0) for d in descs]
 
 
 def asks_to_look_again(text: str):
@@ -594,20 +727,24 @@ def asks_to_look_again(text: str):
     return _decide(text, LOOK_AGAIN, NOT_LOOK_AGAIN, LOOK_MIN, LOOK_MARGIN)
 
 
-def fit(text: str, description: str):
+def fit(text: str, description: str, *, block=None):
     """How close a message is to a file's description (0..1), or None."""
     v = _vec(text)
     description = (description or "").strip()
     if v is None or not description:
         return None
-    d = _desc_cache.get(description)
+    with _desc_lock:
+        gen = _desc_gen
+        d = _desc_cache.get(description)
     if d is None:
+        if _use_nonblocking(block):
+            warm_descriptions([description])
+            return None
         got = _embed([description], TIMEOUT)
         if not got:
             return None
-        d = _desc_cache[description] = got[0]
-        if len(_desc_cache) > 200:
-            _desc_cache.pop(next(iter(_desc_cache)))
+        d = got[0]
+        _store_descs([(description, d)], gen)
     return _dot(v, d)
 
 

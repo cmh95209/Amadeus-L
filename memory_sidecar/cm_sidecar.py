@@ -136,6 +136,8 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("CM_SIDECAR_PORT", "9870"))
 USER_ID = "the user"
 EXTRACT_INTERVAL = 10               # learn after every N new user turns
+EXTRACT_QUIET_S = 30.0              # wait for a short quiet pause before automatic learning
+EXTRACT_BUSY_COOLDOWN_S = 60.0      # pause automatic learning briefly after a 429/503
 DATA_DIR = os.environ.get("CM_DATA_DIR") or \
     os.path.join(PROJECT_ROOT, "backend", "data", "character_memory")
 ASSETS = os.environ.get("CM_ASSETS_DIR") or os.path.join(HERE, "assets", "Amadeus")
@@ -533,10 +535,14 @@ def _sidecar_backoff_wait(attempt, exc) -> float:
     return random.uniform(lo, hi) * nominal
 
 
+_last_busy_at = 0.0
+
+
 def _sidecar_call_with_backoff(fn, *, sleep=time.sleep, label=None):
     """Call ``fn()``; on a retryable "busy" error wait and try again until
     it succeeds, the try count or the wait budget is spent, or the error is
     not retryable (raised at once, unmarked). See the block header above."""
+    global _last_busy_at
     budget = _SIDECAR_BACKOFF_BUDGET_S
     total = _SIDECAR_BACKOFF_TRIES
     spent = 0.0
@@ -547,6 +553,7 @@ def _sidecar_call_with_backoff(fn, *, sleep=time.sleep, label=None):
         except Exception as exc:
             if not _sidecar_is_retryable(exc):
                 raise
+            _last_busy_at = time.monotonic()
             last_exc = exc
             if attempt == total:
                 break  # no more tries may be started: never wait after the last one
@@ -1134,12 +1141,41 @@ _write_lock = threading.Lock()
 _extract_condition = threading.Condition()
 _extracting_chats: set = set()
 _extract_requests: dict = {}
+_urgent_chats: set = set()
+_last_activity_at: float = 0.0
 _learning_jobs = None
 
 
-def _start_background_extract(chat_id: str) -> bool:
+def _note_activity() -> None:
+    global _last_activity_at
     with _extract_condition:
+        _last_activity_at = time.monotonic()
+
+
+def _quiet_wait_seconds(chat_id: str) -> float:
+    """Seconds automatic learning should still wait for chat quiet / 429 cooldown.
+    Explicit POST /extract requests (urgent chats) bypass the quiet delay."""
+    with _extract_condition:
+        if chat_id in _urgent_chats:
+            return 0.0
+        last_act = _last_activity_at
+    now = time.monotonic()
+    wait = 0.0
+    if EXTRACT_QUIET_S > 0 and last_act > 0.0:
+        wait = max(wait, (last_act + EXTRACT_QUIET_S) - now)
+    busy_at = globals().get("_last_busy_at", 0.0)
+    if EXTRACT_BUSY_COOLDOWN_S > 0 and busy_at > 0.0:
+        wait = max(wait, (busy_at + EXTRACT_BUSY_COOLDOWN_S) - now)
+    return max(0.0, wait)
+
+
+def _start_background_extract(chat_id: str, *, urgent: bool = False) -> bool:
+    with _extract_condition:
+        if urgent:
+            _urgent_chats.add(chat_id)
         if chat_id in _extract_requests:
+            if urgent:
+                _extract_condition.notify()
             return False
         _extract_requests[chat_id] = None
         _extract_condition.notify()
@@ -1166,8 +1202,18 @@ def _run_learning_worker():
                     _start_background_extract(chat_id)
             job = _learning_jobs.next_due()
             if job is not None:
+                quiet_fn = globals().get("_quiet_wait_seconds")
+                quiet_wait = quiet_fn(str(job.get("chat_id") or "")) if quiet_fn is not None else 0.0
+                if quiet_wait > 0.0:
+                    with _extract_condition:
+                        if not _extract_requests:
+                            _extract_condition.wait(min(quiet_wait, 5.0))
+                    continue
                 with _extract_condition:
                     _extracting_chats.add(job["chat_id"])
+                    urgent_set = globals().get("_urgent_chats")
+                    if urgent_set is not None:
+                        urgent_set.discard(job["chat_id"])
                 job_var = globals().get("_SIDECAR_JOB")
                 tok = None
                 if job_var is not None:
@@ -1353,6 +1399,9 @@ def _process_save(req) -> "tuple[int, bool]":
         raise ValueError("role must be 'user' or 'assistant'")
     if not req.content.strip():
         raise ValueError("empty content")
+    note_fn = globals().get("_note_activity")
+    if note_fn is not None:
+        note_fn()
     with _write_lock:
         chat = _get_or_create_chat(req.chat_id, req.user, req.title)
         chat.add_message(
@@ -1467,6 +1516,9 @@ def _run_context(
             "note": "memory engine still loading - baseline until it is ready",
             "meta": {"status": "loading"},
         }
+    note_fn = globals().get("_note_activity")
+    if note_fn is not None:
+        note_fn()
     from character_memory.memory.structured import recall_row_filter
 
     t0 = time.time()
@@ -1675,13 +1727,14 @@ def extract_now(chat_id: Optional[str] = None, min_new: int = 0):
     for t in targets:
         chat = agent.load_chat(t)
         if chat is not None and _learning_jobs.unassigned_count(t) >= max(1, int(min_new)):
-            started += 1 if _start_background_extract(t) else 0
+            started += 1 if _start_background_extract(t, urgent=True) else 0
     return {"ok": True, "targets": targets, "started": started}
 
 
 class EmbedIn(BaseModel):
     texts: list
     wait_seconds: float = EMBED_ADMISSION_MAX_SECONDS
+    background: bool = False
 
 
 class EmbedJobIn(BaseModel):
@@ -1730,6 +1783,13 @@ def embed_endpoint(req: EmbedIn):
                 "embedding_fingerprint": _emb.wire_fingerprint,
                 "vectors": [[round(float(x), 5) for x in v] for v in cached],
             }
+        if req.background:
+            if not _embed_admission.try_background():
+                return {"ok": False, "note": "embedder busy"}
+            try:
+                return {"ok": True, **_encode_wire(texts)}
+            finally:
+                _embed_admission.release()
         wait = min(EMBED_ADMISSION_MAX_SECONDS, max(0.0, req.wait_seconds))
         with _embed_admission.encode(wait) as admitted:
             if not admitted:

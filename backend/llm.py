@@ -792,8 +792,10 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             except reply_jobs.Cancelled:
                 self.extra_body = before
                 raise
-            except Exception:
+            except Exception as retry_exc:
                 self.extra_body = before
+                if getattr(retry_exc, "amadeus_retried", False) or cloud_retry.is_daily_quota(retry_exc):
+                    raise retry_exc
                 raise exc
         else:
             retry_kwargs = dict(kwargs)
@@ -803,7 +805,9 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 result = self._timed_generate(messages, stop, run_manager, **retry_kwargs)
             except reply_jobs.Cancelled:
                 raise
-            except Exception:
+            except Exception as retry_exc:
+                if getattr(retry_exc, "amadeus_retried", False) or cloud_retry.is_daily_quota(retry_exc):
+                    raise retry_exc
                 # The retry failed: the shared client was never touched,
                 # so there is nothing to put back; the first error surfaces
                 # as before.

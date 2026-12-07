@@ -291,7 +291,9 @@ class GeminiCacheTests(unittest.TestCase):
                 })
             raise AssertionError(f"Unexpected POST url: {url}")
 
-        with patch.object(gemini_cache.requests, "post", side_effect=fake_post):
+        import call_log
+        with patch.object(gemini_cache.requests, "post", side_effect=fake_post), \
+             call_log.tag("reply"):
             # Turn 1: no cache yet -> try_generate returns None; maybe_warm creates cache
             self.assertIsNone(gemini_cache.try_generate(client, []))
             self.assertTrue(gemini_cache.maybe_warm(client, []))
@@ -377,7 +379,9 @@ class GeminiCacheTests(unittest.TestCase):
             done.set()
             return _fake_response(400, text="Explicit caching is not supported for this model.")
 
-        with patch.object(gemini_cache.requests, "post", side_effect=fake_post) as mock_post:
+        import call_log
+        with patch.object(gemini_cache.requests, "post", side_effect=fake_post) as mock_post, \
+             call_log.tag("reply"):
             self.assertTrue(gemini_cache.maybe_warm(client, []))
             self.assertTrue(done.wait(timeout=3.0))
             deadline = time.time() + 2.0
@@ -497,6 +501,7 @@ class GeminiCacheTests(unittest.TestCase):
                 gemini_cache.try_generate(client, [])
 
     def test_short_prompt_skips_caching(self):
+        import call_log
         gemini_cache.save_settings(on=True)
         payload = {
             "messages": [
@@ -505,7 +510,24 @@ class GeminiCacheTests(unittest.TestCase):
             ],
         }
         client = _fake_client(payload=payload)
-        self.assertFalse(gemini_cache.maybe_warm(client, []))
+        with call_log.tag("reply"):
+            self.assertFalse(gemini_cache.maybe_warm(client, []))
+
+    def test_background_and_oneoff_jobs_never_warm_cache(self):
+        import call_log
+        gemini_cache.save_settings(on=True)
+        payload = {
+            "messages": [
+                {"role": "system", "content": "System " + ("x" * 20000)},
+                {"role": "user", "content": "hello"},
+            ],
+        }
+        client = _fake_client(payload=payload)
+        with patch.object(gemini_cache.requests, "post") as mock_post:
+            for job in ("summary", "trust_feelings", "attach_reaction", "caption", "doc_summary", "other"):
+                with call_log.tag(job):
+                    self.assertFalse(gemini_cache.maybe_warm(client, []), msg=f"job={job} should not warm")
+            mock_post.assert_not_called()
 
     def test_api_routes_get_and_post_gemini_cache(self):
         import api

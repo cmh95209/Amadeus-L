@@ -17,8 +17,11 @@ MIN_SUMMARY_TEXT_TOKENS = 64   # save usable text even when this turn has no roo
 CAP_CHANGE_TOLERANCE_TOKENS = 32  # keep the current job through small tokenizer differences
 PUBLISH_EVERY_PIECES = 3        # publish during a rebuild at the next complete exchange boundary
 IDLE_DEBOUNCE_LOCAL_S = 15.0    # wait for quiet before starting summary on local/Ninfer
-IDLE_DEBOUNCE_CLOUD_S = 5.0     # wait briefly on cloud before starting summary
+IDLE_DEBOUNCE_CLOUD_S = 45.0    # wait for a chat pause on cloud so summaries don't bust prompt cache
 LOCAL_MAX_CHUNKS_PER_BURST = 2  # cap consecutive chunks per worker wake on local servers
+CLOUD_MAX_CHUNKS_PER_BURST = 2  # cap consecutive chunks per worker wake on cloud providers
+CLOUD_MAX_WAIT_S = 300.0        # anti-starvation cap: run cloud summary once reply finishes after 5 min
+CLOUD_BUSY_COOLDOWN_S = 60.0    # pause cloud background work briefly after a recent 429/503
 IDLE_POLL_S = 0.25             # how often the worker checks foreground and voice activity
 TRANSIENT_BACKOFF_BASE_S = 60.0
 TRANSIENT_BACKOFF_MAX_S = 600.0
@@ -66,7 +69,9 @@ def current_provider_key() -> tuple[str, str]:
         return ("chatgpt", chatgpt_llm.selected_model() or chatgpt_llm.DEFAULT_MODEL)
     if builtin_llm.active():
         return ("builtin:" + builtin_llm.server_url(), builtin_llm.model_name())
-    return (llm._configured_server_url(), store.load_llm_model())
+    configured = getattr(llm, "_configured_server_url", None)
+    server = configured() if callable(configured) else "http://localhost:8080/v1"
+    return (server, store.load_llm_model())
 
 
 def is_local_provider(provider_key=None) -> bool:
@@ -74,7 +79,12 @@ def is_local_provider(provider_key=None) -> bool:
     import llm
 
     server, _ = current_provider_key() if provider_key is None else provider_key
-    return server.startswith("builtin:") or llm._is_local_host(server)
+    if server.startswith("builtin:"):
+        return True
+    checker = getattr(llm, "_is_local_host", None)
+    if callable(checker):
+        return bool(checker(server))
+    return server.startswith(("http://localhost", "http://127.0.0.1"))
 
 
 def is_paused(provider_key: Optional[tuple[str, str]] = None,
@@ -161,9 +171,8 @@ def debounce_seconds(is_local: Optional[bool] = None) -> float:
 
 def max_chunks_per_burst(is_local: Optional[bool] = None) -> Optional[int]:
     local = is_local_provider() if is_local is None else bool(is_local)
-    if local and LOCAL_MAX_CHUNKS_PER_BURST > 0:
-        return int(LOCAL_MAX_CHUNKS_PER_BURST)
-    return None
+    limit = LOCAL_MAX_CHUNKS_PER_BURST if local else CLOUD_MAX_CHUNKS_PER_BURST
+    return int(limit) if limit > 0 else None
 
 
 def covered_fingerprint(pairs: Iterable[tuple[int, str]]) -> str:

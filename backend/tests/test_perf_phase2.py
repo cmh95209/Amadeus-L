@@ -88,15 +88,15 @@ class GoogleTierTests(unittest.TestCase):
         self._tmp.cleanup()
 
     def test_defaults_and_legacy_vertex_priority_migration(self):
-        # Fresh default: standard for both
+        # Fresh default: standard for replies, flex (50% off) for background
         self.assertEqual(google_tier.load()["replies"], "standard")
-        self.assertEqual(google_tier.load()["background"], "standard")
+        self.assertEqual(google_tier.load()["background"], "flex")
 
-        # Legacy vertex_priority.txt = "on" upgrades both to priority when google_tier.json absent
+        # Legacy vertex_priority.txt = "on" upgrades replies to priority and keeps background flex
         Path(self._legacy_path).write_text("on\n", encoding="utf-8")
         loaded = google_tier.load()
         self.assertEqual(loaded["replies"], "priority")
-        self.assertEqual(loaded["background"], "priority")
+        self.assertEqual(loaded["background"], "flex")
 
         # Saving replies=flex, background=flex syncs legacy flag back to off
         saved = google_tier.save(replies="flex", background="flex")
@@ -114,10 +114,11 @@ class GoogleTierTests(unittest.TestCase):
         vertex_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"
         gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 
-        # Interactive web helpers use replies tier; background jobs use background tier
+        # Interactive web helpers & name_reading use replies tier; background jobs use background tier
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "reply"), "priority")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "web_triage"), "priority")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "web_reader"), "priority")
+        self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "name_reading"), "priority")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "summary"), "flex")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "trust_feelings"), "flex")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "sidecar_extract"), "flex")

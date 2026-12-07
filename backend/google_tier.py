@@ -35,7 +35,7 @@ import memory as store
 FILE_NAME = "google_tier.json"
 TIERS = ("standard", "flex", "priority")
 DEFAULT_REPLIES = "standard"
-DEFAULT_BACKGROUND = "standard"
+DEFAULT_BACKGROUND = "flex"
 
 # Generous client timeout for Flex requests (Google recommends 600s+ for Flex queues).
 FLEX_TIMEOUT_S = 600.0
@@ -53,6 +53,7 @@ REPLIES_JOBS = frozenset({
     "translation",
     "web_triage",
     "web_reader",
+    "name_reading",
     "settings_test",
     "other",
 })
@@ -64,7 +65,6 @@ BACKGROUND_JOBS = frozenset({
     "caption",
     "doc_summary",
     "voice_backfill",
-    "name_reading",
     "concerns_seed",
 })
 
@@ -149,11 +149,12 @@ def load() -> dict:
         pass
     except (OSError, ValueError, TypeError):
         pass
-    # Legacy fallback: mirror vertex_priority.txt when google_tier.json is absent.
+    # Legacy fallback: mirror vertex_priority.txt when google_tier.json is absent
+    # (replies stay Priority; background upgrades to Flex 50% off by default).
     try:
         import vertex_priority
         if vertex_priority.is_on():
-            return {"replies": "priority", "background": "priority", "options": list(TIERS)}
+            return {"replies": "priority", "background": DEFAULT_BACKGROUND, "options": list(TIERS)}
     except Exception:
         pass
     return {"replies": DEFAULT_REPLIES, "background": DEFAULT_BACKGROUND, "options": list(TIERS)}

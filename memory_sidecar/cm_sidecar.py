@@ -677,7 +677,7 @@ def _sidecar_is_tier_rejection(exc) -> bool:
 
 
 def _sidecar_background_tier() -> str:
-    """Background service tier from google_tier.json (falls back to vertex_priority.txt)."""
+    """Background service tier from google_tier.json (defaults to 'flex')."""
     path = os.path.join(os.path.dirname(KEY_FILE), _SIDECAR_TIER_FILE)
     try:
         with open(path, encoding="utf-8-sig") as f:
@@ -690,7 +690,7 @@ def _sidecar_background_tier() -> str:
         pass
     except (OSError, ValueError, TypeError):
         pass
-    return "priority" if _sidecar_priority_on() else "standard"
+    return "flex"
 
 
 def _sidecar_vertex_native_flex_url(server: str, model: str) -> Optional[str]:

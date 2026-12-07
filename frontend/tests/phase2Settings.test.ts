@@ -6,6 +6,7 @@ import {
   setHelperSettings,
   testHelperServer,
 } from "../src/api";
+import { pickSuggestedHelperModel } from "../src/components/HelperModelSettings";
 
 const originalFetch = globalThis.fetch;
 
@@ -130,6 +131,32 @@ async function run() {
     const failTest = await testHelperServer("http://127.0.0.1:9999/v1");
     assert.equal(failTest.ok, false);
     assert.equal(failTest.error, "Connection refused");
+
+    // 6. Smart Helper model pre-pick prefers flash-lite -> 3.8-flash -> mini -> first
+    assert.equal(
+      pickSuggestedHelperModel([
+        { value: "gemini-4-hydrogen" },
+        { value: "gemini-3.8-flash" },
+        { value: "gemini-3.5-flash-lite" },
+      ]),
+      "gemini-3.5-flash-lite"
+    );
+    assert.equal(
+      pickSuggestedHelperModel([
+        { value: "gemini-4-hydrogen" },
+        { value: "gemini-3.8-flash" },
+      ]),
+      "gemini-3.8-flash"
+    );
+    assert.equal(
+      pickSuggestedHelperModel([
+        { value: "gpt-5.4" },
+        { value: "gpt-5.4-mini" },
+      ]),
+      "gpt-5.4-mini"
+    );
+    assert.equal(pickSuggestedHelperModel([{ value: "custom-a" }]), "custom-a");
+    assert.equal(pickSuggestedHelperModel([]), "");
 
     console.log("phase2Settings.test.ts passed");
   } finally {

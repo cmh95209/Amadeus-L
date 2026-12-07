@@ -21,6 +21,24 @@ type Props = {
   onLoaded?: (loaded: HelperSettings) => void;
 };
 
+/** Pick a fast, economical default helper model from the provider's live list
+ *  when the user opts into "Another model on this provider". */
+export function pickSuggestedHelperModel(options: ModelOption[]): string {
+  if (!options || options.length === 0) return "";
+  const lower = options.map((o) => ({ value: o.value, key: o.value.toLowerCase() }));
+  const patterns: RegExp[] = [
+    /flash-lite/,
+    /3\.8-flash/,
+    /\bflash\b|flash(?!.*thinking)/,
+    /\bmini\b|\bnano\b|\bhaiku\b/,
+  ];
+  for (const re of patterns) {
+    const hit = lower.find((o) => re.test(o.key));
+    if (hit) return hit.value;
+  }
+  return options[0].value;
+}
+
 /** Optional Helper Model section (Settings -> Connection).
  *  Hidden in Built-in mode; shown in Custom Model and ChatGPT Sign-In so
  *  background tasks (summaries, memory learning, captions, translations) can
@@ -99,7 +117,7 @@ export function HelperModelSettings({
     } else if (nextMode === "builtin") {
       void savePatch({ mode: "builtin" }, "Built-in local model enabled for background tasks.");
     } else if (nextMode === "provider_model") {
-      const nextModel = model || (providerModels[0]?.value ?? "");
+      const nextModel = model || pickSuggestedHelperModel(providerModels);
       setModel(nextModel);
       if (nextModel) {
         void savePatch({ mode: "provider_model", model: nextModel }, "Helper model saved.");

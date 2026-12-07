@@ -59,7 +59,7 @@ Endpoints:
 Run: started by the launcher (first run creates venv/ and pip-installs
 requirements.txt); or directly: venv/Scripts/python.exe cm_sidecar.py
 """
-import json, math, os, random, shutil, sys, threading, time, urllib.request
+import json, math, os, random, re, shutil, sys, threading, time, urllib.request
 from collections import OrderedDict
 from contextvars import ContextVar
 from datetime import datetime
@@ -754,20 +754,40 @@ def _sidecar_call_vertex_native_flex(
         "Content-Type": "application/json",
         **_SIDECAR_FLEX_HEADERS,
     }
-    resp = requests.post(url, headers=headers, json=payload, timeout=600.0)
-    if resp.status_code in (429, 503):
-        err = RuntimeError(f"Vertex native Flex HTTP {resp.status_code}: {(resp.text or '')[:200]}")
-        err.status_code = resp.status_code
-        err.response = resp
-        raise err
-    if resp.status_code in (400, 422):
-        msg = (resp.text or "").lower()
-        if any(h in msg for h in _SIDECAR_TIER_REJECT_HINTS):
-            _sidecar_note_tier_rejected(server, model, "flex")
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=600.0) as resp:
+            status = int(getattr(resp, "status", 200))
+            raw_body = resp.read().decode("utf-8", errors="replace")
+    except HTTPError as exc:
+        status = int(getattr(exc, "code", 0) or 0)
+        try:
+            raw_body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw_body = str(exc)
+        if status in (429, 503):
+            err = RuntimeError(f"Vertex native Flex HTTP {status}: {raw_body[:200]}")
+            err.status_code = status
+            err.response = exc
+            raise err
+        if status in (400, 422):
+            msg = raw_body.lower()
+            if any(h in msg for h in _SIDECAR_TIER_REJECT_HINTS):
+                _sidecar_note_tier_rejected(server, model, "flex")
         return None
-    if resp.status_code != 200:
+    except Exception:
         return None
-    data = resp.json()
+    if status != 200:
+        return None
+    try:
+        data = json.loads(raw_body)
+    except ValueError:
+        return None
     cands = data.get("candidates") or []
     parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
     text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))

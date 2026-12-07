@@ -481,6 +481,90 @@ class HelperLlmTests(unittest.TestCase):
         self.assertEqual(model, "qwen-helper")
         self.assertEqual(key, "")
 
+    def test_sidecar_vertex_native_flex_uses_stdlib_imports(self):
+        import io
+        import re
+        import urllib.request
+        from urllib.error import HTTPError
+
+        # Verify cm_sidecar.py actually imports `re` and `urllib.request` at top level
+        src = SIDECAR_PATH.read_text(encoding="utf-8")
+        tree = ast.parse(src, filename=str(SIDECAR_PATH))
+        imported = set()
+        for node in tree.body:
+            if isinstance(node, ast.Import):
+                imported.update(a.name for a in node.names)
+        self.assertIn("re", imported)
+        self.assertIn("urllib.request", imported)
+
+        seen_req = []
+
+        class _FakeResp:
+            status = 200
+
+            def __init__(self, payload):
+                self._raw = json.dumps(payload).encode("utf-8")
+
+            def read(self):
+                return self._raw
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_urlopen(req, timeout=None):
+            seen_req.append((req.full_url, dict(req.header_items()), timeout))
+            return _FakeResp({
+                "candidates": [{"content": {"parts": [{"text": "{\"ok\":true}"}]}}],
+                "usageMetadata": {"promptTokenCount": 20, "candidatesTokenCount": 5},
+            })
+
+        rejected_set = set()
+        ns = _load_sidecar_funcs(
+            "_sidecar_vertex_native_flex_url",
+            "_sidecar_call_vertex_native_flex",
+            "_sidecar_note_tier_rejected",
+            extra_ns={
+                "re": re,
+                "urllib": urllib,
+                "HTTPError": HTTPError,
+                "Optional": object,
+                "_SIDECAR_FLEX_HEADERS": google_tier.vertex_headers_for_tier(
+                    "https://aiplatform.googleapis.com/v1", "flex"
+                ),
+                "_SIDECAR_TIER_REJECT_HINTS": ("flex", "service_tier"),
+                "_SIDECAR_REJECTED_TIERS": rejected_set,
+            },
+        )
+        vertex_url = "https://aiplatform.googleapis.com/v1beta1/projects/my-proj/locations/global/endpoints/openapi"
+        with mock.patch.object(urllib.request, "urlopen", side_effect=fake_urlopen):
+            res = ns["_sidecar_call_vertex_native_flex"](
+                vertex_url, "tok", "google/gemini-3.8-flash",
+                [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
+                temperature=0.0, max_tokens=200, level="off",
+            )
+        self.assertIsNotNone(res)
+        text, report = res
+        self.assertEqual(text, '{"ok":true}')
+        self.assertEqual(report["usage"]["prompt_tokens"], 20)
+        self.assertTrue(seen_req[0][0].endswith("/models/gemini-3.8-flash:generateContent"))
+        self.assertEqual(seen_req[0][2], 600.0)
+
+        # HTTP 400 tier rejection marks model rejected and returns None for clean fallback
+        err_400 = HTTPError(
+            seen_req[0][0], 400, "Bad Request", {}, io.BytesIO(b"Flex is not supported for this model")
+        )
+        with mock.patch.object(urllib.request, "urlopen", side_effect=err_400):
+            res2 = ns["_sidecar_call_vertex_native_flex"](
+                vertex_url, "tok", "google/gemini-4-hydrogen",
+                [{"role": "user", "content": "hi"}],
+                temperature=0.0, max_tokens=200, level="off",
+            )
+        self.assertIsNone(res2)
+        self.assertIn((vertex_url.lower(), "google/gemini-4-hydrogen", "flex"), rejected_set)
+
     def test_api_routes_google_tier_and_helper(self):
         tier_path = os.path.join(self._tmp.name, "google_tier.json")
         legacy_path = os.path.join(self._tmp.name, "vertex_priority.txt")

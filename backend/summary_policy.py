@@ -59,19 +59,11 @@ def is_permanent_error(exc: BaseException) -> bool:
 
 
 def current_provider_key() -> tuple[str, str]:
-    """Use the selected provider/model without probing any server ports."""
-    import builtin_llm
-    import chatgpt_llm
-    import llm
-    import memory as store
+    """Use the effective summary provider/model (Helper when configured, else main)
+    without probing any server ports."""
+    import helper_llm
 
-    if chatgpt_llm.active():
-        return ("chatgpt", chatgpt_llm.selected_model() or chatgpt_llm.DEFAULT_MODEL)
-    if builtin_llm.active():
-        return ("builtin:" + builtin_llm.server_url(), builtin_llm.model_name())
-    configured = getattr(llm, "_configured_server_url", None)
-    server = configured() if callable(configured) else "http://localhost:8080/v1"
-    return (server, store.load_llm_model())
+    return helper_llm.effective_provider_key()
 
 
 def is_local_provider(provider_key=None) -> bool:

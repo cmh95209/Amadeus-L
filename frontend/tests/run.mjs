@@ -20,6 +20,7 @@ try {
   await server.ssrLoadModule("/tests/modelPicker.test.ts");
   await server.ssrLoadModule("/tests/providers.test.ts");
   await server.ssrLoadModule("/tests/geminiCache.test.ts");
+  await server.ssrLoadModule("/tests/phase2Settings.test.ts");
   await server.ssrLoadModule("/tests/nameList.test.ts");
   await server.ssrLoadModule("/tests/voiceFirst.test.ts");
   await server.ssrLoadModule("/tests/replyRecovery.test.ts");

@@ -203,6 +203,27 @@ def _read_app_llm():
             _read(KEY_FILE, ""))
 
 
+def _read_helper_llm():
+    """Read backend/data/helper_llm.json (mirror of backend/helper_llm.py)."""
+    path = os.path.join(os.path.dirname(KEY_FILE), "helper_llm.json")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return {"mode": "same", "model": "", "server_url": "", "api_key": ""}
+    if not isinstance(raw, dict):
+        return {"mode": "same", "model": "", "server_url": "", "api_key": ""}
+    mode = str(raw.get("mode") or "same").strip().lower()
+    if mode not in ("same", "provider_model", "builtin", "custom_server"):
+        mode = "same"
+    return {
+        "mode": mode,
+        "model": str(raw.get("model") or "").strip(),
+        "server_url": str(raw.get("server_url") or "").strip().rstrip("/"),
+        "api_key": str(raw.get("api_key") or "").strip(),
+    }
+
+
 def _learning_mode():
     # The selection is saved atomically by the app and remains readable even
     # if the ChatGPT bridge is offline. Only a missing legacy file means custom.
@@ -210,22 +231,50 @@ def _learning_mode():
         with open(LLM_MODE_FILE, encoding="utf-8-sig") as f:
             config = json.load(f)
     except FileNotFoundError:
-        return "custom", {}
+        main_mode, config = "custom", {}
     except (OSError, ValueError, RecursionError):
         return "paused", {}
-    if not isinstance(config, dict):
-        return "paused", {}
-    return config.get("mode", "custom"), config
+    else:
+        if not isinstance(config, dict):
+            return "paused", {}
+        main_mode = config.get("mode", "custom")
+
+    if main_mode == "builtin":
+        return "builtin", config
+    helper_fn = globals().get("_read_helper_llm")
+    helper = helper_fn() if callable(helper_fn) else {"mode": "same"}
+    hmode = helper.get("mode", "same")
+    if hmode == "builtin":
+        return "builtin", config
+    if hmode == "custom_server":
+        return "custom", config
+    return main_mode, config
 
 
 def _learning_provider():
     mode, config = _learning_mode()
-    if mode == "custom":
-        return _read_app_llm()
+    helper_fn = globals().get("_read_helper_llm")
+    helper = helper_fn() if callable(helper_fn) else {"mode": "same"}
+    hmode = helper.get("mode", "same")
     if mode == "builtin":
         port = config.get("port", 8091)
         if type(port) is int and 0 < port <= 65535:
             return f"http://127.0.0.1:{port}/v1", "amadeus-builtin", ""
+        raise LearningUnavailable()
+    if mode == "custom":
+        if hmode == "custom_server":
+            url = helper.get("server_url") or ""
+            model = helper.get("model") or ""
+            if url and model:
+                return url, model, helper.get("api_key") or ""
+            raise LearningUnavailable()
+        server, model, key = _read_app_llm()
+        if hmode == "provider_model" and helper.get("model"):
+            hm = helper["model"]
+            if "aiplatform.googleapis.com" in server and "/" not in hm:
+                hm = "google/" + hm
+            model = hm
+        return server, model, key
     raise LearningUnavailable()
 
 
@@ -597,6 +646,50 @@ def _sidecar_priority_on() -> bool:
     return value == "on"
 
 
+_SIDECAR_TIER_FILE = "google_tier.json"
+_SIDECAR_FLEX_HEADERS = {
+    "X-Vertex-AI-LLM-Request-Type": "shared",
+    "X-Vertex-AI-LLM-Shared-Request-Type": "flex",
+}
+
+
+def _sidecar_background_tier() -> str:
+    """Background service tier from google_tier.json (falls back to vertex_priority.txt)."""
+    path = os.path.join(os.path.dirname(KEY_FILE), _SIDECAR_TIER_FILE)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            tier = str(raw.get("background") or "").strip().lower()
+            if tier in ("standard", "flex", "priority"):
+                return tier
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError):
+        pass
+    return "priority" if _sidecar_priority_on() else "standard"
+
+
+def _sidecar_tier_headers(server: str) -> dict:
+    """Vertex AI service-tier headers for background sidecar learning."""
+    if "aiplatform.googleapis.com" not in server:
+        return {}
+    tier = _sidecar_background_tier()
+    if tier == "priority":
+        return dict(_SIDECAR_PRIORITY_HEADERS)
+    if tier == "flex":
+        return dict(_SIDECAR_FLEX_HEADERS)
+    return {}
+
+
+def _sidecar_tier_body(server: str) -> dict:
+    """Gemini Developer API service_tier body field for background sidecar learning."""
+    if "generativelanguage.googleapis.com" not in server:
+        return {}
+    tier = _sidecar_background_tier()
+    return {"service_tier": tier} if tier in ("flex", "priority") else {}
+
+
 def _sidecar_priority_headers(server: str) -> dict:
     """The two priority headers, only when the switch is on AND the server
     is Google Vertex (the aiplatform host); anything else - and the switch
@@ -728,7 +821,11 @@ class NonThinkingLLM(OpenAICompatibleLLM):
             kw["max_tokens"] += _THINKING_BUDGETS[level]
         server = self.config.base_url
         body = _reasoning_body(server, level)
-        headers = _sidecar_priority_headers(server)
+        tier_body_fn = globals().get("_sidecar_tier_body")
+        if callable(tier_body_fn):
+            body.update(tier_body_fn(server))
+        tier_hdrs_fn = globals().get("_sidecar_tier_headers")
+        headers = tier_hdrs_fn(server) if callable(tier_hdrs_fn) else _sidecar_priority_headers(server)
         if headers:
             kw["extra_headers"] = headers
 
@@ -754,7 +851,8 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 if getattr(e, "status_code", None) not in (400, 422):
                     raise
                 ensure_current_provider()
-                return self._client.chat.completions.create(**kw)
+                plain_kw = {k: v for k, v in kw.items() if k != "extra_headers"}
+                return self._client.chat.completions.create(**plain_kw)
 
         t0 = time.monotonic()
         mode_now = _learning_mode()[0]

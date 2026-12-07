@@ -22,6 +22,7 @@ import MobileAccess from "./components/MobileAccess";
 import { QuitPanel } from "./components/QuitPanel";
 import { useSystemStatus, RESTART_GREET_KEY } from "./useSystemStatus";
 import { ModelPicker } from "./components/ModelPicker";
+import { HelperModelSettings } from "./components/HelperModelSettings";
 import { NameListEditor, nameListProblem } from "./components/NameListEditor";
 import { SourcesBar } from "./components/SourcesBar";
 import { ReplyRecoveryActions } from "./components/ReplyRecoveryActions";
@@ -138,8 +139,11 @@ import {
   revealProviderKey,
   saveVertex,
   getVertexLocations,
-  getVertexPriority,
-  setVertexPriority as saveVertexPriority,
+  getGoogleTier,
+  setGoogleTier as saveGoogleTier,
+  type GoogleTier,
+  type GoogleTierSettings,
+  type HelperMode,
   getGeminiCache,
   setGeminiCache as saveGeminiCache,
   type GeminiCacheSettings,
@@ -487,10 +491,12 @@ export default function App() {
   // user picks after (it means nothing until Save is pressed).
   const [vertexRegions, setVertexRegions] = useState<string[]>([]);
   const [vertexRegion, setVertexRegion] = useState("");
-  // The Google Vertex "Priority" switch (off by default). null = not loaded
-  // yet, or an older backend without the route (the row is then hidden);
-  // once the backend reports it, flipping it saves at once (no Save button).
-  const [vertexPriority, setVertexPriority] = useState<boolean | null>(null);
+  // Google Vertex AI / Gemini API service tier settings (Replies + Background;
+  // Standard / Flex / Priority). null = not loaded or older backend.
+  const [googleTier, setGoogleTier] = useState<GoogleTierSettings | null>(null);
+  // Active helper model mode (tracks "builtin" so the Status section doesn't
+  // warn that Built-in is still running when it's intentionally the helper).
+  const [helperMode, setHelperMode] = useState<HelperMode>("same");
   // Explicit context caching for Vertex AI and Gemini API (off by default).
   const [geminiCache, setGeminiCache] = useState<GeminiCacheSettings | null>(null);
   // A counter that drops the answer of a check the user outgrew (they
@@ -1157,14 +1163,15 @@ export default function App() {
           setVertexRegion(listing.vertex?.region ?? "global");
           setVertexRegions([]);
           void loadVertexLocations();
-          void loadVertexPriority();
         } else {
           setVertexRegion("");
           setVertexRegions([]);
         }
         if (id === "vertex" || id === "gemini") {
+          void loadGoogleTier();
           void loadGeminiCache();
         } else {
+          setGoogleTier(null);
           setGeminiCache(null);
         }
         const address = id === "custom" ? listing.address : id === "auto" ? "" : row.url;
@@ -1582,14 +1589,15 @@ export default function App() {
       setVertexRegion(listing.vertex?.region ?? "global");
       setVertexRegions([]);
       void loadVertexLocations();
-      void loadVertexPriority();
     } else {
       setVertexRegion("");
       setVertexRegions([]);
     }
     if (id === "vertex" || id === "gemini") {
+      void loadGoogleTier();
       void loadGeminiCache();
     } else {
+      setGoogleTier(null);
       setGeminiCache(null);
     }
     setProviderTest(null);
@@ -1746,33 +1754,29 @@ export default function App() {
     }
   }
 
-  // Custom Model (Vertex): the "Priority" switch's saved state, loaded when
-  // the panel is shown. An older backend without the route hides the row
-  // (null), like the endpoint list does.
-  async function loadVertexPriority() {
+  // Google Vertex AI / Gemini API service tier (Standard / Flex / Priority)
+  // for Replies and Background tasks.
+  async function loadGoogleTier() {
     try {
-      setVertexPriority(await getVertexPriority());
+      setGoogleTier(await getGoogleTier());
     } catch {
-      setVertexPriority(null);
+      setGoogleTier(null);
     }
   }
 
-  // Custom Model (Vertex): flip the "Priority" switch at once (no Save
-  // button): the POST saves it, and the backend rebuilds her Vertex clients
-  // so the next call already carries the headers (or no longer does). On
-  // failure the switch goes back where it was and the error shows in the
-  // status line under the key area.
-  async function toggleVertexPriority() {
-    if (vertexPriority === null || providerBusy || settingsBusy) return;
-    const next = !vertexPriority;
-    setVertexPriority(next);
+  async function changeGoogleTier(patch: { replies?: GoogleTier; background?: GoogleTier }) {
+    if (googleTier === null || providerBusy || settingsBusy) return;
+    const previous = googleTier;
+    setGoogleTier({ ...previous, ...patch });
     setVertexError("");
+    setKeyHelpError("");
     try {
-      setVertexPriority(await saveVertexPriority(next));
+      setGoogleTier(await saveGoogleTier(patch));
     } catch (error) {
-      setVertexPriority(vertexPriority);
-      setVertexError(
-        error instanceof Error ? error.message : "Could not save Priority.");
+      setGoogleTier(previous);
+      const msg = error instanceof Error ? error.message : "Could not save service tier.";
+      if (selectedProvider?.kind === "vertex") setVertexError(msg);
+      else setKeyHelpError(msg);
     }
   }
 
@@ -4558,27 +4562,6 @@ export default function App() {
                           ))}
                         </select>
                       </div>
-                      {vertexPriority !== null && (
-                        <div className="settings-toggle-row" aria-label="Priority">
-                          <div className="settings-toggle-text">
-                            <div className="settings-label-line">
-                              <span className="settings-label">Priority</span>
-                              <InfoIcon>Fewer busy errors from Google.</InfoIcon>
-                            </div>
-                            <span className="settings-help">Google charges a higher rate for priority requests.</span>
-                          </div>
-                          <button
-                            type="button"
-                            className={`settings-toggle${vertexPriority ? " on" : ""}`}
-                            onClick={() => void toggleVertexPriority()}
-                            aria-pressed={vertexPriority}
-                            disabled={settingsBusy || providerBusy}
-                          >
-                            <span className="settings-toggle-knob" aria-hidden="true" />
-                            <span>{vertexPriority ? "On" : "Off"}</span>
-                          </button>
-                        </div>
-                      )}
                       <div className="conn-row">
                           <>
                             <button
@@ -4626,6 +4609,46 @@ export default function App() {
                           service account and download its JSON key file.
                         </p>
                       )}
+                    </>
+                  )}
+                  {(selectedProvider?.id === "vertex" || selectedProvider?.id === "gemini") && googleTier !== null && (
+                    <>
+                      <div className="settings-field">
+                        <SettingsLabel
+                          htmlFor="google-tier-replies"
+                          tip="Flex cuts Google's price in half in exchange for slightly longer waits. Priority costs more for fewer busy errors."
+                        >
+                          Service tier: replies
+                        </SettingsLabel>
+                        <select
+                          id="google-tier-replies"
+                          value={googleTier.replies}
+                          disabled={settingsBusy || providerBusy}
+                          onChange={(event) => void changeGoogleTier({ replies: event.target.value as GoogleTier })}
+                        >
+                          <option value="standard">Standard</option>
+                          <option value="flex">Flex (50% off)</option>
+                          <option value="priority">Priority</option>
+                        </select>
+                      </div>
+                      <div className="settings-field">
+                        <SettingsLabel
+                          htmlFor="google-tier-background"
+                          tip="Used for memory learning, summaries, and other background work. Flex saves 50% with no effect on chat speed."
+                        >
+                          Service tier: background tasks
+                        </SettingsLabel>
+                        <select
+                          id="google-tier-background"
+                          value={googleTier.background}
+                          disabled={settingsBusy || providerBusy}
+                          onChange={(event) => void changeGoogleTier({ background: event.target.value as GoogleTier })}
+                        >
+                          <option value="standard">Standard</option>
+                          <option value="flex">Flex (50% off)</option>
+                          <option value="priority">Priority</option>
+                        </select>
+                      </div>
                     </>
                   )}
                   {(selectedProvider?.id === "vertex" || selectedProvider?.id === "gemini") && geminiCache !== null && (
@@ -4857,7 +4880,7 @@ export default function App() {
                     </button>
                   </div>
                 ) : null}
-                {!builtinMode && builtinStillRunning && builtinModel && (
+                {!builtinMode && builtinStillRunning && helperMode !== "builtin" && builtinModel && (
                   <p className="settings-help">
                     {`Her built-in model: still ${builtinModel.state} - switch to Built-in and press Unload to stop it.`}
                   </p>
@@ -4865,6 +4888,26 @@ export default function App() {
               </div>
               )}
               </>}
+
+              {!builtinMode && (!chatgptMode || chatGPTConnection.status?.signed_in) && (
+                <HelperModelSettings
+                  providerModels={
+                    chatgptMode
+                      ? chatGPTConnection.models.map((m) => ({ value: m.id, label: m.name }))
+                      : (providerProbe?.reachable ? providerProbe.models : []).map((name) => ({ value: name }))
+                  }
+                  chatgptMain={chatgptMode}
+                  disabled={settingsBusy || providerBusy || brainSwitching}
+                  onLoaded={(loaded) => setHelperMode(loaded.mode)}
+                  onSaved={(saved) => {
+                    const wasBuiltin = helperMode === "builtin";
+                    setHelperMode(saved.mode);
+                    if (saved.mode === "builtin" || wasBuiltin) {
+                      void refreshBuiltinModel();
+                    }
+                  }}
+                />
+              )}
 
               <div className="settings-section">
                 <div className="settings-field">

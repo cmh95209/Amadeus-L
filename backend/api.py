@@ -61,6 +61,8 @@ import providers
 import reply_errors
 import reply_jobs
 import gemini_cache
+import google_tier
+import helper_llm
 import vertex_auth
 import vertex_priority
 
@@ -2226,7 +2228,8 @@ def set_brain_mode():
         except (LookupError, ValueError) as exc:
             print(f"[Flask] /setBrainMode: her model was not loaded: {exc}")
     else:
-        builtin_server.unload()
+        if not helper_llm.uses_builtin():
+            builtin_server.unload()
         # Back on the custom brain: if it is Vertex, renew the pass at once
         # - the keeper pauses while the built-in model is active, so the
         # pass in api_key.txt may be expired, and the first chat after the
@@ -2749,6 +2752,58 @@ def set_llm_vertex_priority():
     # the next call already carries (or no longer carries) them.
     llm.reset_llm()
     return jsonify({"on": vertex_priority.is_on()})
+
+
+@application.route("/llm/google/tier", methods=["GET"])
+def get_llm_google_tier():
+    return jsonify(google_tier.load())
+
+
+@application.route("/llm/google/tier", methods=["POST"])
+def set_llm_google_tier():
+    data = request.get_json(silent=True) or {}
+    replies = data.get("replies") if "replies" in data else None
+    background = data.get("background") if "background" in data else None
+    if replies is None and background is None:
+        return jsonify({"message": "Expected 'replies' and/or 'background'"}), 400
+    try:
+        saved = google_tier.save(replies=replies, background=background)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    llm.reset_llm()
+    return jsonify(saved)
+
+
+@application.route("/llm/helper", methods=["GET"])
+def get_llm_helper():
+    return jsonify(helper_llm.load_public())
+
+
+@application.route("/llm/helper", methods=["POST"])
+def set_llm_helper():
+    data = request.get_json(silent=True) or {}
+    try:
+        saved = helper_llm.save(
+            mode=data.get("mode") if "mode" in data else None,
+            model=data.get("model") if "model" in data else None,
+            server_url=data.get("server_url") if "server_url" in data else None,
+            api_key=data.get("api_key") if "api_key" in data else None,
+            clear_key=bool(data.get("clear_key", False)),
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify(saved)
+
+
+@application.route("/llm/helper/test", methods=["POST"])
+def test_llm_helper():
+    data = request.get_json(silent=True) or {}
+    result = helper_llm.test_custom_server(
+        str(data.get("server_url") or ""),
+        str(data.get("api_key") or ""),
+        str(data.get("model") or ""),
+    )
+    return jsonify(result), (200 if result.get("ok") else 400)
 
 
 # Google Vertex / Gemini API explicit "Prompt cache" switch (Settings -> Custom

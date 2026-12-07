@@ -346,14 +346,17 @@ def _health(port: int, timeout: float | None = None) -> int:
         return 0
 
 
-def load(file: str | None = None) -> dict:
+def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
     """Start her model (stopping any running one first). file = a GGUF in
     the models folder (default: the saved choice). Returns at once - the
     model loads in the background (state "loading"). ValueError for a file
     that is not in the models folder; LookupError when built-in mode is off
-    or its helper program is missing."""
+    (unless `allow_helper=True` for Built-in Helper mode) or its helper
+    program is missing."""
+    import helper_llm
     cfg = override_config() or builtin_llm.load_config()
-    if not cfg or (not override_config() and not builtin_llm.active()):
+    helper_ok = bool(allow_helper and helper_llm.uses_builtin())
+    if not cfg or (not override_config() and not builtin_llm.active() and not helper_ok):
         raise LookupError("Her built-in model is switched off (Settings -> Connection).")
     exe = str(cfg.get("server_exe") or "")
     if not cfg.get("server_ok") or not os.path.isfile(exe):
@@ -568,15 +571,19 @@ def _forget_picture_check() -> None:
 
 def start_at_launch() -> None:
     """Called once when the backend starts: load her model unless the
-    launcher said not to (AMADEUS_LOAD_MODEL=0) or built-in mode is off."""
-    if not (builtin_llm.active() or override_config()):
+    launcher said not to (AMADEUS_LOAD_MODEL=0) or neither built-in main mode
+    nor built-in Helper mode is active."""
+    import helper_llm
+    as_helper = helper_llm.uses_builtin()
+    if not (builtin_llm.active() or override_config() or as_helper):
         return   # custom model: nothing to load (and nothing to report)
     if os.environ.get("AMADEUS_LOAD_MODEL", "1") == "0":
         print("[Amadeus] her built-in model was not loaded (started without it).")
         return
     try:
-        load()
-        print("[Amadeus] loading her built-in model...")
+        load(allow_helper=as_helper)
+        print("[Amadeus] loading her built-in model"
+              + (" (helper)..." if as_helper and not builtin_llm.active() else "..."))
     except (LookupError, ValueError) as e:
         print(f"[Amadeus] her built-in model was not started: {e}")
 

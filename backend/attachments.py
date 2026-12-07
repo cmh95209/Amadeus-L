@@ -849,14 +849,15 @@ _NOTES_THREAD = [None]
 
 def _notes_llm():
     import chat   # late import: chat imports this module
-    return chat._translation_llm()
+    return chat._translation_llm("doc_summary")
 
 
 @chatgpt_llm.background_task
 def notes_job(attachment_id) -> None:
     """One document's reading notes, or a video's watch notes (the worker's
     job)."""
-    if not chatgpt_llm.background_allowed():
+    import helper_llm
+    if not helper_llm.background_allowed():
         return
     row = get(attachment_id)
     if row is None or row.get("notes") == store.NOTES_DONE:

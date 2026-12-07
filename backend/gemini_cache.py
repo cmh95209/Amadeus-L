@@ -45,6 +45,7 @@ from langchain_core.outputs import ChatGeneration, ChatResult
 
 import builtin_llm
 import call_log
+import google_tier
 import memory as store
 import reply_jobs
 import timing
@@ -126,7 +127,7 @@ class EndpointInfo:
     def resource_url(self, name: str) -> str:
         return f"{self.api_base}/{name.lstrip('/')}"
 
-    def headers(self, *, include_priority: bool = True) -> dict[str, str]:
+    def headers(self, *, include_priority: bool = True, tier: str | None = None) -> dict[str, str]:
         hdrs = {"Content-Type": "application/json"}
         if self.kind == "vertex":
             tok = self.api_key
@@ -138,7 +139,11 @@ class EndpointInfo:
             if tok:
                 hdrs["Authorization"] = f"Bearer {tok}"
             if include_priority:
-                hdrs.update(vertex_priority.headers_for(self.base_url))
+                if tier is not None:
+                    hdrs.update(google_tier.vertex_headers_for_tier(self.base_url, tier))
+                else:
+                    hdrs.update(google_tier.vertex_headers(
+                        self.base_url, self.short_model, call_log.current_job()))
         else:
             if self.api_key:
                 hdrs["x-goog-api-key"] = self.api_key
@@ -1101,7 +1106,15 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
     if gen_cfg:
         body["generationConfig"] = gen_cfg
 
+    job_name = call_log.current_job()
+    tier = google_tier.tier_for(endpoint.base_url, endpoint.short_model, job_name)
+    native_tier = google_tier.native_service_tier(endpoint.base_url, endpoint.short_model, job_name)
+    if native_tier:
+        body["serviceTier"] = native_tier
+
     timeout = kwargs.get("timeout", getattr(client, "request_timeout", 120.0))
+    if tier == "flex":
+        timeout = max(float(timeout or 0.0), google_tier.FLEX_TIMEOUT_S)
     left = reply_jobs.remaining()
     if left is not None:
         timeout = min(timeout, left) if isinstance(timeout, (int, float)) else left
@@ -1112,10 +1125,20 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
     try:
         resp = requests.post(
             endpoint.generate_url,
-            headers=endpoint.headers(include_priority=True),
+            headers=endpoint.headers(include_priority=True, tier=tier),
             json=body,
             timeout=timeout,
         )
+        if (resp.status_code in (400, 422) and tier != "standard"
+                and google_tier.is_tier_rejection(resp.status_code, resp.text)):
+            google_tier.note_rejected(endpoint.base_url, endpoint.short_model, tier)
+            body.pop("serviceTier", None)
+            resp = requests.post(
+                endpoint.generate_url,
+                headers=endpoint.headers(include_priority=False),
+                json=body,
+                timeout=timeout,
+            )
     except requests.RequestException as exc:
         reply_jobs.check_cancelled()
         print(f"[Amadeus] Prompt cache call network fallback: {type(exc).__name__}")

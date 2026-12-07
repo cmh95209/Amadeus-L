@@ -67,6 +67,8 @@ backend/data/greeting_cooldown.txt
 backend/data/vertex_priority.txt
 # Google Vertex / Gemini explicit prompt cache setting (Settings -> Custom Model)
 backend/data/gemini_cache.json
+backend/data/google_tier.json
+backend/data/helper_llm.json
 # Character memory sidecar data (user data)
 backend/data/character_memory/
 backend/generated/

@@ -436,7 +436,7 @@ class ChatGPTClient(ChatOpenAI):
             chatgpt_auth.session_lock.release()
         payload = self._get_request_payload(self._convert_input(messages).to_messages(), **kwargs)
         model = self.plan_model or choices["model"] or self.model_name
-        effort = choices["level"] if self.use_saved_reasoning else DEFAULT_LEVEL
+        effort = choices["level"] if self.use_saved_reasoning else _supported_level(model, DEFAULT_LEVEL)
         headers = {"Authorization": f"Bearer {token}", "Accept": "text/event-stream"}
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
@@ -468,6 +468,8 @@ class ChatGPTClient(ChatOpenAI):
             model = choices["model"] if model is None else model
             if self.use_saved_reasoning:
                 effort = choices["level"]
+        if not self.use_saved_reasoning and model:
+            effort = _supported_level(model, DEFAULT_LEVEL)
         if not model:
             raise ChatGPTError(NO_MODELS)
         payload = self._get_request_payload(messages, **kwargs)

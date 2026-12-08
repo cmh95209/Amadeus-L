@@ -1,9 +1,14 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.4.3  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.5.0  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
 #  This is the official installer for this fork. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.5.0 (December 2026):
+#   - App update: Gallery, chat search, voice volume/mute controls,
+#     faster and cheaper chats (helper model, prompt cache, Flex);
+#     the installer itself works the same as in v3.4.3.
 #
 #  WHAT'S NEW IN v3.4.3 (December 2026):
 #   - A small app fix (touch replies always show in the chat); the
@@ -316,7 +321,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.4.3"
+$InstallerVersion = "v3.5.0"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{

@@ -1,5 +1,47 @@
 # Changelog
 
+## v3.5.0 — Gallery, Chat Search, Voice Controls and Faster, Cheaper Chats — December 2026
+
+**To upgrade to v3.5.0, update from the launcher or In-App Settings > System (v3.4.0 and newer), or re-run the installer/updater files or use the PowerShell installer command.**
+
+**Amadeus-L v3.5.0** brings a **Gallery** button in the chat UI that shows all the media and attachments you've sent to Amadeus, **search across your chats**, **voice volume and mute controls** and general QoL improvements.
+
+This version also has up to **50% faster performance and lower costs for cloud users** with optimizations to chat pipeline and **helper model** system, and up to **25% faster performance for built in model users**.
+
+Google Gemini API and Vertex users also get **prompt caching** and **Flex** tier support for cheaper costs.
+
+**Full changelog:**
+
+**NEW: Gallery Section!**
+1. Open **Gallery** in the top bar to see every picture, video and document shared in your chats.
+2. Filter by name, caption or label (e.g. Picture 3), and jump to the message it was sent in.
+3. When you delete a message with files, you can choose to keep the files in the Gallery.
+
+**NEW: Chat Search and Scroll to Bottom button**
+1. Press the 🔍 button (or Ctrl+F) to search the current chat tab or all chats.
+2. Search by exact words, or by meaning using her memory service.
+3. Jump straight to a result, and use the new "scroll to bottom" button to get back, which also shows up if you scroll the chat up.
+
+**NEW: Voice and Volume Controls**
+1. A voice volume slider in Settings, up to 150% without crackling.
+2. A mute button in the top bar silences her voice without stopping it.
+3. New tickbox to turn her voice engine off in Settings > Preferences to increase speed of her replies, save CPU, GPU and memory, and turn it back on when you want it.
+
+**NEW: Faster and Cheaper Chats**
+1. **Built-in model - 10–25% faster**: chats with pictures, documents or videos are about 20–40% faster, with about 15–30% fewer slowdowns when you chat back to back.
+2. Memory learning waits until you pause, and picture captions wait until her voice finishes. Her raw reply speed is the same.
+3. **Cloud replies - 35–50% faster** (up to about 60% when you send files): one call per reply instead of two, and no more wait while files and attachments are prepared. For the fastest replies, set "When her voice starts" in Settings to **Smooth** (the default).
+4. **NEW: Helper model mode**: New feature that allows the app to choose a separate model for background tasks. Works for all model paths (built-in, cloud, custom local server). For example, you can choose a strong model for chatting like Gemini 4 Carbon, and pair it with a Flash/Mini model for non chat tasks such as routine memory saving and trust score calculations. Background costs drop by about 85–95%; with the built-in model, they're free.
+5. **About 75–90% fewer "too many requests" interruptions**: fixed bug where the app keeps spamming retries when the app fails to get a response, costing time, rate limits and money.
+6. **Prompt cache** for Google Vertex AI and Gemini: keeps her prompt ready on Google's server and cuts repeated input costs by about 80%.
+7. **Google service tiers**: Added Flex tier support for 50% cost savings. Background work (memory learning, summaries) uses Flex by default, at half price with no effect on chat speed.
+
+**General QoL and Fixes**
+1. Files she recalls from another chat can now be opened right from her reply.
+2. Long file names no longer lose their file type when you attach them.
+3. The picture viewer now fits above the Android gesture bar.
+4. The app now understands hotfix versions like v3.5.0a, for future updates.
+
 ## v3.4.3 — Touch Reply Fix — December 2026
 
 **To upgrade to v3.4.3, please re-run the installer/updater files or use the PowerShell installer command. v3.4.0, v3.4.1 and v3.4.2 users can also update from the launcher / In-App Settings > System to get the latest app.**

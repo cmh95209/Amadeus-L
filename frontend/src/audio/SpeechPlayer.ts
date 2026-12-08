@@ -18,6 +18,11 @@ import {
   type VoiceLineSource,
   type VoiceStopReason,
 } from "./voiceDiagnostics";
+import {
+  VOICE_VOLUME_TUNABLES,
+  clampVolume,
+  effectiveGain,
+} from "./voiceVolume";
 
 export type PendingSpeech = {
   url: string;
@@ -124,10 +129,15 @@ export class SpeechPlayer {
 
   private context: AudioContext | null = null;
   private analyser: AnalyserNode | null = null;
+  private gainNode: GainNode | null = null;
+  private limiterNode: DynamicsCompressorNode | null = null;
   private samples: Uint8Array<ArrayBuffer> | null = null;
   private contextStateHandler: (() => void) | null = null;
 
   private mode: VoicePlayback = "smooth";
+  private volumePercent: number = VOICE_VOLUME_TUNABLES.defaultVolume;
+  private muted = false;
+  private voiceEnabled = true;
   private line: Line | null = null;
   private pendingLine: PendingSpeech | null = null;
   private abort: AbortController | null = null;
@@ -156,6 +166,46 @@ export class SpeechPlayer {
 
   setPlayback(mode: VoicePlayback): void {
     this.mode = mode;
+  }
+
+  setVolume(percent: number): void {
+    this.volumePercent = clampVolume(percent);
+    this.applyGain();
+  }
+
+  setMuted(muted: boolean): void {
+    const next = Boolean(muted);
+    if (this.muted === next) return;
+    this.muted = next;
+    this.applyGain();
+    if (next) {
+      this.stop("other");
+    }
+  }
+
+  setVoiceEnabled(enabled: boolean): void {
+    const next = Boolean(enabled);
+    if (this.voiceEnabled === next) return;
+    this.voiceEnabled = next;
+    if (!next) {
+      this.stop("other");
+    }
+  }
+
+  private applyGain(): void {
+    const gain = this.gainNode;
+    const context = this.context;
+    if (!gain || !context) return;
+    const target = effectiveGain(this.volumePercent, this.muted);
+    try {
+      if (typeof gain.gain.setTargetAtTime === "function") {
+        gain.gain.setTargetAtTime(target, context.currentTime, VOICE_VOLUME_TUNABLES.rampSeconds);
+      } else {
+        gain.gain.value = target;
+      }
+    } catch {
+      gain.gain.value = target;
+    }
   }
 
   contextState(): AudioStateLabel {
@@ -188,10 +238,36 @@ export class SpeechPlayer {
       const analyser = context.createAnalyser();
       analyser.fftSize = 256;
       analyser.smoothingTimeConstant = 0;
-      analyser.connect(context.destination);
+
+      // Graph: source -> analyser -> gainNode -> limiter -> destination.
+      // Placing gain AFTER analyser keeps Live2D lip-sync full-strength at any
+      // volume; placing a soft limiter after gain keeps 101-150% boost clean.
+      let gainNode: GainNode | null = null;
+      let limiterNode: DynamicsCompressorNode | null = null;
+      if (typeof context.createGain === "function") {
+        gainNode = context.createGain();
+        gainNode.gain.value = effectiveGain(this.volumePercent, this.muted);
+        analyser.connect(gainNode);
+        if (typeof context.createDynamicsCompressor === "function") {
+          limiterNode = context.createDynamicsCompressor();
+          limiterNode.threshold.value = VOICE_VOLUME_TUNABLES.limiterThresholdDb;
+          limiterNode.knee.value = VOICE_VOLUME_TUNABLES.limiterKneeDb;
+          limiterNode.ratio.value = VOICE_VOLUME_TUNABLES.limiterRatio;
+          limiterNode.attack.value = VOICE_VOLUME_TUNABLES.limiterAttackS;
+          limiterNode.release.value = VOICE_VOLUME_TUNABLES.limiterReleaseS;
+          gainNode.connect(limiterNode);
+          limiterNode.connect(context.destination);
+        } else {
+          gainNode.connect(context.destination);
+        }
+      } else {
+        analyser.connect(context.destination);
+      }
 
       this.context = context;
       this.analyser = analyser;
+      this.gainNode = gainNode;
+      this.limiterNode = limiterNode;
       this.samples = new Uint8Array(analyser.fftSize);
       if (typeof context.addEventListener === "function") {
         const onStateChange = () => this.handleContextStateChange();
@@ -358,6 +434,11 @@ export class SpeechPlayer {
             ? "superseded"
             : "new_message";
     this.stop(stopReason);
+    // Option 2A: while muted, skip fetching/generating new speech entirely.
+    if (this.muted) return "stopped";
+    // When the voice engine is turned off, skip live /speech/ synthesis requests
+    // (saved recordings and pre-recorded clips can still play).
+    if (!this.voiceEnabled && /\/speech\//.test(url)) return "stopped";
     const generation = this.generation;
     const source: VoiceLineSource = meta.source ?? "other";
     this.ensureContext();
@@ -434,6 +515,11 @@ export class SpeechPlayer {
     }
     if (this.isStale(generation)) return "stopped";
     if (!response.ok || !response.body) {
+      if (response.status === 503) {
+        // Voice engine is intentionally turned off on the backend: stay quiet.
+        this.fail();
+        return "stopped";
+      }
       reportVoiceDiag(
         {
           event: "stopped_early",
@@ -1116,6 +1202,10 @@ export class SpeechPlayer {
 
     this.analyser?.disconnect();
     this.analyser = null;
+    this.gainNode?.disconnect();
+    this.gainNode = null;
+    this.limiterNode?.disconnect();
+    this.limiterNode = null;
     this.samples = null;
 
     if (this.context) {

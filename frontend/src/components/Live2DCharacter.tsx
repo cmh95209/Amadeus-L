@@ -43,6 +43,12 @@ type Live2DCharacterProps = {
   onSpeechError?: (message: string) => void;
   /** Settings -> Preferences -> Voice playback. */
   voicePlayback?: VoicePlayback;
+  /** Settings -> Preferences -> Voice & sound -> Volume (0..150). */
+  voiceVolume?: number;
+  /** Settings -> Preferences -> Voice & sound -> Mute her voice. */
+  voiceMuted?: boolean;
+  /** Settings -> Preferences -> Voice & sound -> Voice engine enabled. */
+  voiceEnabled?: boolean;
   /** 0..1 while her voice is prepared before it plays; null when not waiting. */
   onVoicePreparing?: (progress: number | null) => void;
   /** Non-null while a line waits for a "Tap to hear her" gesture. */
@@ -51,7 +57,15 @@ type Live2DCharacterProps = {
 
 const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
   function Live2DCharacter(
-    { onSpeechError, voicePlayback = "smooth", onVoicePreparing, onPendingSpeech },
+    {
+      onSpeechError,
+      voicePlayback = "smooth",
+      voiceVolume = 100,
+      voiceMuted = false,
+      voiceEnabled = true,
+      onVoicePreparing,
+      onPendingSpeech,
+    },
     ref,
   ) {
     const onErrorRef = useRef(onSpeechError);
@@ -62,6 +76,12 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     onPendingRef.current = onPendingSpeech;
     const playbackRef = useRef(voicePlayback);
     playbackRef.current = voicePlayback;
+    const volumeRef = useRef(voiceVolume);
+    volumeRef.current = voiceVolume;
+    const mutedRef = useRef(voiceMuted);
+    mutedRef.current = voiceMuted;
+    const voiceEnabledRef = useRef(voiceEnabled);
+    voiceEnabledRef.current = voiceEnabled;
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const controllerRef = useRef<KurisuController | null>(null);
     const speechPlayerRef = useRef<SpeechPlayer | null>(null);
@@ -118,6 +138,9 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         onPendingChange: (pending) => onPendingRef.current?.(pending),
       });
       speechPlayer.setPlayback(playbackRef.current);
+      speechPlayer.setVolume(volumeRef.current);
+      speechPlayer.setMuted(mutedRef.current);
+      speechPlayer.setVoiceEnabled(voiceEnabledRef.current);
       speechPlayerRef.current = speechPlayer;
       return () => {
         speechPlayerRef.current = null;
@@ -128,6 +151,18 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     useEffect(() => {
       speechPlayerRef.current?.setPlayback(voicePlayback);
     }, [voicePlayback]);
+
+    useEffect(() => {
+      speechPlayerRef.current?.setVolume(voiceVolume);
+    }, [voiceVolume]);
+
+    useEffect(() => {
+      speechPlayerRef.current?.setMuted(voiceMuted);
+    }, [voiceMuted]);
+
+    useEffect(() => {
+      speechPlayerRef.current?.setVoiceEnabled(voiceEnabled);
+    }, [voiceEnabled]);
 
     useEffect(() => {
       const canvas = canvasRef.current;

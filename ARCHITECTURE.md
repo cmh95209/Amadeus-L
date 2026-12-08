@@ -305,6 +305,7 @@ memory data in an issue, log paste or test fixture.
 | `voice_diag.py` | browser "[Voice]" playback diagnostics: whitelist, clamping, rate-limiting and log formatting |
 | `voice_gate.py` | lets background model work wait while her voice is made |
 | `voice_lang.py` | the "Voice language" setting, dialogue cleanup for live voice and replay, and selection of saved clips |
+| `voice_engine.py` | the "Voice engine" on/off preference (`backend/data/voice_engine_enabled.txt`) and live start/stop requests to the launcher |
 | `display_lang.py` | the "Your language" setting |
 | `reply_lang.py` | cloud reply form + one end-of-prompt reminder in the reader's language, so the first call writes the translation line right (English/Japanese readers unchanged) |
 | `start_gptsovits.py` | starts the voice engine with Windows audio fixes |
@@ -461,7 +462,7 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
 | ChatGPT sign-in, consent or model selection | `chatgpt_auth.py`, `chatgpt_llm.py`, `origin_guard.py`, `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` |
 | long-term memory | `cm_bridge.py` (app side), `memory_sidecar/cm_sidecar.py` |
 | greetings | `chat.generate_greeting`, `memory.compute_greeting_situation`, `frontend/src/greetingFlow.ts` |
-| voice | `tts.py`, `speech_text.py`, `voice_lang.py`, `audio/SpeechPlayer.ts` |
+| voice | `tts.py`, `speech_text.py`, `voice_lang.py`, `voice_engine.py`, `audio/SpeechPlayer.ts`, `audio/voiceVolume.ts` |
 | web search / weather | `chat.py` web sections, `websearch.py`, `webreader.py`, `weather.py` |
 | reading web PDFs | `webfetch.py`, `webpdf.py`, `webreader.py` |
 | attachments / videos | `attachments.py`, `video.py`, `frontend/src/attachments.ts` |

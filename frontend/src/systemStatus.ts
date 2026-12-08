@@ -21,6 +21,7 @@ export function describePart(state: PartState | "unreachable"): PartView {
     case "starting": return { label: "Starting...", tone: "busy" };
     case "unreachable": return { label: "Restarting...", tone: "busy" };
     case "failed": return { label: "Did not come back", tone: "bad" };
+    case "disabled": return { label: "Off", tone: "quiet" };
     case "off": return { label: "Not installed", tone: "quiet" };
     default: return { label: "Offline", tone: "bad" };
   }

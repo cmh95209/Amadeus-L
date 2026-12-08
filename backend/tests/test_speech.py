@@ -115,6 +115,7 @@ class SpeechTests(unittest.TestCase):
         spec.loader.exec_module(voice_gate)
         scope = dict(request=SimpleNamespace(method='GET'), _speech_requests=tickets, timing=timing,
                      voice_gate=voice_gate,
+                     voice_engine=SimpleNamespace(is_enabled=lambda: True),
                      _speech_requests_lock=threading.Lock(), time=time, chain=chain,
                      jsonify=lambda data: data, Response=Response,
                      _voice_for_speech=lambda jps, mid, fixed='': (jps, 'ja'),

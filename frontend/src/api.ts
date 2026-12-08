@@ -192,7 +192,7 @@ export type StreamHooks = {
 
 export async function sendMessage(
   userInput: string, hooks: StreamHooks = {}, attachmentIds: number[] = [],
-  voiceEarly = false, options?: { conversationId: number; requestId: string; signal?: AbortSignal },
+  voiceEarly = false, options?: { conversationId: number; requestId: string; signal?: AbortSignal; voiceMuted?: boolean },
 ): Promise<MessageTurn> {
   const response = await fetch(`${API_BASE}/`, {
     method: "POST",
@@ -211,6 +211,7 @@ export async function sendMessage(
       // Right away): on a processor voice the backend then writes the
       // English line after she has spoken, so the two never share the PC.
       ...(voiceEarly ? { voice_early: true } : {}),
+      ...(options?.voiceMuted ? { voice_muted: true } : {}),
     }),
     signal: options?.signal,
   });
@@ -219,12 +220,17 @@ export async function sendMessage(
 }
 
 export async function askAgain(
-  conversationId: number, messageId: number, hooks: StreamHooks, voiceEarly: boolean, signal?: AbortSignal,
+  conversationId: number, messageId: number, hooks: StreamHooks, voiceEarly: boolean,
+  signal?: AbortSignal, voiceMuted = false,
 ): Promise<MessageTurn> {
   const response = await fetch(`${API_BASE}/conversations/${conversationId}/messages/${messageId}/ask-again`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ voice_early: voiceEarly, live_reply: true }),
+    body: JSON.stringify({
+      voice_early: voiceEarly,
+      live_reply: true,
+      ...(voiceMuted ? { voice_muted: true } : {}),
+    }),
     signal,
   });
   return readMessageTurn(response, hooks);
@@ -646,7 +652,7 @@ export const setCheckAtStart = (enabled: boolean): Promise<UpdateStatus> =>
 export const startUpdate = (): Promise<{ ok: true; update_session: string }> => postUpdate("start");
 
 export type PartState =
-  "ready" | "offline" | "waiting" | "stopping" | "starting" | "failed" | "off";
+  "ready" | "offline" | "waiting" | "stopping" | "starting" | "failed" | "off" | "disabled";
 
 export type RestartStatus = {
   state: "requested" | "running" | "done" | "partial" | "failed";
@@ -687,6 +693,43 @@ export async function requestShutdown(): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: "{}",
   }));
+}
+
+export type VoiceEngineState =
+  "running" | "starting" | "stopping" | "off" | "offline" | "failed";
+
+export type VoiceEngineStatus = {
+  enabled: boolean;
+  running: boolean;
+  state: VoiceEngineState;
+  launcher: boolean;
+  message: string;
+};
+
+export async function getVoiceEngineStatus(): Promise<VoiceEngineStatus> {
+  const data = await parseResponse(await fetch(`${API_BASE}/voice/engine`, { cache: "no-store" }));
+  return {
+    enabled: Boolean(data.enabled),
+    running: Boolean(data.running),
+    state: (typeof data.state === "string" ? data.state : "offline") as VoiceEngineState,
+    launcher: Boolean(data.launcher),
+    message: typeof data.message === "string" ? data.message : "",
+  };
+}
+
+export async function setVoiceEngineEnabled(enabled: boolean): Promise<VoiceEngineStatus> {
+  const data = await parseResponse(await fetch(`${API_BASE}/voice/engine`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  }));
+  return {
+    enabled: Boolean(data.enabled),
+    running: Boolean(data.running),
+    state: (typeof data.state === "string" ? data.state : enabled ? "starting" : "stopping") as VoiceEngineState,
+    launcher: Boolean(data.launcher),
+    message: typeof data.message === "string" ? data.message : "",
+  };
 }
 
 // Remote access through Tailscale (backend/remote_access.py). "funnel" is

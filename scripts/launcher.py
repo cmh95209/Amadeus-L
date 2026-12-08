@@ -75,6 +75,12 @@ RESTART_STATUS = RUNTIME_DIR / "restart_status.json"
 # the launcher then stops everything and its window closes.
 SHUTDOWN_REQUEST = RUNTIME_DIR / "shutdown.request"
 UPDATE_REQUEST = RUNTIME_DIR / UPDATE_REQUEST_NAME
+# Voice engine on/off from Settings -> Preferences: the backend drops a
+# request file here and saves backend/data/voice_engine_enabled.txt so future
+# launches and restarts respect the choice.
+VOICE_ENGINE_REQUEST = RUNTIME_DIR / "voice_engine.request"
+VOICE_ENGINE_STATUS = RUNTIME_DIR / "voice_engine_status.json"
+VOICE_ENGINE_ENABLED_FILE = BACKEND_DIR / "data" / "voice_engine_enabled.txt"
 
 
 # ---------------------------------------------------------------------------
@@ -2260,11 +2266,148 @@ def clear_restart_files() -> None:
     """A new launcher run starts with no restart pending (a crashed earlier
     run may have left one half-done)."""
     for target in (RESTART_REQUEST, RESTART_STATUS, SHUTDOWN_REQUEST, UPDATE_REQUEST,
+                   VOICE_ENGINE_REQUEST, VOICE_ENGINE_STATUS,
                    RUNTIME_DIR / UPDATE_DOWNLOAD_FAILED_NAME):
         try:
             target.unlink()
         except OSError:
             pass
+
+
+def voice_engine_enabled(path: Path | None = None) -> bool:
+    """True when her voice engine should run (default True when file is absent)."""
+    target = path or VOICE_ENGINE_ENABLED_FILE
+    try:
+        raw = target.read_text(encoding="utf-8-sig").strip().lower()
+    except OSError:
+        return True
+    if not raw:
+        return True
+    return raw not in {"0", "false", "off", "no"}
+
+
+def take_voice_engine_request(path: Path | None = None) -> str | None:
+    """'start' or 'stop' (once) when Settings toggled the voice engine, else None."""
+    import json
+    target = path or VOICE_ENGINE_REQUEST
+    if not target.exists():
+        return None
+    action = None
+    try:
+        data = json.loads(target.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("action") in ("start", "stop"):
+            action = data["action"]
+    except (OSError, ValueError):
+        pass
+    try:
+        target.unlink()
+    except OSError:
+        pass
+    return action
+
+
+def write_voice_engine_status(status: dict, path: Path | None = None) -> None:
+    """Write live voice engine transition status atomically. Never raises."""
+    import json
+    target = path or VOICE_ENGINE_STATUS
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = target.with_suffix(".tmp")
+        tmp.write_text(json.dumps(status), encoding="utf-8")
+        os.replace(tmp, target)
+    except OSError as exc:
+        note(f"Could not write the voice engine status: {exc}")
+
+
+def handle_voice_engine_request(
+    action: str,
+    gpt: subprocess.Popen | None,
+    start_voice,
+    *,
+    status_path: Path | None = None,
+    wait=None,
+    terminate=None,
+    port_in_use=None,
+    now=time.time,
+) -> subprocess.Popen | None:
+    """Stop or start GPT-SoVITS in place without restarting brain or memory.
+
+    Never kills an unrelated process on port 9880 (only terminates the
+    launcher-owned `gpt` process tree) and catches spawn errors so a voice
+    failure never brings down the whole app.
+    """
+    wait = wait or wait_for_port
+    terminate = terminate or terminate_process_tree
+    if port_in_use is None:
+        def port_in_use(port: int) -> bool:
+            try:
+                with socket.create_connection(("127.0.0.1", port), timeout=0.3):
+                    return True
+            except OSError:
+                return False
+    started = now()
+
+    if action == "stop":
+        write_voice_engine_status(
+            {"state": "stopping", "action": "stop", "started": started, "finished": None, "message": ""},
+            status_path,
+        )
+        if gpt is not None:
+            terminate(gpt)
+        write_voice_engine_status(
+            {"state": "off", "action": "stop", "started": started, "finished": now(), "message": ""},
+            status_path,
+        )
+        note("Voice engine stopped from Settings.")
+        return None
+
+    write_voice_engine_status(
+        {"state": "starting", "action": "start", "started": started, "finished": None, "message": ""},
+        status_path,
+    )
+    if gpt is not None and gpt.poll() is None:
+        try:
+            wait("GPT-SoVITS", GPT_PORT, gpt, timeout=5)
+            write_voice_engine_status(
+                {"state": "running", "action": "start", "started": started, "finished": now(), "message": ""},
+                status_path,
+            )
+            return gpt
+        except (TimeoutError, RuntimeError):
+            terminate(gpt)
+            gpt = None
+
+    if port_in_use(GPT_PORT):
+        msg = f"Port {GPT_PORT} is already used by another program."
+        note(f"Voice engine start aborted: {msg}")
+        write_voice_engine_status(
+            {"state": "failed", "action": "start", "started": started, "finished": now(),
+             "message": msg},
+            status_path,
+        )
+        return None
+
+    proc = None
+    try:
+        proc = start_voice()
+        wait("GPT-SoVITS", GPT_PORT, proc, timeout=RESTART_TIMEOUTS["voice"])
+    except Exception as exc:
+        note(f"Voice engine did not start ({exc}).")
+        if proc is not None:
+            terminate(proc)
+        write_voice_engine_status(
+            {"state": "failed", "action": "start", "started": started, "finished": now(),
+             "message": "Her voice engine did not start."},
+            status_path,
+        )
+        return None
+
+    write_voice_engine_status(
+        {"state": "running", "action": "start", "started": started, "finished": now(), "message": ""},
+        status_path,
+    )
+    note("Voice engine started from Settings.")
+    return proc
 
 
 def restart_services(parts: dict, starters: dict, *, status_path: Path | None = None,
@@ -2332,7 +2475,12 @@ def restart_services(parts: dict, starters: dict, *, status_path: Path | None = 
 
     if brain_only:
         for part in ("voice", "memory"):
-            mark(part, "ready" if new.get(part) is not None else "off")
+            if new.get(part) is not None:
+                mark(part, "ready")
+            elif part == "voice" and starters.get("voice") is None:
+                mark(part, "disabled")
+            else:
+                mark(part, "off")
         status.update(state="done", finished=now())
         write_restart_status(status, status_path)
         return new
@@ -2343,9 +2491,16 @@ def restart_services(parts: dict, starters: dict, *, status_path: Path | None = 
         start("memory")
     else:
         mark("memory", "off")
-    stop("voice")
-    start("voice")
-    settle("voice", 1)
+    has_voice = starters.get("voice") is not None
+    if has_voice:
+        stop("voice")
+        start("voice")
+        settle("voice", 1)
+    else:
+        if new.get("voice") is not None:
+            stop("voice")
+            new["voice"] = None
+        mark("voice", "disabled")
     if has_memory:
         settle("memory", 1)
 
@@ -2439,7 +2594,8 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     backend_env = {"AMADEUS_LOAD_MODEL": "1" if load_model else "0",
                    "AMADEUS_LAUNCHER_DIR": str(RUNTIME_DIR),
                    "AMADEUS_LAUNCHER_SHUTDOWN": "1",
-                   "AMADEUS_LAUNCHER_UPDATE": "1"}
+                   "AMADEUS_LAUNCHER_UPDATE": "1",
+                   "AMADEUS_LAUNCHER_VOICE_CONTROL": "1"}
     voice_extra = voice_speed_env(builtin)
     if voice_on_processor(builtin):
         # Background model work waits while she speaks (backend/voice_gate.py).
@@ -2455,27 +2611,32 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     def start_brain() -> subprocess.Popen:
         return start_process("backend", [sys.executable, "main.py"], BACKEND_DIR, backend_env)
 
-    begin("Her voice")
-    started = time.monotonic()
-    voice_py = voice_python(conda)
-    if voice_py is not None:
-        # Which Python will really run her voice engine, for launcher.log:
-        # on 2026-11-10 a tester's PC ran it with a different, newer Python
-        # (nested `conda run`), and this line says exactly which one.
-        note(f"Voice Python: {voice_py} "
-             f"({voice_python_version(voice_py) or 'version unknown'})")
-    issue = voice_env_check(conda)
-    if issue:
-        # The step-1 message, said at once - without waiting for the crash
-        # to show it (her start below still runs; its own message then
-        # confirms the same reason).
-        block = failure_message("GPT-SoVITS", "does not start",
-                                reason=issue, file_hint=str(LOG_DIR),
-                                logs_folder=True)
-        say("  WARNING: " + block.replace("\n", "\n  "))
-    gpt = start_voice()
-    wait_for_port("GPT-SoVITS", GPT_PORT, gpt, timeout=180)
-    end(f"ready ({_secs(started)})")
+    gpt: subprocess.Popen | None = None
+    if voice_engine_enabled():
+        begin("Her voice")
+        started = time.monotonic()
+        voice_py = voice_python(conda)
+        if voice_py is not None:
+            # Which Python will really run her voice engine, for launcher.log:
+            # on 2026-11-10 a tester's PC ran it with a different, newer Python
+            # (nested `conda run`), and this line says exactly which one.
+            note(f"Voice Python: {voice_py} "
+                 f"({voice_python_version(voice_py) or 'version unknown'})")
+        issue = voice_env_check(conda)
+        if issue:
+            # The step-1 message, said at once - without waiting for the crash
+            # to show it (her start below still runs; its own message then
+            # confirms the same reason).
+            block = failure_message("GPT-SoVITS", "does not start",
+                                    reason=issue, file_hint=str(LOG_DIR),
+                                    logs_folder=True)
+            say("  WARNING: " + block.replace("\n", "\n  "))
+        gpt = start_voice()
+        wait_for_port("GPT-SoVITS", GPT_PORT, gpt, timeout=180)
+        end(f"ready ({_secs(started)})")
+    else:
+        say("  Her voice ... off (turn on in Settings -> Preferences)")
+        note("Voice engine disabled by user setting; skipping startup.")
 
     # CharacterMemory sidecar: the slowest starter (CPU embedder + lore
     # index, ~30-60s with the shipped seed; a one-time cold lore build can
@@ -2586,17 +2747,31 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
             say("\n  Shutting down from Settings...")
             note("Shutdown requested from Settings.")
             return   # main()'s cleanup stops every part; exit 0 closes the window
+        voice_action = take_voice_engine_request()
+        if voice_action:
+            if voice_action == "stop":
+                say("\n  Turning her voice engine off from Settings...")
+                gpt = handle_voice_engine_request("stop", gpt, start_voice)
+                say("  Her voice engine is off.")
+            else:
+                say("\n  Starting her voice engine from Settings...")
+                gpt = handle_voice_engine_request("start", gpt, start_voice)
+                if gpt is not None:
+                    say("  Her voice engine is ready.")
+                else:
+                    say(f"  WARNING: her voice engine did not start (details: {LOG_DIR / 'gptsovits.log'}).")
         asked, source = ("all" if take_restart_request() else None), "Settings"
         if asked is None:
             asked, source = read_console_key(), "the launcher window"
         if asked:
             brain_only = asked == "brain"
+            voice_wanted = voice_engine_enabled()
             say(f"\n  Restarting from {source}: "
                 + ("her brain only..." if brain_only
                    else "her brain first, then her voice and memory..."))
             parts = restart_services(
                 {"brain": backend, "voice": gpt, "memory": cm},
-                {"brain": start_brain, "voice": start_voice,
+                {"brain": start_brain, "voice": start_voice if voice_wanted else None,
                  "memory": start_memory_sidecar if cm_available else None},
                 brain_only=brain_only, source=source)
             backend, gpt, cm = parts["brain"], parts["voice"], parts["memory"]
@@ -2624,15 +2799,15 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
                         frontend = start_page(False)
                         wait_for_port("WebUI", FRONTEND_PORT, frontend, timeout=45)
             missing = [name for name, proc in (("voice", gpt), ("memory", cm))
-                       if proc is None and (name != "memory" or cm_available)]
+                       if proc is None and (name != "memory" or cm_available)
+                       and (name != "voice" or voice_wanted)]
             say("  Amadeus is back" + (f" - without her {' and '.join(missing)} "
                                        f"(details: {LOG_DIR})." if missing else "."))
         for name, process in (
-            ("GPT-SoVITS", gpt),
             ("backend", backend),
             ("WebUI", frontend),
         ):
-            if process is None:   # her voice did not come back after a restart
+            if process is None:
                 continue
             return_code = process.poll()
             if return_code is not None:
@@ -2640,6 +2815,15 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
                     f"{name} stopped unexpectedly with exit code {return_code}. "
                     f"Details: {LOG_DIR}"
                 )
+        # Her voice engine is optional: if it exits unexpectedly, warn once and
+        # keep Amadeus running so the user can turn it back on in Settings.
+        if gpt is not None and gpt.poll() is not None:
+            code = gpt.returncode
+            gpt = None
+            say(f"  WARNING: her voice engine stopped (exit {code}) - she "
+                "works silently until you turn it on again in Settings -> Preferences. "
+                f"Details: {LOG_DIR / 'gptsovits.log'}")
+            note(f"GPT-SoVITS exited unexpectedly (exit {code}); continuing without voice.")
         # The memory sidecar is OPTIONAL: if it dies the app keeps working
         # (the bridge degrades to the no-memory baseline), so a dead sidecar
         # warns once instead of tearing the whole stack down.

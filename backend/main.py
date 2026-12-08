@@ -105,9 +105,11 @@ import builtin_server as _builtin_server
 _builtin_server.start_at_launch()
 
 # Her voice: one short throw-away line once the engine is up, so the first
-# real reply is not the slowest.
+# real reply is not the slowest. Skipped when the user turned her voice engine off.
 import tts as _tts
-_threading.Thread(target=_tts.warm_up, daemon=True, name="voice-warm-up").start()
+import voice_engine as _voice_engine
+if _voice_engine.is_enabled():
+    _threading.Thread(target=_tts.warm_up, daemon=True, name="voice-warm-up").start()
 logging.basicConfig(level=logging.ERROR)
 warnings.filterwarnings("ignore", category=FutureWarning)
 warnings.filterwarnings("ignore", category=UserWarning, module='torch')

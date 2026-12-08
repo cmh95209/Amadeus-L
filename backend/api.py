@@ -40,6 +40,7 @@ import context_window
 import cross_tab
 import display_lang
 import greeting_cooldown
+import voice_engine
 import voice_lang
 import defaults_refresh
 import feelings
@@ -438,7 +439,7 @@ def api_key_status():
     response.headers["Cache-Control"] = "no-store"
     return response
 
-def _register_speech(speech_id, jps_text, assistant_id, fixed_english="") -> None:
+def _register_speech(speech_id, jps_text, assistant_id, fixed_english="", expect_voice=True) -> None:
     """Give the browser a single-use speech id. The browser then opens the
     streaming WAV endpoint, so the same sound that reaches the speakers also
     drives the Live2D analyser/lip sync. Entries expire after 5 minutes and
@@ -453,7 +454,8 @@ def _register_speech(speech_id, jps_text, assistant_id, fixed_english="") -> Non
         _speech_requests[speech_id] = (now, jps_text, assistant_id, fixed_english)
         while len(_speech_requests) > 20:
             _speech_requests.pop(next(iter(_speech_requests)))
-    voice_gate.expect(speech_id)
+    if expect_voice and voice_engine.is_enabled():
+        voice_gate.expect(speech_id)
 
 
 def _speech_display_line(assistant_id):
@@ -1340,14 +1342,19 @@ def _voice_first_events(turn, content, started):
     timing.line_ready(turn.assistant_id, started)
     print("\n[Flask]: JPS (voice-first call 1):", turn.pack.assistant_reply_JPS)
 
+    want_voice = voice_engine.is_enabled() and not bool(content.get("voice_muted"))
     speech_id = uuid.uuid4().hex
-    _register_speech(speech_id, turn.pack.assistant_reply_JPS, turn.assistant_id)
+    _register_speech(speech_id, turn.pack.assistant_reply_JPS, turn.assistant_id,
+                     expect_voice=want_voice)
     # The page says whether it starts her voice before the English line
     # ("Voice playback: Early / Right away"); then, with her voice on the
     # processor, the English line waits until she has finished speaking.
+    # Skip holding English when muted or when the voice engine is off so
+    # silent replies never stall for EXPECT_GRACE_S (30 s).
     voice_ready = getattr(turn, "voice_ready", None)
     if voice_ready is not None:
-        voice_ready(speech_id, hold_english=bool(content.get("voice_early")))
+        voice_ready(speech_id if want_voice else None,
+                    hold_english=bool(content.get("voice_early")) and want_voice)
 
     yield {"phase": "voice", "speech_id": speech_id, "user_id": turn.user_id,
              "assistant_id": turn.assistant_id, "conversation_id": turn.conv_id,
@@ -1388,6 +1395,10 @@ def speech(speech_id):
 
     if item is None or time.monotonic() - item[0] > 300:
         return jsonify({"message": "Speech request not found"}), 404
+
+    if not voice_engine.is_enabled():
+        voice_gate.finished(speech_id)
+        return jsonify({"message": "Voice engine is turned off.", "voice_disabled": True}), 503
 
     _, jps_text, assistant_id = item[:3]
     fixed_english = item[3] if len(item) > 3 else ""
@@ -1464,6 +1475,41 @@ def voice_diag_route():
         return "", status
     _, rec_status = voice_diag.record(parsed)
     return "", rec_status
+
+
+@application.route("/voice/engine", methods=["GET"])
+def get_voice_engine_route():
+    """Live voice engine status + persisted on/off preference (voice_engine.py)."""
+    return jsonify(voice_engine.get_status())
+
+
+@application.route("/voice/engine", methods=["POST"])
+def set_voice_engine_route():
+    """Start or stop GPT-SoVITS via the launcher and save the preference."""
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("enabled"), bool):
+        return jsonify({"message": "Expected a JSON object with boolean 'enabled'."}), 400
+    action = "start" if data["enabled"] else "stop"
+    try:
+        result = voice_engine.request_action(action)
+    except OSError as exc:
+        print("[Flask] Voice engine toggle failed:", repr(exc))
+        return jsonify({"message": "Could not update the voice engine."}), 500
+    if not result["ok"]:
+        reason = result["reason"]
+        if reason == "no-launcher":
+            message = ("Voice engine control works only when Amadeus was started "
+                       "with its launcher (start it once more after this update).")
+        else:
+            message = "Her voice engine is already starting or stopping."
+        return jsonify({"message": message, "reason": reason,
+                        **({"status": result["status"]} if "status" in result else {})}), 409
+    print(f"[Flask] Voice engine {action} requested from Settings.")
+    if action == "start":
+        import tts as _tts
+        threading.Thread(target=_tts.warm_up, kwargs={"wait_s": 210.0},
+                         daemon=True, name="voice-warm-up-live").start()
+    return jsonify({"ok": True, **result["status"]})
 
 
 @application.route("/reaction_audio/<path:filename>", methods=["GET"])
@@ -2073,6 +2119,9 @@ def regenerate_voice(message_id):
     rel = "generated/" + _speech_clip_name(message_id, lang, japanese)
     path = Path(__file__).resolve().parent / rel
     if not path.exists():
+        if not voice_engine.is_enabled():
+            return jsonify({"message": "Her voice engine is off. Turn it on in Settings to replay.",
+                            "voice_disabled": True}), 503
         ok = (renderVoiceToPath(text, path) if lang == "ja"
               else renderVoiceToPath(text, path, lang=lang))
         if not ok:
@@ -2107,6 +2156,9 @@ def speak_message(message_id):
     if (_GENERATED_DIR / name).exists():
         memory.set_message_audio(message_id, rel)
         return jsonify({"status": "ok", "audio_url": "/message_audio/" + rel})
+    if not voice_engine.is_enabled():
+        return jsonify({"message": "Her voice engine is off. Turn it on in Settings to replay.",
+                        "voice_disabled": True}), 503
     return jsonify({"status": "ok",
                     "speech_id": _mint_speech_id_text(japanese, message_id)})
 

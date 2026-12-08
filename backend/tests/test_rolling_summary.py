@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock, Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+import cloud_retry
 import cm_bridge
 import context_window as window
 import memory as store
@@ -36,6 +37,8 @@ class RollingSummaryTests(unittest.TestCase):
             patch.object(store, "PATH_TO_MEMORY", self.db),
             patch.object(store, "_summary_merger", None),
             patch.object(voice_gate, "wait_quiet"),
+            # A 429 from an earlier test must not hold back the summary worker.
+            patch.object(cloud_retry, "last_busy_at", 0.0),
         ]
         for fixture in self.stack:
             fixture.start()

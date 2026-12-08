@@ -208,6 +208,7 @@ class GoogleTierTests(unittest.TestCase):
 
         with mock.patch.object(gemini_cache, "should_handle", return_value=False), \
              mock.patch.object(gemini_cache, "try_generate_native_flex", side_effect=flaky_flex), \
+             mock.patch("cloud_retry.last_busy_at", 0.0), \
              mock.patch("cloud_retry.time.sleep"), \
              mock.patch.object(llm.ChatOpenAI, "_generate") as raw_gen:
             out2 = client._generate([])

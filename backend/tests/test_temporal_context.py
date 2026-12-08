@@ -111,7 +111,7 @@ class TemporalContextTests(unittest.TestCase):
                      # no pictures in this turn (attachments, 2026-10-26)
                      '_with_picture_retry': lambda reply, cleanup=None: reply(),
                      'attachments': SimpleNamespace(claim=lambda *a: [], release=lambda *a: None,
-                                                    take_turn_reads=lambda: ""),
+                                                    take_turn_read_details=lambda: ("", [])),
                      '_after_picture_turn': lambda *a: None,
                      '_prepare_turn_captions_for_recall': lambda *a, **k: None,
                      'cm_bridge': SimpleNamespace(save_turn=lambda *a, **k: None),

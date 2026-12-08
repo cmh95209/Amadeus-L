@@ -7095,7 +7095,7 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
             store.delete_message(user_id)
         raise
     store.set_message_sources(assistant_id, take_turn_sources())
-    store.set_message_doc_reads(assistant_id, attachments.take_turn_reads())
+    store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (prompt-history
     # rule: the japanese column when present, else the English text).
     her_line = (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG
@@ -7479,7 +7479,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
                 attachments.release(user_id)
             store.delete_message(user_id)
         raise
-    store.set_message_doc_reads(assistant_id, attachments.take_turn_reads())
+    store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (same rule as the
     # single-call path: the Japanese line when present).
     her_line = (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG
@@ -7590,7 +7590,7 @@ def regenerateReply(conversation_id=None):
         created_at=stamp, conversation_id=conv, reply_to=answering_id
     )
     store.set_message_sources(new_id, take_turn_sources())
-    store.set_message_doc_reads(new_id, attachments.take_turn_reads())
+    store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
     return pack, new_id
 
 

@@ -42,6 +42,8 @@ export type PictureInfo = {
   media_pack?: string | null;
 };
 
+export type RecalledAttachment = { id: number; label: string };
+
 export type VideoProgress = {
   state: "preparing" | "ready" | "failed";
   step: string;
@@ -366,10 +368,17 @@ export function speechNote(view: { speech_state?: string; has_audio?: boolean })
 /** The line under her reply: "🎬 Watched: Video 1 (16 stills + what is said)
  *  · 📄 Read: Document 2: pages 4-5 · 🔁 Recalled: Picture 3" (the backend joins
  *  the parts with " · "; "Recalled" = brought back by the app, not sent again). */
-export function readsLine(text: string): string {
-  return text.split(" · ").map((part) => (part.startsWith("Watched:") ? "🎬 "
+export function readsLine(text: string, includeRecall = true): string {
+  return text.split(" · ")
+    .filter((part) => part && (includeRecall || /^(Read|Watched):/.test(part)))
+    .map((part) => (part.startsWith("Watched:") ? "🎬 "
     : part.startsWith("Recalled:") ? "🔁 " : "📄 ") + part)
     .join(" · ");
+}
+
+export async function getRecalledAttachment(messageId: number, attachmentId: number): Promise<PictureInfo> {
+  const url = `${API_BASE}/memory/${messageId}/recalled-attachments/${attachmentId}`;
+  return parse(await fetch(url, { cache: "no-store" }));
 }
 
 export async function removeAttachment(id: number): Promise<"deleted" | "off_desk"> {

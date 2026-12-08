@@ -1089,9 +1089,16 @@ _turn = threading.local()
 
 def take_turn_reads() -> str:
     """The "Read: ..." line of the reply just built, once ("" = none)."""
+    return take_turn_read_details()[0]
+
+
+def take_turn_read_details() -> tuple[str, list]:
+    """Hand off the line and its recalled files together, once per reply."""
     text = getattr(_turn, "reads", "") or ""
+    recalled = getattr(_turn, "recalled_attachments", [])
     _turn.reads = ""
-    return text
+    _turn.recalled_attachments = []
+    return text, recalled
 
 
 # ---------- Can her model see pictures? ----------
@@ -2213,6 +2220,7 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
     see pictures gets text labels + a note. Nothing to add -> the very same
     list."""
     _turn.reads = ""
+    _turn.recalled_attachments = []
     _turn.video = False
     users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
     if not users:
@@ -2232,6 +2240,7 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
     # (cross_files.py) - what she noted about it, or the file itself when
     # they ask her to look at it again.
     x_text = []
+    cross_recalled = []
     x_row, x_mode, fresh_pick = None, None, None
     if again or d_again or v_again:
         fresh_pick = (again + d_again + v_again)[0]
@@ -2268,10 +2277,9 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
         elif x_row is not None and x_mode == "hint":
             # Level 2: only a memory hint (no "Recalled" chip - she saw nothing).
             x_text = [cross_files.hint_line(x_row)]
-            _turn.cross_recalled = ""
         elif x_row is not None:
             x_text = [cross_files.note_line(x_row)]
-            _turn.cross_recalled = source_tags.item_name(x_row)
+            cross_recalled = [(x_row["id"], source_tags.item_name(x_row))]
     if fresh_pick is not None:
         _remember_recall(conv, newest, fresh_pick)
     out = [dict(m) for m in messages]
@@ -2312,7 +2320,7 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
         doc_text = doc_text + _video_rules(fresh, v_desk) + ([CLOSE_LOOK_RULE] if looks else [])
         again_ids = {a["id"] for a in v_again}
         watched = [video.watched_words(a, m) for a, m in fresh if a["id"] not in again_ids] + looks
-        recalled = [video.watched_words(a, m) for a, m in fresh if a["id"] in again_ids]
+        recalled = [(a["id"], video.watched_words(a, m)) for a, m in fresh if a["id"] in again_ids]
         _turn.video = _turn.video or any(m == video.WATCH for _a, m in fresh)
     else:
         recalled = []
@@ -2329,12 +2337,11 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
         elif a.get("notes") == store.NOTES_WRITING:
             line = f"Document {a.get('chat_no') or a['id']}: the start (still making notes)"
         if a in d_again:
-            recalled.append(line or source_tags.item_name(a))
+            recalled.append((a["id"], line or source_tags.item_name(a)))
         elif line:
             reads.append(line)
     # Pictures brought back by the recall.
-    recalled = ([source_tags.item_name(a) for a in again] + recalled
-                + ([_turn.cross_recalled] if x_text and getattr(_turn, "cross_recalled", "") else []))
+    recalled = [(a["id"], source_tags.item_name(a)) for a in again] + recalled + cross_recalled
     # Her prompt: which files are NEW (the user attached them now) and which
     # were RECALLED (the app's guess - not sent again). This turn only.
     src = source_tags.turn_line(
@@ -2349,8 +2356,9 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
     # · Recalled: Video 2 (9 stills + what is said)"
     _turn.reads = " · ".join((["Watched: " + "; ".join(watched)] if watched else [])
                              + (["Read: " + "; ".join(reads)] if reads else [])
-                             + ([source_tags.RECALLED_READS + "; ".join(recalled)]
+                             + ([source_tags.RECALLED_READS + "; ".join(label for _, label in recalled)]
                                 if recalled else []))
+    _turn.recalled_attachments = [{"id": aid, "label": label} for aid, label in recalled]
     if found or any(a.get("notes") == store.NOTES_DONE for a in d_own + d_desk + d_again):
         doc_text = doc_text + [LONG_DOC_RULE] + found
     if not (own or desk or again):

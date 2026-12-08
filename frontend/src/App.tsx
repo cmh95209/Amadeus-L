@@ -31,7 +31,7 @@ import { LanguagePicker } from "./components/LanguagePicker";
 import { VoiceLanguagePicker } from "./components/VoiceLanguagePicker";
 import { AttachMenu } from "./components/AttachMenu";
 import { AttachmentTray } from "./components/AttachmentTray";
-import { PictureStrip } from "./components/PictureStrip";
+import { AttachmentReads, PictureStrip } from "./components/PictureStrip";
 import { PictureViewer } from "./components/PictureViewer";
 import { DocumentViewer } from "./components/DocumentViewer";
 import { VideoViewer } from "./components/VideoViewer";
@@ -45,13 +45,13 @@ import {
   REACTION_CHOICES,
   canSend,
   filesFrom,
+  getRecalledAttachment,
   getReactionSetting,
   herReplyIds,
   isDocument,
   isVideo,
   namedFile,
   pastedTextFile,
-  readsLine,
   setReactionSetting,
   withKnownPictures,
 } from "./attachments";
@@ -669,6 +669,7 @@ export default function App() {
   const loadingRef = useRef(false);
   loadingRef.current = loading;
   const [viewerPicture, setViewerPicture] = useState<PictureInfo | null>(null);
+  const recalledOpenRequest = useRef(0);
   const [dropGlow, setDropGlow] = useState(false);
   const [attachNote, setAttachNote] = useState("");
   const [reactionChoice, setReactionChoice] = useState<ReactionChoice>("always");
@@ -2326,6 +2327,7 @@ export default function App() {
           ...(englishFailed ? { translation: "failed" as const } : {}),
           ...(reply.sources && reply.sources.length > 0 ? { sources: reply.sources } : {}),
           ...(reply.docReads ? { doc_reads: reply.docReads } : {}),
+          ...(reply.recalledAttachments?.length ? { recalled_attachments: reply.recalledAttachments } : {}),
         };
         const id = reply.assistantId;
         const insertAt = id == null ? -1 : next.findIndex((message) => message.id != null && message.id > id);
@@ -3199,6 +3201,21 @@ export default function App() {
     }
   }
 
+  async function openRecalledAttachment(messageId: number, attachmentId: number) {
+    const conv = displayedConvIdRef.current;
+    const request = ++recalledOpenRequest.current;
+    const stillCurrent = () => displayedConvIdRef.current === conv && recalledOpenRequest.current === request;
+    setAttachNote("");
+    try {
+      const picture = await getRecalledAttachment(messageId, attachmentId);
+      if (stillCurrent()) setViewerPicture(picture);
+    } catch (error) {
+      if (stillCurrent()) {
+        setAttachNote(error instanceof Error ? error.message : "Could not open this attachment.");
+      }
+    }
+  }
+
   function startEdit(message: MemoryMessage, retry = false) {
     const key = message.not_sent ? message.request_id : message.id;
     if (key == null || loading || sendInFlight.current) return;
@@ -3738,6 +3755,7 @@ export default function App() {
             const localId = message.not_sent ? message.request_id : undefined;
             const editKey = localId ?? message.id;
             const isEditing = editKey != null && editingId === editKey;
+            const messageId = message.id;
             const recovery = message.reply_outcome === "cancelled" || message.reply_outcome === "failed";
             const unanswered = !recovery && unansweredId != null && message.id === unansweredId;
             const retryPending = message.touch_outcome_id != null
@@ -3978,9 +3996,8 @@ export default function App() {
                 <SourcesBar sources={message.sources} />
               )}
               {message.role !== "user" && message.doc_reads && !isEditing && (
-                <p className="doc-reads" title="What she watched or read for this reply">
-                  {readsLine(message.doc_reads)}
-                </p>
+                <AttachmentReads text={message.doc_reads} recalled={message.recalled_attachments}
+                  onOpen={messageId == null ? undefined : (id) => void openRecalledAttachment(messageId, id)} />
               )}
             </article>
             {recovery && retrying && (

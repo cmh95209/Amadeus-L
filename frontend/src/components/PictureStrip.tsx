@@ -1,6 +1,34 @@
-import { absoluteUrl, isDocument, isVideo, pagesText } from "../attachments";
-import type { PictureInfo } from "../attachments";
+import { absoluteUrl, isDocument, isVideo, pagesText, readsLine } from "../attachments";
+import type { PictureInfo, RecalledAttachment } from "../attachments";
 import { ChatMedia } from "../picker/ChatMedia";
+
+export function AttachmentReads({ text, recalled = [], onOpen }: {
+  text: string;
+  recalled?: RecalledAttachment[];
+  onOpen?: (id: number) => void;
+}) {
+  const files = onOpen ? recalled : [];
+  const reads = readsLine(text, files.length === 0);
+  return (
+    <p className="doc-reads" title="What she watched or read for this reply">
+      {reads}
+      {files.length > 0 && (
+        <>
+          {reads && " · "}🔁 Recalled:{" "}
+          {files.map((item, index) => (
+            <span key={item.id}>
+              {index > 0 && "; "}
+              <button type="button" className="recalled-attachment"
+                aria-label={`Open recalled attachment: ${item.label}`} onClick={() => onOpen?.(item.id)}>
+                {item.label}
+              </button>
+            </span>
+          ))}
+        </>
+      )}
+    </p>
+  );
+}
 
 /** ▶ and the length ("0:42") over a video's picture. */
 export function PlayMark({ length }: { length?: string }) {

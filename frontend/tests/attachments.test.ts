@@ -26,7 +26,7 @@ import {
 import type { Capabilities, PictureInfo, TrayCard } from "../src/attachments";
 import { AttachmentTray, trayState } from "../src/components/AttachmentTray";
 import { cardFrom } from "../src/useAttachments";
-import { PictureStrip } from "../src/components/PictureStrip";
+import { AttachmentReads, PictureStrip } from "../src/components/PictureStrip";
 import { AttachMenu } from "../src/components/AttachMenu";
 
 // Pictures you show her (attachments Phase 2, 2026-10-26): the tray rules,
@@ -215,5 +215,21 @@ assert.equal(readsLine("Watched: Video 1 (16 stills + what is said) · Read: Doc
 // Source tags: a file the app brought back (not sent again) has its own mark.
 assert.equal(readsLine("Recalled: Video 1 (9 stills + what is said)"),
   "🔁 Recalled: Video 1 (9 stills + what is said)");
+assert.equal(readsLine("Read: Document 2: page 3 · Recalled: Picture 1; Video 1", false),
+  "📄 Read: Document 2: page 3");
+assert.equal(readsLine("Recalled: Picture 1", false), "");
+const legacyRecall = "Read: Document 2: page 3 · Recalled: Picture 1; Video 1";
+const oldReads = renderToStaticMarkup(createElement(AttachmentReads, { text: legacyRecall }));
+assert.match(oldReads, /Recalled: Picture 1; Video 1/);
+assert.doesNotMatch(oldReads, /<button/);
+const linkedReads = renderToStaticMarkup(createElement(AttachmentReads, {
+  text: legacyRecall,
+  recalled: [{ id: 8, label: "Picture 1" }, { id: 12, label: "Video 1" }],
+  onOpen: () => {},
+}));
+assert.match(linkedReads, /Read: Document 2: page 3/);
+assert.equal(linkedReads.match(/<button type="button"/g)?.length, 2);
+assert.match(linkedReads, /aria-label="Open recalled attachment: Picture 1"/);
+assert.match(linkedReads, /aria-label="Open recalled attachment: Video 1"/);
 
 console.log("attachments.test.ts ok");

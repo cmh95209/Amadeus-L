@@ -161,6 +161,8 @@ class SpeechRouteTests(_FreshAppTests):
 
     def test_the_page_says_when_her_voice_starts_early(self):
         calls = []
+        details = {"doc_reads": "Recalled: Picture 1",
+                   "recalled_attachments": [{"id": 9, "label": "Picture 1"}]}
         turn = SimpleNamespace(
             pack=SimpleNamespace(assistant_reply_JPS="うん。"), user_id=1,
             assistant_id=2, conv_id=1, wait_en=lambda timeout=0: "Yes.",
@@ -168,10 +170,10 @@ class SpeechRouteTests(_FreshAppTests):
         with patch.object(self.api, "has_api_key", return_value=True), \
                 patch.object(self.chat.store, "load_web_access", return_value=False), \
                 patch.object(self.chat, "getOutputPackedVoiceFirst", return_value=turn), \
-                patch.object(self.api.memory, "load_message_doc_reads", return_value=[]):
+                patch.object(self.api.memory, "load_message_read_details", return_value=details):
             for early in (True, False):
                 res = self.client.post("/", json={"user_input": "hi", "voice_early": early})
-                res.get_data()
+                self.assertIn(b'recalled_attachments', res.get_data())
         self.assertEqual([hold for _sid, hold in calls], [True, False])
         self.assertTrue(all(sid for sid, _hold in calls))
 

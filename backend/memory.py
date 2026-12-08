@@ -2796,7 +2796,7 @@ def _run_summary_burst(key, job, local, quota, provider_key):
             _roll_running = (key, job, interruption)
         try:
             with reply_jobs.background_work(interruption, yield_to_foreground=local):
-                if local and not _local_summary_quiet():
+                if (local or _summary_merger is not None) and not _local_summary_quiet():
                     raise reply_jobs.Cancelled()
                 result = _merge_summary_text(seed, chunk, job.cap, encoding=window.fresh_encoding(job.encoding),
                                              **options)
@@ -2885,8 +2885,11 @@ def _roll_worker_loop():
 
 
 def _drain_roll_queue():
+    import cloud_retry
+
     last_activity = None
     quiet_since = time.monotonic()
+    queued_since = {}
     while True:
         with _roll_lock:
             if not _roll_queue:
@@ -2895,6 +2898,7 @@ def _drain_roll_queue():
             job, ready_at, idle = _roll_queue[key]
             if not _job_is_current(key, job):
                 _roll_queue.pop(key)
+                queued_since.pop(key, None)
                 if _roll_latest.get(key) is job:
                     _roll_latest.pop(key)
                 continue
@@ -2911,7 +2915,8 @@ def _drain_roll_queue():
                 provider_key = summary_policy.current_provider_key()
                 local = live and summary_policy.is_local_provider(provider_key)
             now = time.monotonic()
-            needs_quiet = local or job.needs_cleaning
+            first_seen = queued_since.setdefault(key, now)
+            needs_quiet = local or live or job.needs_cleaning
             if needs_quiet:
                 activity = reply_jobs.foreground_generation()
                 if activity != last_activity or not _local_summary_quiet():
@@ -2923,9 +2928,12 @@ def _drain_roll_queue():
                 if ready_at == 0 and debounce:
                     ready_at = now + debounce
                     _roll_queue[key] = job, ready_at, idle
-                ready_at = max(ready_at, quiet_since + debounce if needs_quiet else 0)
-                if ready_at > now or (needs_quiet and not _local_summary_quiet()):
-                    delay = ready_at - now if ready_at > now else summary_policy.IDLE_POLL_S
+                starved = (not local and live and summary_policy.CLOUD_MAX_WAIT_S > 0
+                           and (now - first_seen) >= summary_policy.CLOUD_MAX_WAIT_S)
+                if needs_quiet and not starved:
+                    ready_at = max(ready_at, quiet_since + debounce)
+                if (ready_at > now and not starved) or (needs_quiet and not _local_summary_quiet()):
+                    delay = (ready_at - now) if (ready_at > now and not starved) else summary_policy.IDLE_POLL_S
                     _roll_lock.wait(min(summary_policy.IDLE_POLL_S, delay))
                     waiting = True
                     continue
@@ -2933,8 +2941,11 @@ def _drain_roll_queue():
             if provider_key is not None and summary_policy.is_paused(provider_key):
                 if local:
                     retry = summary_policy.retry_delay(provider_key)
+            elif (live and not local and summary_policy.CLOUD_BUSY_COOLDOWN_S > 0
+                  and cloud_retry.recently_busy(summary_policy.CLOUD_BUSY_COOLDOWN_S)):
+                retry = max(summary_policy.IDLE_POLL_S, debounce)
             else:
-                quota = (1 if idle else summary_policy.max_chunks_per_burst(True)) if local else None
+                quota = (1 if idle else summary_policy.max_chunks_per_burst(local)) if live else None
                 if not _run_summary_burst(key, job, local, quota, provider_key):
                     retry = debounce
         except reply_jobs.Cancelled:
@@ -2964,6 +2975,7 @@ def _drain_roll_queue():
                         _roll_queue[key] = (job, time.monotonic() + retry, True)
                     else:
                         _roll_queue.pop(key, None)
+                        queued_since.pop(key, None)
                         _roll_latest.pop(key)
 
 

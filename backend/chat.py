@@ -45,6 +45,8 @@ import reply_jobs
 import recall_diag
 import recall_policy
 import call_log
+import cloud_retry
+import helper_llm
 import summary_policy
 import display_lang
 
@@ -956,16 +958,17 @@ def web_reading_reason() -> str:
 
 
 def _reader_call(pin_slot, max_tokens=READER_MAX_TOKENS):
-    """The reader call: her model, reasoning off, a short answer; on her
-    built-in server pinned to the second slot."""
-    client = get_llm(API_KEY, LLM_Model)
+    """The reader call: her model (or helper model), reasoning off, a short
+    answer; on her built-in server pinned to the second slot."""
+    client = _helper_llm("web_reader")
 
     def call(messages, timeout):
         kwargs = {"max_tokens": max_tokens, "timeout": max(1.0, float(timeout))}
         if pin_slot is not None:
             kwargs["extra_body"] = {**(getattr(client, "extra_body", None) or {}),
                                     "id_slot": pin_slot}
-        reply = _invoke_reply_model(client.bind(**kwargs), messages)
+        with call_log.tag("web_reader"):
+            reply = _invoke_reply_model(client.bind(**kwargs), messages)
         content = reply.content if isinstance(reply.content, str) else str(reply.content or "")
         return _strip_thinking(re.sub(r"(?is)<think>.*?</think>", "", content))
     return call
@@ -2896,11 +2899,30 @@ def reply_timeout():
     return _llm_module.reply_timeout(_reasoning_level("replies"))
 
 
-def _translation_llm():
-    """The English line / Japanese rewrites: the Translations level."""
+def _helper_llm(job: str, *, reasoning: str = "off", need_vision: bool = False,
+                single_call_timeout=None):
+    """Return the configured Helper Model client for `job`, or the main client
+    when Helper mode is 'same' (preserving direct get_llm patching in tests)."""
+    if helper_llm.effective_mode() == "same":
+        if single_call_timeout is not None:
+            return get_llm(API_KEY, LLM_Model, reasoning=reasoning,
+                           single_call_timeout=single_call_timeout)
+        return get_llm(API_KEY, LLM_Model, reasoning=reasoning) if reasoning and reasoning != "off" else get_llm(API_KEY, LLM_Model)
+    return helper_llm.client_for_job(
+        job,
+        api_key=API_KEY,
+        main_model=LLM_Model,
+        reasoning=reasoning,
+        need_vision=need_vision,
+        single_call_timeout=single_call_timeout,
+    )
+
+
+def _translation_llm(job: str = "translation", *, need_vision: bool = False):
+    """The English line / Japanese rewrites / helper calls: the Translations level."""
     reply_jobs.check_cancelled()
     level = _reasoning_level("translations")
-    return get_llm(API_KEY, LLM_Model, reasoning=level) if level else get_llm(API_KEY, LLM_Model)
+    return _helper_llm(job, reasoning=level or "off", need_vision=need_vision)
 
 
 def _is_local(client) -> bool:
@@ -4761,6 +4783,11 @@ def _web_triage(llm, messages):
     "topic": str|None} (weather outranks search by design), or None when the
     cloud call fails. Local routing uses text and raises on failure.
     """
+    with call_log.tag("web_triage"):
+        return _web_triage_impl(llm, messages)
+
+
+def _web_triage_impl(llm, messages):
     local = _is_local(llm)
     cloud_deadline = time.monotonic() + _TRIAGE_TIMEOUT_CLOUD
     try:
@@ -5047,7 +5074,8 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
     if not (links_read and not webreader.terms(_question_without_links(_turn.question))) \
             and _web_triage_candidate(last_user, messages):
         try:
-            triaged = _web_triage(llm, messages)
+            triage_llm = _helper_llm("web_triage") if helper_llm.effective_mode() != "same" else llm
+            triaged = _web_triage(triage_llm, messages)
         except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
             raise
         except Exception:
@@ -6465,10 +6493,17 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
     _begin_turn_sources(picture_conv)
     _turn.reply_context = message_context   # for her hold-on line
 
-    web_on = store.load_web_access()
+    web_override = getattr(_turn, "web_on", None)
+    web_on = store.load_web_access() if web_override is None else bool(web_override)
     # Local replies use the same Japanese rules with or without web tools.
     plain = _is_local(llm)
     pack_rules = _lang_rules(_PLAIN_RULES_JA if plain else _PACK_RULES)
+    if not plain and isinstance(llm, chatgpt_llm.ChatGPTClient):
+        pack_rules = {**pack_rules, "content": (
+            "Every sentence in assistant_reply_JPS must be natural spoken Japanese from start to finish. "
+            "Understand the user in whichever language they write. Use Japanese grammar and wording "
+            "throughout the voice line, even if the user's language shares characters with Japanese.\n\n"
+            + pack_rules["content"])}
 
     # Character book: her appearance/outfit are NOT in the base prompt (saves ~230
     # tokens every turn). Load them only when the user's latest message asks how
@@ -6560,6 +6595,8 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
             raise
         except Exception as e:
+            if getattr(e, "amadeus_retried", False) or cloud_retry.is_daily_quota(e):
+                raise
             # The server may REJECT a sampling parameter (strict cloud compat
             # layers answer 400 to unknown fields). Remember it for this host,
             # rebuild the client without it, and give the normal path ONE clean
@@ -6571,7 +6608,9 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                     return _out(out)
                 except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
                     raise
-                except Exception:
+                except Exception as retry_exc:
+                    if getattr(retry_exc, "amadeus_retried", False) or cloud_retry.is_daily_quota(retry_exc):
+                        raise
                     pass  # the retry also failed; the ladder below handles it
             # Fallback: if structured output fails, degrade gracefully
             print("[Amadeus] Packed response parse failed:", repr(e))
@@ -6786,6 +6825,8 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
         except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
             raise
         except Exception as e:
+            if getattr(e, "amadeus_retried", False) or cloud_retry.is_daily_quota(e):
+                raise
             # Same ladder as the single-call path, with the JA-only twins: one
             # clean retry after a rejected sampling parameter, one forced
             # AmadeusReply retry, then salvage / honest fallback.
@@ -6797,7 +6838,9 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                         return _out(_jps_of(out))
                 except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
                     raise
-                except Exception:
+                except Exception as retry_exc:
+                    if getattr(retry_exc, "amadeus_retried", False) or cloud_retry.is_daily_quota(retry_exc):
+                        raise
                     pass  # the retry also failed; the ladder below handles it
             print("[Amadeus] Voice-first: packed response parse failed:", repr(e))
             # A local server can drop the connection; force a fresh client before
@@ -6952,12 +6995,12 @@ def _prepare_turn_captions_for_recall(context, user_id, pictures) -> None:
         context.turn_caption = existing
         context.turn_caption_status = "ok"
         return
-    if not chatgpt_llm.background_allowed():
+    if not helper_llm.background_allowed():
         return
     if attachments.can_see_pictures() is False:
         return
     try:
-        client = _translation_llm()
+        client = _translation_llm("caption", need_vision=True)
     except reply_jobs.Cancelled:
         raise
     except Exception as exc:
@@ -6992,8 +7035,10 @@ def _after_picture_turn(conv, user_id, user_text, her_line, her_id=None) -> None
 
     @chatgpt_llm.background_task
     def work():
+        # Voice on the processor: wait so captioning does not compete with speech.
+        voice_gate.wait_quiet()
         try:
-            client = _translation_llm() if chatgpt_llm.background_allowed() else None
+            client = _translation_llm("caption", need_vision=True) if helper_llm.background_allowed() else None
         except Exception as exc:
             print("[Amadeus] Picture caption: model server unreachable:", repr(exc))
             client = None
@@ -7390,19 +7435,27 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
         except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
             raise
         except Exception as exc:
-            if getattr(exc, "amadeus_retried", False):
+            if helper_llm.effective_mode() != "same":
+                # Configured helper failed at invocation (e.g. offline custom server):
+                # fall back cleanly to the main reply model so the user gets their translation.
+                try:
+                    en = _translate_reply_en(_reply_llm(), jps, context_lines)
+                except Exception:
+                    raise exc
+            elif getattr(exc, "amadeus_retried", False):
                 raise
-            if not _is_rate_limited(exc) or _is_daily_quota_exhausted(exc):
+            elif not _is_rate_limited(exc) or _is_daily_quota_exhausted(exc):
                 raise
-            wait = _translate_retry_wait(exc)
-            print(f"[Amadeus] Voice-first: English line rate-limited (429); "
-                  f"waiting {wait:.0f}s, then retrying once.")
-            turn._set_pending()
-            if wait > reply_jobs.remaining(wait + 1):
-                raise reply_jobs.Deadline("The reply took too long.")
-            time.sleep(wait)
-            reply_jobs.check_cancelled()
-            en = _translate_reply_en(llm, jps, context_lines)
+            else:
+                wait = _translate_retry_wait(exc)
+                print(f"[Amadeus] Voice-first: English line rate-limited (429); "
+                      f"waiting {wait:.0f}s, then retrying once.")
+                turn._set_pending()
+                if wait > reply_jobs.remaining(wait + 1):
+                    raise reply_jobs.Deadline("The reply took too long.")
+                time.sleep(wait)
+                reply_jobs.check_cancelled()
+                en = _translate_reply_en(llm, jps, context_lines)
     except reply_jobs.Cancelled:
         raise
     except Exception as exc:
@@ -7618,88 +7671,89 @@ def _regenerate_moment(answering_id, excluded):
 @chatgpt_llm.user_message
 def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, *, client=None):
     """Read normal chat context, then turn the pending taps into one user message."""
-    internal_context = store.load_internal_context(conversation_id=conversation_id)
-    context = store.build_prompt_messages(conversation_id=conversation_id, unstored_user="")
-    memory_block = _reply_memory_block(conversation_id)
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("Touch reaction expired")
-    if client is None:
-        client = _reply_llm()
-    local = _is_local(client)
-    if not local:
-        client = _reply_llm(single_call_timeout=remaining)
-    if time.monotonic() >= deadline:
-        raise TimeoutError("Touch reaction expired")
-    revision, event = read_event()
+    with call_log.tag("touch_reaction"):
+        internal_context = store.load_internal_context(conversation_id=conversation_id)
+        context = store.build_prompt_messages(conversation_id=conversation_id, unstored_user="")
+        memory_block = _reply_memory_block(conversation_id)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("Touch reaction expired")
+        if client is None:
+            client = _reply_llm()
+        local = _is_local(client)
+        if not local:
+            client = _reply_llm(single_call_timeout=remaining)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Touch reaction expired")
+        revision, event = read_event()
 
-    rules = _lang_rules(_PLAIN_RULES_JA if local else _PACK_RULES)
+        rules = _lang_rules(_PLAIN_RULES_JA if local else _PACK_RULES)
 
-    def prepare():
-        context[-1]["content"] = event
-        context.reply_recall = None
-        return _conversation_reply_prompt(
-            rules, context, conversation_id, internal_context,
-            memory_block=memory_block, unstored_user=True, lang_tail=not local,
-        )
+        def prepare():
+            context[-1]["content"] = event
+            context.reply_recall = None
+            return _conversation_reply_prompt(
+                rules, context, conversation_id, internal_context,
+                memory_block=memory_block, unstored_user=True, lang_tail=not local,
+            )
 
-    def refresh():
-        nonlocal revision, event
-        updated = read_event(revision)
-        if updated is None:
-            return None
-        revision, event = updated
-        return prepare()
+        def refresh():
+            nonlocal revision, event
+            updated = read_event(revision)
+            if updated is None:
+                return None
+            revision, event = updated
+            return prepare()
 
-    if local:
-        def started(attempt):
-            if attempt > 1:
+        if local:
+            def started(attempt):
+                if attempt > 1:
+                    reply_jobs.report("asking_again")
+                reply_jobs.trace("model call started", attempt=attempt)
+
+            japanese = _plain_reply(
+                client, prepare(), "Touch", deadline=deadline, refresh=refresh, raise_unusable=True,
+                strict=True, on_attempt=started, loop_rescue=True,
+            )
+            return _plain_display_pack(japanese, _voice_first_context_lines(context), keep_japanese=True), event
+
+        tools = [_pack_tool()]
+        bound = client.bind_tools(tools, tool_choice="required")
+        for attempt in range(block_retries + 1):
+            try:
+                reply_jobs.remaining()
+                reply_jobs.trace("model call started", attempt=attempt + 1)
+                reply = _invoke_prompt(bound, prepare(), base_client=client, schema=tools,
+                                      deadline=deadline, refresh=refresh)
+                metadata = getattr(reply, "response_metadata", None) or {}
+                finish_reason = str(metadata.get("finish_reason") or "").lower()
+                if finish_reason in ("content_filter", "safety", "prohibited_content"):
+                    raise _llm_module.TouchBlocked([finish_reason])
+                break
+            except _llm_module.TouchBlocked:
+                reply_jobs.remaining()
+                retry = attempt < block_retries and time.monotonic() < deadline
+                reply_jobs.trace("blocked", attempt=attempt + 1, retry=retry)
+                if not retry:
+                    raise
                 reply_jobs.report("asking_again")
-            reply_jobs.trace("model call started", attempt=attempt)
-
-        japanese = _plain_reply(
-            client, prepare(), "Touch", deadline=deadline, refresh=refresh, raise_unusable=True,
-            strict=True, on_attempt=started, loop_rescue=True,
-        )
-        return _plain_display_pack(japanese, _voice_first_context_lines(context), keep_japanese=True), event
-
-    tools = [_pack_tool()]
-    bound = client.bind_tools(tools, tool_choice="required")
-    for attempt in range(block_retries + 1):
-        try:
-            reply_jobs.remaining()
-            reply_jobs.trace("model call started", attempt=attempt + 1)
-            reply = _invoke_prompt(bound, prepare(), base_client=client, schema=tools,
-                                  deadline=deadline, refresh=refresh)
-            metadata = getattr(reply, "response_metadata", None) or {}
-            finish_reason = str(metadata.get("finish_reason") or "").lower()
-            if finish_reason in ("content_filter", "safety", "prohibited_content"):
-                raise _llm_module.TouchBlocked([finish_reason])
-            break
-        except _llm_module.TouchBlocked:
-            reply_jobs.remaining()
-            retry = attempt < block_retries and time.monotonic() < deadline
-            reply_jobs.trace("blocked", attempt=attempt + 1, retry=retry)
-            if not retry:
-                raise
-            reply_jobs.report("asking_again")
-    if finish_reason == "length":
-        raise ValueError("Touch reaction did not complete")
-    calls = getattr(reply, "tool_calls", None) or []
-    if len(calls) != 1 or calls[0].get("name") != "AmadeusPack":
-        raise ValueError("Touch reaction did not return one reply")
-    pack = _pack_from_args(calls[0].get("args"))
-    japanese = _clean_tts_text(pack.assistant_reply_JPS)
-    display = japanese if _display_is_japanese() else pack.assistant_reply_ENG.strip()
-    if _speaks_japanese(japanese) and not _display_line_ok(display, japanese):
-        # Translation line in the wrong language (e.g. English when the user
-        # reads Chinese): the same repair pass typed replies get.
-        display = _ensure_english(
-            AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display), client,
-        ).assistant_reply_ENG.strip()
-    if not _speaks_japanese(japanese) or not _display_line_ok(display, japanese):
-        raise ValueError("Touch reaction returned unusable dialogue")
-    return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display), event
+        if finish_reason == "length":
+            raise ValueError("Touch reaction did not complete")
+        calls = getattr(reply, "tool_calls", None) or []
+        if len(calls) != 1 or calls[0].get("name") != "AmadeusPack":
+            raise ValueError("Touch reaction did not return one reply")
+        pack = _pack_from_args(calls[0].get("args"))
+        japanese = _clean_tts_text(pack.assistant_reply_JPS)
+        display = japanese if _display_is_japanese() else pack.assistant_reply_ENG.strip()
+        if _speaks_japanese(japanese) and not _display_line_ok(display, japanese):
+            # Translation line in the wrong language (e.g. English when the user
+            # reads Chinese): the same repair pass typed replies get.
+            display = _ensure_english(
+                AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display), client,
+            ).assistant_reply_ENG.strip()
+        if not _speaks_japanese(japanese) or not _display_line_ok(display, japanese):
+            raise ValueError("Touch reaction returned unusable dialogue")
+        return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display), event
 
 
 
@@ -7813,10 +7867,15 @@ def run_trust_rescore() -> None:
     snapping to whatever the last few messages happen to look like. The same call
     reports small changes to her short-term feelings (feelings.py).
     """
-    if not chatgpt_llm.background_allowed():
+    if not helper_llm.background_allowed():
         return
     # Voice on the processor: not while she is speaking (voice_gate).
     voice_gate.wait_quiet()
+    if (not summary_policy.is_local_provider()
+            and summary_policy.CLOUD_BUSY_COOLDOWN_S > 0
+            and cloud_retry.recently_busy(summary_policy.CLOUD_BUSY_COOLDOWN_S)):
+        print("[Amadeus] Trust rescore skipped (cloud recently rate-limited)")
+        return
     try:
         recent = store.load_memory_raw(for_learning=True)[-16:]
         if len(recent) < 2:
@@ -7826,7 +7885,7 @@ def run_trust_rescore() -> None:
             ("USER" if m["role"] == "user" else "AMADEUS") + ": " + m["content"][:400]
             for m in recent
         )
-        llm = get_llm(API_KEY, LLM_Model)
+        llm = _helper_llm("trust_feelings")
         prompt = chr(10).join([
             "You are judging how the CLOSURE between a user and an AI assistant "
             "(Amadeus, an assistant based on the memories of Makise Kurisu) is "
@@ -7910,7 +7969,7 @@ def _note_reply_feelings() -> None:
 
 def maybe_schedule_trust_rescore() -> None:
     """Count your messages; every ~5, re-judge trust in the background (never blocks chat)."""
-    if not chatgpt_llm.background_allowed():
+    if not helper_llm.background_allowed():
         return
     try:
         count = stats.adjust_stat("_user_msg_counter", 1)
@@ -7981,10 +8040,10 @@ def suggest_name_reading(name: str) -> str:
         return rule
     local = False
     try:
-        client = get_llm(API_KEY, LLM_Model)
+        client = _helper_llm("name_reading")
         local = _is_local(client)
         timeout = reply_timeout() if local else _NAME_READING_TIMEOUT_CLOUD
-        client = get_llm(API_KEY, LLM_Model, single_call_timeout=reply_jobs.remaining(timeout))
+        client = _helper_llm("name_reading", single_call_timeout=reply_jobs.remaining(timeout))
         with call_log.tag("name_reading"):
             reply = _invoke_reply_model(client, [{"role": "user", "content": (
                 "How is this person's name written in Japanese katakana, as it "
@@ -8017,7 +8076,7 @@ _SEED_MAX = 3
 
 @chatgpt_llm.background_task
 def seed_concerns_once() -> None:
-    if not chatgpt_llm.background_allowed():
+    if not helper_llm.background_allowed():
         return
     import os
     path = _concerns_path()
@@ -8042,7 +8101,7 @@ def seed_concerns_once() -> None:
             material,
         ])
         with call_log.tag("concerns_seed"):
-            reply = get_llm(API_KEY, LLM_Model).invoke([{"role": "user", "content": prompt}])
+            reply = _helper_llm("concerns_seed").invoke([{"role": "user", "content": prompt}])
         content = reply.content if isinstance(reply.content, str) else str(reply.content)
         text = _strip_thinking(content)
         concerns.save([], path=path)
@@ -8062,7 +8121,7 @@ def seed_concerns_once() -> None:
 @chatgpt_llm.background_task
 def backfill_japanese_voice() -> None:
     global _BACKFILL_STARTED
-    if _BACKFILL_STARTED or not chatgpt_llm.background_allowed():
+    if _BACKFILL_STARTED or not helper_llm.background_allowed():
         return
     _BACKFILL_STARTED = True
     try:
@@ -8075,7 +8134,7 @@ def backfill_japanese_voice() -> None:
         # Give the local model server up to ~3 minutes to come online.
         for _ in range(9):
             try:
-                llm = _translation_llm()
+                llm = _translation_llm("voice_backfill")
                 break
             except Exception:
                 threading.Event().wait(20)
@@ -8123,11 +8182,11 @@ def summary_encoding():
 @chatgpt_llm.background_task
 def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
                        *, shrink: bool = False, clean: bool = False) -> str:
-    if not chatgpt_llm.background_allowed():
+    if not helper_llm.background_allowed():
         return ""  # memory.py can fold the exchange without a model
     # Vertex's default summary client uses low reasoning. The reply setting
     # does not affect background folds.
-    llm = get_llm(API_KEY, LLM_Model)
+    llm = _helper_llm("summary")
     out_cap = max(1, token_cap if clean else min(token_cap, summary_policy.OUTPUT_CAP_TOKENS))
     if clean:
         prompt = (

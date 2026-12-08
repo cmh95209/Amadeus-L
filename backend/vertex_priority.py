@@ -61,10 +61,22 @@ def is_on() -> bool:
     return DEFAULT
 
 
+def _write_raw(value: bool) -> None:
+    path = setting_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("on" if value else "off")
+
+
 def set_on(value: bool) -> bool:
     """Persist the switch and return the state now saved."""
-    with open(setting_path(), "w", encoding="utf-8") as f:
-        f.write("on" if value else "off")
+    _write_raw(value)
+    try:
+        import google_tier
+        tier = "priority" if value else "standard"
+        google_tier.save(replies=tier, background=tier, sync_legacy=False)
+    except Exception:
+        pass
     return is_on()
 
 

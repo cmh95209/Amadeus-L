@@ -311,9 +311,13 @@ def test_plan_errors_surface_in_chat_and_settings(env, monkeypatch):
     api.builtin_llm.save_mode("chatgpt")
     monkeypatch.setattr(api.memory, "load_web_access", Mock(return_value=False))
     generate = Mock(side_effect=env.plan.ChatGPTError(env.plan.LIMIT))
-    monkeypatch.setattr(api.chat, "getOutputPackedVoiceFirst", generate)
+    monkeypatch.setattr(api, "getOutputPacked", generate)
     assert env.client.post("/", json={"user_input": "hello"}).json == {"message": env.plan.LIMIT}
     generate.assert_called_once()
+    vf = Mock(side_effect=env.plan.ChatGPTError(env.plan.LIMIT))
+    monkeypatch.setattr(api.chat, "getOutputPackedVoiceFirst", vf)
+    assert env.client.post("/", json={"user_input": "hello", "voice_early": True}).json == {"message": env.plan.LIMIT}
+    vf.assert_called_once()
     monkeypatch.setattr(api.chat, "_structured", Mock(side_effect=env.plan.ChatGPTError(env.plan.SIGNED_OUT)))
     assert env.client.post("/llm/test", json={"provider": "chatgpt"}).json["message"] == env.plan.SIGNED_OUT
 

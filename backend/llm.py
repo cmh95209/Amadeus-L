@@ -24,6 +24,8 @@ import summary_policy
 import chatgpt_llm
 import cloud_retry
 import context_window
+import gemini_cache
+import google_tier
 import memory
 import reply_jobs
 import timing
@@ -278,11 +280,12 @@ def _peek_last_report(before_len: int):
     return None
 
 
-def _cloud_patience(messages, effort, *, job=None, provider="", model="") -> float:
+def _cloud_patience(messages, effort, *, job=None, provider="", model="", tier="standard") -> float:
     """Seconds to wait for a CLOUD model server before the request is sent
     again (local / LAN servers never wait - see the note above). 0 = the
     re-send is off (the call behaves exactly as before).
-    Background jobs (summary, trust_feelings, caption, etc.) NEVER resend.
+    Background jobs (summary, trust_feelings, caption, etc.) and Flex tier
+    NEVER resend.
     Interactive jobs: small prompt (<8,000 chars) 20 s; large prompt (full
     reply) 45 s; medium x2, high x3; adaptive floor 1.5x recent p90.
     AMADEUS_CLOUD_PATIENCE (seconds) overrides the table; 0 or less = off."""
@@ -302,6 +305,7 @@ def _cloud_patience(messages, effort, *, job=None, provider="", model="") -> flo
         effort=effort,
         provider=provider,
         model=model,
+        tier=tier,
         env_override=override,
     )
 
@@ -375,6 +379,9 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
     # False = never wait out a "busy" answer (the Settings Test client).
     _busy_retry: ClassVar[bool] = True
     _amadeus_builtin: bool = PrivateAttr(default=False)
+    _amadeus_tier: str = PrivateAttr(default="standard")
+    _amadeus_reasoning: str = PrivateAttr(default="off")
+    _amadeus_managed: bool = PrivateAttr(default=False)
 
     def _get_request_payload(self, input_, *, stop=None, **kwargs):
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
@@ -496,6 +503,27 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         # request is NOT re-sent (patience treated as 0 for this call): the
         # provider is already refusing, and two in-flight copies of the same
         # request just get both refused.
+        base_url = str(getattr(self, "openai_api_base", None) or "")
+        model_id = str(getattr(self, "model_name", "") or "")
+        job_now = call_log.current_job()
+        if job_now == "other" and not self._busy_retry:
+            job_now = "settings_test"
+        effective_tier = google_tier.tier_for(base_url, model_id, job_now) if cloud else "standard"
+        if (cloud and self._busy_retry and self._amadeus_managed
+                and effective_tier != self._amadeus_tier):
+            raw_key = ""
+            try:
+                raw_key = self.openai_api_key.get_secret_value()
+            except Exception:
+                raw_key = str(getattr(self, "openai_api_key", "") or "")
+            alt = get_llm_for(
+                base_url, raw_key, model_id,
+                reasoning=self._amadeus_reasoning,
+                builtin=bool(self._amadeus_builtin),
+                tier=effective_tier,
+            )
+            return alt._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+
         def patience_now() -> float:
             # Read again before EVERY attempt, so a retry that follows a 429
             # never re-sends a stalled copy while the provider is refusing.
@@ -514,13 +542,30 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 _effort_level(self.extra_body),
                 job=job_name,
                 provider=prov,
-                model=str(getattr(self, "model_name", "") or ""),
+                model=model_id,
+                tier=self._amadeus_tier,
             )
         if cloud and not self._busy_retry:
-            # The Settings "Test" client: a quick, honest answer, no waiting
-            # (a 429 there reports "rate limited" at once, as before).
-            return self._generate_body(messages, patience_now(), stop,
-                                       run_manager, **kwargs)
+            # The Settings "Test" / single-call client: a quick, honest answer, no 429 waiting,
+            # while still falling back cleanly if Google rejects a requested Flex/Priority tier.
+            try:
+                return self._generate_body(messages, patience_now(), stop,
+                                           run_manager, **kwargs)
+            except Exception as exc:
+                if (self._amadeus_tier != "standard"
+                        and google_tier.is_tier_rejection(exc)):
+                    google_tier.note_rejected(self.openai_api_base, self.model_name, self._amadeus_tier)
+                    fallback = get_llm_for(
+                        self.openai_api_base,
+                        self.openai_api_key.get_secret_value() if hasattr(self.openai_api_key, "get_secret_value") else str(self.openai_api_key or ""),
+                        self.model_name,
+                        reasoning=self._amadeus_reasoning,
+                        builtin=self._amadeus_builtin,
+                        single_call_timeout=self.request_timeout,
+                        tier="standard",
+                    )
+                    return fallback._generate_body(messages, 0.0, stop, run_manager, **kwargs)
+                raise
         if cloud:
             # A "busy" answer (429 / 503) from the cloud provider: wait with
             # backoff and try the whole attempt again (cloud_retry, the
@@ -529,12 +574,30 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             # otherwise cloud_retry's log line alone is enough). The label
             # is the host, so the log line says which server is busy.
             host = str(self.openai_api_base or "").split("//", 1)[-1].split("/")[0]
-            return cloud_retry.call_with_retry(
-                lambda: self._generate_body(messages, patience_now(), stop,
-                                            run_manager, **kwargs),
-                profile="foreground",
-                on_wait=_busy_on_wait,
-                label=host)
+            try:
+                return cloud_retry.call_with_retry(
+                    lambda: self._generate_body(messages, patience_now(), stop,
+                                                run_manager, **kwargs),
+                    profile="foreground",
+                    on_wait=_busy_on_wait,
+                    label=host)
+            except Exception as exc:
+                if (self._amadeus_tier != "standard"
+                        and google_tier.is_tier_rejection(exc)):
+                    google_tier.note_rejected(base_url, model_id, self._amadeus_tier)
+                    raw_key = ""
+                    try:
+                        raw_key = self.openai_api_key.get_secret_value()
+                    except Exception:
+                        raw_key = str(getattr(self, "openai_api_key", "") or "")
+                    std = get_llm_for(
+                        base_url, raw_key, model_id,
+                        reasoning=self._amadeus_reasoning,
+                        builtin=bool(self._amadeus_builtin),
+                        tier="standard",
+                    )
+                    return std._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+                raise
         return self._generate_body(messages, 0.0, stop, run_manager, **kwargs)
 
     def _generate_body(self, messages, patience, stop, run_manager, **kwargs):
@@ -627,7 +690,9 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             err = first_box.get("error")
             elapsed = time.monotonic() - t0
             if err is None:
-                resend_policy.record_success(prov, str(getattr(self, "model_name", "") or ""), job_name, elapsed)
+                resend_policy.record_success(
+                    prov, str(getattr(self, "model_name", "") or ""), job_name, elapsed,
+                    tier=self._amadeus_tier)
             call_log.emit(
                 job=job_name,
                 provider=prov,
@@ -694,7 +759,9 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         reps = winner.get("reports") or []
         timing.add_reports(reps)
         elapsed = time.monotonic() - t0
-        resend_policy.record_success(prov, str(getattr(self, "model_name", "") or ""), job_name, elapsed)
+        resend_policy.record_success(
+            prov, str(getattr(self, "model_name", "") or ""), job_name, elapsed,
+            tier=self._amadeus_tier)
         call_log.emit(
             job=job_name,
             provider=prov,
@@ -714,7 +781,21 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             budget = left / (1 + (self.max_retries or 0))
             kwargs["timeout"] = min(timeout, budget) if isinstance(timeout, (int, float)) else budget
         try:
-            return super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+            if self._busy_retry and gemini_cache.should_handle(self):
+                cached_result = gemini_cache.try_generate(self, messages, stop=stop, **kwargs)
+                if cached_result is not None:
+                    return cached_result
+            if (self._amadeus_tier == "flex"
+                    and google_tier.is_vertex_url(self.openai_api_base)):
+                flex_result = gemini_cache.try_generate_native_flex(
+                    self, messages, stop=stop, **kwargs
+                )
+                if flex_result is not None:
+                    return flex_result
+            result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+            if self._busy_retry and gemini_cache.should_handle(self):
+                gemini_cache.maybe_warm(self, messages, stop=stop, **kwargs)
+            return result
         finally:
             reply_jobs.check_cancelled()
 
@@ -742,6 +823,8 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         except reply_jobs.Cancelled:
             raise
         except Exception as exc:
+            if self._amadeus_tier != "standard" and google_tier.is_tier_rejection(exc):
+                raise
             softer = _reasoning_fallback(self.extra_body, exc)
             if softer is not None:
                 # A server that refuses our reasoning setting gets one
@@ -784,8 +867,10 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             except reply_jobs.Cancelled:
                 self.extra_body = before
                 raise
-            except Exception:
+            except Exception as retry_exc:
                 self.extra_body = before
+                if getattr(retry_exc, "amadeus_retried", False) or cloud_retry.is_daily_quota(retry_exc):
+                    raise retry_exc
                 raise exc
         else:
             retry_kwargs = dict(kwargs)
@@ -795,7 +880,9 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 result = self._timed_generate(messages, stop, run_manager, **retry_kwargs)
             except reply_jobs.Cancelled:
                 raise
-            except Exception:
+            except Exception as retry_exc:
+                if getattr(retry_exc, "amadeus_retried", False) or cloud_retry.is_daily_quota(retry_exc):
+                    raise retry_exc
                 # The retry failed: the shared client was never touched,
                 # so there is nothing to put back; the first error surfaces
                 # as before.
@@ -851,12 +938,19 @@ class TouchBlocked(ValueError):
 
 
 class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
-    """A strict one-call client for generated touch reactions."""
+    """A strict one-call client for generated touch reactions.
+
+    Reuses an active explicit prompt cache (without warming a new one), routes
+    Vertex Flex through native `:generateContent`, falls back cleanly on 400
+    tier rejection, and retries transient cloud 429/503 within the remaining
+    touch deadline.
+    """
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         t0 = time.monotonic()
+        base_url = str(getattr(self, "openai_api_base", "") or "")
         prov = call_log.provider_name(
-            getattr(self, "openai_api_base", None),
+            base_url,
             builtin=bool(getattr(self, "_amadeus_builtin", False)),
             model=getattr(self, "model_name", None),
         )
@@ -865,10 +959,58 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
             job_name = "touch_reaction"
         before_reports = len(getattr(timing._local, "reports", None) or ())
         err_kind = None
-        if not _is_local_host(str(self.openai_api_base or "")):
+        cloud = not _is_local_host(base_url)
+        if cloud:
             messages = _right_now_note_as_user(messages)
+
+        def run_once():
+            left = reply_jobs.remaining()
+            call_kwargs = dict(kwargs)
+            if left is not None:
+                cur_to = call_kwargs.get("timeout", self.request_timeout)
+                call_kwargs["timeout"] = min(cur_to, left) if isinstance(cur_to, (int, float)) else left
+            if cloud and gemini_cache.should_handle(self):
+                cached = gemini_cache.try_generate(self, messages, stop=stop, **call_kwargs)
+                if cached is not None:
+                    return cached
+            if (cloud and self._amadeus_tier == "flex"
+                    and google_tier.is_vertex_url(base_url)):
+                flex_res = gemini_cache.try_generate_native_flex(
+                    self, messages, stop=stop, **call_kwargs
+                )
+                if flex_res is not None:
+                    return flex_res
+            return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **call_kwargs)
+
         try:
-            return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
+            if not cloud:
+                return run_once()
+            host = base_url.split("//", 1)[-1].split("/")[0]
+            try:
+                return cloud_retry.call_with_retry(
+                    run_once,
+                    profile="foreground",
+                    on_wait=_busy_on_wait,
+                    label=host,
+                )
+            except Exception as exc:
+                if (self._amadeus_tier != "standard"
+                        and google_tier.is_tier_rejection(exc)):
+                    google_tier.note_rejected(base_url, self.model_name, self._amadeus_tier)
+                    raw_key = (self.openai_api_key.get_secret_value()
+                               if hasattr(self.openai_api_key, "get_secret_value")
+                               else str(self.openai_api_key or ""))
+                    fallback = get_llm_for(
+                        base_url, raw_key, self.model_name,
+                        reasoning=self._amadeus_reasoning,
+                        builtin=self._amadeus_builtin,
+                        single_call_timeout=self.request_timeout,
+                        tier="standard",
+                    )
+                    return ChatOpenAI._generate(
+                        fallback, messages, stop=stop, run_manager=run_manager, **kwargs
+                    )
+                raise
         except Exception as exc:
             err_kind = type(exc).__name__
             raise
@@ -1317,8 +1459,53 @@ def invoke_local_summary(client, messages, max_tokens):
                       elapsed_s=time.monotonic() - started, error_kind=error)
 
 
+def get_llm_for(base_url: str, api_key: str, model: str, *, reasoning: str = "off",
+                builtin: bool = False, tier: str = None, single_call_timeout=None):
+    """Build (cached per server + model + thinking + sampling + tier) a client
+    for an explicit server URL and model. Shared by get_llm (main brain) and
+    helper_llm (dedicated helper server / built-in helper)."""
+    if reasoning not in REASONING_LEVELS:
+        reasoning = "off"
+    generation = _LLM_CACHE_GEN
+    reply_cap = BUILTIN_MAX_TOKENS if builtin else 4096
+    resolved_tier = tier if tier in google_tier.TIERS else google_tier.tier_for(
+        base_url, model, call_log.current_job())
+    if single_call_timeout is not None:
+        client, _ = _build_client(
+            base_url, api_key, model, reasoning, builtin, reply_cap,
+            timeout=single_call_timeout, single_call=True, tier=resolved_tier,
+        )
+        return client
+
+    thinking = reasoning != "off"
+    sampling_standard, sampling_extra, _ = _effective_sampling(base_url, thinking)
+    key = (model, base_url, reasoning,
+           tuple(sorted(sampling_standard.items())),
+           tuple(sorted(sampling_extra.items())),
+           resolved_tier, builtin,
+           _key_fingerprint(api_key))
+
+    cached = _LLM_CACHE.get(key)
+    if cached is not None and _LLM_CACHE_URL.get(key) == base_url:
+        return cached
+
+    client, sent_params = _build_client(base_url, api_key, model, reasoning,
+                                        builtin=builtin,
+                                        reply_cap=reply_cap,
+                                        tier=resolved_tier)
+    if not builtin:
+        context_limits(client, context_window.client_options(client)[1])
+    context_window.encoding_for(client)
+    with _LLM_CACHE_LOCK:
+        if _LLM_CACHE_GEN == generation:
+            _LLM_CACHE[key] = client
+            _LLM_CACHE_URL[key] = base_url
+            _LLM_CACHE_PARAMS[key] = sent_params
+    return client
+
+
 def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: str = None,
-            *, single_call_timeout=None):
+            *, single_call_timeout=None, tier: str = None):
     """Build (once per model + thinking + sampling settings) and return a
     client that talks
     to your local Unsloth model.
@@ -1334,7 +1521,6 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
         return chatgpt_llm.client(use_saved_reasoning=use_saved)
     if reasoning not in REASONING_LEVELS:
         reasoning = "medium" if enable_thinking else "off"
-    generation = _LLM_CACHE_GEN   # see _LLM_CACHE_GEN
 
     # Re-probe the local server on every call. When the saved port is alive
     # this is a single fast localhost check; it only matters when the port
@@ -1342,56 +1528,19 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
     # so we never keep talking to a dead port.
     base_url = _server_url()
     builtin = builtin_llm.active()
-    reply_cap = BUILTIN_MAX_TOKENS if builtin else 4096
     if builtin:
         model = builtin_llm.model_name()
-    if single_call_timeout is not None:
-        client, _ = _build_client(
-            base_url, api_key, model, reasoning, builtin, reply_cap,
-            timeout=single_call_timeout, single_call=True,
-        )
-        return client
-
-    # The user's Model Sampling settings are part of the client identity:
-    # changing them rebuilds the client, so new values apply to the next
-    # message without an app restart.
-    thinking = reasoning != "off"
-    sampling_standard, sampling_extra, _ = _effective_sampling(base_url, thinking)
-    # The Vertex "Priority" switch (vertex_priority) is part of the client
-    # identity: it changes the headers the client sends, so flipping it in
-    # Settings rebuilds the client for the next call (no restart needed).
-    key = (model, reasoning,
-           tuple(sorted(sampling_standard.items())),
-           tuple(sorted(sampling_extra.items())),
-           vertex_priority.is_on(), builtin,
-           # The key is part of the identity too (as a fingerprint): a client
-           # built with an expired Vertex pass or a replaced key is never
-           # reused for the new one.
-           _key_fingerprint(api_key))
-
-    cached = _LLM_CACHE.get(key)
-    if cached is not None and _LLM_CACHE_URL.get(key) == base_url:
-        return cached
-
-    client, sent_params = _build_client(base_url, api_key, model, reasoning,
-                                        builtin=builtin,
-                                        reply_cap=reply_cap)
-    if not builtin:
-        context_limits(client, context_window.client_options(client)[1])
-    context_window.encoding_for(client)
-    with _LLM_CACHE_LOCK:
-        # A reset during the build (key/model/settings change) means this
-        # client may carry the old settings: use it for this one call, but
-        # do not keep it.
-        if _LLM_CACHE_GEN == generation:
-            _LLM_CACHE[key] = client
-            _LLM_CACHE_URL[key] = base_url
-            _LLM_CACHE_PARAMS[key] = sent_params
-    return client
+    return get_llm_for(
+        base_url, api_key, model,
+        reasoning=reasoning,
+        builtin=builtin,
+        tier=tier,
+        single_call_timeout=single_call_timeout,
+    )
 
 
 def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
-                  timeout=None, max_tokens=None, single_call=False):
+                  timeout=None, max_tokens=None, single_call=False, tier="standard"):
     """Assemble one client for `base_url` + `model` - the one place every
     Amadeus client is built: get_llm's cached app clients and client_for's
     one-off Settings test clients share these per-host reasoning fields,
@@ -1481,19 +1630,23 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
         # Other cloud services: the common OpenAI-style field; a server that
         # rejects it is handled by maybe_strip_rejected_params / fallback.
         extra_body["reasoning_effort"] = reasoning
+    # Google Vertex AI / Gemini API service tier (Standard / Flex / Priority):
+    # Vertex receives shared-request-type headers; Gemini Developer API receives
+    # service_tier in extra_body. Flex gets a generous timeout ceiling so queued
+    # requests are not cut off by the shorter thinking timeout.
+    resolved_tier = tier if tier in google_tier.TIERS else "standard"
+    gemini_tier_extra = google_tier.gemini_extra_body_for_tier(base_url, resolved_tier)
+    if gemini_tier_extra:
+        extra_body.update(gemini_tier_extra)
     if extra_body:
         kwargs["extra_body"] = extra_body
 
-    # Google Vertex AI "Priority" (Settings -> Custom Model, off by default):
-    # the two headers mark the call as a priority request, so Google serves
-    # it from its on-demand-priority capacity - fewer "busy" 429s, at a
-    # higher rate (vertex_priority). Sent ONLY to aiplatform addresses, only
-    # when the switch is on; every other provider keeps its old requests.
-    # Covers both the cached chat clients (get_llm) and the one-off Settings
-    # test clients (client_for) - they all go through this one place.
-    headers = vertex_priority.headers_for(base_url)
+    headers = google_tier.vertex_headers_for_tier(base_url, resolved_tier)
     if headers:
         kwargs["default_headers"] = headers
+
+    if resolved_tier == "flex" and timeout is None:
+        kwargs["timeout"] = max(float(kwargs["timeout"]), google_tier.FLEX_TIMEOUT_S)
 
     # User sampling settings (temperature / top_p / presence_penalty, and the
     # user's own output cap when set) override the built-in defaults above.
@@ -1516,6 +1669,9 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
         cls = _SingleCallChatOpenAI
     client = cls(**kwargs)
     client._amadeus_builtin = builtin
+    client._amadeus_tier = resolved_tier
+    client._amadeus_reasoning = reasoning
+    client._amadeus_managed = timeout is None and not single_call
     return client, sent_params
 
 
@@ -1560,5 +1716,6 @@ def client_for(base_url: str, api_key: str, model: str, reasoning: str = None,
     client, _ = _build_client(base_url, api_key, model, reasoning,
                               builtin=False, reply_cap=max_tokens,
                               timeout=_test_client_timeout(timeout),
-                              max_tokens=max_tokens)
+                              max_tokens=max_tokens,
+                              tier=google_tier.tier_for(base_url, model, "settings_test"))
     return client

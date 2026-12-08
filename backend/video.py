@@ -1311,7 +1311,8 @@ def notes_progress(row) -> dict:
 
 def start_notes(row) -> bool:
     """Queue her watch notes once the video is ready and its speech written."""
-    if (not chatgpt_llm.background_allowed() or not row
+    import helper_llm
+    if (not helper_llm.background_allowed() or not row
             or row.get("kind") != "video" or row.get("notes") == store.NOTES_DONE):
         return False
     meta = load_meta(row)

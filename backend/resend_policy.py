@@ -74,9 +74,9 @@ def job_allows_resend(job: Optional[str], *, has_env_override: bool = False) -> 
     return bool(has_env_override and clean == "other")
 
 
-def adaptive_floor(provider: str, model: str, job: str) -> float:
+def adaptive_floor(provider: str, model: str, job: str, tier: str = "standard") -> float:
     """Return ``ADAPTIVE_P90_MULT * p90`` of recent successes, or 0.0."""
-    key = (str(provider or ""), str(model or ""), str(job or ""))
+    key = (str(provider or ""), str(model or ""), str(job or ""), str(tier or "standard").lower())
     with _lock:
         samples = list(_latencies.get(key, ()))
     if len(samples) < ADAPTIVE_MIN_SAMPLES:
@@ -93,9 +93,14 @@ def patience_for(
     effort: Optional[str],
     provider: str = "",
     model: str = "",
+    tier: str = "standard",
     env_override: Optional[str] = None,
 ) -> float:
     """Final patience in seconds (0.0 disables hedge resend)."""
+    tier_clean = str(tier or "standard").strip().lower()
+    if tier_clean == "flex":
+        # Flex requests queue on sheddable capacity; never fire duplicate copies.
+        return 0.0
     has_override = env_override is not None
     if not job_allows_resend(job, has_env_override=has_override):
         return 0.0
@@ -106,11 +111,11 @@ def patience_for(
             seconds = 0.0
         return seconds if seconds > 0 else 0.0
     table = base_patience(prompt_chars, effort)
-    adapt = adaptive_floor(provider, model, str(job or "other").strip().lower())
+    adapt = adaptive_floor(provider, model, str(job or "other").strip().lower(), tier=tier_clean)
     return min(float(MAX_PATIENCE_S), max(table, adapt))
 
 
-def record_success(provider: str, model: str, job: str, elapsed_s: float) -> None:
+def record_success(provider: str, model: str, job: str, elapsed_s: float, tier: str = "standard") -> None:
     """Record a successful cloud call duration for adaptive patience."""
     try:
         secs = float(elapsed_s)
@@ -118,7 +123,8 @@ def record_success(provider: str, model: str, job: str, elapsed_s: float) -> Non
         return
     if secs <= 0 or not math.isfinite(secs):
         return
-    key = (str(provider or ""), str(model or ""), str(job or "other").strip().lower())
+    key = (str(provider or ""), str(model or ""), str(job or "other").strip().lower(),
+           str(tier or "standard").strip().lower())
     with _lock:
         dq = _latencies.get(key)
         if dq is None:

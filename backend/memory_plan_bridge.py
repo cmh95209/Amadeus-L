@@ -60,7 +60,8 @@ def initialize():
 
 
 def _on_plan():
-    return (chatgpt_llm.active() and chatgpt_auth.status()["signed_in"]
+    import helper_llm
+    return (helper_llm.uses_chatgpt() and chatgpt_auth.status()["signed_in"]
             and chatgpt_auth.get_background_use_allowed())
 
 
@@ -86,7 +87,9 @@ def _parse_messages():
 
 @chatgpt_llm.background_task
 def _learn(messages):
-    return chatgpt_llm.client(model=MEMORY_MODEL, use_saved_reasoning=False,
+    import helper_llm
+    model = helper_llm.chatgpt_memory_model() or MEMORY_MODEL
+    return chatgpt_llm.client(model=model, use_saved_reasoning=False,
                               timeout=PLAN_TIMEOUT).invoke(messages).content
 
 
@@ -96,8 +99,9 @@ def _error(kind, message, status):
 
 
 def _route():
+    import helper_llm
     if request.method in ("GET", "HEAD"):
-        if not chatgpt_llm.active():
+        if not helper_llm.uses_chatgpt():
             return jsonify({"route": "app"})
         return jsonify({"route": "chatgpt" if _on_plan() else "paused"})
 

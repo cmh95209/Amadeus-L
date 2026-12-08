@@ -256,7 +256,10 @@ memory data in an issue, log paste or test fixture.
 | `prompt_reuse.py` | append-only prompts for NInfer: each reply's RIGHT NOW note stays where it was sent, so the server reuses the earlier request |
 | `providers.py` | the provider list in Settings, per-provider keys and connection tests using each provider's reply format |
 | `vertex_auth.py` | Google Vertex AI sign-in (service-account JSON -> short-lived token) |
-| `vertex_priority.py` | the Vertex "Priority" switch (request headers) |
+| `vertex_priority.py` | the legacy Vertex "Priority" switch (request headers, kept synced with `google_tier.py`) |
+| `google_tier.py` | per-job Google Vertex AI & Gemini API service tiers (`standard` / `flex` / `priority` for replies and background tasks, Flex-safe timeouts & 400 fallback) |
+| `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`) |
+| `gemini_cache.py` | explicit context caching for Google Vertex AI and Gemini API (`cachedContents` + native `:generateContent`, TTL refresh, fallback) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |
 | `reply_errors.py` | plain error messages when a reply cannot be completed |
 | `builtin_llm.py` | talking to the built-in model (mode, file choice, fixed alias) |
@@ -337,7 +340,7 @@ memory data in an issue, log paste or test fixture.
 | `chatSearch.ts`, `searchHighlight.ts`, `searchCaseFold.ts`, `components/ChatSearchBar.tsx` | Telegram/WhatsApp-style chat search bar, Unicode case-folding highlight matcher, and cross-chat / meaning results |
 | `components/DeleteMessageDialog.tsx` | in-app confirmation dialog when deleting a message that has attachments (keep-in-Gallery choice) |
 | `sources.ts`, `components/SourcesBar.tsx` | the "where this came from" chips |
-| `providers.ts`, `components/ModelPicker.tsx` | Settings: model provider and model |
+| `providers.ts`, `components/ModelPicker.tsx`, `components/HelperModelSettings.tsx` | Settings: model provider, main model, and optional background helper model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
 | `components/SystemPanel.tsx`, `components/UpdatePanel.tsx`, `components/ReleaseMarkdown.tsx`, `useUpdates.ts` | Settings → System live status and version, update controls, release intro and shared update indicator |

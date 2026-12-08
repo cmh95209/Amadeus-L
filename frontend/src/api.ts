@@ -1808,6 +1808,210 @@ export async function setVertexPriority(on: boolean): Promise<boolean> {
   return data.on;
 }
 
+export interface GeminiCacheSettings {
+  on: boolean;
+  ttl_minutes: number;
+  ttl_options: number[];
+}
+
+export type GoogleTier = "standard" | "flex" | "priority";
+
+export interface GoogleTierRejection {
+  provider: string;
+  model: string;
+  tier: GoogleTier;
+}
+
+export interface GoogleTierSettings {
+  replies: GoogleTier;
+  background: GoogleTier;
+  options: GoogleTier[];
+  rejected: GoogleTierRejection[];
+}
+
+const GOOGLE_TIERS: GoogleTier[] = ["standard", "flex", "priority"];
+
+function parseGoogleTier(value: unknown): GoogleTier {
+  return value === "flex" || value === "priority" ? value : "standard";
+}
+
+function parseGoogleTierSettings(data: Record<string, unknown>, errMsg: string): GoogleTierSettings {
+  if (typeof data.replies !== "string" || typeof data.background !== "string") {
+    throw new Error(errMsg);
+  }
+  const options = Array.isArray(data.options)
+    ? data.options.filter((v: unknown): v is GoogleTier => v === "standard" || v === "flex" || v === "priority")
+    : GOOGLE_TIERS;
+  const rejected: GoogleTierRejection[] = Array.isArray(data.rejected)
+    ? data.rejected
+        .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+        .map((item) => ({
+          provider: typeof item.provider === "string" ? item.provider : "",
+          model: typeof item.model === "string" ? item.model : "",
+          tier: parseGoogleTier(item.tier),
+        }))
+        .filter((item) => item.provider && item.model)
+    : [];
+  return {
+    replies: parseGoogleTier(data.replies),
+    background: parseGoogleTier(data.background),
+    options: options.length > 0 ? options : GOOGLE_TIERS,
+    rejected,
+  };
+}
+
+/** Google Vertex AI / Gemini API service tier settings (Replies + Background). */
+export async function getGoogleTier(): Promise<GoogleTierSettings> {
+  const data = await parseResponse(
+    await fetch(`${API_BASE}/llm/google/tier`, { cache: "no-store" })
+  );
+  return parseGoogleTierSettings(data, "Could not read the Google service tier setting");
+}
+
+export async function setGoogleTier(
+  patch: { replies?: GoogleTier; background?: GoogleTier }
+): Promise<GoogleTierSettings> {
+  const data = await parseResponse(await fetch(`${API_BASE}/llm/google/tier`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  }));
+  return parseGoogleTierSettings(data, "Could not confirm the Google service tier setting");
+}
+
+export type HelperMode = "same" | "provider_model" | "builtin" | "custom_server";
+
+export interface HelperSettings {
+  mode: HelperMode;
+  model: string;
+  server_url: string;
+  has_key: boolean;
+  modes: HelperMode[];
+  builtin_available: boolean;
+  active_for_main: boolean;
+}
+
+export interface HelperTestResult {
+  ok: boolean;
+  models: string[];
+  error: string | null;
+}
+
+const HELPER_MODES: HelperMode[] = ["same", "provider_model", "builtin", "custom_server"];
+
+function parseHelperMode(value: unknown): HelperMode {
+  return value === "provider_model" || value === "builtin" || value === "custom_server"
+    ? value
+    : "same";
+}
+
+function parseHelperSettings(data: Record<string, unknown>, errMsg: string): HelperSettings {
+  if (typeof data.mode !== "string") {
+    throw new Error(errMsg);
+  }
+  const modes = Array.isArray(data.modes)
+    ? data.modes.filter(
+        (v: unknown): v is HelperMode =>
+          v === "same" || v === "provider_model" || v === "builtin" || v === "custom_server"
+      )
+    : HELPER_MODES;
+  return {
+    mode: parseHelperMode(data.mode),
+    model: typeof data.model === "string" ? data.model : "",
+    server_url: typeof data.server_url === "string" ? data.server_url : "",
+    has_key: data.has_key === true,
+    modes: modes.length > 0 ? modes : HELPER_MODES,
+    builtin_available: data.builtin_available === true,
+    active_for_main: data.active_for_main !== false,
+  };
+}
+
+/** Optional helper model for background tasks (Custom Model & ChatGPT Sign-In). */
+export async function getHelperSettings(): Promise<HelperSettings> {
+  const data = await parseResponse(
+    await fetch(`${API_BASE}/llm/helper`, { cache: "no-store" })
+  );
+  return parseHelperSettings(data, "Could not read the helper model setting");
+}
+
+export async function setHelperSettings(patch: {
+  mode?: HelperMode;
+  model?: string;
+  server_url?: string;
+  api_key?: string;
+  clear_key?: boolean;
+}): Promise<HelperSettings> {
+  const data = await parseResponse(await fetch(`${API_BASE}/llm/helper`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  }));
+  return parseHelperSettings(data, "Could not save the helper model setting");
+}
+
+export async function testHelperServer(
+  server_url: string,
+  api_key = "",
+  model = ""
+): Promise<HelperTestResult> {
+  const response = await fetch(`${API_BASE}/llm/helper/test`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ server_url, api_key, model }),
+  });
+  let data: Record<string, unknown> = {};
+  try {
+    data = (await response.json()) as Record<string, unknown>;
+  } catch {
+    // Non-JSON response falls through to generic error below.
+  }
+  const models = Array.isArray(data.models)
+    ? data.models.filter((m: unknown): m is string => typeof m === "string")
+    : [];
+  const ok = response.ok && data.ok === true;
+  const error = typeof data.error === "string"
+    ? data.error
+    : typeof data.message === "string"
+      ? data.message
+      : ok
+        ? null
+        : "Could not reach the helper server";
+  return { ok, models, error };
+}
+
+/** Explicit context caching for Google Vertex AI and Google Gemini API
+ * (Settings -> Custom Model; off by default). Rejects against an older
+ * backend without the route. */
+export async function getGeminiCache(): Promise<GeminiCacheSettings> {
+  const data = await parseResponse(
+    await fetch(`${API_BASE}/llm/gemini/cache`, { cache: "no-store" })
+  );
+  if (typeof data.on !== "boolean" || typeof data.ttl_minutes !== "number") {
+    throw new Error("Could not read the Prompt cache setting");
+  }
+  const ttl_options = Array.isArray(data.ttl_options)
+    ? data.ttl_options.filter((n: unknown): n is number => typeof n === "number")
+    : [15, 30, 60];
+  return { on: data.on, ttl_minutes: data.ttl_minutes, ttl_options };
+}
+
+export async function setGeminiCache(
+  patch: { on?: boolean; ttl_minutes?: number }
+): Promise<GeminiCacheSettings> {
+  const data = await parseResponse(await fetch(`${API_BASE}/llm/gemini/cache`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  }));
+  if (typeof data.on !== "boolean" || typeof data.ttl_minutes !== "number") {
+    throw new Error("Could not confirm the Prompt cache setting");
+  }
+  const ttl_options = Array.isArray(data.ttl_options)
+    ? data.ttl_options.filter((n: unknown): n is number => typeof n === "number")
+    : [15, 30, 60];
+  return { on: data.on, ttl_minutes: data.ttl_minutes, ttl_options };
+}
+
 /** Make one provider the active brain: the address comes from the table
  * (a custom address may ride along), and - when given - the model name is
  * saved with it. Omitting the model keeps today's "no model yet" behaviour. */

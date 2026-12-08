@@ -59,7 +59,7 @@ Endpoints:
 Run: started by the launcher (first run creates venv/ and pip-installs
 requirements.txt); or directly: venv/Scripts/python.exe cm_sidecar.py
 """
-import json, math, os, random, shutil, sys, threading, time, urllib.request
+import json, math, os, random, re, shutil, sys, threading, time, urllib.request
 from collections import OrderedDict
 from contextvars import ContextVar
 from datetime import datetime
@@ -136,6 +136,8 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("CM_SIDECAR_PORT", "9870"))
 USER_ID = "the user"
 EXTRACT_INTERVAL = 10               # learn after every N new user turns
+EXTRACT_QUIET_S = 30.0              # wait for a short quiet pause before automatic learning
+EXTRACT_BUSY_COOLDOWN_S = 60.0      # pause automatic learning briefly after a 429/503
 DATA_DIR = os.environ.get("CM_DATA_DIR") or \
     os.path.join(PROJECT_ROOT, "backend", "data", "character_memory")
 ASSETS = os.environ.get("CM_ASSETS_DIR") or os.path.join(HERE, "assets", "Amadeus")
@@ -201,6 +203,27 @@ def _read_app_llm():
             _read(KEY_FILE, ""))
 
 
+def _read_helper_llm():
+    """Read backend/data/helper_llm.json (mirror of backend/helper_llm.py)."""
+    path = os.path.join(os.path.dirname(KEY_FILE), "helper_llm.json")
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+    except (OSError, ValueError, TypeError):
+        return {"mode": "same", "model": "", "server_url": "", "api_key": ""}
+    if not isinstance(raw, dict):
+        return {"mode": "same", "model": "", "server_url": "", "api_key": ""}
+    mode = str(raw.get("mode") or "same").strip().lower()
+    if mode not in ("same", "provider_model", "builtin", "custom_server"):
+        mode = "same"
+    return {
+        "mode": mode,
+        "model": str(raw.get("model") or "").strip(),
+        "server_url": str(raw.get("server_url") or "").strip().rstrip("/"),
+        "api_key": str(raw.get("api_key") or "").strip(),
+    }
+
+
 def _learning_mode():
     # The selection is saved atomically by the app and remains readable even
     # if the ChatGPT bridge is offline. Only a missing legacy file means custom.
@@ -208,22 +231,50 @@ def _learning_mode():
         with open(LLM_MODE_FILE, encoding="utf-8-sig") as f:
             config = json.load(f)
     except FileNotFoundError:
-        return "custom", {}
+        main_mode, config = "custom", {}
     except (OSError, ValueError, RecursionError):
         return "paused", {}
-    if not isinstance(config, dict):
-        return "paused", {}
-    return config.get("mode", "custom"), config
+    else:
+        if not isinstance(config, dict):
+            return "paused", {}
+        main_mode = config.get("mode", "custom")
+
+    if main_mode == "builtin":
+        return "builtin", config
+    helper_fn = globals().get("_read_helper_llm")
+    helper = helper_fn() if callable(helper_fn) else {"mode": "same"}
+    hmode = helper.get("mode", "same")
+    if hmode == "builtin":
+        return "builtin", config
+    if hmode == "custom_server":
+        return "custom", config
+    return main_mode, config
 
 
 def _learning_provider():
     mode, config = _learning_mode()
-    if mode == "custom":
-        return _read_app_llm()
+    helper_fn = globals().get("_read_helper_llm")
+    helper = helper_fn() if callable(helper_fn) else {"mode": "same"}
+    hmode = helper.get("mode", "same")
     if mode == "builtin":
         port = config.get("port", 8091)
         if type(port) is int and 0 < port <= 65535:
             return f"http://127.0.0.1:{port}/v1", "amadeus-builtin", ""
+        raise LearningUnavailable()
+    if mode == "custom":
+        if hmode == "custom_server":
+            url = helper.get("server_url") or ""
+            model = helper.get("model") or ""
+            if url and model:
+                return url, model, helper.get("api_key") or ""
+            raise LearningUnavailable()
+        server, model, key = _read_app_llm()
+        if hmode == "provider_model" and helper.get("model"):
+            hm = helper["model"]
+            if "aiplatform.googleapis.com" in server and "/" not in hm:
+                hm = "google/" + hm
+            model = hm
+        return server, model, key
     raise LearningUnavailable()
 
 
@@ -533,10 +584,14 @@ def _sidecar_backoff_wait(attempt, exc) -> float:
     return random.uniform(lo, hi) * nominal
 
 
+_last_busy_at = 0.0
+
+
 def _sidecar_call_with_backoff(fn, *, sleep=time.sleep, label=None):
     """Call ``fn()``; on a retryable "busy" error wait and try again until
     it succeeds, the try count or the wait budget is spent, or the error is
     not retryable (raised at once, unmarked). See the block header above."""
+    global _last_busy_at
     budget = _SIDECAR_BACKOFF_BUDGET_S
     total = _SIDECAR_BACKOFF_TRIES
     spent = 0.0
@@ -547,6 +602,7 @@ def _sidecar_call_with_backoff(fn, *, sleep=time.sleep, label=None):
         except Exception as exc:
             if not _sidecar_is_retryable(exc):
                 raise
+            _last_busy_at = time.monotonic()
             last_exc = exc
             if attempt == total:
                 break  # no more tries may be started: never wait after the last one
@@ -588,6 +644,190 @@ def _sidecar_priority_on() -> bool:
     except OSError:
         return False
     return value == "on"
+
+
+_SIDECAR_TIER_FILE = "google_tier.json"
+_SIDECAR_FLEX_HEADERS = {
+    "X-Vertex-AI-LLM-Request-Type": "shared",
+    "X-Vertex-AI-LLM-Shared-Request-Type": "flex",
+}
+_SIDECAR_REJECTED_TIERS: set[tuple[str, str, str]] = set()
+_SIDECAR_TIER_REJECT_HINTS = (
+    "service_tier", "servicetier", "x-vertex-ai-llm-shared-request-type",
+    "shared-request-type", "flex", "priority",
+)
+
+
+def _sidecar_tier_rejected(server: str, model: str, tier: str) -> bool:
+    if tier not in ("flex", "priority"):
+        return False
+    return (server.rstrip("/").lower(), (model or "").strip().lower(), tier) in _SIDECAR_REJECTED_TIERS
+
+
+def _sidecar_note_tier_rejected(server: str, model: str, tier: str) -> None:
+    if tier in ("flex", "priority"):
+        _SIDECAR_REJECTED_TIERS.add((server.rstrip("/").lower(), (model or "").strip().lower(), tier))
+
+
+def _sidecar_is_tier_rejection(exc) -> bool:
+    if getattr(exc, "status_code", None) not in (400, 422):
+        return False
+    msg = str(exc or "").lower()
+    return any(h in msg for h in _SIDECAR_TIER_REJECT_HINTS)
+
+
+def _sidecar_background_tier() -> str:
+    """Background service tier from google_tier.json (defaults to 'flex')."""
+    path = os.path.join(os.path.dirname(KEY_FILE), _SIDECAR_TIER_FILE)
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict):
+            tier = str(raw.get("background") or "").strip().lower()
+            if tier in ("standard", "flex", "priority"):
+                return tier
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError, TypeError):
+        pass
+    return "flex"
+
+
+def _sidecar_vertex_native_flex_url(server: str, model: str) -> Optional[str]:
+    """Convert a Vertex OpenAI-compat endpoint URL into its native :generateContent URL."""
+    m = re.search(r"/projects/([^/]+)/locations/([^/]+)/", str(server or ""))
+    if not m:
+        return None
+    proj, loc = m.group(1), m.group(2)
+    short = str(model or "").strip()
+    if short.startswith("google/"):
+        short = short[len("google/"):]
+    if not short:
+        return None
+    host = "aiplatform.googleapis.com" if loc == "global" else f"{loc}-aiplatform.googleapis.com"
+    return f"https://{host}/v1/projects/{proj}/locations/{loc}/publishers/google/models/{short}:generateContent"
+
+
+def _sidecar_call_vertex_native_flex(
+    server: str, api_key: str, model: str, messages: list,
+    *, temperature: float, max_tokens: Optional[int], level: str,
+):
+    """Run a sidecar Vertex Flex call via native :generateContent (Vertex rejects
+    Flex on /chat/completions). Returns (text, usage_dict) or None to fall back."""
+    url = _sidecar_vertex_native_flex_url(server, model)
+    if not url:
+        return None
+    sys_parts = []
+    contents = []
+    for msg in messages:
+        role = str(msg.get("role") or "user")
+        content = msg.get("content") or ""
+        text = content if isinstance(content, str) else str(content)
+        if role == "system":
+            if text.strip():
+                sys_parts.append({"text": text})
+        else:
+            g_role = "model" if role == "assistant" else "user"
+            if contents and contents[-1]["role"] == g_role:
+                contents[-1]["parts"].append({"text": text})
+            else:
+                contents.append({"role": g_role, "parts": [{"text": text}]})
+    if not contents:
+        return None
+    payload: dict = {"contents": contents}
+    if sys_parts:
+        payload["systemInstruction"] = {"parts": sys_parts}
+    gen_cfg: dict = {}
+    if temperature is not None:
+        gen_cfg["temperature"] = float(temperature)
+    if max_tokens:
+        gen_cfg["maxOutputTokens"] = int(max_tokens)
+    if level in ("low", "medium", "high"):
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": level.upper()}
+    elif level == "off":
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": "LOW"}
+    if gen_cfg:
+        payload["generationConfig"] = gen_cfg
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        **_SIDECAR_FLEX_HEADERS,
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=600.0) as resp:
+            status = int(getattr(resp, "status", 200))
+            raw_body = resp.read().decode("utf-8", errors="replace")
+    except HTTPError as exc:
+        status = int(getattr(exc, "code", 0) or 0)
+        try:
+            raw_body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            raw_body = str(exc)
+        if status in (429, 503):
+            err = RuntimeError(f"Vertex native Flex HTTP {status}: {raw_body[:200]}")
+            err.status_code = status
+            err.response = exc
+            raise err
+        if status in (400, 422):
+            msg = raw_body.lower()
+            if any(h in msg for h in _SIDECAR_TIER_REJECT_HINTS):
+                _sidecar_note_tier_rejected(server, model, "flex")
+        return None
+    except Exception:
+        return None
+    if status != 200:
+        return None
+    try:
+        data = json.loads(raw_body)
+    except ValueError:
+        return None
+    cands = data.get("candidates") or []
+    parts = ((cands[0].get("content") or {}).get("parts") or []) if cands else []
+    text = "".join(p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought"))
+    usage = data.get("usageMetadata") or {}
+    report = None
+    if isinstance(usage, dict) and "promptTokenCount" in usage:
+        report = {
+            "usage": {
+                "prompt_tokens": usage.get("promptTokenCount"),
+                "completion_tokens": (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0),
+                "prompt_tokens_details": {"cached_tokens": usage.get("cachedContentTokenCount") or 0},
+            }
+        }
+    return text, report
+
+
+def _sidecar_tier_headers(server: str, model: str = "") -> dict:
+    """Vertex AI service-tier headers for background sidecar learning."""
+    if "aiplatform.googleapis.com" not in server:
+        return {}
+    tier = _sidecar_background_tier()
+    rej_fn = globals().get("_sidecar_tier_rejected")
+    if callable(rej_fn) and rej_fn(server, model, tier):
+        return {}
+    if tier == "priority":
+        return dict(_SIDECAR_PRIORITY_HEADERS)
+    if tier == "flex":
+        return dict(_SIDECAR_FLEX_HEADERS)
+    return {}
+
+
+def _sidecar_tier_body(server: str, model: str = "") -> dict:
+    """Gemini Developer API service_tier body field for background sidecar learning."""
+    if "generativelanguage.googleapis.com" not in server:
+        return {}
+    tier = _sidecar_background_tier()
+    rej_fn = globals().get("_sidecar_tier_rejected")
+    if callable(rej_fn) and rej_fn(server, model, tier):
+        return {}
+    return {"service_tier": tier} if tier in ("flex", "priority") else {}
 
 
 def _sidecar_priority_headers(server: str) -> dict:
@@ -721,7 +961,12 @@ class NonThinkingLLM(OpenAICompatibleLLM):
             kw["max_tokens"] += _THINKING_BUDGETS[level]
         server = self.config.base_url
         body = _reasoning_body(server, level)
-        headers = _sidecar_priority_headers(server)
+        tier_body_fn = globals().get("_sidecar_tier_body")
+        if callable(tier_body_fn):
+            body.update(tier_body_fn(server, self.config.model))
+        tier_hdrs_fn = globals().get("_sidecar_tier_headers")
+        headers = (tier_hdrs_fn(server, self.config.model)
+                   if callable(tier_hdrs_fn) else _sidecar_priority_headers(server))
         if headers:
             kw["extra_headers"] = headers
 
@@ -740,6 +985,20 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                     body[field] = body.pop("thinking_budget_tokens")
             # A connection can change while the capability probe is waiting.
             ensure_current_provider()
+            # Vertex AI rejects Flex on /chat/completions; use native :generateContent instead.
+            native_flex_fn = globals().get("_sidecar_call_vertex_native_flex")
+            tier_fn = globals().get("_sidecar_background_tier")
+            rej_fn = globals().get("_sidecar_tier_rejected")
+            if ("aiplatform.googleapis.com" in server
+                    and callable(native_flex_fn) and callable(tier_fn)
+                    and tier_fn() == "flex"
+                    and not (callable(rej_fn) and rej_fn(server, self.config.model, "flex"))):
+                native_out = native_flex_fn(
+                    server, self.config.api_key, self.config.model, messages,
+                    temperature=kw["temperature"], max_tokens=kw["max_tokens"], level=level,
+                )
+                if native_out is not None:
+                    return native_out
             try:
                 return self._client.chat.completions.create(
                     extra_body=body, **kw)
@@ -747,7 +1006,24 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 if getattr(e, "status_code", None) not in (400, 422):
                     raise
                 ensure_current_provider()
-                return self._client.chat.completions.create(**kw)
+                is_tier_rej = globals().get("_sidecar_is_tier_rejection")
+                had_tier = ("extra_headers" in kw) or ("service_tier" in body)
+                if had_tier and callable(is_tier_rej) and is_tier_rej(e):
+                    tier_now = _sidecar_background_tier()
+                    note_rej = globals().get("_sidecar_note_tier_rejected")
+                    if callable(note_rej):
+                        note_rej(server, self.config.model, tier_now)
+                    tier_free_kw = {k: v for k, v in kw.items() if k != "extra_headers"}
+                    tier_free_body = {k: v for k, v in body.items() if k != "service_tier"}
+                    try:
+                        return self._client.chat.completions.create(
+                            extra_body=tier_free_body, **tier_free_kw)
+                    except Exception as e2:
+                        if getattr(e2, "status_code", None) not in (400, 422):
+                            raise
+                        return self._client.chat.completions.create(**tier_free_kw)
+                plain_kw = {k: v for k, v in kw.items() if k != "extra_headers"}
+                return self._client.chat.completions.create(**plain_kw)
 
         t0 = time.monotonic()
         mode_now = _learning_mode()[0]
@@ -762,6 +1038,10 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 resp = attempt()
             else:
                 resp = _sidecar_call_with_backoff(attempt)
+            if isinstance(resp, tuple) and len(resp) == 2:
+                text_out, report_dict = resp
+                resp = report_dict
+                return text_out or ""
             return resp.choices[0].message.content or ""
         except Exception as exc:
             err_kind = type(exc).__name__
@@ -1134,12 +1414,41 @@ _write_lock = threading.Lock()
 _extract_condition = threading.Condition()
 _extracting_chats: set = set()
 _extract_requests: dict = {}
+_urgent_chats: set = set()
+_last_activity_at: float = 0.0
 _learning_jobs = None
 
 
-def _start_background_extract(chat_id: str) -> bool:
+def _note_activity() -> None:
+    global _last_activity_at
     with _extract_condition:
+        _last_activity_at = time.monotonic()
+
+
+def _quiet_wait_seconds(chat_id: str) -> float:
+    """Seconds automatic learning should still wait for chat quiet / 429 cooldown.
+    Explicit POST /extract requests (urgent chats) bypass the quiet delay."""
+    with _extract_condition:
+        if chat_id in _urgent_chats:
+            return 0.0
+        last_act = _last_activity_at
+    now = time.monotonic()
+    wait = 0.0
+    if EXTRACT_QUIET_S > 0 and last_act > 0.0:
+        wait = max(wait, (last_act + EXTRACT_QUIET_S) - now)
+    busy_at = globals().get("_last_busy_at", 0.0)
+    if EXTRACT_BUSY_COOLDOWN_S > 0 and busy_at > 0.0:
+        wait = max(wait, (busy_at + EXTRACT_BUSY_COOLDOWN_S) - now)
+    return max(0.0, wait)
+
+
+def _start_background_extract(chat_id: str, *, urgent: bool = False) -> bool:
+    with _extract_condition:
+        if urgent:
+            _urgent_chats.add(chat_id)
         if chat_id in _extract_requests:
+            if urgent:
+                _extract_condition.notify()
             return False
         _extract_requests[chat_id] = None
         _extract_condition.notify()
@@ -1166,8 +1475,18 @@ def _run_learning_worker():
                     _start_background_extract(chat_id)
             job = _learning_jobs.next_due()
             if job is not None:
+                quiet_fn = globals().get("_quiet_wait_seconds")
+                quiet_wait = quiet_fn(str(job.get("chat_id") or "")) if quiet_fn is not None else 0.0
+                if quiet_wait > 0.0:
+                    with _extract_condition:
+                        if not _extract_requests:
+                            _extract_condition.wait(min(quiet_wait, 5.0))
+                    continue
                 with _extract_condition:
                     _extracting_chats.add(job["chat_id"])
+                    urgent_set = globals().get("_urgent_chats")
+                    if urgent_set is not None:
+                        urgent_set.discard(job["chat_id"])
                 job_var = globals().get("_SIDECAR_JOB")
                 tok = None
                 if job_var is not None:
@@ -1353,6 +1672,9 @@ def _process_save(req) -> "tuple[int, bool]":
         raise ValueError("role must be 'user' or 'assistant'")
     if not req.content.strip():
         raise ValueError("empty content")
+    note_fn = globals().get("_note_activity")
+    if note_fn is not None:
+        note_fn()
     with _write_lock:
         chat = _get_or_create_chat(req.chat_id, req.user, req.title)
         chat.add_message(
@@ -1467,6 +1789,9 @@ def _run_context(
             "note": "memory engine still loading - baseline until it is ready",
             "meta": {"status": "loading"},
         }
+    note_fn = globals().get("_note_activity")
+    if note_fn is not None:
+        note_fn()
     from character_memory.memory.structured import recall_row_filter
 
     t0 = time.time()
@@ -1675,13 +2000,14 @@ def extract_now(chat_id: Optional[str] = None, min_new: int = 0):
     for t in targets:
         chat = agent.load_chat(t)
         if chat is not None and _learning_jobs.unassigned_count(t) >= max(1, int(min_new)):
-            started += 1 if _start_background_extract(t) else 0
+            started += 1 if _start_background_extract(t, urgent=True) else 0
     return {"ok": True, "targets": targets, "started": started}
 
 
 class EmbedIn(BaseModel):
     texts: list
     wait_seconds: float = EMBED_ADMISSION_MAX_SECONDS
+    background: bool = False
 
 
 class EmbedJobIn(BaseModel):
@@ -1730,6 +2056,13 @@ def embed_endpoint(req: EmbedIn):
                 "embedding_fingerprint": _emb.wire_fingerprint,
                 "vectors": [[round(float(x), 5) for x in v] for v in cached],
             }
+        if req.background:
+            if not _embed_admission.try_background():
+                return {"ok": False, "note": "embedder busy"}
+            try:
+                return {"ok": True, **_encode_wire(texts)}
+            finally:
+                _embed_admission.release()
         wait = min(EMBED_ADMISSION_MAX_SECONDS, max(0.0, req.wait_seconds))
         with _embed_admission.encode(wait) as admitted:
             if not admitted:

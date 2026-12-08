@@ -54,6 +54,7 @@ import restart_control
 from update_routes import routes as update_routes
 import speech_text
 import stats
+import summary_policy
 import timing
 import touch_menu
 import touch_reactions
@@ -62,6 +63,9 @@ import voice_gate
 import providers
 import reply_errors
 import reply_jobs
+import gemini_cache
+import google_tier
+import helper_llm
 import vertex_auth
 import vertex_priority
 
@@ -1330,19 +1334,33 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
         started = timing.now()
         timing.start_reports()
 
-        if chat.store.load_web_access():
+        web_on = bool(chat.store.load_web_access())
+        single_call_cloud = (
+            not web_on
+            and not bool(content.get("voice_early"))
+            and display_lang.get() != "ja"
+            and not summary_policy.is_main_local_provider()
+        )
+        if web_on or single_call_cloud:
+            timing_label = ("her reply (web access on, both lines)" if web_on
+                            else "her reply (single call, both lines)")
+
             def finish(result):
                 pack, user_id, assistant_id, conv_id = result
-                timing.line_ready(assistant_id, started, "her reply (web access on, both lines)")
+                timing.line_ready(assistant_id, started, timing_label)
                 return _reply_payload(conv_id, user_id, assistant_id,
                                       pack.assistant_reply_ENG, pack.assistant_reply_JPS)
 
             def work():
-                return getOutputPacked(user_input, attachment_ids, **options)
+                chat._turn.web_on = web_on
+                try:
+                    return getOutputPacked(user_input, attachment_ids, **options)
+                finally:
+                    chat._turn.web_on = None
 
-            def live_web(emit):
+            def live_packed(emit):
                 chat._turn.aside_emit = (lambda mid, pack: _emit_aside(emit, mid, pack)
-                                         ) if existing_user_id is None else None
+                                         ) if (web_on and existing_user_id is None) else None
                 try:
                     result = work()
                     reply_jobs.report("preparing_voice")
@@ -1350,10 +1368,17 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
                 finally:
                     chat._turn.aside_emit = None
 
-            response = (_live_reply_stream(job, live_web) if live else
-                        _web_stream(work, finish, with_aside=existing_user_id is None, job=job))
-            handed_off = True
-            return response
+            if live:
+                response = _live_reply_stream(job, live_packed)
+                handed_off = True
+                return response
+            if web_on:
+                response = _web_stream(work, finish, with_aside=existing_user_id is None, job=job)
+                handed_off = True
+                return response
+            with reply_jobs.work(job):
+                result = work()
+            return _sse_response((_sse(finish(result)),))
 
         if live:
             def live_voice(_emit):
@@ -2314,7 +2339,8 @@ def set_brain_mode():
         except (LookupError, ValueError) as exc:
             print(f"[Flask] /setBrainMode: her model was not loaded: {exc}")
     else:
-        builtin_server.unload()
+        if not helper_llm.uses_builtin():
+            builtin_server.unload()
         # Back on the custom brain: if it is Vertex, renew the pass at once
         # - the keeper pauses while the built-in model is active, so the
         # pass in api_key.txt may be expired, and the first chat after the
@@ -2839,6 +2865,81 @@ def set_llm_vertex_priority():
     return jsonify({"on": vertex_priority.is_on()})
 
 
+@application.route("/llm/google/tier", methods=["GET"])
+def get_llm_google_tier():
+    return jsonify(google_tier.load())
+
+
+@application.route("/llm/google/tier", methods=["POST"])
+def set_llm_google_tier():
+    data = request.get_json(silent=True) or {}
+    replies = data.get("replies") if "replies" in data else None
+    background = data.get("background") if "background" in data else None
+    if replies is None and background is None:
+        return jsonify({"message": "Expected 'replies' and/or 'background'"}), 400
+    try:
+        saved = google_tier.save(replies=replies, background=background)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    llm.reset_llm()
+    return jsonify(saved)
+
+
+@application.route("/llm/helper", methods=["GET"])
+def get_llm_helper():
+    return jsonify(helper_llm.load_public())
+
+
+@application.route("/llm/helper", methods=["POST"])
+def set_llm_helper():
+    data = request.get_json(silent=True) or {}
+    try:
+        saved = helper_llm.save(
+            mode=data.get("mode") if "mode" in data else None,
+            model=data.get("model") if "model" in data else None,
+            server_url=data.get("server_url") if "server_url" in data else None,
+            api_key=data.get("api_key") if "api_key" in data else None,
+            clear_key=bool(data.get("clear_key", False)),
+        )
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify(saved)
+
+
+@application.route("/llm/helper/test", methods=["POST"])
+def test_llm_helper():
+    data = request.get_json(silent=True) or {}
+    result = helper_llm.test_custom_server(
+        str(data.get("server_url") or ""),
+        str(data.get("api_key") or ""),
+        str(data.get("model") or ""),
+    )
+    return jsonify(result), (200 if result.get("ok") else 400)
+
+
+# Google Vertex / Gemini API explicit "Prompt cache" switch (Settings -> Custom
+# Model, off by default): keeps Amadeus's stable prompt prefix in Google's
+# server cache for a short TTL so subsequent turns pay ~90% less on cached
+# input tokens. Persisted in backend/data/gemini_cache.json (gemini_cache.py).
+@application.route("/llm/gemini/cache", methods=["GET"])
+def get_llm_gemini_cache():
+    return jsonify(gemini_cache.load_settings())
+
+
+@application.route("/llm/gemini/cache", methods=["POST"])
+def set_llm_gemini_cache():
+    data = request.get_json(silent=True) or {}
+    on = data.get("on") if "on" in data else None
+    ttl = data.get("ttl_minutes") if "ttl_minutes" in data else None
+    if on is None and ttl is None:
+        return jsonify({"message": "Expected 'on' and/or 'ttl_minutes'"}), 400
+    try:
+        saved = gemini_cache.save_settings(on=on, ttl_minutes=ttl)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify(saved)
+
+
 @application.route("/llm/provider", methods=["POST"])
 def llm_set_provider():
     """Switch the active provider (address auto-filled from the table; an
@@ -2854,6 +2955,7 @@ def llm_set_provider():
         result = providers.activate(provider, address if isinstance(address, str) else "")
     except (ValueError, vertex_auth.VertexSignInError) as exc:
         return jsonify({"message": str(exc)}), 400
+    gemini_cache.clear_all(async_delete=True)
     if isinstance(model, str) and model.strip():
         saved_model = vertex_auth.model_name(model) if provider == "vertex" else model.strip()
         setLLMModel(saved_model)

@@ -867,14 +867,15 @@ _NOTES_THREAD = [None]
 
 def _notes_llm():
     import chat   # late import: chat imports this module
-    return chat._translation_llm()
+    return chat._translation_llm("doc_summary")
 
 
 @chatgpt_llm.background_task
 def notes_job(attachment_id) -> None:
     """One document's reading notes, or a video's watch notes (the worker's
     job)."""
-    if not chatgpt_llm.background_allowed():
+    import helper_llm
+    if not helper_llm.background_allowed():
         return
     row = get(attachment_id)
     if row is None or row.get("notes") == store.NOTES_DONE:
@@ -907,7 +908,8 @@ def _notes_worker() -> None:
 def start_notes(row) -> None:
     """Queue a document's reading notes or a video's watch notes (one
     worker: her model runs one note at a time next to her replies)."""
-    if not chatgpt_llm.background_allowed() or row.get("notes") == store.NOTES_DONE:
+    import helper_llm
+    if not helper_llm.background_allowed() or row.get("notes") == store.NOTES_DONE:
         return
     if row.get("notes") != store.NOTES_WRITING:
         _set_notes_state(row["id"], store.NOTES_WRITING)
@@ -923,7 +925,8 @@ def start_notes(row) -> None:
 
 def maybe_start_notes(row, conversation_id=None) -> bool:
     """G1 a: notes only for a document too long for her to read in full."""
-    if (not chatgpt_llm.background_allowed() or not row or row.get("kind") != "document"
+    import helper_llm
+    if (not helper_llm.background_allowed() or not row or row.get("kind") != "document"
             or row.get("notes") == store.NOTES_DONE):
         return False
     conv = conversation_id if conversation_id is not None else row.get("conversation_id")

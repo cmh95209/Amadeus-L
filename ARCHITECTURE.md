@@ -271,6 +271,8 @@ memory data in an issue, log paste or test fixture.
 | `transcript_vector_index.py` | disposable transcript embeddings and the background index worker |
 | `cross_files.py` | finding a file the user sent in another chat |
 | `attachments.py` | pictures and documents: upload, shrink, captions, her desk, `with_pictures` |
+| `gallery.py` | chat media & attachments gallery listing, category counts, Amadeus labels, and detached-file deletion |
+| `chat_search.py` | conversation search across active messages (Unicode keyword + optional meaning mode via `transcript_vector_index`) |
 | `video.py` | videos and animated GIF/WebP: resumable upload, watch copy, frames, preparation worker |
 | `gifs.py` | online GIF and sticker search through KLIPY and GIPHY, media downloads |
 | `picker.py` | picker state and selected media staged as attachment cards |
@@ -331,6 +333,9 @@ memory data in an issue, log paste or test fixture.
 | `audio/SpeechPlayer.ts`, `audio/voicePacing.ts`, `audio/voiceDiagnostics.ts`, `audio/replayVoice.ts` | playing her voice smoothly, waking Web Audio, Tap-to-hear fallback, Replay handling and playback diagnostics |
 | `greetingFlow.ts` | placing greetings and the status bar text (`deriveFooter`) |
 | `attachments.ts`, `useAttachments.ts` | pictures, documents, videos in the composer |
+| `gallery.ts`, `components/GalleryModal.tsx`, `components/ViewerActions.tsx`, `modalFocus.ts` | main-toolbar Gallery modal: category tabs, chat filter, Amadeus labels, pagination, detached cleanup, viewer navigation, and modal focus trapping |
+| `chatSearch.ts`, `searchHighlight.ts`, `searchCaseFold.ts`, `components/ChatSearchBar.tsx` | Telegram/WhatsApp-style chat search bar, Unicode case-folding highlight matcher, and cross-chat / meaning results |
+| `components/DeleteMessageDialog.tsx` | in-app confirmation dialog when deleting a message that has attachments (keep-in-Gallery choice) |
 | `sources.ts`, `components/SourcesBar.tsx` | the "where this came from" chips |
 | `providers.ts`, `components/ModelPicker.tsx` | Settings: model provider and model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |

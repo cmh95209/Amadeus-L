@@ -26,6 +26,8 @@ try {
   await server.ssrLoadModule("/tests/linkText.test.ts");
   await server.ssrLoadModule("/tests/webStream.test.ts");
   await server.ssrLoadModule("/tests/attachments.test.ts");
+  await server.ssrLoadModule("/tests/gallery.test.ts");
+  await server.ssrLoadModule("/tests/chatSearch.test.ts");
   await server.ssrLoadModule("/tests/picker.test.ts");
   await server.ssrLoadModule("/tests/systemStatus.test.ts");
   await server.ssrLoadModule("/tests/updateCheck.test.ts");

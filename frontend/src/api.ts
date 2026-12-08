@@ -1137,8 +1137,9 @@ export async function editMessage(id: number, content: string): Promise<string |
   return typeof data.japanese === "string" ? data.japanese : undefined;
 }
 
-export async function deleteMessage(id: number): Promise<number[]> {
-  const data = await parseResponse(await fetch(`${API_BASE}/memory/${id}`, { method: "DELETE" }));
+export async function deleteMessage(id: number, keepAttachments = false): Promise<number[]> {
+  const query = keepAttachments ? "?keep_attachments=1" : "";
+  const data = await parseResponse(await fetch(`${API_BASE}/memory/${id}${query}`, { method: "DELETE" }));
   return Array.isArray(data.deleted_ids) ? data.deleted_ids : [id];
 }
 

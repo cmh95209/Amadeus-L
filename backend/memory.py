@@ -3869,12 +3869,13 @@ def _ensure_attachments_table(c: sqlite3.Cursor) -> None:
             read_tokens INTEGER,
             notes INTEGER,
             media_type TEXT,
-            media_pack TEXT
+            media_pack TEXT,
+            detached INTEGER NOT NULL DEFAULT 0
         )
     """)
     for column in ("chat_no INTEGER", "turn INTEGER", "original TEXT",   # tables made before them
                    "tokens INTEGER", "read_chars INTEGER", "read_tokens INTEGER", "notes INTEGER",
-                   "media_type TEXT", "media_pack TEXT"):
+                   "media_type TEXT", "media_pack TEXT", "detached INTEGER NOT NULL DEFAULT 0"):
         _add_column(c, "attachments", *column.split(" ", 1))
     c.execute("CREATE INDEX IF NOT EXISTS attachments_msg ON attachments (message_id)")
     c.execute("CREATE INDEX IF NOT EXISTS attachments_conv ON attachments (conversation_id, id)")
@@ -3925,13 +3926,14 @@ def remove_attachment_files(files) -> None:
 
 ATTACHMENT_COLUMNS = ("id, conversation_id, message_id, kind, name, mime, bytes, width, "
                       "height, path, thumb, caption, on_desk, created_at, chat_no, turn, original, "
-                      "tokens, read_chars, read_tokens, notes, media_type, media_pack")
+                      "tokens, read_chars, read_tokens, notes, media_type, media_pack, detached")
 
 
 def attachment_row(row) -> dict:
     keys = [k.strip() for k in ATTACHMENT_COLUMNS.split(",")]
     item = dict(zip(keys, row))
     item["on_desk"] = bool(item.get("on_desk"))
+    item["detached"] = bool(item.get("detached"))
     return item
 
 
@@ -4111,11 +4113,18 @@ def _attachments_by_message(c: sqlite3.Cursor, message_ids) -> dict:
 
 def attachments_for_ui(items) -> list:
     """What the chat screen gets for a user message's attachments."""
+    import source_tags
     out = []
     for a in items or []:
         item = {"id": a["id"], "kind": a["kind"], "name": a.get("name") or "",
                 "caption": a.get("caption") or "", "on_desk": bool(a.get("on_desk")),
                 "number": a.get("chat_no"), "turn": a.get("turn"),
+                "amadeus_label": source_tags.item_name(a),
+                "conversation_id": a.get("conversation_id"),
+                "message_id": a.get("message_id"),
+                "bytes": a.get("bytes"),
+                "created_at": a.get("created_at") or "",
+                "detached": bool(a.get("detached")),
                 "width": a.get("width"), "height": a.get("height"),
                 "thumb_url": f"/attachments/{a['id']}/thumb",
                 "url": f"/attachments/{a['id']}/file",
@@ -4356,7 +4365,7 @@ DELETE_REMOVES_ALL_VERSIONS = {"greeting": True, "reply": True}
 #       the other versions of the same line; their lookups and attachments
 #       go with them (as a single-row delete already did). Returns True when
 #       a row was removed
-def delete_message(message_id: int, *, paired_ids=None) -> bool:
+def delete_message(message_id: int, *, paired_ids=None, keep_attachments: bool = False) -> bool:
     message_id = int(message_id)
     conn = _connect_db()
     c = conn.cursor()
@@ -4402,11 +4411,19 @@ def delete_message(message_id: int, *, paired_ids=None) -> bool:
     for mid in ids:
         c.execute("DELETE FROM messages WHERE id = ?", (mid,))
         _delete_lookups(c, "message_id = ?", (mid,))
-        files += _delete_attachments(c, "message_id = ?", (mid,))
+        if keep_attachments:
+            _ensure_attachments_table(c)
+            c.execute(
+                "UPDATE attachments SET message_id = NULL, on_desk = 0, detached = 1 "
+                "WHERE message_id = ?",
+                (mid,),
+            )
+        else:
+            files += _delete_attachments(c, "message_id = ?", (mid,))
     _commit_history_mutation(conn, conv if touch is None else None)
     conn.close()
     remove_attachment_files(files)
-    if touch and paired_ids is not None:
+    if paired_ids is not None and (touch is not None or len(ids) > 1):
         paired_ids.extend(ids)
     return True
 

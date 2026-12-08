@@ -40,6 +40,15 @@ export type PictureInfo = {
   gif?: boolean;
   media_type?: "gif" | "sticker";
   media_pack?: string | null;
+  /** Exact label Amadeus uses when recalling this file ("Picture 3", "Document 2", "Video 1"). */
+  amadeus_label?: string;
+  conversation_id?: number | null;
+  conversation_title?: string;
+  message_id?: number | null;
+  message_exists?: boolean;
+  bytes?: number | null;
+  created_at?: string;
+  detached?: boolean;
 };
 
 export type RecalledAttachment = { id: number; label: string };
@@ -410,12 +419,14 @@ function reactionFrom(data: Record<string, unknown> | undefined | null): Reactio
  *  after your message (hold-on line, the reply and all its versions) up to
  *  your next message. Greetings / attach reactions are their own lines. */
 export function herReplyIds(messages: { id?: number; role: string; is_greeting?: boolean;
-  is_touch?: boolean; version_ids?: number[] }[], index: number): number[] {
+  is_touch?: boolean; reply_to?: number; version_ids?: number[] }[], index: number): number[] {
+  const questionId = messages[index]?.id;
   const ids: number[] = [];
   for (let i = index + 1; i < messages.length; i++) {
     const m = messages[i];
     if (m.is_touch) continue;
     if (m.role === "user" || m.is_greeting) break;
+    if (m.reply_to != null && m.reply_to !== questionId) continue;
     for (const id of m.version_ids?.length ? m.version_ids : m.id != null ? [m.id] : []) {
       if (!ids.includes(id)) ids.push(id);
     }

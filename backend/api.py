@@ -23,6 +23,8 @@ from chat import (
 
 import action_lines
 import attachments
+import chat_search
+import gallery
 import gifs
 import picker
 import picker_store
@@ -837,9 +839,10 @@ def remove_attachment(attachment_id):
     out = {"status": "ok", "result": result}
     # ?react=1: a card taken back after her reaction to it - she notices it
     # in her own words (MH 2026-10-27). Never blocks the removal itself.
-    if (result == "deleted" and request.args.get("react") == "1"
+    if (result == "deleted" and row is not None and row.get("message_id") is None and not row.get("detached")
+            and request.args.get("react") == "1"
             and chatgpt_llm.background_allowed() and has_api_key()):
-        conv = (row or {}).get("conversation_id")
+        conv = row.get("conversation_id")
         try:
             line = None if reply_jobs.current(conv) else chat.generate_withdraw_reaction(
                 row, conv, client=client_context.request_device(request.args.get("client"), request.headers))
@@ -1081,6 +1084,45 @@ def recalled_attachment(message_id, attachment_id):
             response.headers["Cache-Control"] = "no-store"
             return response
     return jsonify({"message": "This attachment is no longer available."}), 404
+
+
+@application.route("/gallery", methods=["GET"])
+def list_gallery():
+    conv = request.args.get("conversation_id", type=int)
+    category = request.args.get("category", "all")
+    query = request.args.get("q", "")
+    sort = request.args.get("sort", "newest")
+    offset = request.args.get("offset", 0, type=int)
+    limit = request.args.get("limit", gallery.DEFAULT_LIMIT, type=int)
+    response = jsonify(gallery.list_items(
+        conversation_id=conv, category=category, query=query,
+        sort=sort, offset=offset, limit=limit,
+    ))
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@application.route("/gallery/<int:attachment_id>", methods=["DELETE"])
+def delete_gallery_item(attachment_id):
+    result = gallery.delete_item(attachment_id, allow_attached=False)
+    if result is None:
+        return jsonify({"message": "Attachment not found"}), 404
+    if not result.get("deleted"):
+        return jsonify({"message": "This file is still attached to a chat message. Delete the message to remove it."}), 409
+    return jsonify({"status": "ok", "result": "deleted"})
+
+
+@application.route("/conversations/search", methods=["GET"])
+def search_conversations():
+    query = request.args.get("q", "")
+    conv = request.args.get("conversation_id", type=int)
+    mode = request.args.get("mode", "keyword")
+    limit = request.args.get("limit", chat_search.DEFAULT_LIMIT, type=int)
+    response = jsonify(chat_search.search(
+        query, conversation_id=conv, mode=mode, limit=limit,
+    ))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @application.route("/attachments/capabilities", methods=["GET"])
@@ -1994,9 +2036,14 @@ def edit_message(message_id):
 # post: the message row is removed from her memory
 @application.route("/memory/<int:message_id>", methods=["DELETE"])
 def delete_message(message_id):
+    keep_param = (request.args.get("keep_attachments") or "").strip().lower()
+    body = request.get_json(silent=True)
+    keep_attachments = keep_param in ("1", "true", "yes") or (
+        isinstance(body, dict) and bool(body.get("keep_attachments"))
+    )
     titled = attachments.picture_titled_chat(message_id)   # (before the row is gone)
     paired_ids = []
-    if not memory.delete_message(message_id, paired_ids=paired_ids):
+    if not memory.delete_message(message_id, paired_ids=paired_ids, keep_attachments=keep_attachments):
         return jsonify({"message": "Message not found"}), 404
     for deleted_id in paired_ids or [message_id]:
         _unlink_voice(deleted_id)

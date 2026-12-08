@@ -1440,7 +1440,12 @@
   "Could not save the helper model setting": "உதவி மாதிரி அமைப்பைச் சேமிக்க முடியவில்லை",
   "Could not save the helper model setting.": "உதவி மாதிரி அமைப்பைச் சேமிக்க முடியவில்லை.",
   "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "Vertex AI-இல் Flex என்பது Gemini 3.8 மற்றும் முந்தைய மாதிரிகளில் வேலை செய்யும்; ஆதரிக்காத மாதிரிகள் தானாக Standard-க்கு மாறும். பின்னணிப் பணிகளில் 50% தள்ளுபடிக்கு கீழே Flash உதவி மாதிரியைத் தேர்ந்தெடுக்கவும்.",
-  "Google does not support Flex on {1} yet — using Standard instead.": "Google இன்னும் {1}-இல் Flex-ஐ ஆதரிக்கவில்லை — அதற்கு பதிலாக Standard பயன்படுத்தப்படுகிறது."
+  "Google does not support Flex on {1} yet — using Standard instead.": "Google இன்னும் {1}-இல் Flex-ஐ ஆதரிக்கவில்லை — அதற்கு பதிலாக Standard பயன்படுத்தப்படுகிறது.",
+  "Could not open this attachment.": "இந்த இணைப்பைத் திறக்க முடியவில்லை.",
+  "Starting...": "தொடங்குகிறது...",
+  "Stopping...": "நிறுத்தப்படுகிறது...",
+  "🔁 Recalled:": "🔁 நினைவுகூரப்பட்டது:",
+  "Open recalled attachment: {1}": "நினைவுகூரப்பட்ட இணைப்பைத் திற: {1}"
  },
  "her": {
   "Mm—hey, that tickles.": "ம்… ஏய், கூச்சமாக இருக்கிறது.",

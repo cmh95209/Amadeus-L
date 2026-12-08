@@ -1440,7 +1440,12 @@
   "Could not save the helper model setting": "ไม่สามารถบันทึกการตั้งค่าโมเดลผู้ช่วยได้",
   "Could not save the helper model setting.": "ไม่สามารถบันทึกการตั้งค่าโมเดลผู้ช่วยได้",
   "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "บน Vertex AI โหมด Flex ใช้ได้กับ Gemini 3.8 และรุ่นก่อนหน้า โมเดลที่ไม่รองรับจะสลับเป็นมาตรฐานอัตโนมัติ เลือกโมเดลผู้ช่วย Flash ด้านล่างเพื่อประหยัด 50% สำหรับงานเบื้องหลัง",
-  "Google does not support Flex on {1} yet — using Standard instead.": "Google ยังไม่รองรับ Flex บน {1} — กำลังใช้โหมดมาตรฐานแทน"
+  "Google does not support Flex on {1} yet — using Standard instead.": "Google ยังไม่รองรับ Flex บน {1} — กำลังใช้โหมดมาตรฐานแทน",
+  "Could not open this attachment.": "ไม่สามารถเปิดไฟล์แนบนี้ได้",
+  "Starting...": "กำลังเริ่ม...",
+  "Stopping...": "กำลังหยุด...",
+  "🔁 Recalled:": "🔁 เรียกคืนแล้ว:",
+  "Open recalled attachment: {1}": "เปิดไฟล์แนบที่เรียกคืน: {1}"
  },
  "her": {
   "Mm—hey, that tickles.": "อืม… นี่ จั๊กจี้นะ",

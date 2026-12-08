@@ -1440,7 +1440,12 @@
   "Could not save the helper model setting": "Không thể lưu cài đặt mô hình phụ trợ",
   "Could not save the helper model setting.": "Không thể lưu cài đặt mô hình phụ trợ.",
   "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "Trên Vertex AI, Flex hoạt động với Gemini 3.8 trở xuống; mô hình không hỗ trợ sẽ tự chuyển về Tiêu chuẩn. Chọn mô hình phụ trợ Flash bên dưới để giảm 50% chi phí tác vụ nền.",
-  "Google does not support Flex on {1} yet — using Standard instead.": "Google chưa hỗ trợ Flex trên {1} — đang dùng chế độ Tiêu chuẩn thay thế."
+  "Google does not support Flex on {1} yet — using Standard instead.": "Google chưa hỗ trợ Flex trên {1} — đang dùng chế độ Tiêu chuẩn thay thế.",
+  "Could not open this attachment.": "Không thể mở tệp đính kèm này.",
+  "Starting...": "Đang khởi động...",
+  "Stopping...": "Đang dừng...",
+  "🔁 Recalled:": "🔁 Đã gợi lại:",
+  "Open recalled attachment: {1}": "Mở tệp đính kèm đã gợi lại: {1}"
  },
  "her": {
   "Mm—hey, that tickles.": "Ừm… Này, nhột đấy.",

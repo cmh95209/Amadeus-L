@@ -1440,7 +1440,12 @@
   "Could not save the helper model setting": "Impossible d'enregistrer le réglage du modèle auxiliaire",
   "Could not save the helper model setting.": "Impossible d'enregistrer le réglage du modèle auxiliaire.",
   "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "Sur Vertex AI, Flex fonctionne sur Gemini 3.8 et versions antérieures ; les modèles non compatibles basculent sur Standard. Choisissez un modèle auxiliaire Flash ci-dessous pour économiser 50 % en arrière-plan.",
-  "Google does not support Flex on {1} yet — using Standard instead.": "Google ne prend pas encore en charge Flex sur {1} — mode Standard utilisé à la place."
+  "Google does not support Flex on {1} yet — using Standard instead.": "Google ne prend pas encore en charge Flex sur {1} — mode Standard utilisé à la place.",
+  "Could not open this attachment.": "Impossible d'ouvrir cette pièce jointe.",
+  "Starting...": "Démarrage...",
+  "Stopping...": "Arrêt...",
+  "🔁 Recalled:": "🔁 Rappelé :",
+  "Open recalled attachment: {1}": "Ouvrir la pièce jointe rappelée : {1}"
  },
  "her": {
   "Mm—hey, that tickles.": "Mmh… Hé, ça chatouille.",

@@ -31,7 +31,7 @@ UPDATE_RESUME_NAME = "update_resume.txt"
 UPDATE_DOWNLOAD_FAILED_NAME = "update_download_failed"
 
 _SEMVER = re.compile(
-    r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
+    r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([a-z])?"
     r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
     r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 )
@@ -103,13 +103,14 @@ def version_key(tag: str) -> tuple | None:
     match = _SEMVER.fullmatch(tag) if isinstance(tag, str) else None
     if not match:
         return None
-    major, minor, patch, pre = match.groups()
+    major, minor, patch, letter, pre = match.groups()
     identifiers = pre.split(".") if pre else []
     if any(part.isdigit() and part.startswith("0") and part != "0" for part in identifiers):
         return None
+    # A hotfix letter sorts after its plain version (3.5.0 < 3.5.0a < 3.5.0b < 3.5.1).
     # Numeric prerelease identifiers sort before text, and final releases sort last.
     try:
-        return (int(major), int(minor), int(patch), pre is None,
+        return (int(major), int(minor), int(patch), letter or "", pre is None,
                 tuple((0, int(part)) if part.isdigit() else (1, part) for part in identifiers))
     except ValueError:
         return None

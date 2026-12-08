@@ -56,6 +56,22 @@ class UpdateCheckTests(unittest.TestCase):
         self.assertFalse(newer("v3.3.2-rc.02", "v3.3.1"))
         self.assertFalse(newer("latest", "v3.3.1"))
 
+    def test_hotfix_letter_versions(self):
+        newer = update_check.is_newer
+        self.assertTrue(newer("v3.5.0a", "v3.5.0"))
+        self.assertTrue(newer("v3.5.0b", "v3.5.0a"))
+        self.assertTrue(newer("v3.5.1", "v3.5.0z"))
+        self.assertTrue(newer("v3.6.0", "v3.5.0a"))
+        self.assertTrue(newer("v3.5.0a", "v3.5.0a-rc.1"))
+        self.assertTrue(newer("v3.5.0", "v3.5.0-a"))
+        self.assertFalse(newer("v3.5.0", "v3.5.0a"))
+        self.assertFalse(newer("v3.5.0a", "v3.5.0a"))
+        for bad in ("v3.5.0A", "v3.5.0ab", "v3.5.0.a", "v3.5a.0"):
+            with self.subTest(tag=bad):
+                self.assertIsNone(update_check.version_key(bad))
+        (self.runtime / "version.txt").write_text("v3.5.0a", encoding="utf-8")
+        self.assertEqual(update_check.UpdateCheck(self.runtime).app_version(), "v3.5.0a")
+
     def test_release_title_and_banner_selection(self):
         image = "https://example.org/fallback.png"
         asset = "https://example.org/banner.png"

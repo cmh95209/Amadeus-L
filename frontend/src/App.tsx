@@ -3517,7 +3517,7 @@ export default function App() {
     setAttachNote("");
     try {
       const picture = await getRecalledAttachment(messageId, attachmentId);
-      if (stillCurrent()) setViewerPicture(picture);
+      if (stillCurrent()) openDeskPicture(picture);
     } catch (error) {
       if (stillCurrent()) {
         setAttachNote(error instanceof Error ? error.message : "Could not open this attachment.");

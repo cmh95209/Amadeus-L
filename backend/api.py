@@ -1083,8 +1083,19 @@ def recalled_attachment(message_id, attachment_id):
     details = memory.load_message_read_details(message_id)
     if any(item["id"] == attachment_id for item in details.get("recalled_attachments", [])):
         row = attachments.get(attachment_id)
-        if row and row["message_id"] is not None and attachments.file_path(attachment_id):
-            response = jsonify(memory.attachments_for_ui([row])[0])
+        if row and (row["message_id"] is not None or row.get("detached")) and attachments.file_path(attachment_id):
+            payload = memory.attachments_for_ui([row])[0]
+            msg_id = row.get("message_id")
+            msg_exists = msg_id is not None and memory.message_row_exists(msg_id)
+            payload["message_exists"] = msg_exists
+            if not msg_exists:
+                payload["message_id"] = None
+                payload["detached"] = True
+            conv_id = row.get("conversation_id")
+            if conv_id is not None:
+                titles = {c["id"]: c["title"] for c in memory.list_conversations()}
+                payload["conversation_title"] = titles.get(conv_id, "")
+            response = jsonify(payload)
             response.headers["Cache-Control"] = "no-store"
             return response
     return jsonify({"message": "This attachment is no longer available."}), 404

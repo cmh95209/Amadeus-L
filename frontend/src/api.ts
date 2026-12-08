@@ -1767,10 +1767,17 @@ export interface GeminiCacheSettings {
 
 export type GoogleTier = "standard" | "flex" | "priority";
 
+export interface GoogleTierRejection {
+  provider: string;
+  model: string;
+  tier: GoogleTier;
+}
+
 export interface GoogleTierSettings {
   replies: GoogleTier;
   background: GoogleTier;
   options: GoogleTier[];
+  rejected: GoogleTierRejection[];
 }
 
 const GOOGLE_TIERS: GoogleTier[] = ["standard", "flex", "priority"];
@@ -1786,10 +1793,21 @@ function parseGoogleTierSettings(data: Record<string, unknown>, errMsg: string):
   const options = Array.isArray(data.options)
     ? data.options.filter((v: unknown): v is GoogleTier => v === "standard" || v === "flex" || v === "priority")
     : GOOGLE_TIERS;
+  const rejected: GoogleTierRejection[] = Array.isArray(data.rejected)
+    ? data.rejected
+        .filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null)
+        .map((item) => ({
+          provider: typeof item.provider === "string" ? item.provider : "",
+          model: typeof item.model === "string" ? item.model : "",
+          tier: parseGoogleTier(item.tier),
+        }))
+        .filter((item) => item.provider && item.model)
+    : [];
   return {
     replies: parseGoogleTier(data.replies),
     background: parseGoogleTier(data.background),
     options: options.length > 0 ? options : GOOGLE_TIERS,
+    rejected,
   };
 }
 

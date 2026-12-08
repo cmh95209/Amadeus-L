@@ -133,9 +133,17 @@ def _norm_model(model: str) -> str:
     return s
 
 
+def rejected_list() -> list[dict]:
+    """Return session-rejected (provider, model, tier) entries for Settings UI."""
+    with _lock:
+        items = sorted(_rejected)
+    return [{"provider": k, "model": m, "tier": t} for (k, m, t) in items]
+
+
 def load() -> dict:
-    """Return {"replies": tier, "background": tier, "options": list(TIERS)}."""
+    """Return {"replies": tier, "background": tier, "options": list(TIERS), "rejected": [...]}."""
     path = setting_path()
+    rejected = rejected_list()
     try:
         with open(path, encoding="utf-8") as f:
             raw = json.load(f)
@@ -144,6 +152,7 @@ def load() -> dict:
                 "replies": _norm_tier(raw.get("replies"), DEFAULT_REPLIES),
                 "background": _norm_tier(raw.get("background"), DEFAULT_BACKGROUND),
                 "options": list(TIERS),
+                "rejected": rejected,
             }
     except FileNotFoundError:
         pass
@@ -154,10 +163,20 @@ def load() -> dict:
     try:
         import vertex_priority
         if vertex_priority.is_on():
-            return {"replies": "priority", "background": DEFAULT_BACKGROUND, "options": list(TIERS)}
+            return {
+                "replies": "priority",
+                "background": DEFAULT_BACKGROUND,
+                "options": list(TIERS),
+                "rejected": rejected,
+            }
     except Exception:
         pass
-    return {"replies": DEFAULT_REPLIES, "background": DEFAULT_BACKGROUND, "options": list(TIERS)}
+    return {
+        "replies": DEFAULT_REPLIES,
+        "background": DEFAULT_BACKGROUND,
+        "options": list(TIERS),
+        "rejected": rejected,
+    }
 
 
 def save(*, replies=None, background=None, sync_legacy: bool = True) -> dict:

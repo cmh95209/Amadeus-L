@@ -1302,7 +1302,9 @@
   "Could not reach the helper server.": "无法连接到辅助服务器。",
   "Could not read the helper model setting": "无法读取辅助模型设置",
   "Could not save the helper model setting": "无法保存辅助模型设置",
-  "Could not save the helper model setting.": "无法保存辅助模型设置。"
+  "Could not save the helper model setting.": "无法保存辅助模型设置。",
+  "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "在 Vertex AI 上，Flex 支持 Gemini 3.8 及更早模型；不支持的模型会自动回退到标准模式。在下方辅助模型中选择 Flash 可享后台任务半价。",
+  "Google does not support Flex on {1} yet — using Standard instead.": "Google 暂不支持在 {1} 上使用 Flex — 已自动改用标准模式。"
  },
  "her": {
   "Mm—hey, that tickles.": "唔……喂，有点痒。",

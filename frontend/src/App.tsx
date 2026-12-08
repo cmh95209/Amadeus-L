@@ -4649,6 +4649,22 @@ export default function App() {
                           <option value="priority">Priority</option>
                         </select>
                       </div>
+                      {selectedProvider?.id === "vertex" && (
+                        <p className="settings-help">
+                          On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.
+                        </p>
+                      )}
+                      {(() => {
+                        const rejectedFlex = (googleTier.rejected ?? [])
+                          .filter((r) => r.provider === selectedProvider?.id && r.tier === "flex")
+                          .map((r) => r.model);
+                        if (rejectedFlex.length === 0) return null;
+                        return (
+                          <p className="settings-help" role="status">
+                            {`Google does not support Flex on ${rejectedFlex.join(", ")} yet — using Standard instead.`}
+                          </p>
+                        );
+                      })()}
                     </>
                   )}
                   {(selectedProvider?.id === "vertex" || selectedProvider?.id === "gemini") && geminiCache !== null && (

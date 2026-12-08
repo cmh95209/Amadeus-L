@@ -938,12 +938,19 @@ class TouchBlocked(ValueError):
 
 
 class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
-    """A strict one-call client for generated touch reactions."""
+    """A strict one-call client for generated touch reactions.
+
+    Reuses an active explicit prompt cache (without warming a new one), routes
+    Vertex Flex through native `:generateContent`, falls back cleanly on 400
+    tier rejection, and retries transient cloud 429/503 within the remaining
+    touch deadline.
+    """
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         t0 = time.monotonic()
+        base_url = str(getattr(self, "openai_api_base", "") or "")
         prov = call_log.provider_name(
-            getattr(self, "openai_api_base", None),
+            base_url,
             builtin=bool(getattr(self, "_amadeus_builtin", False)),
             model=getattr(self, "model_name", None),
         )
@@ -952,10 +959,58 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
             job_name = "touch_reaction"
         before_reports = len(getattr(timing._local, "reports", None) or ())
         err_kind = None
-        if not _is_local_host(str(self.openai_api_base or "")):
+        cloud = not _is_local_host(base_url)
+        if cloud:
             messages = _right_now_note_as_user(messages)
+
+        def run_once():
+            left = reply_jobs.remaining()
+            call_kwargs = dict(kwargs)
+            if left is not None:
+                cur_to = call_kwargs.get("timeout", self.request_timeout)
+                call_kwargs["timeout"] = min(cur_to, left) if isinstance(cur_to, (int, float)) else left
+            if cloud and gemini_cache.should_handle(self):
+                cached = gemini_cache.try_generate(self, messages, stop=stop, **call_kwargs)
+                if cached is not None:
+                    return cached
+            if (cloud and self._amadeus_tier == "flex"
+                    and google_tier.is_vertex_url(base_url)):
+                flex_res = gemini_cache.try_generate_native_flex(
+                    self, messages, stop=stop, **call_kwargs
+                )
+                if flex_res is not None:
+                    return flex_res
+            return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **call_kwargs)
+
         try:
-            return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **kwargs)
+            if not cloud:
+                return run_once()
+            host = base_url.split("//", 1)[-1].split("/")[0]
+            try:
+                return cloud_retry.call_with_retry(
+                    run_once,
+                    profile="foreground",
+                    on_wait=_busy_on_wait,
+                    label=host,
+                )
+            except Exception as exc:
+                if (self._amadeus_tier != "standard"
+                        and google_tier.is_tier_rejection(exc)):
+                    google_tier.note_rejected(base_url, self.model_name, self._amadeus_tier)
+                    raw_key = (self.openai_api_key.get_secret_value()
+                               if hasattr(self.openai_api_key, "get_secret_value")
+                               else str(self.openai_api_key or ""))
+                    fallback = get_llm_for(
+                        base_url, raw_key, self.model_name,
+                        reasoning=self._amadeus_reasoning,
+                        builtin=self._amadeus_builtin,
+                        single_call_timeout=self.request_timeout,
+                        tier="standard",
+                    )
+                    return ChatOpenAI._generate(
+                        fallback, messages, stop=stop, run_manager=run_manager, **kwargs
+                    )
+                raise
         except Exception as exc:
             err_kind = type(exc).__name__
             raise

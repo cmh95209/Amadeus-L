@@ -1302,7 +1302,9 @@
   "Could not reach the helper server.": "تعذر الوصول إلى الخادم المساعد.",
   "Could not read the helper model setting": "تعذرت قراءة إعداد النموذج المساعد",
   "Could not save the helper model setting": "تعذر حفظ إعداد النموذج المساعد",
-  "Could not save the helper model setting.": "تعذر حفظ إعداد النموذج المساعد."
+  "Could not save the helper model setting.": "تعذر حفظ إعداد النموذج المساعد.",
+  "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "في Vertex AI، يعمل Flex على Gemini 3.8 والإصدارات الأقدم؛ وتستخدم النماذج غير المدعومة الوضع القياسي تلقائيًا. اختر نموذج Flash مساعدًا أدناه للحصول على خصم 50% لمهام الخلفية.",
+  "Google does not support Flex on {1} yet — using Standard instead.": "لا تدعم Google وضع Flex على {1} بعد — يتم استخدام الوضع القياسي بدلًا من ذلك."
  },
  "her": {
   "Mm—hey, that tickles.": "همم... مهلاً، هذا يدغدغني.",

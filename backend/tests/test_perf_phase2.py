@@ -164,6 +164,56 @@ class GoogleTierTests(unittest.TestCase):
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-x", "reply"), "standard")
         # Different model is unaffected
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-other", "reply"), "flex")
+        # Session rejections are exposed in load() for the Settings UI
+        self.assertEqual(
+            google_tier.load()["rejected"],
+            [{"provider": "vertex", "model": "gemini-x", "tier": "flex"}],
+        )
+
+    def test_single_call_touch_client_uses_prompt_cache_native_flex_and_429_retry(self):
+        from langchain_core.messages import AIMessage
+        from langchain_core.outputs import ChatGeneration, ChatResult
+
+        fake_result = ChatResult(generations=[ChatGeneration(message=AIMessage(content="ok"))])
+        vertex_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"
+        client = llm._SingleCallChatOpenAI(
+            model="google/gemini-3.8-flash",
+            api_key="tok",
+            base_url=vertex_url,
+            max_retries=0,
+        )
+        client._amadeus_tier = "flex"
+        client._amadeus_reasoning = "low"
+        client._amadeus_builtin = False
+
+        # 1. Explicit prompt cache hit is reused directly without calling ChatOpenAI._generate
+        with mock.patch.object(gemini_cache, "should_handle", return_value=True), \
+             mock.patch.object(gemini_cache, "try_generate", return_value=fake_result) as tg, \
+             mock.patch.object(llm.ChatOpenAI, "_generate") as raw_gen:
+            out = client._generate([])
+        self.assertIs(out, fake_result)
+        tg.assert_called_once()
+        raw_gen.assert_not_called()
+
+        # 2. Without cache hit, Vertex Flex routes via native generateContent + retries transient 429
+        attempts = {"n": 0}
+
+        def flaky_flex(*args, **kwargs):
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                err = RuntimeError("429 Resource exhausted")
+                err.status_code = 429
+                raise err
+            return fake_result
+
+        with mock.patch.object(gemini_cache, "should_handle", return_value=False), \
+             mock.patch.object(gemini_cache, "try_generate_native_flex", side_effect=flaky_flex), \
+             mock.patch("cloud_retry.time.sleep"), \
+             mock.patch.object(llm.ChatOpenAI, "_generate") as raw_gen:
+            out2 = client._generate([])
+        self.assertIs(out2, fake_result)
+        self.assertEqual(attempts["n"], 2)
+        raw_gen.assert_not_called()
 
     def test_resend_policy_disables_hedge_on_flex_and_separates_tier_latencies(self):
         resend_policy._latencies.clear()

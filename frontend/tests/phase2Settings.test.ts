@@ -21,6 +21,7 @@ async function run() {
           replies: "standard",
           background: "flex",
           options: ["standard", "flex", "priority"],
+          rejected: [{ provider: "vertex", model: "gemini-4-hydrogen", tier: "flex" }],
         }),
         { status: 200, headers: { "Content-Type": "application/json" } }
       );
@@ -32,6 +33,7 @@ async function run() {
       replies: "standard",
       background: "flex",
       options: ["standard", "flex", "priority"],
+      rejected: [{ provider: "vertex", model: "gemini-4-hydrogen", tier: "flex" }],
     });
 
     // 2. POST /llm/google/tier

@@ -1302,7 +1302,9 @@
   "Could not reach the helper server.": "Не удалось связаться со вспомогательным сервером.",
   "Could not read the helper model setting": "Не удалось прочитать настройку вспомогательной модели",
   "Could not save the helper model setting": "Не удалось сохранить настройку вспомогательной модели",
-  "Could not save the helper model setting.": "Не удалось сохранить настройку вспомогательной модели."
+  "Could not save the helper model setting.": "Не удалось сохранить настройку вспомогательной модели.",
+  "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "В Vertex AI режим Flex работает на Gemini 3.8 и более ранних моделях; неподдерживаемые модели автоматически используют Стандартный. Выберите ниже вспомогательную модель Flash для скидки 50% на фоновые задачи.",
+  "Google does not support Flex on {1} yet — using Standard instead.": "Google пока не поддерживает Flex для {1} — вместо этого используется Стандартный режим."
  },
  "her": {
   "Mm—hey, that tickles.": "М-м… Эй, щекотно же.",

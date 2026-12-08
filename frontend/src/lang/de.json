@@ -1302,7 +1302,9 @@
   "Could not reach the helper server.": "Hilfsserver konnte nicht erreicht werden.",
   "Could not read the helper model setting": "Hilfsmodell-Einstellung konnte nicht gelesen werden",
   "Could not save the helper model setting": "Hilfsmodell-Einstellung konnte nicht gespeichert werden",
-  "Could not save the helper model setting.": "Hilfsmodell-Einstellung konnte nicht gespeichert werden."
+  "Could not save the helper model setting.": "Hilfsmodell-Einstellung konnte nicht gespeichert werden.",
+  "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "Auf Vertex AI funktioniert Flex mit Gemini 3.8 und älter; nicht unterstützte Modelle nutzen automatisch Standard. Wähle unten ein Flash-Hilfsmodell für 50 % Rabatt im Hintergrund.",
+  "Google does not support Flex on {1} yet — using Standard instead.": "Google unterstützt Flex für {1} noch nicht – es wird stattdessen Standard verwendet."
  },
  "her": {
   "Mm—hey, that tickles.": "Hm … hey, das kitzelt.",

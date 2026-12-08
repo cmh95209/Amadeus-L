@@ -1302,7 +1302,9 @@
   "Could not reach the helper server.": "सहायक सर्वर तक पहुँचा नहीं जा सका।",
   "Could not read the helper model setting": "सहायक मॉडल सेटिंग पढ़ी नहीं जा सकी",
   "Could not save the helper model setting": "सहायक मॉडल सेटिंग सहेजी नहीं जा सकी",
-  "Could not save the helper model setting.": "सहायक मॉडल सेटिंग सहेजी नहीं जा सकी।"
+  "Could not save the helper model setting.": "सहायक मॉडल सेटिंग सहेजी नहीं जा सकी।",
+  "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "Vertex AI पर Flex, Gemini 3.8 और पहले के मॉडल पर काम करता है; असमर्थित मॉडल अपने-आप मानक का उपयोग करते हैं। बैकग्राउंड कार्यों पर 50% छूट के लिए नीचे Flash सहायक मॉडल चुनें।",
+  "Google does not support Flex on {1} yet — using Standard instead.": "Google अभी {1} पर Flex का समर्थन नहीं करता — इसके बजाय मानक का उपयोग किया जा रहा है।"
  },
  "her": {
   "Mm—hey, that tickles.": "हूँ... अरे, गुदगुदी हो रही है।",

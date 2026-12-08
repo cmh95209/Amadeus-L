@@ -1302,7 +1302,9 @@
   "Could not reach the helper server.": "보조 서버에 연결할 수 없습니다.",
   "Could not read the helper model setting": "보조 모델 설정을 읽지 못했습니다",
   "Could not save the helper model setting": "보조 모델 설정을 저장하지 못했습니다",
-  "Could not save the helper model setting.": "보조 모델 설정을 저장하지 못했습니다."
+  "Could not save the helper model setting.": "보조 모델 설정을 저장하지 못했습니다.",
+  "On Vertex AI, Flex works on Gemini 3.8 and earlier; unsupported models automatically use Standard. Pick a Flash helper model below for 50% off background work.": "Vertex AI에서 Flex는 Gemini 3.8 이하 모델에서 작동하며, 미지원 모델은 자동으로 표준으로 전환됩니다. 아래 보조 모델에서 Flash를 고르면 백그라운드 작업이 50% 할인됩니다.",
+  "Google does not support Flex on {1} yet — using Standard instead.": "Google은 아직 {1}에서 Flex를 지원하지 않아 표준 모드를 사용 중입니다."
  },
  "her": {
   "Mm—hey, that tickles.": "음… 야, 간지러워.",

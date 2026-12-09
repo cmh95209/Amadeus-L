@@ -4828,7 +4828,16 @@ def _web_triage_impl(llm, messages):
                 client = llm.bind(timeout=reply_jobs.remaining(reply_timeout()))
                 reply = _invoke_prompt(client, convo)
                 text = _strip_thinking(_content_text(reply.content))
-                args = {key: _check_text(text, key) for key in _TRIAGE_FIELDS}
+                # Gemma may quote every value, including "no" and "none".
+                # Remove only matching outer quotes, preserving quotes in topics.
+                args = {}
+                for key in _TRIAGE_FIELDS:
+                    value = _check_text(text, key)
+                    if key.startswith("wants_"):
+                        value = value.rstrip(".").strip()
+                    if len(value) >= 2 and value[0] in ('"', "'") and value[-1] == value[0]:
+                        value = value[1:-1].strip()
+                    args[key] = value
                 flags = ("wants_weather", "wants_search", "wants_web_check")
                 for key in flags:
                     args[key] = args[key].rstrip(".").strip().lower()
@@ -4836,7 +4845,9 @@ def _web_triage_impl(llm, messages):
                     break
                 print(f"[Amadeus] Web triage: unusable classification on attempt {attempt}.")
             else:
-                raise ValueError("Web triage returned no usable classification")
+                # Only malformed output falls back. Transport and job errors still propagate.
+                reply_jobs.remaining()
+                return None
             calls = [{"name": triage_name, "args": args}]
         else:
             bound = llm.bind_tools([WEB_TRIAGE_TOOL], tool_choice="required")

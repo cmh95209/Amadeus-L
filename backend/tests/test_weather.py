@@ -643,6 +643,32 @@ class TriageRoutingTests(unittest.TestCase):
         request.ainvoke_single.assert_awaited_once()
         request.invoke.assert_not_called()
 
+    def test_local_triage_accepts_quoted_values(self):
+        client = Mock()
+        with patch.object(chat, "_is_local", return_value=True), patch.object(
+                chat.store, "load_town", return_value=""), patch.object(chat, "_invoke_prompt") as invoke:
+            for quote, topic in [('"', "Steins;Gate 0"), ("'", "ニュース"), ('"', "动画新闻")]:
+                with self.subTest(topic=topic):
+                    values = dict(wants_weather="no", weather_place="none", wants_search="yes",
+                                  search_topic=topic, wants_web_check="no")
+                    invoke.return_value = FakeReply(content="\n".join(
+                        f"{key}: {quote}{value}{quote}" for key, value in values.items()))
+                    route = chat._web_triage(client, MESSAGES_WEATHER)
+                    self.assertEqual(route, dict(weather=False, place=None, search=True,
+                                                 topic=topic, check=False))
+            self.assertEqual(invoke.call_count, 3)
+
+    def test_local_triage_only_falls_back_for_unusable_output(self):
+        with patch.object(chat, "_is_local", return_value=True), patch.object(
+                chat.store, "load_town", return_value=""), patch.object(chat, "_invoke_prompt") as invoke:
+            invoke.return_value = FakeReply(content="wants_search: maybe")
+            self.assertIsNone(chat._web_triage(Mock(), MESSAGES_WEATHER))
+            self.assertEqual(invoke.call_count, 2)
+            for error in (TimeoutError, ConnectionError, chat.reply_jobs.Cancelled, chat.reply_jobs.Deadline):
+                invoke.side_effect = error
+                with self.assertRaises(error):
+                    chat._web_triage(Mock(), MESSAGES_WEATHER)
+
     def test_local_triage_uses_plain_lines_and_reply_deadline(self):
         caller = current_thread()
         client = SimpleNamespace(bind=Mock(), bind_tools=Mock())

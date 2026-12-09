@@ -337,7 +337,7 @@ class ScreenTests(_Base):
         self.assertFalse(s["model_ok"])
         self.assertFalse(s["server_ok"])
         self.assertTrue(s["simulated"])
-        self.assertRegex(s["installer"], r"^linux-v3\.\d+\.\d+$")
+        self.assertRegex(s["installer"], r"^linux-v3\.\d+\.\d+[a-z]?$")
         self.assertIn("(answer: Y)", (self.inst / "install_log.txt").read_text(encoding="utf-8"))
 
     def test_older_nvidia_driver_gets_the_older_cuda_build(self):

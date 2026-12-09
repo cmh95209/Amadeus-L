@@ -143,7 +143,7 @@ class ScreenTests(_Base):
         self.assertFalse(s["server_ok"])
         self.assertTrue(s["model_file"].endswith("/models/gemma-4-12b-it-Q3_K_M.gguf"))
         self.assertTrue(s["simulated"])
-        self.assertRegex(s["installer"], r"^mac-v3\.\d+\.\d+$")
+        self.assertRegex(s["installer"], r"^mac-v3\.\d+\.\d+[a-z]?$")
         # The log holds the whole conversation.
         self.assertIn("(answer: Y)", (self.inst / "install_log.txt").read_text(encoding="utf-8"))
 

@@ -1,5 +1,10 @@
 # Changelog
 
+## v3.5.0a — Built-in model web search fix — December 2026
+
+**Fixes:**
+- Fixed an issue where Amadeus could fail to reply when you asked the built-in model to search the web.
+
 ## v3.5.0 — Gallery, Chat Search, Voice Controls and Faster, Cheaper Chats — December 2026
 
 **To upgrade to v3.5.0, update from the launcher or In-App Settings > System (v3.4.0 and newer), or re-run the installer/updater files or use the PowerShell installer command.**

@@ -3295,9 +3295,11 @@ def get_stats():
 def get_mood():
     trust = stats.load_stat("trust")
     items = concerns.load(chat._concerns_path())
+    descriptions, levels = feelings.for_settings(trust=trust, path=chat._feelings_path())
     response = jsonify({
         "status": "ok",
-        "feelings": feelings.describe_for_user(trust=trust, path=chat._feelings_path()),
+        "feelings": descriptions,
+        "levels": levels,
         "concerns": [
             {"index": n, "text": i["text"], "status": i["status"],
              "added": i["added"].isoformat() if i["added"] else None,

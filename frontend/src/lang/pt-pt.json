@@ -1445,7 +1445,14 @@
   "Starting...": "A iniciar...",
   "Stopping...": "A parar...",
   "🔁 Recalled:": "🔁 Recuperado:",
-  "Open recalled attachment: {1}": "Abrir anexo recuperado: {1}"
+  "Open recalled attachment: {1}": "Abrir anexo recuperado: {1}",
+  "Avatar liveliness": "Vivacidade do avatar",
+  "Subtle": "Discreta",
+  "Lively": "Animada",
+  "Adult content (18+)": "Conteúdo para adultos (18+)",
+  "Enables intimate touch options and her adult expressions.": "Ativa as opções de toque íntimo e as expressões dela para adultos.",
+  "Enable adult content?": "Ativar conteúdo para adultos?",
+  "I am 18 or older": "Tenho 18 anos ou mais"
  },
  "her": {
   "Mm—hey, that tickles.": "Hum… Ei, isso faz cócegas.",

@@ -1445,7 +1445,14 @@
   "Starting...": "Đang khởi động...",
   "Stopping...": "Đang dừng...",
   "🔁 Recalled:": "🔁 Đã gợi lại:",
-  "Open recalled attachment: {1}": "Mở tệp đính kèm đã gợi lại: {1}"
+  "Open recalled attachment: {1}": "Mở tệp đính kèm đã gợi lại: {1}",
+  "Avatar liveliness": "Độ sinh động của avatar",
+  "Subtle": "Nhẹ nhàng",
+  "Lively": "Sinh động",
+  "Adult content (18+)": "Nội dung người lớn (18+)",
+  "Enables intimate touch options and her adult expressions.": "Bật các tùy chọn chạm thân mật và biểu cảm người lớn của cô ấy.",
+  "Enable adult content?": "Bật nội dung người lớn?",
+  "I am 18 or older": "Tôi từ đủ 18 tuổi"
  },
  "her": {
   "Mm—hey, that tickles.": "Ừm… Này, nhột đấy.",

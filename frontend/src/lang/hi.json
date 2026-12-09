@@ -1445,7 +1445,14 @@
   "Starting...": "शुरू हो रहा है...",
   "Stopping...": "बंद हो रहा है...",
   "🔁 Recalled:": "🔁 वापस लाया गया:",
-  "Open recalled attachment: {1}": "वापस लाया गया अटैचमेंट खोलें: {1}"
+  "Open recalled attachment: {1}": "वापस लाया गया अटैचमेंट खोलें: {1}",
+  "Avatar liveliness": "अवतार की जीवंतता",
+  "Subtle": "हल्की",
+  "Lively": "जीवंत",
+  "Adult content (18+)": "वयस्क सामग्री (18+)",
+  "Enables intimate touch options and her adult expressions.": "इससे अंतरंग स्पर्श के विकल्प और उसकी वयस्क अभिव्यक्तियाँ उपलब्ध होती हैं।",
+  "Enable adult content?": "वयस्क सामग्री चालू करें?",
+  "I am 18 or older": "मेरी उम्र 18 साल या उससे अधिक है"
  },
  "her": {
   "Mm—hey, that tickles.": "हूँ... अरे, गुदगुदी हो रही है।",

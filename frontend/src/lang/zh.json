@@ -1445,7 +1445,14 @@
   "Starting...": "正在启动...",
   "Stopping...": "正在停止...",
   "🔁 Recalled:": "🔁 已调取：",
-  "Open recalled attachment: {1}": "打开已调取的附件：{1}"
+  "Open recalled attachment: {1}": "打开已调取的附件：{1}",
+  "Avatar liveliness": "角色灵动度",
+  "Subtle": "轻微",
+  "Lively": "活泼",
+  "Adult content (18+)": "成人内容（18 岁以上）",
+  "Enables intimate touch options and her adult expressions.": "启用亲密触碰选项和她的成人表情。",
+  "Enable adult content?": "启用成人内容？",
+  "I am 18 or older": "我已年满 18 岁"
  },
  "her": {
   "Mm—hey, that tickles.": "唔……喂，有点痒。",

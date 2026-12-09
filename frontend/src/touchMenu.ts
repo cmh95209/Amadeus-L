@@ -5,7 +5,7 @@ export const TOUCH_MENU_TUNABLES = {
   MENU_HOLD_MS: 2500,
   showKey: "amadeus.showTouchMenu",
   gestureKey: "amadeus.touchMenuGesture",
-  // "More touch options (NSFW)": saved per device, Off until the user turns it on.
+  // "Adult content (18+)": keep the existing per-device setting.
   moreKey: "amadeus.moreTouchOptions",
   // Trust where the switch appears (matches backend touch_menu.HIDDEN_TRUST).
   moreTrust: 110,
@@ -192,6 +192,11 @@ export function menuItemForSpot(spot: MenuSpot) {
   return { motion, quickBubble, holdBubble };
 }
 
+export function menuSpotIsAdult(spot: MenuSpot, metadata?: TouchMenuMetadata): boolean {
+  const item = metadata?.items[spot.slice("menu:".length) as MenuItemId];
+  return !item || item.min_trust === metadata?.hidden_trust;
+}
+
 export function touchMenuAvailability(
   spot: InteractionName | MenuSpot, gesture: TouchGesture, trust: number,
   mode: TouchMode | null, metadata: TouchMenuMetadata | undefined, more = true,
@@ -199,9 +204,9 @@ export function touchMenuAvailability(
   if (isMenuSpot(spot)) {
     const item = metadata?.items[spot.slice("menu:".length) as MenuItemId];
     const locked = !!item && trust < item.min_trust;
+    const hidden = menuSpotIsAdult(spot, metadata);
     return {
-      visible: !!item && (more ? !locked || item.min_trust !== metadata?.hidden_trust
-        : item.min_trust !== metadata?.hidden_trust),
+      visible: !!item && (!hidden || (more && !locked)),
       lockedTier: locked ? item.tier : null,
       naturalOnly: mode === "pre-recorded",
     };

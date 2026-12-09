@@ -1445,7 +1445,14 @@
   "Starting...": "جارٍ البدء...",
   "Stopping...": "جارٍ الإيقاف...",
   "🔁 Recalled:": "🔁 مُستدعى:",
-  "Open recalled attachment: {1}": "فتح المرفق المُستدعى: {1}"
+  "Open recalled attachment: {1}": "فتح المرفق المُستدعى: {1}",
+  "Avatar liveliness": "حيوية الشخصية",
+  "Subtle": "خفيفة",
+  "Lively": "نشيطة",
+  "Adult content (18+)": "محتوى للبالغين (18+)",
+  "Enables intimate touch options and her adult expressions.": "يتيح خيارات اللمس الحميم وتعبيراتها المخصصة للبالغين.",
+  "Enable adult content?": "هل تريد تفعيل محتوى البالغين؟",
+  "I am 18 or older": "عمري 18 عامًا أو أكثر"
  },
  "her": {
   "Mm—hey, that tickles.": "همم... مهلاً، هذا يدغدغني.",

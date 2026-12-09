@@ -1445,7 +1445,14 @@
   "Starting...": "กำลังเริ่ม...",
   "Stopping...": "กำลังหยุด...",
   "🔁 Recalled:": "🔁 เรียกคืนแล้ว:",
-  "Open recalled attachment: {1}": "เปิดไฟล์แนบที่เรียกคืน: {1}"
+  "Open recalled attachment: {1}": "เปิดไฟล์แนบที่เรียกคืน: {1}",
+  "Avatar liveliness": "ความมีชีวิตชีวาของอวตาร",
+  "Subtle": "เล็กน้อย",
+  "Lively": "มีชีวิตชีวา",
+  "Adult content (18+)": "เนื้อหาสำหรับผู้ใหญ่ (18+)",
+  "Enables intimate touch options and her adult expressions.": "เปิดตัวเลือกการสัมผัสแบบใกล้ชิดและสีหน้าของเธอสำหรับผู้ใหญ่",
+  "Enable adult content?": "เปิดเนื้อหาสำหรับผู้ใหญ่ไหม",
+  "I am 18 or older": "ฉันอายุ 18 ปีขึ้นไป"
  },
  "her": {
   "Mm—hey, that tickles.": "อืม… นี่ จั๊กจี้นะ",

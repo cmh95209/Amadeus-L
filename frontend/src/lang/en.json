@@ -1450,7 +1450,14 @@
   "Starting...": "Starting...",
   "Stopping...": "Stopping...",
   "🔁 Recalled:": "🔁 Recalled:",
-  "Open recalled attachment: {1}": "Open recalled attachment: {1}"
+  "Open recalled attachment: {1}": "Open recalled attachment: {1}",
+  "Avatar liveliness": "Avatar liveliness",
+  "Subtle": "Subtle",
+  "Lively": "Lively",
+  "Adult content (18+)": "Adult content (18+)",
+  "Enables intimate touch options and her adult expressions.": "Enables intimate touch options and her adult expressions.",
+  "Enable adult content?": "Enable adult content?",
+  "I am 18 or older": "I am 18 or older"
  },
  "her": {
   "Mm—hey, that tickles.": "Mm—hey, that tickles.",

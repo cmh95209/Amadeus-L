@@ -10,6 +10,15 @@ import {
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
 import Live2DCharacter from "./components/Live2DCharacter";
+import { AdultContentDialog } from "./components/AdultContentDialog";
+import type { Cue, Liveliness } from "./avatar/contract";
+import type { AvatarSource, Producer } from "./avatar/director";
+import {
+  LIVELINESS_CHOICES, readAdultConfirmation, readAvatarPreferences, saveAdultConfirmation,
+  saveAdultPreference, saveLiveliness,
+} from "./avatar/preferences";
+import { cueRating } from "./avatar/ratings";
+import { generalTouchSpot, makeTouchCue } from "./avatar/touchCues";
 import { TouchViewport } from "./components/TouchViewport";
 import { TouchMenu } from "./components/TouchMenu";
 import SamplingSettings from "./components/SamplingSettings";
@@ -236,9 +245,10 @@ import { interactions, canHold, hasRecording, HOLD_MOTION } from "./interactions
 import type { InteractionName } from "./interactions";
 import { readTouchFeedback, saveTouchFeedback } from "./touchAim";
 import {
-  isMenuSpot, menuItemForSpot, readMoreTouchOptions, readShowTouchMenu, saveMoreTouchOptions, saveShowTouchMenu,
+  isMenuSpot, menuItemForSpot, readShowTouchMenu, saveShowTouchMenu,
   TOUCH_MENU_TUNABLES,
 } from "./touchMenu";
+import type { TouchMenuMetadata } from "./touchMenu";
 import { TOUCH_TUNABLES, TouchBursts, TouchHold } from "./touchBursts";
 import type { TouchBurst, TouchMode, TouchSpot } from "./touchBursts";
 import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "./touchDelivery";
@@ -343,6 +353,8 @@ function ReplyIndicator(props: ProgressProps) {
     </article>
   );
 }
+
+const AVATAR_TUNABLES = { thinkingTtlMs: 120_000 };
 
 export default function App() {
   const [messages, setMessages] = useState<MemoryMessage[]>([]);
@@ -677,6 +689,18 @@ export default function App() {
   const earlierScroll = useRef<{ height: number; top: number } | null>(null);
   const composerRef = useRef<ComposerBoxHandle>(null);
   const characterRef = useRef<Live2DCharacterHandle>(null);
+  const thinkingSource = useRef<AvatarSource | null>(null);
+  useLayoutEffect(() => {
+    const director = characterRef.current?.director;
+    if (!loading || !director || director.scene !== displayedConvId) return;
+    const source = director.openSource("chat", displayedConvId);
+    source.replace(0, [{ group: "activity", id: "thinking" }], AVATAR_TUNABLES.thinkingTtlMs);
+    thinkingSource.current = source;
+    return () => {
+      source.close();
+      if (thinkingSource.current === source) thinkingSource.current = null;
+    };
+  }, [loading, displayedConvId]);
   // Startup greeting: once per app start (sessionStorage blocks a refresh
   // from re-greeting) plus a re-fire the moment the model server becomes
   // servable (the "I forgot to start it" case). The backend stores her line,
@@ -757,7 +781,10 @@ export default function App() {
   const [touchMode, setTouchMode] = useState<TouchMode | null>(null);
   const [touchFeedback, setTouchFeedback] = useState(readTouchFeedback);
   const [showTouchMenu, setShowTouchMenu] = useState(readShowTouchMenu);
-  const [moreTouchOptions, setMoreTouchOptions] = useState(readMoreTouchOptions);
+  const [avatarPreferences, setAvatarPreferences] = useState(readAvatarPreferences);
+  const { adult: moreTouchOptions, liveliness } = avatarPreferences;
+  const [adultConfirmed, setAdultConfirmed] = useState(readAdultConfirmation);
+  const [adultConfirmOpen, setAdultConfirmOpen] = useState(false);
   const [touchSettingBusy, setTouchSettingBusy] = useState(false);
   const [touchNotice, setTouchNotice] = useState<boolean | string>(false);
   const [pendingTouches, dispatchPendingTouch] = useReducer(pendingTouchReducer, []);
@@ -903,7 +930,9 @@ export default function App() {
       state.ids = ids;
       dispatchPendingTouch({ type: "sync",
         jobs: jobs.map((job) => ({ ...job, requestId: ++touchRequestSequence.current })) });
-      if ([...previous].some((id) => !ids.has(id)) && !loadingRef.current && !replySync.current) {
+      const settled = [...previous].some((id) => !ids.has(id));
+      if (settled) characterRef.current?.refreshMood();
+      if (settled && !loadingRef.current && !replySync.current) {
         const fresh = await getMemory(conv);
         if (displayedConvIdRef.current === conv && !loadingRef.current && !replySync.current) setMessages(fresh);
       }
@@ -953,8 +982,37 @@ export default function App() {
   }
 
   function changeMoreTouchOptions(enabled: boolean) {
-    setMoreTouchOptions(enabled);
-    saveMoreTouchOptions(enabled);
+    if (!adultConfirmed || moreTouchOptions) {
+      setAdultConfirmed(true);
+      saveAdultConfirmation();
+    }
+    setAdultConfirmOpen(false);
+    const next = { liveliness, adult: enabled };
+    characterRef.current?.director.setPreferences(next);
+    setAvatarPreferences(next);
+    saveAdultPreference(enabled);
+  }
+
+  function changeLiveliness(value: Liveliness) {
+    const next = { liveliness: value, adult: moreTouchOptions };
+    characterRef.current?.director.setPreferences(next);
+    setAvatarPreferences(next);
+    saveLiveliness(value);
+  }
+
+  function pulseAvatar(producer: Producer, cue: Cue) {
+    const director = characterRef.current?.director;
+    if (!director) return "not-ready";
+    const source = director.openSource(producer, displayedConvIdRef.current);
+    const result = source.pulse(0, cue);
+    source.close();
+    return result;
+  }
+
+  function clearReplyPose() {
+    thinkingSource.current?.close();
+    thinkingSource.current = null;
+    characterRef.current?.setLooking(false);
   }
 
   async function changeTouchMode(mode: TouchMode) {
@@ -1550,6 +1608,7 @@ export default function App() {
     }
     if (!greetingRequests.start(justSaved)) return;
     const spokeBefore = userSpokeSeq.current;
+    const greetingSource = characterRef.current?.director.openSource("greeting", displayedConvIdRef.current);
     setGreetPhase((p) => (p === "slow" ? p : "waking"));
     if (slowGreetTimer.current === null) {
       slowGreetTimer.current = window.setTimeout(() => {
@@ -1622,7 +1681,8 @@ export default function App() {
       // their message) but not voiced - her reply to them speaks instead.
       if (userSpokeSeq.current !== spokeBefore) return;
       // She animates even when the browser blocks audio on a fresh load.
-      characterRef.current?.playMotion("TapReaction");
+      greetingSource?.pulse(0, { group: "reaction", id: "greeting" });
+      characterRef.current?.refreshMood();
       if (g.speechUrl) {
         void characterRef.current?.playSpeech(g.speechUrl, {
           replyId: g.assistantId,
@@ -1634,6 +1694,7 @@ export default function App() {
       // what happened instead (after the one retry).
       failed = true;
     } finally {
+      greetingSource?.close();
       if (greetingRequests.finish()) {
         // Even a silent response may reflect the settings before Save.
         void fireGreeting(true);
@@ -1658,6 +1719,7 @@ export default function App() {
     if (switchGreetingInFlight.current || loading) return;
     switchGreetingInFlight.current = true;
     const spokeBefore = userSpokeSeq.current;
+    const greetingSource = characterRef.current?.director.openSource("greeting", convId);
     try {
       const g = await getConversationGreeting(convId, previousId);
       // Gated, model not up, or the user spoke first (superseded): no line.
@@ -1670,7 +1732,7 @@ export default function App() {
       }));
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (userSpokeSeq.current !== spokeBefore) return; // her reply speaks
-      characterRef.current?.playMotion("TapReaction");
+      greetingSource?.pulse(0, { group: "reaction", id: "greeting" });
       if (g.speechUrl) {
         void characterRef.current?.playSpeech(g.speechUrl, {
           replyId: g.assistantId,
@@ -1680,6 +1742,7 @@ export default function App() {
     } catch {
       // A switch-greeting failure is silent by design - never breaks the switch.
     } finally {
+      greetingSource?.close();
       switchGreetingInFlight.current = false;
     }
   }
@@ -2308,6 +2371,7 @@ export default function App() {
       setBackendDown(false);
       if (wasDown) void refreshLanguage(); // the page may still be English
       initState.current = "ok";
+      characterRef.current?.refreshMood();
       void resumeConversation(conv, true);
     } catch {
       const pinned = displayedConvIdRef.current ?? readDisplayedConversation();
@@ -2325,6 +2389,8 @@ export default function App() {
 
   function showConversation(conv: number) {
     if (displayedConvIdRef.current !== conv) {
+      clearReplyPose();
+      characterRef.current?.setScene(conv);
       replySync.current?.abort();
       replySync.current = null;
       setReplyBusy(false);
@@ -2371,6 +2437,7 @@ export default function App() {
       if (waited || report.state === "done") {
         greetedThisSession.current = true;
         settleGreetPhase("done");
+        characterRef.current?.refreshMood();
       }
       return report;
     } finally {
@@ -2431,7 +2498,9 @@ export default function App() {
     if (touchReplyGate.current !== gate) return;
     touchReplyGate.current = null;
     loadingRef.current = false;
+    clearReplyPose();
     setLoading(false);
+    characterRef.current?.refreshMood();
   }
 
   async function requestReplyCancel(jobId: string) {
@@ -2441,6 +2510,7 @@ export default function App() {
     setCancellingJobs(Array.from(cancelRequests.current));
     try {
       await cancelReply(conv, jobId);
+      if (displayedConvIdRef.current === conv) clearReplyPose();
     } catch {
       if (displayedConvIdRef.current === conv) setStatus("Could not cancel the response");
     } finally {
@@ -3113,7 +3183,9 @@ export default function App() {
     touchHold.start(spot, () => {
       if (touchMode === "pre-recorded" && hasRecording(spot) && loadingRef.current) return;
       if (!touchBursts.canStartMotion(spot)) return;
-      if (characterRef.current?.playMotion(HOLD_MOTION) === "started") touchBursts.motionStarted(spot);
+      if (pulseAvatar("touch", makeTouchCue(spot, "hold_start", HOLD_MOTION)) === "started") {
+        touchBursts.motionStarted(spot);
+      }
     });
   }
 
@@ -3132,7 +3204,9 @@ export default function App() {
     if (!touchHold.consumeClick(spot)) handleInteraction(spot, undefined, takeTouchPressInterrupt(spot));
   }
 
-  function handleInteraction(spot: TouchSpot, holdMs?: number, pressInterrupted = false) {
+  function handleInteraction(
+    pickedSpot: TouchSpot, holdMs?: number, pressInterrupted = false, menuMetadata?: TouchMenuMetadata,
+  ) {
     const convId = displayedConvIdRef.current;
     const mode = touchMode;
     if (convId == null || mode == null || sessionsBusyRef.current || touchSettingBusy) return;
@@ -3140,8 +3214,13 @@ export default function App() {
     setTouchNotice(false);
 
     const recorded = mode === "pre-recorded";
+    if (recorded && isMenuSpot(pickedSpot)) return;
+    const phase = holdMs ? "hold_release" : "quick";
+    const pickedCue = makeTouchCue(pickedSpot, phase, undefined, menuMetadata);
+    const spot = isMenuSpot(pickedSpot) && !moreTouchOptions && cueRating(pickedCue) === "adult"
+      ? generalTouchSpot(pickedCue) : pickedSpot;
+    const cue = spot === pickedSpot ? pickedCue : makeTouchCue(spot, phase);
     const menu = isMenuSpot(spot);
-    if (menu && recorded) return;
     const motionOnly = recorded && !menu && !hasRecording(spot);
     if (recorded && !motionOnly && loadingRef.current) return;
     const motion = holdMs ? HOLD_MOTION
@@ -3149,9 +3228,14 @@ export default function App() {
       ? "PokeReaction" : menu ? menuItemForSpot(spot)?.motion : interactions[spot].motion;
     if (!motion) return;
     if ((recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
-      const result = characterRef.current?.playMotion(motion) ?? "not-ready";
+      const result = pulseAvatar("touch", { ...cue, motionGroup: motion });
       if (result === "started") touchBursts.motionStarted(spot);
-      else if (recorded && !motionOnly && !holdMs) return;
+      else if (result === "blocked" && menu) {
+        handleInteraction(generalTouchSpot(cue), holdMs, pressInterrupted);
+        return;
+      } else if (recorded && !motionOnly && !holdMs) return;
+    } else if (holdMs) {
+      pulseAvatar("touch", cue);
     }
     if (motionOnly) return;
 
@@ -3277,6 +3361,7 @@ export default function App() {
     } finally {
       if (mode === "natural") dispatchPendingTouch({ type: "settled", requestId });
       if (mode === "pre-recorded") recordedTouchRequests.current.delete(convId);
+      if (tabStillShown()) characterRef.current?.refreshMood();
     }
   }
 
@@ -3428,7 +3513,6 @@ export default function App() {
     if (sessionsBusy || loading) return;
     if (!window.confirm(`Delete “${conv.title}” and all of its messages?`)) return;
     if (conv.id === displayedConvIdRef.current) resetTouchScope();
-    characterRef.current?.stopSpeech("chat_switch");
     setSessionsBusy(true);
     try {
       const newActive = await deleteConversationApi(conv.id);
@@ -3911,7 +3995,7 @@ export default function App() {
     const convId = displayedConvIdRef.current;
     if (loading || convId == null) return;
     characterRef.current?.stopSpeech("new_message");
-    characterRef.current?.playMotion("TapReaction");
+    pulseAvatar("chat", { group: "reaction", id: "poke" });
     const speechReady = characterRef.current?.prepareSpeech().catch(() => false);
     const touchGate = startPageReply();
     setStatus("Amadeus is thinking...");
@@ -4004,7 +4088,10 @@ export default function App() {
             />
 
           </TouchViewport>
-          {showTouchMenu && <TouchMenu disabled={touchesDisabled} mode={touchMode} onPick={handleInteraction} />}
+          {showTouchMenu && (
+            <TouchMenu disabled={touchesDisabled} mode={touchMode} moreTouchOptions={moreTouchOptions}
+              onPick={(spot, holdMs, metadata) => handleInteraction(spot, holdMs, false, metadata)} />
+          )}
         </div>
 
         <footer className="system-footer" role="status" aria-live="polite">
@@ -5976,15 +6063,37 @@ export default function App() {
                   />
                 </div>
 
+                <div className="settings-field">
+                  <label htmlFor="avatar-liveliness">Avatar liveliness</label>
+                  <select
+                    id="avatar-liveliness"
+                    value={liveliness}
+                    onChange={(event) => changeLiveliness(event.target.value as Liveliness)}
+                  >
+                    {LIVELINESS_CHOICES.map((choice) => (
+                      <option key={choice.value} value={choice.value}>{choice.label}</option>
+                    ))}
+                  </select>
+                </div>
+
                 {(statsInfo.find((stat) => stat.key === "trust")?.value ?? 0) >= TOUCH_MENU_TUNABLES.moreTrust && (
                   <div className="settings-toggle-row">
-                    <span className="settings-label" id="more-touch-options">More touch options (NSFW)</span>
+                    <div className="settings-toggle-text">
+                      <span className="settings-label" id="more-touch-options">Adult content (18+)</span>
+                      <span className="settings-help" id="adult-content-help">
+                        Enables intimate touch options and her adult expressions.
+                      </span>
+                    </div>
                     <button
                       type="button"
                       className={`settings-toggle${moreTouchOptions ? " on" : ""}`}
-                      onClick={() => changeMoreTouchOptions(!moreTouchOptions)}
+                      onClick={() => {
+                        if (!moreTouchOptions && !adultConfirmed) setAdultConfirmOpen(true);
+                        else changeMoreTouchOptions(!moreTouchOptions);
+                      }}
                       role="switch"
                       aria-labelledby="more-touch-options"
+                      aria-describedby="adult-content-help"
                       aria-checked={moreTouchOptions}
                     >
                       <span className="settings-toggle-knob" aria-hidden="true" />
@@ -6132,6 +6241,10 @@ export default function App() {
             if (viewerSource === "gallery" && viewerPicture) setViewerGalleryList(next);
           }}
         />
+      )}
+
+      {adultConfirmOpen && (
+        <AdultContentDialog onConfirm={() => changeMoreTouchOptions(true)} onCancel={() => setAdultConfirmOpen(false)} />
       )}
 
       {/* In-app delete confirmation for messages with attachments (Option 1A) */}

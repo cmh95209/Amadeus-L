@@ -1445,7 +1445,14 @@
   "Starting...": "起動中...",
   "Stopping...": "停止中...",
   "🔁 Recalled:": "🔁 呼び出し:",
-  "Open recalled attachment: {1}": "呼び出した添付ファイルを開く: {1}"
+  "Open recalled attachment: {1}": "呼び出した添付ファイルを開く: {1}",
+  "Avatar liveliness": "アバターの動き",
+  "Subtle": "控えめ",
+  "Lively": "活発",
+  "Adult content (18+)": "成人向けコンテンツ（18歳以上）",
+  "Enables intimate touch options and her adult expressions.": "親密なタッチの選択肢と、彼女の成人向けの表情が有効になります。",
+  "Enable adult content?": "成人向けコンテンツを有効にしますか？",
+  "I am 18 or older": "私は18歳以上です"
  },
  "her": {
   "Mm—hey, that tickles.": "んっ……ちょっと、くすぐったいんだけど。",

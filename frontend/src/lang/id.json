@@ -1445,7 +1445,14 @@
   "Starting...": "Memulai...",
   "Stopping...": "Menghentikan...",
   "🔁 Recalled:": "🔁 Diambil kembali:",
-  "Open recalled attachment: {1}": "Buka lampiran yang diambil kembali: {1}"
+  "Open recalled attachment: {1}": "Buka lampiran yang diambil kembali: {1}",
+  "Avatar liveliness": "Keaktifan avatar",
+  "Subtle": "Halus",
+  "Lively": "Lincah",
+  "Adult content (18+)": "Konten dewasa (18+)",
+  "Enables intimate touch options and her adult expressions.": "Mengaktifkan opsi sentuhan intim dan ekspresi dewasanya.",
+  "Enable adult content?": "Aktifkan konten dewasa?",
+  "I am 18 or older": "Saya berusia 18 tahun atau lebih"
  },
  "her": {
   "Mm—hey, that tickles.": "Hm... Hei, geli.",

@@ -73,6 +73,20 @@ class PatchTests(unittest.TestCase):
                 self.assertLess(pinned.index("The pinned Amadeus project is no longer at the requested revision."),
                                 pinned.index("\nmove_tool_files ||"))
 
+    def test_hotfix_tags_and_installer_titles(self):
+        tags = ["v3.5.0", "v3.5.0a", "v3.5.0b", "v3.5.1"]
+        self.assertEqual(sorted(reversed(tags), key=maker.tag_key), tags)
+        for bad in ("v3.5a", "v3.5.0A", "v3.5.0ab", "v3.5.0.a", "v3.5.0a-rc1"):
+            self.assertIsNone(maker.tag_key(bad))
+        tag = "v3.5.0a"
+        win = maker.pin_windows(WIN_SAMPLE.replace("v4.13.4", tag), tag, SHA)
+        sh = maker.pin_sh(SH_SAMPLE.replace("v1.1", tag), tag, SHA, "LINUX")
+        for text in (win, sh):
+            self.assertIn("v3.5.0a-pinned (installs exactly Amadeus v3.5.0a)  (resumable", text)
+            self.assertIn(SHA, text)
+        self.assertIn("-EnvSuffix v350a", maker.windows_bat(tag))
+        self.assertIn("-EnvSuffix v350", maker.windows_bat("v3.5.0"))
+
     def test_windows_patch(self):
         out = maker.pin_windows(WIN_SAMPLE, "v3.0.4", SHA)
         self.assertIn('[string]$Branch = "v3.0.4",', out)

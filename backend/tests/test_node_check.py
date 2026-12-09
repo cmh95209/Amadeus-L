@@ -125,7 +125,7 @@ class InstallerNodeWiringTests(unittest.TestCase):
 
     def test_version(self):
         # v4.13.1 brought the Node.js check; later hotfixes keep it.
-        self.assertRegex(self.text, r'\$InstallerVersion = "v3\.\d+\.\d+"')
+        self.assertRegex(self.text, r'\$InstallerVersion = "v3\.\d+\.\d+[a-z]?"')
 
     def test_node_setup_uses_own_copy_when_the_pc_node_has_a_problem(self):
         start = self.text.index("# A Node.js the PC already has")

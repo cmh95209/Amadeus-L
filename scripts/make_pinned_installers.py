@@ -36,7 +36,7 @@ import sys
 REPO = pathlib.Path(__file__).resolve().parent.parent
 RELEASES_URL = "https://github.com/cmh95209/Amadeus-L/releases/download"
 FIRST_PINNED = (3, 0, 0)          # older releases are not pinned (see docstring)
-TAG_RX = re.compile(r"^v(\d+)\.(\d+)(?:\.(\d+))?$")
+TAG_RX = re.compile(r"^v(\d+)\.(\d+)(?:\.(\d+)([a-z]?))?$")
 
 PLATFORMS = {
     # name: (script in the release, output file pattern)
@@ -56,8 +56,11 @@ def git(*args: str) -> str:
 
 
 def tag_key(tag: str):
-    m = TAG_RX.match(tag)
-    return tuple(int(x or 0) for x in m.groups()) if m else None
+    m = TAG_RX.fullmatch(tag)
+    if not m:
+        return None
+    major, minor, patch, letter = m.groups()
+    return int(major), int(minor), int(patch or 0), letter or ""
 
 
 def release_tags() -> list[str]:
@@ -118,7 +121,7 @@ function Get-PinnedState($projDir){
     if (Test-Path -LiteralPath (Join-Path $projDir "backend\main.py")) { return "a copy of unknown version" }
     return "none"
 }
-$pinnedSuffix = "v" + ($PinnedVersion -replace '[^0-9]', '')
+$pinnedSuffix = $PinnedVersion.Replace('.', '')
 $pinnedSideBySide = '"Install-Amadeus-' + $PinnedVersion + '.bat" -InstallDir "%USERPROFILE%\Amadeus-' + $PinnedVersion + '" -EnvSuffix ' + $pinnedSuffix
 $pinnedProj  = Join-Path $InstallDir "Amadeus-Project"
 $pinnedState = Get-PinnedState $pinnedProj
@@ -214,7 +217,7 @@ def pin_windows(text: str, tag: str, sha: str) -> str:
     text = replace(text, '[string]$Branch = "main",', f'[string]$Branch = "{tag}",', what="Branch default")
     text = sub(text, r'^\$InstallerVersion = "[^"]*"', f'$InstallerVersion = "{tag}-pinned"', what="InstallerVersion")
     text = replace(text, '$Branch -ne "main"', f'$Branch -ne "{tag}"', count=None, what="test-option check")
-    text = sub(text, r"(ONE-SHOT INSTALLER FOR WINDOWS\s+)v[\d.]+",
+    text = sub(text, r"(ONE-SHOT INSTALLER FOR WINDOWS\s+)v[\d.]+[a-z]?",
                lambda m: m.group(1) + f"{tag}-pinned (installs exactly Amadeus {tag})",
                what="title comment")
     anchor = ("$InstallDir = [IO.Path]::GetFullPath($InstallDir)\n" if WIN_UPDATE_CHECKOUT in text
@@ -240,7 +243,7 @@ def pin_windows(text: str, tag: str, sha: str) -> str:
 
 def windows_bat(tag: str) -> str:
     url = f"{RELEASES_URL}/{tag}/install_windows-{tag}.ps1"
-    sfx = "v" + re.sub(r"[^0-9]", "", tag)
+    sfx = tag.replace(".", "")
     return WIN_BAT.replace("__TAG__", tag).replace("__URL__", url).replace("__SFX__", sfx)
 
 
@@ -325,7 +328,7 @@ def pin_sh(text: str, tag: str, sha: str, title: str) -> str:
     text = sub(text, r'^BRANCH="main"$', f'BRANCH="{tag}"', what="BRANCH default")
     text = sub(text, r'^INSTALLER_VERSION="[^"]*"$', f'INSTALLER_VERSION="{tag}-pinned"', what="INSTALLER_VERSION")
     text = replace(text, '[ "$BRANCH" != "main" ]', f'[ "$BRANCH" != "{tag}" ]', count=None, what="test-option check")
-    text = sub(text, rf"(ONE-SHOT INSTALLER FOR {title}\s+)v[\d.]+",
+    text = sub(text, rf"(ONE-SHOT INSTALLER FOR {title}\s+)v[\d.]+[a-z]?",
                lambda m: m.group(1) + f"{tag}-pinned (installs exactly Amadeus {tag})",
                what="title comment")
     anchor_m = re.search(r'^PROJ="\$INSTALL_DIR/Amadeus-Project"\n', text, flags=re.M)

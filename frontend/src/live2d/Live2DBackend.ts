@@ -16,11 +16,11 @@ const TUNABLES = {
   facePulseSeconds: 0.8,
   doubleBlink: { intervalSeconds: 0.24, durationSeconds: 0.13 },
   eyeSmileLimit: 0.35,
-  mouthFormSign: 1, // verify visually: the Talk clip favors positive values for its softer expression.
+  mouthFormSign: 1, // checked on screen 2026-12-10: positive = smile, negative = frown.
   picturePose: { ParamEyeBallY: -0.55, Param3: 0.35, Param6: 0.8, Param8: 0.8 },
   thinkingShare: 0.8,
   adultFace: { blush: 0.86, lids: 0.43, pupil: 0.68, mouth: 0.22, breathSpeed: 0.65, breathDepth: 0.72 },
-  expression: { mouthForm: 0.36, shyBlush: 0.65, lidWeight: 0.62, tension: 0.11, yawn: 0.45, sigh: 0.15 },
+  expression: { smile: 0.8, frown: 0.36, shyBlush: 0.65, lidWeight: 0.62, tension: 0.11, yawn: 0.45, sigh: 0.15 },
   eyeStyles: { wide: 1, normal: 0.93, narrowed: 0.58, "heavy-lidded": 0.59, "closed peaceful": 0,
     "closed smile": 0, "bedroom eyes": 0.55, "half-lidded haze": 0.46 },
   gazeTargets: { user: [0, 0], screen: [0, 0], picture: [0, -0.55], "chat box": [0, -0.38], down: [0, -0.55],
@@ -239,7 +239,7 @@ export class Live2DOverlay {
       if (blush) parameters.toward("Param9", blush, weight);
       const pupil = Math.max(signal(signals, pulseSignals, "pupil size"), adult * face.pupil);
       if (pupil) parameters.toward("Param3", pupil, weight);
-      if (dims) parameters.toward("ParamMouthForm", dims.valence * TUNABLES.mouthFormSign * expression.mouthForm, weight);
+      if (dims) parameters.toward("ParamMouthForm", dims.valence * TUNABLES.mouthFormSign * (dims.valence > 0 ? expression.smile : expression.frown), weight);
       const mouth = Math.max(adult * face.mouth, impulse *
         (reaction?.id === "yawn" ? expression.yawn : reaction?.id === "sigh" ? expression.sigh : 0));
       if (mouth && !channels.speech?.speaking) parameters.toward("ParamMouthOpenY", mouth, weight);

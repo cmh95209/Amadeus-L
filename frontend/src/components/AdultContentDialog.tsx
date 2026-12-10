@@ -31,11 +31,13 @@ export function AdultContentDialog({ onConfirm, onCancel }: { onConfirm: () => v
         role="dialog"
         aria-modal="true"
         aria-labelledby="adult-content-title"
+        aria-describedby="adult-content-note"
         onMouseDown={(event) => event.stopPropagation()}
       >
         <div className="modal-heading">
-          <h3 id="adult-content-title">Enable adult content?</h3>
+          <h3 id="adult-content-title">Enable mature content?</h3>
         </div>
+        <p className="delete-dialog-note" id="adult-content-note">Enables more intimate touch interactions and expressions.</p>
         <div className="modal-actions delete-dialog-actions">
           <button ref={cancelRef} type="button" className="ghost-button" onClick={onCancel}>Cancel</button>
           <button type="button" className="ghost-button" onClick={onConfirm}>I am 18 or older</button>

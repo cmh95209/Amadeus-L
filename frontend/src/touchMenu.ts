@@ -5,7 +5,7 @@ export const TOUCH_MENU_TUNABLES = {
   MENU_HOLD_MS: 2500,
   showKey: "amadeus.showTouchMenu",
   gestureKey: "amadeus.touchMenuGesture",
-  // "Adult content (18+)": keep the existing per-device setting.
+  // "Mature content (18+ only)": keep the existing per-device setting.
   moreKey: "amadeus.moreTouchOptions",
   // Trust where the switch appears (matches backend touch_menu.HIDDEN_TRUST).
   moreTrust: 110,

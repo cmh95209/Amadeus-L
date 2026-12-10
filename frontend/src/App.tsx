@@ -6079,10 +6079,10 @@ export default function App() {
                 {(statsInfo.find((stat) => stat.key === "trust")?.value ?? 0) >= TOUCH_MENU_TUNABLES.moreTrust && (
                   <div className="settings-toggle-row">
                     <div className="settings-toggle-text">
-                      <span className="settings-label" id="more-touch-options">Adult content (18+)</span>
-                      <span className="settings-help" id="adult-content-help">
-                        Enables intimate touch options and her adult expressions.
-                      </span>
+                      <div className="settings-label-line">
+                        <span className="settings-label" id="more-touch-options">Mature content (18+ only)</span>
+                        <InfoIcon>Enables more intimate touch interactions and expressions.</InfoIcon>
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -6093,7 +6093,6 @@ export default function App() {
                       }}
                       role="switch"
                       aria-labelledby="more-touch-options"
-                      aria-describedby="adult-content-help"
                       aria-checked={moreTouchOptions}
                     >
                       <span className="settings-toggle-knob" aria-hidden="true" />

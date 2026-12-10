@@ -1449,9 +1449,9 @@
   "Avatar liveliness": "Живость аватара",
   "Subtle": "Сдержанно",
   "Lively": "Живо",
-  "Adult content (18+)": "Контент для взрослых (18+)",
-  "Enables intimate touch options and her adult expressions.": "Включает варианты интимных прикосновений и её мимику для взрослых.",
-  "Enable adult content?": "Включить контент для взрослых?",
+  "Mature content (18+ only)": "Контент 18+ (только для взрослых)",
+  "Enables more intimate touch interactions and expressions.": "Включает более интимные прикосновения и выражения лица.",
+  "Enable mature content?": "Включить контент 18+?",
   "I am 18 or older": "Мне 18 лет или больше"
  },
  "her": {

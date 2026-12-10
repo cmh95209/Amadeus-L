@@ -1377,11 +1377,13 @@ check_project_update() {
         project_update_reason="This folder is on branch '$current'. The requested update is on '$BRANCH'."
         return 1
     fi
-    status="$(git -C "$PROJ" status --porcelain --untracked-files=no 2>/dev/null)" || return 1
+    status="$(git -C "$PROJ" status --porcelain --untracked-files=no --ignore-submodules=none 2>/dev/null)" || return 1
     if [ -n "$status" ] && { grep -Eq '^(AA|DD) ' <<< "$status" ||
             grep -Eqv "^[ MADT][ MADT] (.*\/)?$(project_personal_paths)\"?$" <<< "$status"; }; then
         project_update_reason="This folder has unsaved local changes."
-        return 1
+        [ "${1:-}" = allow-repair ] && [ -n "$target" ] || return 1
+        check_project_repair "$target" || return 1
+        project_update_repair=1
     fi
     if [ -z "$target" ]; then
         project_update_reason="Could not fetch the Amadeus update."
@@ -1401,18 +1403,31 @@ check_project_update() {
     if [ "$switch" = 1 ]; then project_update_action=switch; else project_update_action=rewritten-history; fi
 }
 
+check_project_repair() {
+    local executable output
+    [ -n "${INSTALL_SCRATCH:-}" ] || return 1
+    executable="$(type -P git)" || return 1
+    "$executable" -C "$PROJ" show "$1:scripts/installer_state.py" >"$INSTALL_SCRATCH/update-recovery.py" ||
+        return 1
+    output="$(move_python check-update-state check-dirty "$INSTALL_DIR" "$executable" HEAD "$1" 2>&1)" || {
+        [ -z "$output" ] || log "$output"
+        return 1
+    }
+}
+
 preflight_project_update() {
+    project_update_repair=""
     if [ -e "$PROJ/.git" ]; then
         local recorded legacy="$HOME/.amadeus-tools" own="$INSTALL_DIR/runtime/tools"
         recorded="$(runtime_value tools_dir)"
         case "$recorded" in "$legacy"|/*/runtime/tools) ;; *) recorded="$legacy" ;; esac
-        local PATH="$own/git/bin:$own/bin:$recorded/git/bin:$recorded/bin:$legacy/git/bin:$legacy/bin:$PATH"
+        local PATH="$own/git/bin:$own/bin:$own/git-lfs/bin:$own/git-lfs:$own:$recorded/git/bin:$recorded/bin:$recorded/git-lfs/bin:$recorded/git-lfs:$recorded:$legacy/git/bin:$legacy/bin:$legacy/git-lfs/bin:$legacy/git-lfs:$legacy:$PATH"
         update_revision=""
         if fetch_project_update >>"$INSTALL_LOG" 2>&1; then
             update_revision="$(git -C "$PROJ" rev-parse --verify "$update_target^{commit}" 2>/dev/null)" || update_revision=""
         fi
         [ -n "$update_revision" ] || update_target=""
-        if check_project_update; then return 0; fi
+        if check_project_update allow-repair; then return 0; fi
     elif [ -f "$PROJ/backend/main.py" ]; then
         project_update_reason="This project has no Git checkout to update."
     else
@@ -1971,24 +1986,34 @@ recover_install_update() {
 
 begin_install_update() {
     [ -d "$PROJ/.git" ] || return 0
-    local runtime="$INSTALL_DIR/runtime" previous legacy="$HOME/.amadeus-tools" executable
+    local runtime="$INSTALL_DIR/runtime" previous legacy="$HOME/.amadeus-tools" executable output
     previous="$(runtime_value tools_dir)"
     case "$previous" in "$legacy"|/*/runtime/tools) ;; *) previous="$legacy" ;; esac
-    local PATH="$runtime/tools/git/bin:$runtime/tools/bin:$previous/git/bin:$previous/bin:$legacy/git/bin:$legacy/bin:$PATH"
+    local own="$runtime/tools"
+    local PATH="$own/git/bin:$own/bin:$own/git-lfs/bin:$own/git-lfs:$own:$previous/git/bin:$previous/bin:$previous/git-lfs/bin:$previous/git-lfs:$previous:$legacy/git/bin:$legacy/bin:$legacy/git-lfs/bin:$legacy/git-lfs:$legacy:$PATH"
     executable="$(type -P git)" || return 1
     if [ "$("$executable" -C "$PROJ" rev-parse --verify 'HEAD^{commit}')" = "$update_revision" ]; then
         mark_repair_history || return 1
     fi
     [ ! -L "$runtime" ] && mkdir -p "$runtime" || return 1
     [ ! -L "$runtime/.update-recovery.py" ] || return 1
-    "$executable" -C "$PROJ" show "$update_revision:scripts/installer_state.py" >"$INSTALL_SCRATCH/update-recovery.py" ||
-        return 1
+    if [ -z "${project_update_repair:-}" ]; then
+        "$executable" -C "$PROJ" show "$update_revision:scripts/installer_state.py" >"$INSTALL_SCRATCH/update-recovery.py" ||
+            return 1
+    fi
     "$executable" -C "$PROJ" show "$update_revision:scripts/runtime_repair.py" >"$INSTALL_SCRATCH/runtime-repair.py" ||
         return 1
     mv -f "$INSTALL_SCRATCH/update-recovery.py" "$runtime/.update-recovery.py" || return 1
     RUNTIME_REPAIR_HELPER="$INSTALL_SCRATCH/runtime-repair.py"
     UPDATE_TRANSACTION=1
-    move_python update-state begin "$INSTALL_DIR" "$$" "$executable" "$update_revision" >>"$INSTALL_LOG" 2>&1 || return 1
+    output="$(move_python update-state begin "$INSTALL_DIR" "$$" "$executable" "$update_revision" ${project_update_repair:+repair} 2>&1)" || {
+        [ -z "$output" ] || log "$output"
+        return 1
+    }
+    [ -z "$output" ] || log "$output"
+    if [ -n "${project_update_repair:-}" ]; then
+        check_project_update || project_update_failed "$project_update_reason"
+    fi
 }
 
 finish_install_update() {
@@ -2344,6 +2369,10 @@ move_python() {
     done
     [ -n "${py:-}" ] || return 1
     case "$1" in
+        check-update-state)
+            shift
+            "$py" -I -S -B "$INSTALL_SCRATCH/update-recovery.py" "$@"
+            return ;;
         update-state)
             shift
             "$py" -I -S -B "$INSTALL_DIR/runtime/.update-recovery.py" "$@"

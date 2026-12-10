@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import shutil
 import stat
 import subprocess
@@ -40,6 +41,16 @@ GIT_TIMEOUT_SECONDS = 120
 RECOVERY_PYTHON_LIMIT_BYTES = 100_000_000
 REBUILD_SUFFIX = ".amadeus-update-new"
 REPARSE = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+REGULAR_GIT_MODES = (b"100644", b"100755")
+PERSONAL_PATH = re.compile(
+    r"(?:llm_server|llm_model|personality|api_key|chatgpt_model|chatgpt_reasoning)\.txt"
+    r"|chatgpt_(?:auth|settings)\.json|memory_bridge\.secret",
+    re.IGNORECASE if os.name == "nt" else 0,
+)
+
+
+class RepairBlocked(ValueError):
+    pass
 
 
 def info(path):
@@ -163,6 +174,149 @@ def git(executable, project, *options, optional=False):
     return run.stdout.decode("utf-8", errors="replace").strip() if run.returncode == 0 else ""
 
 
+def repair_git(executable, project, *options, data=None):
+    """Use the installer's Git and PATH, with the normal checkout filters."""
+    run = subprocess.run([executable, "-C", str(project), "--literal-pathspecs", *options], input=data,
+                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=GIT_TIMEOUT_SECONDS,
+                         env=dict(os.environ, GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0"))
+    if run.returncode:
+        raise ValueError(f"Git could not {options[0]} while checking the update")
+    return run.stdout
+
+
+def file_snapshot(path):
+    def signature(meta):
+        return meta.st_mode, meta.st_dev, meta.st_ino, meta.st_size, meta.st_mtime_ns, meta.st_ctime_ns
+
+    ordinary(path)
+    before = path.lstat()
+    if link(before) or not stat.S_ISREG(before.st_mode):
+        raise ValueError("the working file is not a regular file")
+    with path.open("rb") as stream:
+        if signature(os.fstat(stream.fileno())) != signature(before):
+            raise ValueError("the working file changed")
+        contents = stream.read()
+    if signature(path.lstat()) != signature(before):
+        raise ValueError("the working file changed")
+    return contents, signature(before)
+
+
+def repair_candidate(run, project, head, target, status, name):
+    relative = Path(name)
+    if (status != b" M" or relative.anchor or ".." in relative.parts or
+            any(part.lower() == ".git" for part in relative.parts)):
+        return None
+    old_entry = run("ls-tree", "-z", head, "--", name)
+    if not old_entry:
+        return None
+    old_mode, _, old_blob = old_entry.partition(b"\t")[0].split()
+    if old_mode not in REGULAR_GIT_MODES:
+        return None
+    index = run("ls-files", "--stage", "-z", "--", name)
+    if index != old_mode + b" " + old_blob + b" 0\t" + os.fsencode(name) + b"\0":
+        return None
+    for options in ((), ("--cached",)):
+        attr = run("check-attr", *options, "-z", "filter", "--", name)
+        if attr.split(b"\0")[2] == b"lfs":
+            return None
+    try:
+        snapshot = file_snapshot(project / relative)
+    except (OSError, ValueError):
+        return None
+    contents = snapshot[0]
+    original = run("cat-file", "blob", old_blob.decode("ascii"))
+    if contents == original:
+        return snapshot
+    if b"\0" not in contents and contents.replace(b"\r\n", b"\n") == original.replace(b"\r\n", b"\n"):
+        return snapshot
+    entry = run("ls-tree", "-z", target, "--", name)
+    if entry.split(b" ", 1)[0] in REGULAR_GIT_MODES:
+        target_blob = run("rev-parse", "--verify", f"{target}:{name}").strip()
+        if run("hash-object", f"--path={name}", "--stdin", data=contents).strip() == target_blob:
+            return snapshot
+    return None
+
+
+def classify_dirty(executable, project, head, target):
+    def run(*options, data=None):
+        return repair_git(executable, project, *options, data=data)
+
+    head = run("rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}").strip().decode("ascii")
+    target = run("rev-parse", "--verify", "--end-of-options", f"{target}^{{commit}}").strip().decode("ascii")
+    if run("rev-parse", "--verify", "HEAD").strip() != head.encode("ascii"):
+        raise RepairBlocked("The installed revision changed during the update check.")
+    status = run("status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=none")
+    safe, unsafe = {}, []
+    records = iter(filter(None, status.split(b"\0")))
+    for record in records:
+        flags, name = record[:2], os.fsdecode(record[3:])
+        if any(flag in b"RC" for flag in flags):
+            unsafe.extend((name, os.fsdecode(next(records))))
+            continue
+        if (flags not in (b"AA", b"DD") and all(flag in b" MADT" for flag in flags) and
+                PERSONAL_PATH.fullmatch(name.rsplit("/", 1)[-1])):
+            continue
+        snapshot = repair_candidate(run, project, head, target, flags, name)
+        if snapshot is None:
+            unsafe.append(name)
+        else:
+            safe[name] = snapshot
+    return safe, unsafe
+
+
+def report_unsafe(project, unsafe):
+    print("Files with local changes that need your attention:")
+    for name in unsafe:
+        print(f"  {ascii(name)}")
+    print("Back up the listed files and any staged changes first. To restore them from the installed revision, run:")
+    if os.name == "nt":
+        def quote(value):
+            return "'" + value.replace("'", "''") + "'"
+
+        command = r'& "$HOME\.amadeus-tools\git\cmd\git.exe"'
+    else:
+        quote = shlex.quote
+        command = '"$HOME/.amadeus-tools/git/bin/git"'
+    paths = " ".join(quote(name) for name in unsafe)
+    print(f"  {command} -C {quote(str(project))} --literal-pathspecs restore --source=HEAD --staged --worktree -- {paths}")
+
+
+def check_dirty(executable, project, head, target):
+    safe, unsafe = classify_dirty(executable, project, head, target)
+    if unsafe:
+        report_unsafe(project, unsafe)
+        raise RepairBlocked("This folder has unsaved local changes.")
+    return safe
+
+
+def repair_checkout(executable, project, head, target, folder, saved, activate):
+    candidates = check_dirty(executable, project, head, target)
+    for name, (contents, signature) in candidates.items():
+        backup = folder / "checkout-repair" / name
+        ordinary(backup)
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        with backup.open("xb") as stream:
+            stream.write(contents)
+            stream.flush()
+            os.fsync(stream.fileno())
+        backup.chmod(stat.S_IMODE(signature[0]))
+    saved["repaired_paths"] = list(candidates)
+    activate()
+    try:
+        latest = check_dirty(executable, project, head, target)
+    except RepairBlocked:
+        raise
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        raise RepairBlocked(f"Could not confirm the files were unchanged during repair: {exc}") from exc
+    if latest != candidates:
+        changed = sorted(name for name in candidates.keys() | latest.keys() if candidates.get(name) != latest.get(name))
+        raise RepairBlocked("Files changed during repair: " + ", ".join(map(ascii, changed)))
+    if candidates:
+        repair_git(executable, project, "checkout", "--", *candidates)
+        for name in candidates:
+            print(f"Restored {ascii(name)} before updating Amadeus.")
+
+
 def checkout_state(executable, project, target=None):
     ordinary(project / ".git")
     if not (project / ".git").is_dir():
@@ -260,7 +414,7 @@ def prepare_recovery_python(install):
     stage.rename(folder)
 
 
-def begin(install, owner, executable, target=None):
+def begin(install, owner, executable, target=None, repair=False):
     folder = install / JOURNAL
     ordinary(folder)
     folder.mkdir(parents=True)
@@ -290,8 +444,22 @@ def begin(install, owner, executable, target=None):
             backup.parent.mkdir(parents=True, exist_ok=True)
             copy_snapshot(source, backup, SNAPSHOT_SKIP.get(rel, frozenset()))
         state["snapshots"].append({"path": rel.as_posix(), "backup": identity(backup)})
-    state["phase"] = "active"
-    save(folder, state)
+
+    def activate():
+        state["phase"] = "active"
+        save(folder, state)
+
+    if repair:
+        saved = state["checkouts"][0]
+        try:
+            repair_checkout(executable, install / PROJECTS[0], saved["commit"], target, folder, saved, activate)
+        except RepairBlocked:
+            # No checkout was run. Leaving recovery active here would discard the newly detected edit.
+            state["phase"] = "preparing"
+            save(folder, state)
+            raise
+    else:
+        activate()
 
 
 def record_move(install, role, source, target, mode):
@@ -553,6 +721,12 @@ def recover(install, owner=None):
         for rel, saved in reversed(list(zip(PROJECTS, state["checkouts"]))):
             if saved and not saved.get("restored"):
                 restore_checkout(state["git"], install / rel, saved)
+                for name in saved.get("repaired_paths", ()):
+                    backup = folder / "checkout-repair" / name
+                    destination = install / rel / name
+                    ordinary(backup)
+                    ordinary(destination)
+                    shutil.copy2(backup, destination)
                 saved["restored"] = True
                 save(folder, state)
         restore_snapshots(install, folder, state, git_files=True)
@@ -579,17 +753,22 @@ def commit(install):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("prepare-python", "begin", "move", "stage", "swap", "commit", "recover"))
+    parser.add_argument("action", choices=("prepare-python", "check-dirty", "begin", "move", "stage", "swap", "commit", "recover"))
     parser.add_argument("install", type=Path)
     parser.add_argument("values", nargs="*")
     args = parser.parse_args()
     try:
         ordinary(args.install)
+        if args.action == "check-dirty":
+            executable, head, target = args.values
+            check_dirty(executable, args.install / PROJECTS[0], head, target)
+            return 0
         with recovery_lock(args.install):
             if args.action == "prepare-python":
                 prepare_recovery_python(args.install)
             elif args.action == "begin":
-                begin(args.install, int(args.values[0]), args.values[1], *args.values[2:3])
+                begin(args.install, int(args.values[0]), args.values[1], *args.values[2:3],
+                      repair=args.values[3:] == ["repair"])
             elif args.action == "move":
                 part, source, target, mode = args.values
                 record_move(args.install, part, Path(source), Path(target), mode)
@@ -602,6 +781,9 @@ def main():
                 commit(args.install)
             else:
                 recover(args.install, int(args.values[0]) if args.values else None)
+    except RepairBlocked as exc:
+        print(exc)
+        return 1
     except (OSError, ValueError, KeyError, IndexError, subprocess.SubprocessError) as exc:
         print(f"Amadeus update recovery could not finish: {exc}", file=sys.stderr)
         return 1

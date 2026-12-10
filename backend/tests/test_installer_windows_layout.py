@@ -483,7 +483,7 @@ try { Remove-MoveDirectory $old } catch { $recursiveRefused = $true }
 
     def test_project_update_preflight_keeps_old_runtime_when_code_is_skipped(self):
         source = _INSTALLER.read_text(encoding="utf-8").split("\nif ($HardwareCheckOnly) {", 1)[1]
-        gate = source.index("if (-not (Test-ProjectUpdateBeforeMigration $proj $updateRevision))")
+        gate = source.index("if (-not (Test-ProjectUpdateBeforeMigration $proj $updateRevision -AllowRepair))")
         self.assertLess(gate, source.index("\n    Repair-MoveJournal"))
         self.assertLess(gate, source.index("\n    $moves = @()"))
         self.assertLess(gate, source.index("\n    Save-RuntimePaths $proj $amPy"))

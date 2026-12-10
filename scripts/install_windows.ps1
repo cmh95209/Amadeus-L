@@ -969,14 +969,19 @@ function Complete-PartReplacement($path){
     Invoke-InstallState @('swap', $InstallDir, $path)
 }
 
+function Save-UpdateRecoveryHelper($git, $proj, $target){
+    $helper = Join-Path $Layout.Runtime '.update-recovery.py'
+    $src = @(& $git -C $proj show "$($target):scripts/installer_state.py")
+    if ($LASTEXITCODE -ne 0 -or -not $src.Count) { throw "The update does not contain its recovery helper." }
+    Set-AtomicBytes $helper ($Utf8NoBom.GetBytes(($src -join [Environment]::NewLine) + [Environment]::NewLine))
+}
+
 function Begin-InstallUpdate {
     $git = Resolve-Exe 'git'
     $python = Get-InstallerPython
     if (-not $git -or -not $python) { throw "Could not start the update recovery checkpoint." }
     $helper = Join-Path $Layout.Runtime '.update-recovery.py'
-    $src = @(& $git -C $proj show "$($updateRevision):scripts/installer_state.py")
-    if ($LASTEXITCODE -ne 0 -or -not $src.Count) { throw "The update does not contain its recovery helper." }
-    Set-AtomicBytes $helper ($Utf8NoBom.GetBytes(($src -join [Environment]::NewLine) + [Environment]::NewLine))
+    if (-not $script:RepairProjectFiles) { Save-UpdateRecoveryHelper $git $proj $updateRevision }
     $repair = @(& $git -C $proj show "$($updateRevision):scripts/runtime_repair.py")
     if ($LASTEXITCODE -ne 0 -or -not $repair.Count) { throw "The update does not contain its prefix repair helper." }
     $script:RuntimeRepairHelper = Join-Path $Layout.Runtime '.update-prefix-repair.py'
@@ -985,7 +990,9 @@ function Begin-InstallUpdate {
     & $python -I -S -B $helper prepare-python $InstallDir
     if ($LASTEXITCODE -ne 0) { throw "Could not prepare the update recovery interpreter." }
     $script:UpdateTransaction = $true
-    Invoke-InstallState @('begin', $InstallDir, "$PID", $git, "$updateRevision")
+    $arguments = @('begin', $InstallDir, "$PID", $git, "$updateRevision")
+    if ($script:RepairProjectFiles) { $arguments += 'repair' }
+    Invoke-InstallState $arguments
 }
 
 function Undo-InstallUpdate {
@@ -1289,10 +1296,10 @@ function Get-ProjectRevision($proj, $ref){
     if ($LASTEXITCODE -eq 0 -and $value -match '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') { return $value }
 }
 
-function Get-ProjectUpdateDecision($proj, $target){
+function Get-ProjectUpdateDecision($proj, $target, [switch]$AllowRepair){
     # App settings may be dirty. Other tracked edits must stay with their checkout.
     $personal = "(^|/)((llm_server|llm_model|personality|api_key|chatgpt_model|chatgpt_reasoning)\.txt|chatgpt_(auth|settings)\.json|memory_bridge\.secret)$"
-    $decision = @{ Action = 'skip'; Reason = 'Could not check the existing Amadeus checkout.'; Personal = $personal }
+    $decision = @{ Action = 'skip'; Reason = 'Could not check the existing Amadeus checkout.'; Personal = $personal; Repair = $false }
     if (-not (Test-Path -LiteralPath (Join-Path $proj '.git'))) {
         $decision.Reason = 'This project has no Git checkout to update.'
         return $decision
@@ -1311,11 +1318,19 @@ function Get-ProjectUpdateDecision($proj, $target){
         $decision.Reason = "This folder is on branch '$current'. The requested update is on '$Branch'."
         return $decision
     }
-    $status = & $git -C $proj status --porcelain --untracked-files=no 2>$null
+    $status = & $git -C $proj status --porcelain --untracked-files=no --ignore-submodules=none 2>$null
     if ($LASTEXITCODE -ne 0) { return $decision }
     if ($status | Where-Object { $_ -notmatch '^[ MADT][ MADT] ' -or $_ -match '^AA|^DD' -or $_.Substring(3).Trim('"') -notmatch $personal }) {
         $decision.Reason = 'This folder has unsaved local changes.'
-        return $decision
+        if (-not ($AllowRepair -and $target)) { return $decision }
+        try {
+            Save-UpdateRecoveryHelper $git $proj $target
+            Invoke-InstallState @('check-dirty', $InstallDir, $git, 'HEAD', $target)
+            $decision.Repair = $true
+        } catch {
+            Log $_.Exception.Message "Yellow"
+            return $decision
+        }
     }
     if (-not $target) {
         $decision.Reason = 'Could not fetch the Amadeus update.'
@@ -1336,9 +1351,12 @@ function Get-ProjectUpdateDecision($proj, $target){
     return $decision
 }
 
-function Test-ProjectUpdateBeforeMigration($proj, $target){
-    $decision = Get-ProjectUpdateDecision $proj $target
-    if ($decision.Action -ne 'skip') { return $true }
+function Test-ProjectUpdateBeforeMigration($proj, $target, [switch]$AllowRepair){
+    $decision = Get-ProjectUpdateDecision $proj $target -AllowRepair:$AllowRepair
+    if ($decision.Action -ne 'skip') {
+        if ($AllowRepair) { $script:RepairProjectFiles = $decision.Repair }
+        return $true
+    }
     Step 3 "Checking the Amadeus project"
     Log ("  " + $decision.Reason) "Yellow"
     Log "The update did not apply. Her program files stay where they are."
@@ -4175,9 +4193,10 @@ try {
             if ($updateTarget) { $updateRevision = Get-ProjectRevision $proj $updateTarget }
             if (-not $updateRevision) { $updateTarget = $null }
         }
-        if (-not (Test-ProjectUpdateBeforeMigration $proj $updateRevision)) { exit 1 }
+        if (-not (Test-ProjectUpdateBeforeMigration $proj $updateRevision -AllowRepair)) { exit 1 }
         if ((Get-ProjectRevision $proj 'HEAD') -eq $updateRevision) { Mark-RepairHistory }
         Begin-InstallUpdate
+        if ($script:RepairProjectFiles -and -not (Test-ProjectUpdateBeforeMigration $proj $updateRevision)) { exit 1 }
     }
     $OriginalInstallTemp = if ($env:TEMP) { $env:TEMP } else { [IO.Path]::GetTempPath() }
     if (-not $LlmScreensOnly) { Start-InstallScratch $Layout }

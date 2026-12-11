@@ -235,6 +235,10 @@ class RouteTests(_FreshAppTests):
         p = patch.object(self.api, "llm", llm)
         p.start()
         self.addCleanup(p.stop)
+        # helper_llm imports llm itself; give it the same real module the route uses.
+        m = patch.dict(sys.modules, {"llm": llm})
+        m.start()
+        self.addCleanup(m.stop)
         q = patch.object(llm, "_configured_server_url", return_value="https://openrouter.ai/api/v1")
         q.start()
         self.addCleanup(q.stop)

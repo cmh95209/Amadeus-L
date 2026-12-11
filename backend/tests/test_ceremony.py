@@ -97,6 +97,9 @@ class _FreshAppTests(unittest.TestCase):
         _llm_server_file.start()
         self.addCleanup(_llm_server_file.stop)
         self.api = importlib.import_module('api')
+        awareness_store = patch.object(self.api.self_awareness, "store", self.memory)
+        awareness_store.start()
+        self.addCleanup(awareness_store.stop)
         # Her built-in model's server log goes to the temp folder, never to
         # the project's logs/ (a route that loads her model writes it).
         log = patch.object(self.api.builtin_server, "LOG_FILE",

@@ -1,0 +1,1317 @@
+"""Offline checks using a temporary state file and SQLite metadata only."""
+import ast
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from datetime import datetime, timedelta
+import hashlib
+import json
+from pathlib import Path
+import re
+import sqlite3
+import sys
+import tempfile
+from threading import Event
+import time
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+from weakref import ref
+
+BACKEND = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BACKEND))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import self_awareness as awareness
+from test_ceremony import _FreshAppTests
+
+SHA_A, SHA_B, SHA_C = "a" * 40, "b" * 40, "c" * 40
+SYSTEM_NOTE = "Around 11 Dec at 12:00, your system received a small maintenance update."
+BOUNDARY = re.compile(
+    r"https?://|[A-Z]:[/\\]|\.gguf\b|\b(api[ _-]?key|endpoint|billing|pricing|flex|tier|"
+    r"prompt cach\w*|trust score|installer|batch script|personality\.txt|"
+    r"memory\.db|diary edit|edit(?:ing)? (?:her |past )?messages)\b", re.I)
+
+
+class DefinitionTests(unittest.TestCase):
+    def test_curated_release_schema_and_boundary(self):
+        doc = BACKEND.parent / "docs" / "amadeus_changelog.json"
+        releases = json.loads(doc.read_text(encoding="utf-8"))["releases"]
+        backfill = next(r for r in releases if r["version"] == "3.5.0")
+        self.assertEqual(len(backfill["highlights"]), 4)
+        for release in releases:
+            self.assertIsNotNone(awareness.update_check.version_key(release["version"]))
+            for highlight in release["highlights"]:
+                self.assertIsInstance(highlight, str)
+                self.assertTrue(highlight.strip())
+                self.assertIsNone(BOUNDARY.search(highlight))
+
+    def test_module_stays_within_the_mind_boundary(self):
+        source = Path(awareness.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("changelog.md", source)
+        for node in ast.walk(ast.parse(source)):
+            names = ([alias.name for alias in node.names] if isinstance(node, ast.Import)
+                     else [node.module] if isinstance(node, ast.ImportFrom) else [])
+            self.assertTrue({"stats", "feelings"}.isdisjoint(names))
+
+    def test_self_card_is_a_fixed_identity_anchor(self):
+        self.assertEqual(hashlib.sha256(awareness.SELF_CARD.encode()).hexdigest(),
+                         "1e5ed637211d46ace9093a4aa4bff2fbf0586849f6f800db68745f02a715b841")
+        self.assertIsNone(re.search(r"\d|Gemini|Gemma|Claude|GPT|Qwen|Llama|offline|"
+                                    r"January|February|December", awareness.SELF_CARD, re.I))
+        self.assertIn("Only say you performed an action if a tool result or your notes "
+                      "in this reply show it.", awareness.SELF_CARD)
+
+    def test_capabilities_with_effects_have_receipts(self):
+        ids = set()
+        for cap in awareness.CAPABILITIES:
+            self.assertNotIn(cap.id, ids)
+            ids.add(cap.id)
+            self.assertIn(cap.side_effect, ("none", "read", "write", "external"))
+            self.assertIsInstance(cap.needs_consent, bool)
+            if cap.side_effect != "none":
+                self.assertTrue(cap.receipt.strip())
+
+    def test_head_sources(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertIsNone(awareness.read_head(root))
+            checkout = root / "checkout"
+            git = checkout / ".git"
+            heads = git / "refs" / "heads"
+            heads.mkdir(parents=True)
+            (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            (heads / "main").write_text(SHA_A + "\n", encoding="utf-8")
+            self.assertEqual(awareness.read_head(checkout), SHA_A)
+            (git / "HEAD").write_text(SHA_B + "\n", encoding="utf-8")
+            self.assertEqual(awareness.read_head(checkout), SHA_B)
+
+            worktree = root / "worktree"
+            worktree.mkdir()
+            metadata = git / "worktrees" / "linked"
+            metadata.mkdir(parents=True)
+            (worktree / ".git").write_text("gitdir: ../checkout/.git/worktrees/linked\n",
+                                          encoding="utf-8")
+            (metadata / "commondir").write_text("../..\n", encoding="utf-8")
+            (metadata / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+            self.assertEqual(awareness.read_head(worktree), SHA_A)
+            (git / "packed-refs").write_text(
+                f"# pack-refs with: peeled\n{SHA_A} refs/tags/example\n^{SHA_B}\n"
+                f"{SHA_C} refs/heads/packed\n", encoding="utf-8")
+            (metadata / "HEAD").write_text("ref: refs/heads/packed\n", encoding="utf-8")
+            self.assertEqual(awareness.read_head(worktree), SHA_C)
+            (metadata / "HEAD").write_text("ref: refs/heads/missing\n", encoding="utf-8")
+            self.assertIsNone(awareness.read_head(worktree))
+
+    def test_processor_whitelist(self):
+        self.assertEqual(awareness.processor_family("publishers/google/models/gemini-3-flash"), "Gemini")
+        self.assertEqual(awareness.processor_family("qwen/Qwen3-8B"), "Qwen")
+        for value in ("C:/private/Llama.gguf", "mistral.gguf", "https://example.test/GPT",
+                      "sk-test-example", "private/mycustom", "special billing flex tier"):
+            self.assertEqual(awareness.processor_family(value), "a local/custom processor")
+
+    def test_meaning_matches_and_soft_failure_use_supplied_vectors(self):
+        meaning = awareness.meaning
+        examples = meaning._all_examples()
+        zero = [0.0] * 4
+        card = meaning.SELF_AWARENESS_ASK[0]
+        health = meaning.VITAL_SIGNS_ASK[0]
+        files = meaning.CAPABILITY_REQUESTS["pc_files"][0]
+        negative = meaning.NOT_SELF_AWARENESS[0]
+        for item in (card, health, files, negative):
+            self.assertIn(item, examples)
+        vectors = dict.fromkeys(examples, zero)
+        vectors.update({
+            card: [1.0, 0.0, 0.0, 0.0], health: [0.0, 1.0, 0.0, 0.0],
+            files: [0.0, 0.0, 1.0, 0.0], negative: [0.0, 0.0, 0.0, 1.0],
+        })
+        with patch.object(meaning, "_examples", vectors), patch.object(meaning, "_ready", True), \
+                patch.object(meaning, "ENABLED", True), patch.object(meaning, "_embed") as embed:
+            self.assertTrue(meaning.is_self_awareness_ask(card, vector=vectors[card]))
+            self.assertFalse(meaning.is_self_awareness_ask(negative, vector=vectors[negative]))
+            self.assertTrue(meaning.is_vital_signs_ask(health, vector=vectors[health]))
+            self.assertFalse(meaning.is_vital_signs_ask(card, vector=vectors[card]))
+            self.assertEqual(meaning.capability_request(files, vector=vectors[files]), "pc_files")
+            self.assertIsNone(meaning.capability_request(negative, vector=vectors[negative]))
+            with patch.object(meaning, "ENABLED", False):
+                self.assertIsNone(meaning.is_self_awareness_ask(card, vector=vectors[card]))
+                self.assertIsNone(meaning.capability_request(files, vector=vectors[files]))
+            embed.assert_not_called()
+
+
+class StateTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.db = Path(directory.name) / "test.sqlite"
+        self.override(awareness.store, "PATH_TO_MEMORY", new=str(self.db))
+        self.path = awareness.setting_path()
+        self.now = datetime(2026, 12, 11, 12, 0).astimezone()
+        self.version = "3.4.0"
+        self.commit = SHA_A
+        self.vitals = {"primary": "Gemma", "background": None, "voice": "enabled",
+                       "memory": "unknown", "web": False}
+        self.override(awareness, "_now", new=lambda: self.now)
+        self.override(awareness, "_STARTED", new=self.now - timedelta(hours=1))
+        self.override(awareness, "_version_snapshot", new=lambda: (self.version, self.commit))
+        self.override(awareness, "_CACHE", new={})
+        self.override(awareness, "_SIGNALS", new={})
+        self.override(awareness, "_FAILED_PATHS", new=set())
+        self.override(awareness, "_UNSAVED_ACKS", new=set())
+        self.override(awareness, "_vitals", new=self.current_vitals)
+        self.override(awareness.store, "load_ceremony_state", return_value="done")
+        self.override(awareness.update_check, "_on_main_or_packaged", return_value=True)
+        self.override(awareness.meaning, "cached_vector", return_value=None)
+        self.override(awareness.moment_recall, "sensitive_vector", return_value=None)
+        self.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, role TEXT, created_at TEXT, "
+                     "touch TEXT, conversation_id INTEGER, reply_outcome TEXT)")
+
+    def override(self, module, name, **kwargs):
+        p = patch.object(module, name, **kwargs)
+        self.addCleanup(p.stop)
+        return p.start()
+
+    def current_vitals(self, signals, web):
+        return {**self.vitals, "memory": signals.sidecar,
+                "voice": "offline" if signals.voice_failed else self.vitals["voice"]}
+
+    def execute(self, sql, args=()):
+        conn = sqlite3.connect(self.db)
+        try:
+            ident = conn.execute(sql, args).lastrowid
+            conn.commit()
+            return ident
+        finally:
+            conn.close()
+
+    def row(self, when=None, *, role="user", touch=None, conv=1, outcome=None):
+        return self.execute("INSERT INTO messages VALUES (NULL, ?, ?, ?, ?, ?)",
+                            (role, (when or self.now).strftime("%Y-%m-%d %H:%M"), touch, conv, outcome))
+
+    def prepare(self, *, group=None, text="", mode=None):
+        return awareness.prepare_prompt(
+            conversation=1, group=group or {}, timeout=400, web=False, user_text=text,
+            greeting=mode)
+
+    @awareness.delivery_turn
+    def turn(self, group=None, *, delivered_on=None, text="", mode=None):
+        note = self.prepare(group=group, text=text, mode=mode)
+        if delivered_on:
+            awareness.acknowledge(note.token, delivered_on)
+        return note
+
+    def state(self):
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def test_seed_fresh_and_migrate_existing_once(self):
+        self.version = "3.5.0"
+        first = self.row()
+        self.assertEqual(self.turn({"reply_to": first}).text, "")
+        self.assertEqual(self.state()["last_seen_version"], "3.5.0")
+        self.path.unlink()
+        awareness._CACHE.clear()
+        self.override(awareness, "_releases", return_value=[
+            {"version": "3.4.0", "highlights": []},
+            {"version": "3.5.0", "highlights": ["Your system gained a Gallery."]},
+        ])
+        self.assertIn("Gallery", self.turn(delivered_on={"greeting_group": 7}).text)
+        self.assertEqual(self.turn().text, "")
+        self.assertEqual(len(self.state()["journal"]), 1)
+
+    def test_incomplete_ceremony_seeds_silently(self):
+        self.version = "3.5.0"
+        self.row()
+        self.override(awareness.store, "load_ceremony_state", return_value="connecting")
+        self.assertEqual(self.turn(mode="wake").text, "")
+
+    def test_version_bump_highlights_then_hotfix_maintenance(self):
+        self.turn()
+        self.version = "3.5.0"
+        first = self.turn(delivered_on={"greeting_group": 1})
+        self.assertIn("Gallery", first.text)
+        self.assertIn("search", first.text)
+        self.assertLessEqual(len(first.text), awareness.MAX_NOTE_CHARS)
+        second = self.turn(delivered_on={"greeting_group": 2})
+        self.assertIn("background processor", second.text)
+        self.version = "3.5.0b"
+        self.assertIn("maintenance update", self.turn(delivered_on={"greeting_group": 3}).text)
+        self.version, self.commit = "3.5.0", SHA_C
+        self.assertEqual(self.turn().text, "")
+        self.version = "3.5.0b"
+        self.assertEqual(self.turn().text, "")
+
+    def test_commit_capability_maintenance_and_rollback(self):
+        self.turn()
+        capability = awareness.Capability("new", "Read shared notes.")
+        self.override(awareness, "CAPABILITIES", new=awareness.CAPABILITIES + (capability,))
+        self.commit = SHA_B
+        self.assertIn("read shared notes", self.turn(delivered_on={"greeting_group": 1}).text)
+        self.commit = SHA_A
+        self.assertEqual(self.turn().text, "")
+        self.commit = SHA_B
+        self.assertEqual(self.turn().text, "")
+        self.commit = SHA_C
+        self.assertIn("maintenance update", self.turn().text)
+
+    def test_development_maintenance_cooldown_and_seen_cap(self):
+        self.override(awareness.update_check, "_on_main_or_packaged", return_value=False)
+        self.turn()
+        self.commit = SHA_B
+        self.assertIn("maintenance", self.turn(delivered_on={"greeting_group": 1}).text)
+        for number in range(awareness.MAX_SEEN_COMMITS + 1):
+            self.commit = f"{number:040x}"
+            self.assertEqual(self.turn().text, "")
+        self.assertEqual(len(self.state()["seen_commits"]), awareness.MAX_SEEN_COMMITS)
+        self.now += timedelta(days=awareness.DEV_MAINTENANCE_DAYS)
+        self.commit = SHA_C
+        self.assertIn("maintenance", self.turn().text)
+
+    def test_sensitive_message_keeps_nonurgent_notes_pending(self):
+        self.turn()
+        self.commit = SHA_B
+        self.override(awareness.moment_recall, "sensitive_vector", side_effect=[True, None])
+        self.assertEqual(self.turn(text="I feel awful").text, "")
+        self.assertEqual(len(self.state()["pending_deltas"]), 1)
+        self.assertIn("maintenance", self.turn(text="I'm back").text)
+
+    def test_b08_copied_contexts_for_two_tabs_lease_once_and_keep_later_delta(self):
+        self.turn()
+        self.commit = SHA_B
+        armed, allow_commit = Event(), Event()
+
+        @awareness.delivery_turn
+        def first():
+            note = self.prepare(group={"reply_to": 1})
+            armed.set()
+            self.assertTrue(allow_commit.wait(5))
+            awareness.acknowledge(note.token, {"reply_to": 1})
+            return note
+
+        @awareness.delivery_turn
+        def second():
+            return awareness.prepare_prompt(conversation=2, group={"reply_to": 2},
+                                            timeout=400, web=False)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            pending = pool.submit(copy_context().run, first)
+            try:
+                self.assertTrue(armed.wait(5))
+                self.vitals["primary"] = "Qwen"
+                self.assertEqual(pool.submit(copy_context().run, second).result(timeout=5).text, "")
+                self.assertEqual(len(self.state()["pending_deltas"]), 2)
+            finally:
+                allow_commit.set()
+            initial = pending.result()
+        self.assertIn("maintenance", initial.text)
+        self.assertEqual(len(self.state()["pending_deltas"]), 1)
+        replay = self.turn({"reply_to": 1})
+        self.assertEqual(replay.text, initial.text)
+        self.assertIsNone(replay.token)
+        self.assertIn("Gemma to Qwen", self.turn({"reply_to": 2}).text)
+
+    def test_model_change_within_a_family_still_uses_only_the_family(self):
+        self.vitals["_processor_ids"] = {"primary": "old-model", "background": None}
+        self.turn()
+        self.vitals["_processor_ids"] = {"primary": "new-model", "background": None}
+        self.assertIn("another Gemma model", self.turn().text)
+        for value in ("processor_ids", "old-model", "new-model"):
+            self.assertNotIn(value, json.dumps(awareness.status()))
+
+    def test_no_acknowledgement_on_fallback_and_regenerated_greeting_replays(self):
+        self.turn()
+        self.commit = SHA_B
+        draft = self.turn(mode="startup")
+        self.assertTrue(draft.token)
+        self.assertEqual(self.state()["journal"], [])
+        self.assertEqual(len(self.state()["pending_deltas"]), 1)
+        generated = self.turn(delivered_on={"greeting_group": 4})
+        self.assertIn("maintenance", generated.text)
+        replay = self.turn({"greeting_group": 4})
+        self.assertEqual(replay.text, generated.text)
+        self.assertIsNone(replay.token)
+        self.assertEqual(self.turn().text, "")
+
+    def test_first_met_ignores_touch_and_does_not_move_when_deleted(self):
+        self.row(self.now - timedelta(days=5), touch="head")
+        first = self.row(self.now - timedelta(days=2))
+        self.row(self.now - timedelta(days=1), conv=2)
+        self.turn({"reply_to": first})
+        met = self.state()["first_met"]
+        self.assertEqual(datetime.fromisoformat(met).date(), (self.now - timedelta(days=2)).date())
+        self.execute("DELETE FROM messages WHERE id = ?", (first,))
+        awareness._CACHE.clear()
+        self.turn()
+        self.assertEqual(self.state()["first_met"], met)
+
+    def test_milestones_each_delivered_once(self):
+        start = datetime(2024, 1, 1, 12, 0).astimezone()
+        self.now = start
+        first = self.row()
+        self.assertEqual(self.turn({"reply_to": first}).text, "")
+        self.assertEqual(self.state()["pending_deltas"], [])
+        self.assertEqual(self.state()["journal"], [])
+        for index, (when, label) in enumerate((
+            (start + timedelta(days=7), "7 days"), (start + timedelta(days=30), "30 days"),
+            (start + timedelta(days=100), "100 days"), (start.replace(month=7), "six months"),
+            (start.replace(year=2025), "a year"), (start.replace(year=2026), "2 years"),
+        ), 1):
+            self.now = when
+            self.assertIn(label, self.turn(delivered_on={"greeting_group": index}).text)
+            self.assertEqual(self.turn().text, "")
+        journal = self.state()["journal"]
+        self.assertEqual([item["kind"] for item in journal], ["milestone"] * 6)
+
+    def test_strain_local_remote_and_cooldown(self):
+        self.turn()
+        awareness.note_line_ready(elapsed=40, local=True)
+        self.assertIn("local language support", self.turn(delivered_on={"reply_to": 1}).text)
+        awareness.note_line_ready(elapsed=45, local=False)
+        self.assertEqual(self.turn().text, "")
+        self.now += timedelta(seconds=awareness.STRAIN_COOLDOWN_S)
+        awareness.note_line_ready(elapsed=45, local=False)
+        self.assertIn("remote language support", self.turn().text)
+
+    def test_glitch_requires_adjacent_recent_failed_typed_turn(self):
+        self.turn()
+        for outcome, age, expected in (("failed", 2, True), ("cancelled", 2, False),
+                                       ("dismissed", 2, False), (None, 2, False),
+                                       ("failed", 11, False)):
+            with self.subTest(outcome=outcome, age=age):
+                self.row(self.now - timedelta(minutes=age), outcome=outcome)
+                self.row(touch="head", outcome="failed")
+                answer = self.row()
+                group = {"reply_to": answer}
+                note = self.turn(group, delivered_on=group, text="My next question")
+                self.assertEqual("technical hiccup" in note.text, expected)
+
+    def test_glitch_uses_failure_time_for_a_slow_reply(self):
+        self.turn()
+        failed = self.row(self.now - timedelta(minutes=11), outcome="failed")
+        awareness.note_reply_outcome(1, failed, "failed")
+        self.assertIn("technical hiccup", self.turn({"reply_to": self.row()}).text)
+
+    def test_sidecar_requires_two_failures_past_grace_and_can_recover(self):
+        self.override(awareness, "_STARTED", new=self.now)
+        awareness.note_sidecar_status("ok")
+        self.turn()
+        awareness.note_sidecar_status("down")
+        awareness.note_sidecar_status("timeout")
+        self.assertEqual(self.turn().text, "")
+        self.now += timedelta(seconds=awareness.STARTUP_GRACE_S)
+        awareness.note_sidecar_status("off")
+        self.assertEqual(self.turn().text, "")
+        awareness.note_sidecar_status("error")
+        self.assertIn("recall became unavailable", self.turn(delivered_on={"reply_to": 1}).text)
+        awareness.note_sidecar_status("ok")
+        self.assertIn("recall became available again", self.turn().text)
+
+    def test_b22_quick_reboot_is_once_and_expired_recovery_is_silent(self):
+        self.turn()
+        self.row(self.now - timedelta(minutes=1), role="assistant")
+        self.override(awareness, "_STARTED", new=self.now)
+        self.override(awareness.store, "load_ceremony_state", return_value="done")
+        awareness._SIGNALS.clear()
+        self.assertEqual(self.turn(mode="restart").text, "")
+        awareness._SIGNALS.clear()
+        self.commit = SHA_B
+        note = self.turn(delivered_on={"greeting_group": 1})
+        self.assertIn("maintenance update", note.text)
+        self.assertNotIn("brief restart", note.text)
+        awareness._SIGNALS.clear()
+        self.assertIn("brief restart", self.turn(mode="startup").text)
+        self.assertIn("brief restart", self.turn(mode="startup", delivered_on={"greeting_group": 2}).text)
+        self.assertEqual(self.turn(mode="startup").text, "")
+        self.assertEqual(sum(e["kind"] == "reboot" for e in self.state()["journal"]), 1)
+        self.now += timedelta(hours=1)
+        self.row(self.now - timedelta(minutes=1), role="assistant")
+        self.override(awareness, "_STARTED", new=self.now)
+        awareness._SIGNALS.clear()
+        self.assertIn("brief restart", self.turn(mode="startup").text)
+        self.now += timedelta(seconds=awareness.RECOVERY_TTL_S)
+        self.assertEqual(self.turn(mode="startup").text, "")
+
+    def test_b03_migration_uses_real_release_for_final_hotfix_and_release_candidate(self):
+        expected = awareness._releases()[-1]["highlights"]
+        for version in ("3.5.0", "3.5.0b", "3.5.0-rc1"):
+            with self.subTest(version=version):
+                self.version = version
+                self.execute("DELETE FROM messages")
+                self.path.unlink(missing_ok=True)
+                awareness._CACHE.clear()
+                awareness._SIGNALS.clear()
+                first = self.row(self.now - timedelta(days=55))
+                self.assertEqual(self.turn({"reply_to": first}).text, "")
+                self.assertEqual(self.state()["journal"], [])
+                self.assertEqual(self.state()["seen_milestones"], ["7d", "30d"])
+                self.path.unlink()
+                awareness._CACHE.clear()
+                for group in (21, 22):
+                    self.turn(delivered_on={"greeting_group": group})
+                self.assertEqual(self.turn().text, "")
+                self.assertEqual([e["text"] for e in self.state()["journal"]], expected)
+                self.assertEqual(self.state()["last_seen_version"], version)
+                self.assertEqual(self.state()["seen_release"], "3.5.0")
+
+    def test_b04_voice_recovery_needs_two_failures_and_a_reported_outage(self):
+        self.override(awareness, "_STARTED", new=self.now)
+        self.turn()
+        for _ in range(awareness.SPEECH_FAILURES):
+            awareness.note_speech_failure()
+        self.assertEqual(self.turn().text, "")
+        self.now += timedelta(seconds=awareness.STARTUP_GRACE_S)
+        awareness.note_speech_failure()
+        self.assertEqual(self.turn().text, "")
+        awareness.note_speech_success()
+        self.assertEqual(self.turn().text, "")
+        for _ in range(awareness.SPEECH_FAILURES):
+            awareness.note_speech_failure()
+        self.assertIn("speech service became unavailable", self.turn().text)
+        awareness.note_speech_success()
+        self.assertEqual(self.turn().text, "")
+        self.assertEqual(self.state()["pending_deltas"], [])
+        for _ in range(awareness.SPEECH_FAILURES):
+            awareness.note_speech_failure()
+        self.assertIn("speech service became unavailable",
+                      self.turn(delivered_on={"greeting_group": 31}).text)
+        awareness._SIGNALS.clear()
+        self.assertEqual(self.turn().text, "")
+        awareness.note_speech_success()
+        self.assertIn("voice became available again",
+                      self.turn(delivered_on={"greeting_group": 32}).text)
+        self.assertEqual(self.turn().text, "")
+        self.assertEqual([e["kind"] for e in self.state()["journal"]], ["voice", "voice"])
+
+    def test_b07_cancelled_and_superseded_turns_release_without_acknowledging(self):
+        import chat
+        import reply_jobs
+
+        self.turn()
+        self.commit = SHA_B
+
+        @awareness.delivery_turn
+        def interrupted(error):
+            candidate = self.prepare()
+            self.assertTrue(candidate.token)
+            raise error
+
+        for error in (reply_jobs.Cancelled(), chat.GreetingSuperseded()):
+            with self.assertRaises(type(error)) as caught:
+                interrupted(error)
+            self.assertIs(caught.exception, error)
+            self.assertIsNone(awareness._signals(self.path).lease)
+            self.assertEqual(self.state()["journal"], [])
+        self.assertIn("maintenance", self.turn(delivered_on={"greeting_group": 41}).text)
+        self.assertFalse(self.turn().text)
+        self.assertEqual(len(self.state()["journal"]), 1)
+
+    def test_b12_four_turns_drain_mixed_deltas_in_priority_order_within_limits(self):
+        self.turn()
+        state = self.state()
+        for kind, title, urgent in (
+                ("upgrade", "Update was applied.", False), ("milestone", "Milestone arrived.", False),
+                ("upgrade", "Maintenance was applied.", False), ("voice", "Voice recovered.", False),
+                ("memory", "Recall went offline.", True), ("processor", "Processor changed.", False),
+                ("strain", "Processing slowed.", False), ("glitch", "A reply failed.", True)):
+            awareness._add(state, kind, title, self.now, urgent=urgent)
+        expected = awareness._choose(state["pending_deltas"]) + sorted(
+            (e for e in state["pending_deltas"] if not e["urgent"]), key=lambda e: e["at"])
+        awareness._write(self.path, state)
+        for group in range(1, 5):
+            note = self.turn(delivered_on={"greeting_group": group})
+            sent = [e for e in self.state()["journal"] if e["delivered_on"] == {"greeting_group": group}]
+            self.assertEqual(len(sent), awareness.MAX_NOTES)
+            for event in sent:
+                self.assertLessEqual(len(awareness._note_text([event])), awareness.MAX_NOTE_CHARS)
+            self.assertLessEqual(len(note.text), awareness.MAX_CARD_CHARS)
+        self.assertEqual([e["id"] for e in self.state()["journal"]], [e["id"] for e in expected])
+        self.assertEqual(self.state()["pending_deltas"], [])
+
+    def test_b13_sensitive_explicit_self_ask_gets_card_and_holds_update(self):
+        self.turn()
+        self.commit = SHA_B
+        self.override(awareness.meaning, "cached_vector", return_value=[1.0])
+        self.override(awareness.meaning, "available", return_value=True)
+        self.override(awareness.meaning, "is_self_awareness_ask", return_value=True)
+        self.override(awareness.meaning, "is_vital_signs_ask", return_value=False)
+        self.override(awareness.meaning, "capability_request", return_value=None)
+        self.override(awareness.moment_recall, "sensitive_vector", return_value=True)
+        note = self.turn(text="A sensitive moment and a question about your app")
+        self.assertIn("Talk with the user across separate chats.", note.card)
+        self.assertNotIn("maintenance", note.text)
+        self.assertIsNone(note.token)
+        self.assertEqual([e["kind"] for e in self.state()["pending_deltas"]], ["upgrade"])
+
+    def test_b15_corrupt_file_at_start_and_while_cached_reseeds_silently(self):
+        self.version = "3.5.0b"
+        self.row(self.now - timedelta(days=40))
+        bad = self.path.with_suffix(".json.bad")
+        for invalid in ("{", '{"unrecognized": true}'):
+            with self.subTest(invalid=invalid):
+                self.path.write_text(invalid, encoding="utf-8")
+                scope = self.assertLogs(awareness.__name__, "WARNING") if not bad.exists() else self.assertNoLogs(
+                    awareness.__name__, "WARNING")
+                with scope:
+                    self.assertEqual(self.turn().text, "")
+                self.assertEqual(bad.read_text(encoding="utf-8"), invalid)
+                self.assertEqual(self.state()["pending_deltas"], [])
+                self.assertEqual(self.state()["seen_milestones"], ["7d", "30d"])
+                self.assertEqual(self.state()["seen_release"], "3.5.0")
+
+    def test_b16_midnight_reaches_milestone_alongside_update_without_clock_time(self):
+        rollover = self.now.replace(hour=0, minute=0)
+        self.now = rollover - timedelta(days=7)
+        self.turn({"reply_to": self.row()})
+        self.now = rollover - timedelta(minutes=1)
+        self.assertEqual(self.turn().text, "")
+        self.now = rollover
+        self.commit = SHA_B
+        delivered = self.turn(delivered_on={"greeting_group": 51})
+        events = self.state()["journal"]
+        self.assertEqual([e["kind"] for e in events], ["upgrade", "milestone"])
+        milestone = awareness._note_text([events[-1]])
+        self.assertIn(f"On {rollover:%d %b}", milestone)
+        self.assertNotRegex(milestone, r"\d{2}:\d{2}")
+        self.assertTrue(delivered.text.endswith(milestone))
+        self.assertEqual(self.turn().text, "")
+
+    def test_pending_cap_prefers_urgent_and_expired_strain_is_discarded(self):
+        self.turn()
+        state = self.state()
+        awareness._add(state, "strain", "Old strain.", self.now - timedelta(seconds=awareness.STRAIN_TTL_S))
+        awareness._add(state, "voice", "Keep urgent.", self.now, urgent=True)
+        for i in range(awareness.MAX_PENDING):
+            awareness._add(state, "upgrade", f"Update {i} arrived.", self.now)
+        awareness._write(self.path, state)
+        self.turn()
+        queued = self.state()["pending_deltas"]
+        self.assertEqual(len(queued), awareness.MAX_PENDING)
+        self.assertEqual(queued[0]["kind"], "voice")
+        self.assertNotIn("Update 0 arrived.", [e["text"] for e in queued])
+        self.assertNotIn("strain", [e["kind"] for e in queued])
+
+    def test_stale_milestones_are_marked_seen_without_announcing(self):
+        self.turn({"reply_to": self.row()})
+        self.now += timedelta(days=7 + awareness.MILESTONE_FRESH_DAYS + 1)
+        self.assertEqual(self.turn().text, "")
+        self.assertIn("7d", self.state()["seen_milestones"])
+
+    def test_processor_and_memory_round_trips_cancel_pending_deltas(self):
+        awareness.note_sidecar_status("ok")
+        self.turn()
+        self.vitals["primary"] = "Qwen"
+        awareness.note_sidecar_status("down")
+        awareness.note_sidecar_status("error")
+        self.assertEqual(len(self.turn().event_ids), 2)
+        self.vitals["primary"] = "Gemma"
+        awareness.note_sidecar_status("ok")
+        self.assertEqual(self.turn().text, "")
+        self.assertEqual(self.state()["pending_deltas"], [])
+
+    def test_read_only_sqlite_timeout_leaves_the_turn_without_a_note(self):
+        with patch.object(awareness.sqlite3, "connect", side_effect=sqlite3.OperationalError) as connect:
+            self.assertEqual(self.turn().text, "")
+        self.assertEqual(connect.call_args.kwargs["timeout"], awareness.SQLITE_TIMEOUT_S)
+        self.assertTrue(connect.call_args.kwargs["uri"])
+        self.assertTrue(connect.call_args.args[0].endswith("?mode=ro"))
+        self.assertFalse(self.path.exists())
+
+    def test_windows_replace_retry_and_failed_read_soft_fail(self):
+        replace = awareness.os.replace
+        trials = [PermissionError(), PermissionError()]
+
+        def flaky(src, dest):
+            if trials:
+                raise trials.pop()
+            return replace(src, dest)
+
+        with patch.object(awareness.os, "replace", side_effect=flaky) as writer, \
+                patch.object(awareness.time, "sleep") as sleep:
+            self.assertEqual(self.turn().text, "")
+            self.assertEqual(writer.call_count, awareness.REPLACE_ATTEMPTS)
+            self.assertEqual(sleep.call_count, awareness.REPLACE_ATTEMPTS - 1)
+        self.assertTrue(self.path.exists())
+        self.path.write_text("{", encoding="utf-8")
+        awareness._CACHE.clear()
+        with self.assertLogs(awareness.__name__, level="WARNING") as logged:
+            self.assertEqual(self.turn().text, "")
+            self.assertEqual(self.turn().text, "")
+        self.assertEqual(len(logged.output), 1)
+
+    def test_unexpected_hook_failures_leave_plain_replies_available(self):
+        with patch.object(awareness, "_vitals", side_effect=RuntimeError("settings error")), \
+                self.assertLogs(awareness.__name__, level="WARNING") as logged:
+            self.assertEqual(self.turn().text, "")
+            self.assertEqual(awareness.status()["pending_deltas"], [])
+            self.assertFalse(self.path.exists())
+        self.assertEqual(len(logged.output), 1)
+
+        @awareness.delivery_turn
+        def body():
+            return "answer"
+
+        with patch.object(awareness, "setting_path", side_effect=RuntimeError("state path error")):
+            self.assertEqual(body(), "answer")
+
+    def test_cleanup_does_not_mask_the_callers_exception(self):
+        original = TimeoutError("reply deadline")
+
+        @awareness.delivery_turn
+        def expired():
+            awareness._TURN.get().token = "lease"
+            raise original
+
+        with patch.object(awareness, "_signals", side_effect=RuntimeError("lease cleanup error")), \
+                self.assertLogs(awareness.__name__, level="WARNING") as logged:
+            with self.assertRaises(TimeoutError) as caught:
+                expired()
+        self.assertIs(caught.exception, original)
+        self.assertEqual(len(logged.output), 1)
+        self.assertIsNone(awareness._TURN.get())
+
+
+class _AwarenessAppTests(_FreshAppTests):
+    def override(self, module, name, **kwargs):
+        p = patch.object(module, name, **kwargs)
+        self.addCleanup(p.stop)
+        return p.start()
+
+    def setUp(self):
+        super().setUp()
+        self.override(awareness.store, "PATH_TO_MEMORY",
+                      new=str(Path(self.directory.name) / "awareness-test.sqlite"))
+        self.override(awareness, "_CACHE", new={})
+        self.override(awareness, "_SIGNALS", new={})
+        self.override(awareness, "_FAILED_PATHS", new=set())
+        self.override(awareness, "_UNSAVED_ACKS", new=set())
+
+
+class StatusAndPromptTests(_AwarenessAppTests):
+    def test_b20_status_is_local_read_only_and_projects_settings(self):
+        path = awareness.setting_path()
+        self.override(awareness, "_version_snapshot", return_value=("3.5.0", SHA_A))
+        self.override(awareness.builtin_llm, "active", return_value=False)
+        self.override(awareness.chatgpt_llm, "active", return_value=False)
+        model_path = path.with_name("test-model.txt")
+        web_path = path.with_name("test-web.txt")
+        self.override(awareness.store, "PATH_TO_LLM_MODEL", new=str(model_path))
+        self.override(awareness.store, "PATH_TO_WEB_ACCESS", new=str(web_path))
+        self.override(awareness.helper_llm, "effective_mode", return_value="custom_server")
+        self.override(awareness.helper_llm, "load_raw", return_value={
+            "model": "https://private.example/model", "api_key": "dummy-secret",
+            "server_url": "https://private.example/server",
+        })
+        self.override(awareness.voice_engine, "is_enabled", return_value=False)
+        route = "/self-awareness/status"
+        local = self.client.get(route)
+        self.assertEqual(local.status_code, 200)
+        self.assertIn("no-store", local.headers["Cache-Control"])
+        self.assertEqual(set(local.json), {
+            "version", "commit", "snapshot", "pending_deltas", "vital_signs",
+            "journal", "preview_text", "avatar_hint",
+        })
+        self.assertIsNone(local.json["avatar_hint"])
+        self.assertEqual(local.json["snapshot"], {})
+        self.assertEqual(local.json["vital_signs"]["primary"], "a local/custom processor")
+        self.assertEqual(local.json["vital_signs"]["background"], "a local/custom processor")
+        self.assertFalse(path.exists())
+        self.assertFalse(model_path.exists())
+        self.assertFalse(web_path.exists())
+        self.assertEqual(awareness._SIGNALS, {})
+        self.assertEqual(awareness._CACHE, {})
+        self.assertEqual(self.client.get(route, headers={"X-Forwarded-For": "100.64.0.7"}).status_code, 403)
+        self.assertEqual(self.client.get(route, environ_overrides={"REMOTE_ADDR": "192.0.2.12"}).status_code, 403)
+        self.assertEqual(self.client.get(route, headers={"Origin": "https://bad.example"}).status_code, 403)
+        state = awareness._seed("3.5.0", SHA_A, local.json["vital_signs"])
+        path.write_text(json.dumps(state), encoding="utf-8")
+        model_path.write_text("C:/secret/assistant.gguf", encoding="utf-8")
+        signals = awareness._signals(path)
+        holder = awareness._Turn(path)
+        signals.lease = awareness._Lease("lease", 100, (), "", ref(holder))
+        before = path.read_bytes()
+        again = self.client.get(route)
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json["snapshot"], state["snapshot"])
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(signals.lease.token, "lease")
+        self.assertEqual(awareness._CACHE, {})
+        body = again.get_data(as_text=True)
+        for secret in ("C:/secret", "https://private", "dummy-secret", "gguf", "lease"):
+            self.assertNotIn(secret, body)
+
+    def test_prompt_sites_and_static_greeting(self):
+        chat, store = self.chat, self.memory
+        wire = []
+        mode = "typed"
+        timing = {"role": "system", "content": "AWARENESS TEST TIMING"}
+        jps, eng = "こんにちは、今日は穏やかね。", "Hello. It's quiet today."
+        client = SimpleNamespace()
+        client.with_structured_output = lambda *a, **k: client
+        client.bind_tools = lambda *a, **k: client
+
+        def context(*args, **kwargs):
+            return chat.context_window.HistoryDraft(
+                1, [{"role": "user", "content": "Hello there", "_window_ids": (1,)}],
+                None, proactive=kwargs.get("proactive", False))
+
+        def invoke(_client, messages, **_kwargs):
+            wire.append(messages)
+            if mode == "edit":
+                return SimpleNamespace(content=jps)
+            if mode in ("greeting", "touch"):
+                return SimpleNamespace(content="", tool_calls=[{
+                    "name": "AmadeusPack",
+                    "args": {"assistant_reply_JPS": jps, "assistant_reply_ENG": eng},
+                }])
+            if mode == "voice":
+                return chat.AmadeusReply(assistant_reply_JPS=jps)
+            return chat.AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=eng)
+
+        for module, name, value in (
+                (chat, "_reply_llm", lambda **_: client),
+                (chat, "_translation_llm", lambda *a, **k: client),
+                (chat, "get_llm", lambda *a, **k: client),
+                (chat, "_is_local", lambda _: mode == "edit"),
+                (chat, "_invoke_reply_model", invoke),
+                (chat, "_finalize", lambda pack, _: pack),
+                (chat, "_ensure_japanese_jps", lambda line, _: line),
+                (chat, "_display_is_japanese", lambda: False),
+                (chat, "_display_line_ok", lambda *a: True),
+                (chat, "_right_now_note", lambda: True),
+                (chat, "_append_only_server", lambda: False),
+                (chat, "_reply_recall", lambda *a, **k: None),
+                (chat, "_reply_memory_block", lambda *a, **k: None),
+                (chat.cross_tab, "catch_up_block", lambda *_: None),
+                (chat.attachments, "picture_index_message", lambda *_: None),
+                (chat.attachments, "with_pictures", lambda messages, *a, **k: messages),
+                (chat.attachments, "note_reaction", lambda *_: None),
+                (store, "build_prompt_messages", context),
+                (store, "load_internal_context", lambda **_: timing),
+                (store, "load_web_access", lambda: False),
+                (store, "load_character_book_messages", lambda _: []),
+                (store, "latest_user_message_id", lambda _: 0),
+                (store, "append_greeting_if_quiet", lambda *a, **k: 10),
+                (awareness.meaning, "available", lambda: False),
+        ):
+            self.override(module, name, new=value)
+        prepare = self.override(awareness, "prepare_prompt", return_value=awareness.PromptNote(
+            SYSTEM_NOTE, "delivery-token", SYSTEM_NOTE))
+        acknowledge = self.override(awareness, "acknowledge")
+        # Keep an eligible scope around every entry point, including those
+        # where the dynamic block must remain excluded.
+        for name, fn, expected in (
+                ("typed", lambda: chat.getResponsePacked(context(), timing), True),
+                ("voice", lambda: chat.getResponsePackedVoiceFirst(context(), timing), True),
+                ("greeting", lambda: chat.generate_greeting(conversation_id=1), True),
+                ("touch", lambda: chat.generate_touch_pack(
+                    1, lambda *revision: None if revision else (0, "A quick tap"),
+                    chat.time.monotonic() + 30), False),
+                ("attach", lambda: chat._attach_line(1, context(), "picture shared", timing), False),
+                ("edit", lambda: chat.voice_line_for_edit("Edited", "Previous question"), False),
+        ):
+            with self.subTest(prompt=name):
+                mode = name
+                wire.clear()
+                prepare.reset_mock()
+                awareness.delivery_turn(fn)()
+                self.assertTrue(wire)
+                system = "\n\n".join(message["content"] for message in wire[-1]
+                                     if message["role"] == "system")
+                self.assertEqual(SYSTEM_NOTE in system, expected)
+                self.assertEqual(prepare.called, expected)
+                if expected:
+                    self.assertLess(system.index(SYSTEM_NOTE), system.index(timing["content"]))
+        acknowledge.assert_called_once_with("delivery-token", {"greeting_group": 10})
+        mode = "greeting"
+        self.override(store, "compute_greeting_situation", return_value={"situation": "continuous"})
+        self.override(chat, "_greeting_time_lie_check", return_value="contradiction")
+        self.override(chat, "_greeting_correction_line", return_value="Correct the greeting.")
+        self.override(chat, "_greeting_fallback_pack", return_value=chat.AmadeusPack(
+            assistant_reply_JPS="おはよう。", assistant_reply_ENG="Good morning."))
+        self.override(chat, "_greeting_timing_log_line", return_value="")
+        pack, _, _ = chat.generate_greeting(conversation_id=1)
+        self.assertIsNone(pack._awareness_token)
+        acknowledge.assert_called_with(None, {"greeting_group": 10})
+
+    def test_generated_pack_needs_actual_prompt_text_for_delivery(self):
+        chat = self.chat
+        pack = chat.AmadeusPack(assistant_reply_JPS="こんにちは。", assistant_reply_ENG="Hello.")
+        note = awareness.PromptNote(SYSTEM_NOTE, "token", SYSTEM_NOTE)
+        draft = chat.context_window.HistoryDraft(1, [], None)
+        draft.last_history = chat.context_window.PromptHistory(1, [
+            {"role": "system", "content": "The actual prompt lost the note."}], ())
+        before_budgeting = [{"role": "system", "content": SYSTEM_NOTE, "_window_owner": draft}]
+        self.assertIsNone(chat._with_prompt_ids(pack, before_budgeting, note)._awareness_token)
+        draft.last_history.messages[0]["content"] = SYSTEM_NOTE
+        self.assertEqual(chat._with_prompt_ids(pack, before_budgeting, note)._awareness_token, "token")
+
+    def test_prompt_helpers_keep_original_messages_on_unexpected_failure(self):
+        chat = self.chat
+        messages = [{"role": "system", "content": "TIMING"}]
+        history = chat.context_window.PromptHistory(1, messages, ())
+        broken = SimpleNamespace(resolve=lambda: object())
+        request = chat._ReplyAwareness(SimpleNamespace(), 1, "", False)
+        self.assertEqual(request.resolve().text, "")
+        self.assertIs(chat._fit_awareness(history, messages, (0, broken), 100, None, None), history)
+        self.assertIs(chat._add_awareness_to_history(history, messages, (0, broken),
+                                                      100, None, None, SYSTEM_NOTE), history)
+
+
+class DeliveryOverlapTests(_AwarenessAppTests):
+    """Exercise prompt and save entry points with one in-process model double."""
+
+    def setUp(self):
+        super().setUp()
+        chat, store = self.chat, self.memory
+        self.conv = store.load_active_conversation()
+        self.now = datetime.now().astimezone()
+        self.version, self.commit = "3.4.0", SHA_A
+        self.mode, self.local, self.display = "typed", False, "en"
+        self.line = "Hello. It's quiet today."
+        self.japanese = "こんにちは、今日は穏やかね。"
+        self.wire = []
+        self.vectors = {}
+        self.meaning_enabled = True
+        self.model_delay = 0
+        self.mono = 100.0
+        self.model = SimpleNamespace()
+        self.model.with_structured_output = lambda *a, **k: self.model
+        self.model.bind_tools = lambda *a, **k: self.model
+        self.model.bind = lambda *a, **k: self.model
+        self.timing = {"role": "system", "content": "TEST TIMING"}
+        self.memory_text = ""
+        self.search_text = ""
+        self.last_diagnostic = None
+        self.last_plan = None
+        plan_history = chat.context_window.plan_history
+
+        def plan(messages, owner, ceiling, **kwargs):
+            result = plan_history(messages, owner, ceiling, **kwargs)
+            self.last_plan = (result, kwargs.get("schema"))
+            return result
+
+        for module, name, value in (
+                (awareness, "_now", lambda: self.now),
+                (awareness, "_STARTED", self.now - timedelta(hours=1)),
+                (awareness, "_version_snapshot", lambda: (self.version, self.commit)),
+                (awareness, "_vitals", lambda signals, web: {
+                    "primary": "Gemma", "background": None, "voice": "enabled",
+                    "memory": signals.sidecar, "web": bool(web)}),
+                (awareness.update_check, "_on_main_or_packaged", lambda *_: True),
+                (awareness.meaning, "available", lambda: self.meaning_enabled),
+                (awareness.meaning, "cached_vector", lambda text: self.vectors.get(text)),
+                (awareness.meaning, "is_self_awareness_ask", lambda text, *, vector: vector == [1.0]),
+                (awareness.meaning, "is_vital_signs_ask", lambda *a, **k: False),
+                (awareness.meaning, "capability_request", lambda *a, **k: None),
+                (awareness.moment_recall, "sensitive_vector", lambda *_: False),
+                (chat, "_reply_llm", lambda **_: self.model),
+                (chat, "_translation_llm", lambda *a, **k: self.model),
+                (chat, "get_llm", lambda *a, **k: self.model),
+                (chat, "_is_local", lambda _: self.local),
+                (chat, "_invoke_reply_model", self.invoke),
+                (chat, "_finalize", lambda pack, _: pack),
+                (chat, "_ensure_english", lambda pack, _: pack),
+                (chat, "_display_line_ok", lambda *a: True),
+                (chat, "_translate_reply_en", lambda *a, **k: self.line),
+                (chat, "_right_now_note", lambda: True),
+                (chat, "_append_only_server", lambda: False),
+                (chat, "_reply_recall", self.recall),
+                (chat, "_save_memory_turn", lambda *a, **k: None),
+                (chat, "_note_reply_feelings", lambda: None),
+                (chat, "maybe_schedule_trust_rescore", lambda: None),
+                (chat.context_window, "encoding_for", lambda _: None),
+                (chat.context_window, "plan_history", plan),
+                (chat.recall_diag, "emit", self.capture_diagnostic),
+                (chat.cm_bridge, "fetch_memory_block", self.fetch_memory),
+                (chat.cross_tab, "catch_up_block", lambda *_: None),
+                (chat.attachments, "picture_index_message", lambda *_: None),
+                (chat.attachments, "with_pictures", lambda messages, *a, **k: messages),
+                (chat.attachments, "note_reaction", lambda *_: None),
+                (chat.display_lang, "get", lambda: self.display),
+                (chat.stats, "load_stat", lambda *_: 50),
+                (chat.stats, "record_trust_peak", lambda *_: 50),
+                (chat.feelings, "feelings_line", lambda **_: ""),
+                (chat.concerns, "prompt_line", lambda *a, **k: ""),
+                (chat.ja_voice, "build_voice_rules", lambda: {"role": "system", "content": "VOICE"}),
+                (chat.ja_voice, "build_closeness_context", lambda *_: {
+                    "role": "system", "content": "CLOSENESS"}),
+                (store, "load_default_personality_messages",
+                 lambda: [{"role": "system", "content": "PERSONALITY"}]),
+                (store, "load_internal_context", lambda **_: self.timing),
+                (store, "load_web_access", lambda: False),
+                (store, "load_ceremony_state", lambda: "done"),
+                (store, "load_character_book_messages", lambda _: []),
+                (chat, "_greeting_time_lie_check", lambda *a: None),
+        ):
+            self.override(module, name, new=value)
+
+    def capture_diagnostic(self, diagnostic):
+        self.last_diagnostic = diagnostic
+
+    def fetch_memory(self, _conversation, *, query=None, meta_out=None, **kwargs):
+        if meta_out is not None:
+            meta_out.update(status="ok" if self.memory_text else "empty", chars=len(self.memory_text))
+            if query in self.vectors:
+                meta_out["typed_query_vector"] = self.vectors[query]
+        return {"role": "system", "content": self.memory_text} if self.memory_text else None
+
+    def recall(self, context, query, conversation_id):
+        if not self.search_text:
+            return None
+
+        def search(*a, **k):
+            context.reply_recall.last_diag = {"outcome": "hit", "anchor_id": 21}
+            return {"role": "system", "content": self.search_text}
+
+        context.reply_recall = SimpleNamespace(last_diag=None)
+        return {"role": "system", "_window_recall": search}
+
+    def invoke(self, _client, messages, **kwargs):
+        self.wire.append(messages)
+        self.mono += self.model_delay
+        if self.local or self.mode == "edit":
+            return SimpleNamespace(content=self.japanese)
+        if self.mode in ("greeting", "touch"):
+            return SimpleNamespace(content="", tool_calls=[{
+                "name": "AmadeusPack",
+                "args": {"assistant_reply_JPS": self.japanese, "assistant_reply_ENG": self.line},
+            }])
+        pack = self.chat.AmadeusPack(assistant_reply_JPS=self.japanese, assistant_reply_ENG=self.line)
+        pack._static_line = self.mode == "static"
+        return pack
+
+    def say(self, text):
+        self.wire.clear()
+        return self.chat.getOutputPacked(text, conversation_id=self.conv)
+
+    @awareness.delivery_turn
+    def direct_prompt(self, text):
+        self.wire.clear()
+        draft = self.chat.context_window.HistoryDraft(
+            self.conv, [{"role": "user", "content": text}], None)
+        pack = self.chat.getResponsePacked(draft, self.timing)
+        return pack, draft
+
+    def system(self):
+        self.assertTrue(self.wire)
+        return "\n\n".join(m["content"] for m in self.wire[-1] if m["role"] == "system")
+
+    def state(self):
+        return json.loads(awareness.setting_path().read_text(encoding="utf-8"))
+
+    def pend_update(self):
+        self.say("First typed message")
+        self.commit = SHA_B
+        self.direct_prompt("Check for observations")
+        self.assertTrue(self.state()["pending_deltas"])
+
+    def test_b01_fitted_meaning_card_keeps_sidecar_memory_and_fixed_prefix(self):
+        self.memory_text = "LONG-TERM MEMORY: she likes the night train."
+        ask = "What can you do here?"
+        self.direct_prompt(ask)
+        plain_prefix = self.wire[-1][0]["content"].encode()
+        self.assertIn(self.memory_text, self.system())
+        self.vectors[ask] = [1.0]
+        with patch.object(awareness.meaning, "cached_vector", return_value=None):
+            self.direct_prompt(ask)
+        self.assertEqual(self.wire[-1][0]["content"].encode(), plain_prefix)
+        self.assertIn("Talk with the user across separate chats.", self.system())
+        self.assertIn(self.memory_text, self.system())
+        self.assertEqual(self.last_diagnostic.sidecar["status"], "ok")
+
+    def test_b02_typed_output_commits_and_acknowledges_exactly_once(self):
+        self.pend_update()
+        pack, user_id, _, _ = self.say("Ready for the next turn")
+        self.assertTrue(pack._awareness_token)
+        self.assertIn("maintenance update", self.system())
+        self.assertEqual([e["delivered_on"] for e in self.state()["journal"]], [{"reply_to": user_id}])
+        self.say("A different turn")
+        self.assertNotIn("maintenance update", self.system())
+        self.assertEqual(len(self.state()["journal"]), 1)
+
+    def test_b05_natural_touch_leaves_pending_update_for_typed_reply(self):
+        self.pend_update()
+        pending = self.state()["pending_deltas"]
+        self.mode = "touch"
+        self.chat.generate_touch_pack(self.conv, lambda prior=None: (1, "The user tapped your head.")
+                                      if prior is None else None, time.monotonic() + 30)
+        self.assertNotIn("maintenance update", self.system())
+        self.assertEqual(self.state()["pending_deltas"], pending)
+        self.mode = "typed"
+        self.say("Reply after the touch")
+        self.assertIn("maintenance update", self.system())
+        self.assertEqual(len(self.state()["journal"]), 1)
+
+    def test_b06_attachment_proactive_and_edit_use_no_pending_awareness(self):
+        self.pend_update()
+        pending = self.state()["pending_deltas"]
+
+        def attach():
+            ctx = self.memory.build_prompt_messages(conversation_id=self.conv, proactive=True)
+            return self.chat._attach_line(self.conv, ctx, "A picture arrived", self.timing)
+
+        def proactive():
+            ctx = self.memory.build_prompt_messages(conversation_id=self.conv)
+            run = self.chat._AsideRun()
+            self.chat._write_aside(run, "trains", ctx, self.conv, lambda *_: None)
+            self.assertIsNotNone(run.saved_id)
+
+        for name, outcome in (
+                ("attach", attach), ("aside", proactive),
+                ("edit", lambda: self.chat.voice_line_for_edit("A changed line", "Earlier question"))):
+            with self.subTest(name=name):
+                self.mode = name
+                self.wire.clear()
+                outcome()
+                self.assertNotIn("maintenance update", self.system())
+                self.assertEqual(self.state()["pending_deltas"], pending)
+                self.assertEqual(self.state()["journal"], [])
+
+    def test_b09_regeneration_replays_same_note_without_another_receipt(self):
+        self.pend_update()
+        _, user_id, _, _ = self.say("This answer can be regenerated")
+        journal = self.state()["journal"]
+        self.assertEqual(journal[0]["delivered_on"], {"reply_to": user_id})
+        delivered_text = awareness._note_text(journal)
+        self.wire.clear()
+        pack, _ = self.chat.regenerateReply(conversation_id=self.conv)
+        self.assertIn(delivered_text, self.system())
+        self.assertIsNone(pack._awareness_token)
+        self.assertEqual(self.state()["journal"], journal)
+
+    def test_b10_static_pack_does_not_consume_pending_update(self):
+        self.pend_update()
+        pending = self.state()["pending_deltas"]
+        self.mode = "static"
+        pack, *_ = self.say("A static response")
+        self.assertIn("maintenance update", self.system())
+        self.assertIsNone(pack._awareness_token)
+        self.assertEqual(self.state()["pending_deltas"], pending)
+        self.assertEqual(self.state()["journal"], [])
+        self.mode = "typed"
+        self.say("An actual response")
+        self.assertIn("maintenance update", self.system())
+        self.assertEqual(len(self.state()["journal"]), 1)
+
+    def test_b11_greeting_delivers_update_and_keeps_arrival_last(self):
+        self.pend_update()
+        self.mode = "greeting"
+        _, assistant_id, _ = self.chat.generate_greeting(conversation_id=self.conv)
+        self.assertIn("maintenance update", self.system())
+        self.assertNotIn(self.chat._RIGHT_NOW_LABEL, self.system())
+        self.assertEqual(self.wire[-1][-1]["role"], "user")
+        self.assertEqual(self.state()["journal"][0]["delivered_on"], {"greeting_group": assistant_id})
+        self.mode = "typed"
+        self.say("The first typed turn after greeting")
+        self.assertNotIn("maintenance update", self.system())
+        self.assertEqual(len(self.state()["journal"]), 1)
+
+    def test_b14_without_sidecar_vector_matchers_are_unknown_and_reply_stays_normal(self):
+        self.meaning_enabled = False
+        with patch.object(awareness.meaning, "is_self_awareness_ask") as ask, \
+                patch.object(awareness.meaning, "is_vital_signs_ask") as vital, \
+                patch.object(awareness.meaning, "capability_request") as guard:
+            pack, *_ = self.say("Tell me what your app can do")
+        self.assertEqual(pack.assistant_reply_ENG, self.line)
+        self.assertNotIn("Talk with the user across separate chats.", self.system())
+        for matcher in (ask, vital, guard):
+            matcher.assert_not_called()
+
+    def test_b18_japanese_and_chinese_self_asks_keep_malay_or_hindi_translation(self):
+        for display, prompt, line in (
+                ("ms", "このアプリでは何ができますか？", "Saya boleh membantu."),
+                ("hi", "你在这个应用里能做什么？", "मैं मदद कर सकती हूँ।")):
+            with self.subTest(display=display):
+                self.display, self.line = display, line
+                self.vectors[prompt] = [1.0]
+                pack, *_ = self.say(prompt)
+                note = self.wire[-1][-1]["content"]
+                self.assertIn("Talk with the user across separate chats.", note)
+                self.assertTrue(note.endswith(self.chat.reply_lang.tail_line()))
+                self.assertEqual(pack.assistant_reply_ENG, line)
+
+    def test_b21_fixed_prefix_stays_byte_identical_across_five_turns(self):
+        prefixes, starts = [], []
+        for text in ("first", "update", "ordinary", "system ask", "ordinary again"):
+            if text == "update":
+                self.commit = SHA_B
+            if text == "system ask":
+                self.vectors[text] = [1.0]
+            self.say(text)
+            prefixes.append(self.wire[-1][0]["content"].encode())
+            starts.append(self.chat._reply_prompt_start(self.chat._PACK_RULES, self.chat.NO_WEB_BLOCK))
+        self.assertEqual(prefixes, [prefixes[0]] * 5)
+        self.assertEqual(starts, [starts[0]] * 5)
+        self.assertIn(awareness.SELF_CARD.encode(), prefixes[0])
+
+    def test_b17_strain_uses_model_time_and_provider_with_existing_reply_form(self):
+        clock = SimpleNamespace(monotonic=lambda: self.mono)
+        self.override(self.chat, "time", new=clock)
+        self.override(self.api.timing, "line_ready")
+        self.override(self.api, "_register_speech")
+        self.override(self.api.summary_policy, "is_main_local_provider", new=lambda: self.local)
+        recall = self.fetch_memory
+
+        def tools_before_model(*args, **kwargs):
+            self.mono += 500
+            return recall(*args, **kwargs)
+
+        self.override(self.chat.cm_bridge, "fetch_memory_block", new=tools_before_model)
+
+        def observe_finished(pack, user_id, assistant_id, conv_id):
+            turn = SimpleNamespace(pack=pack, assistant_id=assistant_id, user_id=user_id, conv_id=conv_id,
+                                   wait_en=lambda **_: pack.assistant_reply_ENG)
+            self.assertEqual([event["phase"] for event in self.api._voice_first_events(
+                turn, {"voice_muted": True}, 0)], ["voice", "text"])
+
+        self.model_delay = awareness.STRAIN_S
+        observe_finished(*self.say("Slow tool phase, ordinary model phase"))
+        self.assertIsNone(awareness._signals(awareness.setting_path()).strain)
+        self.model_delay = awareness.STRAIN_S + 1
+        self.local = True
+        observe_finished(*self.say("Slow local model"))
+        self.say("A local reply following slow generation")
+        note = self.wire[-1][-1]["content"]
+        self.assertIn("local language support struggled", note)
+        self.assertNotIn("assistant_reply_ENG", note)
+        self.assertIn(self.chat._PLAIN_RULES_JA["content"], self.wire[-1][0]["content"])
+        self.now += timedelta(seconds=awareness.STRAIN_COOLDOWN_S + 1)
+        self.local, self.display = False, "ms"
+        observe_finished(*self.say("Slow cloud model"))
+        self.say("A cloud reply following slow generation")
+        note = self.wire[-1][-1]["content"]
+        self.assertIn("link to your remote language support was slow", note)
+        self.assertTrue(note.endswith(self.chat.reply_lang.tail_line()))
+
+    def test_b19_raising_awareness_hooks_leave_reply_greeting_and_speech_available(self):
+        self.say("Seed a normal turn")
+        failure = RuntimeError("optional hook failed")
+        for name in ("setting_path", "_begin_turn", "in_delivery_turn", "prepare_prompt",
+                     "observe_recall", "acknowledge", "_finish_turn"):
+            with self.subTest(hook=name), patch.object(awareness, name, side_effect=failure) as hook:
+                self.mode = "typed"
+                self.say("Keep answering")
+                self.assertNotIn("maintenance update", self.system())
+                self.mode = "greeting"
+                self.chat.generate_greeting(conversation_id=self.conv)
+                self.assertNotIn("maintenance update", self.system())
+                hook.assert_called()
+                self.assertIsNone(awareness._TURN.get())
+        self.mode = "typed"
+        self.commit = SHA_B
+        with patch.object(awareness, "reserve_note", side_effect=failure) as reserve:
+            self.say("A note cannot be reserved")
+            reserve.assert_called()
+            self.assertNotIn("maintenance update", self.system())
+        self.assertEqual(len(self.state()["pending_deltas"]), 1)
+        self.assertEqual(self.state()["journal"], [])
+
+        with patch.object(awareness, "note_sidecar_status", side_effect=failure) as sidecar:
+            self.say("Recall health could not be recorded")
+            sidecar.assert_called()
+        job = self.chat.reply_jobs.Job(self.conv, None, None, recovery=True)
+        with self.chat.reply_jobs.work(job), patch.object(awareness, "note_reply_outcome",
+                                                          side_effect=failure) as outcome:
+            user = self.chat._save_user_for_reply(self.conv, "A failed reply", None, None, None, None)
+            job.on_outcome("failed")
+            outcome.assert_called_once_with(self.conv, user, "failed")
+            self.assertEqual(self.memory.load_reply_outcome(self.conv, user), "failed")
+
+        pack, user_id, assistant_id, conv_id = self.say("An answer for speech")
+        turn = SimpleNamespace(pack=pack, assistant_id=assistant_id, user_id=user_id, conv_id=conv_id,
+                               wait_en=lambda **_: pack.assistant_reply_ENG)
+        with patch.object(awareness, "note_line_ready", side_effect=failure) as ready, \
+                patch.object(self.api, "_register_speech"):
+            self.assertEqual(len(list(self.api._voice_first_events(turn, {"voice_muted": True},
+                                                                   time.monotonic()))), 2)
+            ready.assert_called_once()
+        for name, chunks, expected in (("note_speech_success", [b"voice"], 200),
+                                       ("note_speech_failure", [], 502)):
+            with self.subTest(hook=name), patch.object(awareness, name, side_effect=failure) as speech, \
+                    patch.object(self.api, "streamVoiceChunks", return_value=(chunk for chunk in chunks)), \
+                    patch.object(self.api, "_voice_for_speech", return_value=(self.japanese, "ja")), \
+                    patch.object(self.api.voice_engine, "is_enabled", return_value=True):
+                self.api._speech_requests["ticket"] = (time.monotonic(), self.japanese, None)
+                response = self.client.get("/speech/ticket", buffered=True)
+                self.assertEqual(response.status_code, expected)
+                speech.assert_called_once()
+        with patch.object(awareness, "status", side_effect=failure):
+            self.assertEqual(self.client.get("/self-awareness/status").json, awareness.empty_status())
+
+    def budget_of_last_plan(self):
+        window = self.chat.context_window
+        history, schema = self.last_plan
+        return (window.REQUEST_FRAMING + sum(window.message_cost(m) for m in history.messages)
+                + (window.MESSAGE_FRAMING + window.count_text(json.dumps(schema, ensure_ascii=False))
+                   if schema else 0))
+
+    def test_tight_budget_holds_update_with_both_recall_blocks_and_no_lease(self):
+        self.pend_update()
+        self.memory_text, self.search_text = "LONG-TERM MEMORY: night train.", "CHAT RECALL: the tickets."
+        self.direct_prompt("Same prompt at a tighter budget")
+        budget = self.budget_of_last_plan()
+
+        def no_lease(*a, **k):
+            self.assertIsNone(awareness._signals(awareness.setting_path()).lease)
+            return self.invoke(*a, **k)
+
+        with patch.object(self.chat.context_window, "input_ceiling", return_value=budget), \
+                patch.object(self.chat, "_invoke_reply_model", side_effect=no_lease):
+            pack, _ = self.direct_prompt("Same prompt at a tighter budget")
+        self.assertIsNone(pack._awareness_token)
+        self.assertIn(self.memory_text, self.system())
+        self.assertIn(self.search_text, self.system())
+        self.assertNotIn("maintenance update", self.system())
+        self.assertEqual(self.last_diagnostic.search["outcome"], "hit")
+        self.say("The next turn has space")
+        self.assertIn("maintenance update", self.system())
+        self.assertEqual(len(self.state()["journal"]), 1)
+
+    def test_tight_budget_drops_only_transcript_recall_for_urgent_card(self):
+        self.memory_text = "LONG-TERM MEMORY: night train."
+        self.search_text = "CHAT RECALL: " + "The last conversation was about a train. " * 24
+        question = "What can you do here?"
+        self.direct_prompt(question)
+        budget = self.budget_of_last_plan()
+        self.vectors[question] = [1.0]
+        with patch.object(self.chat.context_window, "input_ceiling", return_value=budget), \
+                patch.object(awareness.meaning, "cached_vector", return_value=None):
+            self.direct_prompt(question)
+        self.assertIn(self.memory_text, self.system())
+        self.assertNotIn("CHAT RECALL:", self.system())
+        self.assertIn("Talk with the user across separate chats.", self.system())
+        self.assertEqual(self.last_diagnostic.search, {"outcome": "budget_skip"})
+        self.assertEqual(self.last_diagnostic.sidecar["status"], "ok")
+
+    def test_append_only_wire_is_separate_from_the_planned_history(self):
+        expected = {"role": "system", "content": "An older retained note."}
+        with patch.object(self.chat.prompt_reuse, "needs_append_only", return_value=True), \
+                patch.object(self.chat.prompt_reuse, "apply", side_effect=lambda _conv, wire, **_: [
+                    *wire, expected]), \
+                patch.object(self.chat, "_append_only_server", return_value=False):
+            _, draft = self.direct_prompt("A normal reply")
+        self.assertNotIn(expected, draft.last_history.messages)
+        self.assertEqual(draft.last_wire[-1], expected)
+
+    def test_cancelled_save_and_superseded_greeting_keep_the_lease_pending(self):
+        self.pend_update()
+
+        def cancel_before_save(*args, **kwargs):
+            self.assertIsNotNone(awareness._signals(awareness.setting_path()).lease)
+            self.invoke(*args, **kwargs)
+            raise self.chat.reply_jobs.Cancelled()
+
+        with patch.object(self.chat, "_invoke_reply_model", side_effect=cancel_before_save):
+            with self.assertRaises(self.chat.reply_jobs.Cancelled):
+                self.say("Cancelled mid-reply")
+        self.assertEqual(self.state()["journal"], [])
+        self.assertIsNone(awareness._signals(awareness.setting_path()).lease)
+        self.mode = "greeting"
+        with patch.object(self.memory, "append_greeting_if_quiet", return_value=None):
+            with self.assertRaises(self.chat.GreetingSuperseded):
+                self.chat.generate_greeting(conversation_id=self.conv)
+        self.assertIn("maintenance update", self.system())
+        self.assertEqual(self.state()["journal"], [])
+        self.assertIsNone(awareness._signals(awareness.setting_path()).lease)
+        self.mode = "typed"
+        self.say("A reply that reaches the user")
+        self.assertIn("maintenance update", self.system())
+        self.assertEqual(len(self.state()["journal"]), 1)

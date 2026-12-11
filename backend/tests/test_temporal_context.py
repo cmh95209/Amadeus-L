@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 import importlib.util
 from pathlib import Path
 import tempfile
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -100,9 +101,14 @@ class TemporalContextTests(unittest.TestCase):
             # must not fire a real HTTP save, and a live sidecar on a dev
             # machine must not ingest test turns.
             scope = {'store': store, 'AmadeusPack': object, 'getResponsePacked': respond,
+                     'time': time,
                      'context_window': store.window, '_llm_module': SimpleNamespace(),
                      'prompt_reuse': SimpleNamespace(needs_append_only=lambda *a: False),
                      'reply_jobs': reply_jobs,
+                     'self_awareness': SimpleNamespace(
+                         delivery_turn=lambda fn: fn, safe_call=lambda hook, *a: hook(*a),
+                         acknowledge=lambda *a: None,
+                         note_reply_outcome=lambda *a: None, log_failure=lambda: None),
                      '_is_local': lambda client: False,
                      'maybe_schedule_trust_rescore': lambda: None,
                      '_note_reply_feelings': lambda: None,

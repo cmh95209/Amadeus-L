@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT))
 import memory as store
 import cross_tab
 import context_window as window
+from self_awareness import SELF_CARD
 import transcript_vector_index as vectors
 
 
@@ -697,7 +698,7 @@ class PromptRecallTests(_Base):
 
         with patch.object(cross_tab.moment, "direct_question", return_value=True):
             local = window.plan_history(self._build(chat, draft, query, right_now=False), draft, 6000)
-        self.assertTrue(local.messages[0]["content"].startswith("PERSONALITY\n\nVOICE\n\nRULES"))
+        self.assertTrue(local.messages[0]["content"].startswith(f"PERSONALITY\n\nVOICE\n\n{SELF_CARD}\n\nRULES"))
         self.assertLess(local.messages[0]["content"].index("CLOSENESS"),
                         local.messages[0]["content"].index("November 14"))
         self.assertTrue(local.messages[0]["content"].endswith("TIMING"))

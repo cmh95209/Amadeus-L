@@ -150,6 +150,7 @@ class PromptOrderTests(unittest.TestCase):
             for p in _voice_patches():
                 stack.enter_context(p)
             return "\n\n".join(["PERSONALITY", ja_voice.build_voice_rules()["content"],
+                                chat.self_awareness.SELF_CARD,
                                 rules["content"], chat.NO_WEB_BLOCK["content"],
                                 chat.cross_tab.RECALL_INSTRUCTION])
 
@@ -175,6 +176,33 @@ class PromptOrderTests(unittest.TestCase):
 
 class RightNowNoteTests(PromptOrderTests):
     right_now = True
+
+    def test_awareness_stays_before_timing_when_optional_context_is_removed(self):
+        context = window.HistoryDraft(1, [{"role": "user", "content": "hi"}], None)
+        optional = {"role": "system", "content": "OPTIONAL", "_window_optional": True}
+        timing = {"role": "system", "content": "TIMING 10:00"}
+        request = mock.Mock()
+        request.resolve.return_value = chat.self_awareness.PromptNote("AWARENESS")
+        with mock.patch.object(chat.cross_tab, "catch_up_block", return_value=None), \
+                mock.patch.object(store, "load_default_personality_messages", return_value=[_PERSONALITY]), \
+                mock.patch.object(ja_voice, "build_voice_rules", return_value=_PERSONALITY), \
+                mock.patch.object(ja_voice, "build_closeness_context", return_value={
+                    "role": "system", "content": "CLOSENESS"}), \
+                mock.patch.object(stats, "load_stat", return_value=50), \
+                mock.patch.object(stats, "record_trust_peak", return_value=50), \
+                mock.patch.object(chat.feelings, "feelings_line", return_value=""), \
+                mock.patch.object(chat.concerns, "prompt_line", return_value=""), \
+                mock.patch.object(chat, "_append_only_server", return_value=False):
+            messages = chat._ordered_prompt(
+                _PERSONALITY, _PERSONALITY,
+                [optional, {"_window_awareness": request}, timing], context, right_now=True)
+        self.assertNotIn("AWARENESS", messages[-1]["content"])
+        wire = window.provider_messages([*messages[:-1], window._without_optional(messages[-1])])
+        baseline = window.PromptHistory(1, wire, ())
+        history = chat._fit_awareness(baseline, messages, messages[-1]["_window_awareness"],
+                                      12000, None, None)
+        text = history.messages[-1]["content"]
+        self.assertEqual(text, chat._RIGHT_NOW_LABEL + "CLOSENESS\n\nAWARENESS\n\nTIMING 10:00")
 
     def _check(self, fn, rules):
         one, two = self._two_turns(fn)

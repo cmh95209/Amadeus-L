@@ -9,11 +9,30 @@ voice_gate remembers every voice line a test hands out for 30 s. Left over,
 those lines make the next test in the same process look "voice busy", so
 background work that waits for quiet (summary clean-up) stalls. Each test
 starts and ends with no voice lines pending.
+
+Tests with an unpatched store get a temporary self-awareness path.
 """
+from pathlib import Path
+
 import pytest
 
 import prompt_reuse
 import voice_gate
+
+
+@pytest.fixture(autouse=True)
+def _isolate_self_awareness(monkeypatch, tmp_path):
+    import self_awareness
+
+    root = Path(__file__).resolve().parents[2]
+    live_paths = {root / "backend" / "data", root / "data"}
+    setting_path = self_awareness.setting_path
+
+    def test_path():
+        path = setting_path()
+        return tmp_path / path.name if path.parent.resolve() in live_paths else path
+
+    monkeypatch.setattr(self_awareness, "setting_path", test_path)
 
 
 @pytest.fixture(autouse=True)

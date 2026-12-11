@@ -1,11 +1,10 @@
 # Changelog
 
-## v3.5.0b — Installer repair and faster message editing — December 2026
+## v3.5.0b — Installer and faster editing fixes — December 2026
 
 **Fixes:**
-- The installer and updater now name any file that blocks an update, and repair files left behind by an interrupted update instead of stopping.
-- Editing her message is faster and no longer gets stuck; a saved edit is never replaced by an older one.
-- Picture descriptions you are waiting on come back faster.
+- Fixed an issue where the Windows installer would not proceed if the user previously had an interrupted update.
+- Editing Amadeus' messages and picture descriptions is now faster on Google models (Vertex and Gemini).
 
 ## v3.5.0a — Built-in model web search fix — December 2026
 

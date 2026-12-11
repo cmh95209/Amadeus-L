@@ -8,6 +8,7 @@ import llm as _llm_module
 from pydantic import BaseModel, Field, PrivateAttr
 from typing import Optional
 from langchain_core.utils.function_calling import convert_to_openai_tool
+import json
 import re
 import threading
 import unicodedata
@@ -16,6 +17,7 @@ import concurrent.futures
 import difflib
 import inspect
 from contextvars import copy_context
+from dataclasses import replace
 from datetime import datetime
 from urllib.parse import urlsplit
 import concerns
@@ -40,6 +42,7 @@ import live_lookup
 import prompt_reuse
 import reply_lang
 import meaning
+import self_awareness
 import reply_errors
 import reply_jobs
 import recall_diag
@@ -129,6 +132,9 @@ def get_raw_memory():
 
 class AmadeusPack(BaseModel):
     _verbatim_message_ids: tuple[int, ...] = PrivateAttr(default=())
+    _awareness_token: str | None = PrivateAttr(default=None)
+    _static_line: bool = PrivateAttr(default=False)
+    _model_elapsed_s: float | None = PrivateAttr(default=None)
 
     @property
     def verbatim_message_ids(self) -> tuple[int, ...]:
@@ -3015,11 +3021,14 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     ceiling = context_window.input_ceiling(
         limits, configured or default, context_window.reply_allowance(core, options))
     encoding = context_window.encoding_for(core)
+    schema = options.get("tools") or options.get("response_format")
     while True:
         history = context_window.plan_history(
-            messages, owner, ceiling, schema=options.get("tools") or options.get("response_format"),
-            encoding=encoding, builtin=builtin,
-        )
+            messages, owner, ceiling, schema=schema, encoding=encoding, builtin=builtin)
+        awareness = next((m["_window_awareness"] for m in messages
+                          if "_window_awareness" in m), None)
+        if awareness:
+            history = _fit_awareness(history, messages, awareness, ceiling, schema, encoding)
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Reply expired")
         updated = refresh() if refresh else None
@@ -3031,17 +3040,49 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     if not builtin and prompt_reuse.needs_append_only(
             str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
         wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
+    started = time.monotonic()
     reply = _invoke_reply_model(client, wire, abort_check=abort_check)
+    owner.last_model_elapsed_s = time.monotonic() - started
     reply_jobs.remaining()
     owner.last_history = history
+    owner.last_wire = wire
     return reply
 
 
-def _with_prompt_ids(pack, messages):
+def _with_prompt_ids(pack, messages, awareness=None):
     owner = context_window.prompt_owner(messages)
     if owner is not None and owner.last_history is not None:
         pack._verbatim_message_ids = owner.last_history.verbatim_message_ids
+        planned = owner.last_history.messages
+        wire = getattr(owner, "last_wire", None) or planned
+    else:
+        planned = wire = messages
+    _mark_awareness_delivery(pack, messages, planned, wire, awareness, owner)
     return pack
+
+
+def _prompt_result(owner):
+    if owner is not None:
+        return owner.last_history, getattr(owner, "last_wire", None), getattr(owner, "last_model_elapsed_s", None)
+    return None
+
+
+def _restore_prompt_result(owner, result):
+    if owner is not None:
+        owner.last_history, owner.last_wire, owner.last_model_elapsed_s = result or (None, None, None)
+
+
+@self_awareness.fail_soft()
+def _mark_awareness_delivery(pack, messages, planned, wire, awareness, owner):
+    pack._model_elapsed_s = getattr(owner, "last_model_elapsed_s", None)
+    if awareness is None:
+        slot = next((m["_window_awareness"] for m in messages if "_window_awareness" in m), None)
+        awareness = slot[1].note if slot else None
+    if awareness and awareness.token and not getattr(pack, "_static_line", False) and all(
+            any(m.get("role") == "system" and awareness.delivered_text in m["content"]
+                for m in prompt if isinstance(m.get("content"), str))
+            for prompt in (planned, wire)):
+        pack._awareness_token = awareness.token
 
 
 _PLAIN_LABEL = re.compile(r"^\s*(?:JA|JP|Japanese|日本語|Amadeus|アマデウス)\s*[:：]\s*", re.I)
@@ -3472,7 +3513,8 @@ def _identity_prompt_blocks():
     if voice_rules["content"].startswith("VOICE /"):
         voice_rules = {**voice_rules, "_window_required_content":
                        voice_rules["content"].partition("\n\n")[0]}
-    return store.load_default_personality_messages() + [voice_rules]
+    return store.load_default_personality_messages() + [
+        voice_rules, {"role": "system", "content": self_awareness.SELF_CARD}]
 
 
 def _reply_prompt_start(rules_block, web_block):
@@ -3543,11 +3585,123 @@ def _optional_context(block):
     return [{**block, "_window_optional": True}] if block else []
 
 
+def _awareness_block(note):
+    return [{"role": "system", "content": note.text}] if note.text else []
+
+
+class _ReplyAwareness:
+    def __init__(self, draft, conversation, text, web, *, note=None):
+        self.draft = draft
+        self.conversation = conversation
+        self.text = text
+        self.web = web
+        self.note = note
+
+    @self_awareness.fail_soft(self_awareness.PromptNote())
+    def resolve(self):
+        if self.note is None:
+            memory = self.draft.reply_memory
+            search = self.draft.reply_recall
+            vector = meaning.cached_vector(self.text)
+            if vector is None and memory is not None:
+                vector = getattr(memory, "typed_vector", None)
+            if vector is None and search is not None and not self.draft.turn_caption:
+                embedded = getattr(getattr(search, "semantic", None), "embedded", None)
+                vector = embedded[1] if embedded else None
+            user = next((m for m in reversed(self.draft) if m["role"] == "user"), {})
+            answering = (user.get("_window_ids") or (None,))[-1]
+            self.note = self_awareness.prepare_prompt(
+                conversation=self.conversation, group={"reply_to": answering},
+                timeout=reply_timeout, web=self.web, user_text=self.text, vector=vector,
+                reserve=False)
+        return self.note
+
+
+@self_awareness.fail_soft([])
+def _reply_awareness_block(draft, conversation, text, web=False):
+    if isinstance(draft, context_window.HistoryDraft) and self_awareness.in_delivery_turn():
+        return [{"role": "system", "_window_awareness": _ReplyAwareness(draft, conversation, text, web)}]
+    return []
+
+
+@self_awareness.fail_soft(lambda history, *_args, **_kwargs: history)
+def _fit_awareness(history, messages, slot, ceiling, schema, encoding):
+    """Plan recall once, then add what fits without sacrificing long-term memory."""
+    request = slot[1]
+    note = request.resolve()
+    if not note.text:
+        return history
+    fitted = _add_awareness_to_history(history, messages, slot, ceiling, schema, encoding, note.text)
+    if fitted is history:  # Optional assembly failed.
+        return history
+    if fitted is not None:
+        if not note.event_ids or note.token:
+            return fitted
+        reserved = self_awareness.reserve_note(note, reply_timeout)
+        if reserved.token:
+            request.note = reserved
+            return fitted
+    if note.card:
+        # A direct question about her system outranks transcript search only.
+        with_card = _add_awareness_to_history(
+            history, messages, slot, ceiling, schema, encoding, note.card)
+        if with_card is None and history.pre_search is not None:
+            without_search = history.without_search()
+            with_card = _add_awareness_to_history(
+                without_search, messages, slot, ceiling, schema, encoding, note.card)
+            if with_card is without_search:
+                return history
+        if with_card is not None:
+            return with_card
+    return history
+
+
+@self_awareness.fail_soft(lambda history, *_args, **_kwargs: history)
+def _add_awareness_to_history(history, messages, slot, ceiling, schema, encoding, text):
+    """Use the already rendered recall when the complete required note fits."""
+    index = next(i for i, m in enumerate(messages) if m.get("_window_awareness") is slot)
+    original = messages[index]
+    full = original.get("_window_bases", (original["content"],))[0]
+    suffix = full[slot[0]:]
+    wire = list(history.messages)
+    target = 0 if index == 0 else next(
+        (i for i, m in enumerate(wire) if m["role"] == "system"
+         and isinstance(m.get("content"), str) and m["content"].startswith(_RIGHT_NOW_LABEL)), None)
+    if target is None or not suffix:
+        return None
+    content = wire[target]["content"]
+    offset = content.rfind(suffix)
+    if offset < 0:
+        return None
+    changed, _ = context_window._splice_at(content, offset, text)
+    offline = context_window.cached_encoding(encoding)
+    local_tokenizer = isinstance(encoding, context_window._LocalTokenizer)
+    if not local_tokenizer:
+        wire[target] = {**wire[target], "content": changed}
+    cost = context_window.REQUEST_FRAMING + sum(context_window.message_cost(m, offline) for m in wire)
+    if schema:
+        cost += (context_window.count_text(json.dumps(schema, ensure_ascii=False), offline)
+                 + context_window.MESSAGE_FRAMING)
+    if local_tokenizer:
+        # Bound the added tokens by their bytes and reuse the baseline counts.
+        # The awareness feature never sends its own tokenizer request.
+        cost += context_window.byte_tokens(changed) - context_window.byte_tokens(content)
+        wire[target] = {**wire[target], "content": changed}
+    if cost <= ceiling:
+        return replace(history, messages=wire)
+    return None
+
+
 def _prompt_block(blocks, prefix=""):
     kept = []
     mem_slot = None
     recall_slot = None
+    awareness_slot = None
     for block in blocks:
+        if "_window_awareness" in block:
+            before = prefix + "\n\n".join(m.get("content", "") for m in kept)
+            awareness_slot = (len(before), block["_window_awareness"])
+            continue
         if "_window_memory" in block and mem_slot is None:
             before = prefix + "\n\n".join(m.get("content", "") for m in kept)
             req_before = prefix + "\n\n".join(
@@ -3568,6 +3722,8 @@ def _prompt_block(blocks, prefix=""):
         m.get("_window_required_content", m.get("content", "")) for m in kept
         if not m.get("_window_optional"))
     block = {"role": "system", "content": full}
+    if awareness_slot is not None:
+        block["_window_awareness"] = awareness_slot
     if mem_slot is not None:
         block["_window_memory"] = (mem_slot[0], mem_slot[2])
         block["_window_required_memory_offset"] = mem_slot[1]
@@ -3641,7 +3797,9 @@ def _emit_recall_diag(context, conversation_id):
     if diag is None:
         return None
     search = getattr(context, "reply_recall", None)
-    if search is not None and getattr(search, "last_diag", None) is not None:
+    if getattr(context.last_history, "search_dropped", False):
+        diag.search = {"outcome": "budget_skip"}
+    elif search is not None and getattr(search, "last_diag", None) is not None:
         diag.search = dict(search.last_diag)
     elif diag.search is None:
         diag.search = {"outcome": "off"}
@@ -3704,6 +3862,7 @@ class _ReplyMemory:
         self.query = query
         self.draft = draft
         self.cache = {}
+        self.typed_vector = None
 
     def block(self, ids, verbatim_since, wire, *, available=None, existing_cost=None,
               fits=None, count=None, builtin=False):
@@ -3754,6 +3913,9 @@ class _ReplyMemory:
         embedded_text = meta.get("query_embedded_text")
         if embedded_text is None:
             embedded_text = self.query
+        self.typed_vector = meta.get("typed_query_vector")
+        if self.typed_vector is None and not (cap_query or fu_query):
+            self.typed_vector = vec
         search = getattr(self.draft, "reply_recall", None)
         if fp and vec and search is not None and hasattr(search, "seed_vector"):
             seed_kwargs = {"query_text": embedded_text}
@@ -3773,6 +3935,7 @@ class _ReplyMemory:
             if cap_status in ("ok", "timeout"):
                 sidecar_diag["caption_status"] = cap_status
             diag.sidecar = sidecar_diag
+            self_awareness.safe_call(self_awareness.observe_recall, diag.sidecar.get("status"))
         if block is not None and fits is not None and not fits(block["content"]):
             content = block["content"]
             label = getattr(cm_bridge, "_SECTION_LABEL", "")
@@ -3863,7 +4026,7 @@ def _honest_search_failure_pack(weather: bool = False, cause=None, detail: str =
     pipeline."""
     reply_errors.note_failure("weather" if weather else "search", cause, detail)
     if weather:
-        return AmadeusPack(
+        pack = AmadeusPack(
             assistant_reply_JPS=(
                 "天気データはきちんと取れたんだけど、返事をまとめるところで"
                 "途中で止まってしまったみたい。一時的な不具合だと思うの。"
@@ -3875,16 +4038,19 @@ def _honest_search_failure_pack(weather: bool = False, cause=None, detail: str =
                 "me again?"
             ),
         )
-    return AmadeusPack(
-        assistant_reply_JPS=(
-            "今は検索を最後までできなかったの。たぶん一時的な不具合だと思うわ。"
-            "少し待ってから、もう一度聞いてくれる？"
-        ),
-        assistant_reply_ENG=(
-            "I couldn't actually finish the search this time. It's probably a "
-            "temporary glitch, could you ask me again in a moment?"
-        ),
-    )
+    else:
+        pack = AmadeusPack(
+            assistant_reply_JPS=(
+                "今は検索を最後までできなかったの。たぶん一時的な不具合だと思うわ。"
+                "少し待ってから、もう一度聞いてくれる？"
+            ),
+            assistant_reply_ENG=(
+                "I couldn't actually finish the search this time. It's probably a "
+                "temporary glitch, could you ask me again in a moment?"
+            ),
+        )
+    pack._static_line = True
+    return pack
 
 
 # Gemma 4 can write its native tool-call syntax as TEXT inside a field of an
@@ -3942,13 +4108,15 @@ def _honest_plain_failure_pack(detail: str = "") -> "AmadeusPack":
     API call on the apology would be wrong. Same idiom as the search-failure
     line above. Also notes the failure (see _honest_search_failure_pack)."""
     reply_errors.note_failure("unusable", None, detail)
-    return AmadeusPack(
+    pack = AmadeusPack(
         assistant_reply_JPS=_PLAIN_FAILURE_JPS,
         assistant_reply_ENG=(
             "I got tangled up in my own words there. Could you give me a "
             "moment and ask me again?"
         ),
     )
+    pack._static_line = True
+    return pack
 
 
 # --- Repetition-loop guard ------------------------------------------------------
@@ -4374,12 +4542,14 @@ def _claims_lookup(pack: "AmadeusPack") -> bool:
 
 
 def _honest_no_lookup_pack() -> "AmadeusPack":
-    return AmadeusPack(
+    pack = AmadeusPack(
         assistant_reply_JPS=("ごめんなさい、今のは実際に調べた答えじゃなかったわ。"
                              "何を調べてほしいか言ってくれたら、ちゃんと検索するから。"),
         assistant_reply_ENG=("Sorry - that wasn't from an actual search. Tell me what "
                              "you'd like me to look up, and I'll really search for it."),
     )
+    pack._static_line = True
+    return pack
 
 
 def _pretend_lookup_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
@@ -4531,10 +4701,10 @@ def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
     owner = context_window.prompt_owner(messages)
     for guard in (_web_on_false_refusal_net, _weather_retry, _pretend_lookup_net, _tense_net):
         reply_jobs.check_cancelled()
-        previous_history = owner.last_history if owner is not None else None
+        previous_prompt = _prompt_result(owner)
         corrected = guard(pack, llm, messages)
         if owner is not None and corrected is pack:
-            owner.last_history = previous_history
+            _restore_prompt_result(owner, previous_prompt)
         pack = corrected
         if guard is _weather_retry:
             pack = _made_up_weather_net(pack, messages)
@@ -4610,7 +4780,7 @@ def _made_up_weather_net(pack: "AmadeusPack", messages) -> "AmadeusPack":
     if not _made_up_weather(pack, messages):
         return pack
     print("[Amadeus] Web ON: weather figures with no lookup this turn - honest line.")
-    return AmadeusPack(
+    fallback = AmadeusPack(
         assistant_reply_JPS=("ごめんなさい、今は天気をちゃんと調べられていなかったの。"
                              "適当な数字は言いたくないわ。どこの天気か、街の名前を入れて"
                              "もう一度聞いてくれたら、最新の予報を確認するから。"),
@@ -4618,6 +4788,8 @@ def _made_up_weather_net(pack: "AmadeusPack", messages) -> "AmadeusPack":
                              "I don't want to give you made-up numbers. Ask me again with "
                              "the town's name and I'll check the live forecast."),
     )
+    fallback._static_line = True
+    return fallback
 
 
 # =============================================================================
@@ -5038,7 +5210,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
     last_plain = ""
     initial_reply = None
     owner = context_window.prompt_owner(messages)
-    last_plain_history = None
+    last_plain_prompt = None
     search_ran = False
 
     # ---- Route the message: LLM triage, keyword fallback -----------------
@@ -5261,7 +5433,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 _log_lookup_choice(reply, [])
                 last_plain = _strip_thinking(raw_text)
                 initial_reply = reply if decision == 0 else None
-                last_plain_history = owner.last_history if owner is not None else None
+                last_plain_prompt = _prompt_result(owner)
                 break
 
         _log_lookup_choice(reply, calls)
@@ -5485,7 +5657,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
     if not candidate:
         candidate = last_plain
         if owner is not None:
-            owner.last_history = last_plain_history
+            _restore_prompt_result(owner, last_plain_prompt)
     if not candidate.strip():
         # Live data (weather/search) was in the context, the fast path never
         # captured plain text, and the final call produced nothing even after
@@ -5976,6 +6148,7 @@ def _greeting_timing_log_line(kind: str, conversation_id, situation,
 #       situation-safe line as the last resort; the shipped line is STORED
 #       as an assistant message; returns (pack, assistant_id, conversation_id).
 #       Raises on total failure so the /greet route can report it cleanly.
+@self_awareness.delivery_turn
 def generate_greeting(mode: str = "startup",
                       conversation_id: int | None = None,
                       previous_conversation_id: int | None = None,
@@ -6183,6 +6356,11 @@ def generate_greeting(mode: str = "startup",
         memory_block = cm_bridge.fetch_memory_block(conversation_id)
     except Exception:
         memory_block = None
+    awareness = self_awareness.safe_call(
+        self_awareness.prepare_prompt, fallback=self_awareness.PromptNote(),
+        conversation=conversation_id, group={"greeting_group": group} if group else {},
+        timeout=reply_timeout, web=None, greeting=mode, reserve=False)
+    awareness_request = _ReplyAwareness(None, conversation_id, "", False, note=awareness)
 
     # Servers like NInfer reject tool_choice="auto" when the prompt has NO
     # user turn at all ("no user query found in chat messages") - which is
@@ -6196,6 +6374,14 @@ def generate_greeting(mode: str = "startup",
     def _greeting_call(client, arrival_line):
         ctx = store.build_prompt_messages(
             exclude_ids=exclude_ids, conversation_id=conversation_id, proactive=True)
+        if isinstance(ctx, context_window.HistoryDraft) and awareness.text:
+            awareness_block = [{"role": "system", "_window_awareness": awareness_request}]
+            unbudgeted_awareness = None
+        else:
+            unbudgeted_awareness = self_awareness.safe_call(
+                self_awareness.reserve_note, awareness, reply_timeout,
+                fallback=self_awareness.PromptNote())
+            awareness_block = _awareness_block(unbudgeted_awareness)
         # Cloud form, reader of another language: the reminder ends the
         # arrival line (the end of the prompt; reply_lang).
         if not _is_local(client):
@@ -6211,6 +6397,7 @@ def generate_greeting(mode: str = "startup",
             NO_WEB_BLOCK,
             [instruction]
             + _optional_context(memory_block)
+            + awareness_block
             + [store.load_internal_context(is_greeting=True,
                                            conversation_id=conversation_id,
                                            is_return=not switch,
@@ -6224,7 +6411,8 @@ def generate_greeting(mode: str = "startup",
             # Local model: plain Japanese line + translated English line. An
             # unusable line raises, so the bounded retry below applies.
             jps = _plain_jps(client, messages)
-            return _with_prompt_ids(_plain_display_pack(jps, _voice_first_context_lines(ctx)), messages)
+            return _with_prompt_ids(_plain_display_pack(jps, _voice_first_context_lines(ctx)),
+                                    messages, unbudgeted_awareness)
         # The same forced-pack call the normal reply path uses: _invoke_forced
         # auto-retries with tool_choice="auto" when the server rejects the
         # forced choice (NInfer does - documented, harmless), and the parse
@@ -6236,7 +6424,7 @@ def generate_greeting(mode: str = "startup",
         calls = getattr(reply, "tool_calls", None) or []
         if calls and calls[0].get("name") == "AmadeusPack":
             try:
-                return _with_prompt_ids(_pack_from_args(calls[0].get("args")), messages)
+                return _with_prompt_ids(_pack_from_args(calls[0].get("args")), messages, unbudgeted_awareness)
             except ValueError as e:
                 # A clipped forced tool call can decode to NOTHING - the same
                 # shape the normal reply path logs with this signal.
@@ -6252,16 +6440,17 @@ def generate_greeting(mode: str = "startup",
             if len(cleaned) >= 40 and _repetition_cut(cleaned) is None:
                 print("[Amadeus] Greeting returned a repetition loop - cut "
                       "out, salvaging the clean part.")
-                return _with_prompt_ids(_salvage_plain_text(cleaned, client), messages)
+                return _with_prompt_ids(_salvage_plain_text(cleaned, client), messages, unbudgeted_awareness)
             print("[Amadeus] Greeting returned a repetition loop - no "
                   "clean part; honest fallback.")
             return _honest_plain_failure_pack("repetition loop")
         print("[Amadeus] Greeting returned no AmadeusPack; salvaging plain text.")
-        return _with_prompt_ids(_salvage_plain_text(raw, client), messages)
+        return _with_prompt_ids(_salvage_plain_text(raw, client), messages, unbudgeted_awareness)
 
     def _out(p: "AmadeusPack") -> "AmadeusPack":
         final = _finalize(p, _reply_llm())
         final._verbatim_message_ids = p.verbatim_message_ids
+        final._awareness_token = getattr(p, "_awareness_token", None)
         return final
 
     llm = _reply_llm()
@@ -6343,6 +6532,8 @@ def generate_greeting(mode: str = "startup",
     except GreetingSuperseded:
         print("[Amadeus] Greeting dropped - the user spoke first.")
         raise
+    self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
+                             {"greeting_group": group or assistant_id})
     print("[Amadeus] Greeting generated and stored (assistant id %d)." % assistant_id)
     return pack, assistant_id, conv_id
 
@@ -6556,6 +6747,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         + _optional_context(lookup_index)
         + _optional_context(picture_index)
         + ([link_note] if link_note else [])
+        + _reply_awareness_block(message_context, picture_conv, last_user, web=web_on)
         + [internal_context if internal_context is not None else store.load_internal_context(
             conversation_id=picture_conv)],
         message_context,
@@ -6570,8 +6762,11 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
     def _out(p: "AmadeusPack") -> "AmadeusPack":
         # Every reply goes through the output guards; the web-off honesty net
         # applies only when the search tool really is off this turn.
+        static_line = getattr(p, "_static_line", False)
         p = _finalize(p, llm)
-        return _with_prompt_ids(_web_off_honesty_net(p) if not web_on else p, messages)
+        final = _web_off_honesty_net(p) if not web_on else p
+        final._static_line = static_line or final is not p
+        return _with_prompt_ids(final, messages)
 
     def _attempt(client):
         if web_on:
@@ -6684,7 +6879,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                 print("[Amadeus] Reply stalled on a check promise - finishing with "
                       "one bounded follow-up.")
                 owner = context_window.prompt_owner(messages)
-                previous_history = owner.last_history if owner is not None else None
+                previous_prompt = _prompt_result(owner)
                 finish_convo = list(messages) + [
                     {"role": "assistant",
                      "content": _strip_thinking(raw).strip()},
@@ -6718,7 +6913,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                     print("[Amadeus] Check-promise follow-up failed; serving the "
                           "original line:", repr(e3))
                 if owner is not None:
-                    owner.last_history = previous_history
+                    _restore_prompt_result(owner, previous_prompt)
             print("[Amadeus] Forced pack call returned no AmadeusPack; salvaging plain text.")
             return _out(_salvage_plain_text(raw, llm))
     finally:
@@ -6744,7 +6939,7 @@ _UNFETCHED_REPLY_MEMORY = object()
 
 def _conversation_reply_prompt(rules, message_context, picture_conv, internal_context=None,
                                *, memory_block=_UNFETCHED_REPLY_MEMORY, unstored_user=False,
-                               lang_tail=False):
+                               lang_tail=False, awareness=False):
     """Compose a tool-free reply prompt using the chat history and recall budget."""
     last_user = next(
         (m.get("content", "") for m in reversed(message_context) if m.get("role") == "user"),
@@ -6763,6 +6958,8 @@ def _conversation_reply_prompt(rules, message_context, picture_conv, internal_co
         + _optional_context(memory_block)
         + _optional_context(found)
         + _optional_context(picture_index)
+        + (_reply_awareness_block(message_context, picture_conv, last_user)
+           if awareness and not unstored_user else [])
         + [internal_context if internal_context is not None else store.load_internal_context(
             conversation_id=picture_conv)],
         message_context,
@@ -6790,7 +6987,8 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
             "Understand the user in whichever language they write. Use Japanese grammar and wording "
             "throughout the voice line, even if the user's language shares characters with Japanese. "
             "The user's display language is handled in a separate translation.\n\n" + rules["content"])}
-    messages = _conversation_reply_prompt(rules, message_context, picture_conv, internal_context)
+    messages = _conversation_reply_prompt(rules, message_context, picture_conv, internal_context,
+                                          awareness=True)
 
     def _attempt(client):
         # The client carries her replies' Reasoning level; call 2 (the English
@@ -6810,12 +7008,12 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
         # the spoken line. The English field stays empty either way - the
         # backfill translates the line she actually speaks, so UI and history
         # always agree.
-        pack = _web_off_honesty_net(
-            AmadeusPack(assistant_reply_JPS=_ensure_japanese_jps(jps, llm),
-                        assistant_reply_ENG=""))
-        return _with_prompt_ids(
-            AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG=""),
-            messages)
+        spoken = AmadeusPack(assistant_reply_JPS=_ensure_japanese_jps(jps, llm),
+                             assistant_reply_ENG="")
+        pack = _web_off_honesty_net(spoken)
+        final = AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG="")
+        final._static_line = pack is not spoken
+        return _with_prompt_ids(final, messages)
 
     try:
         if plain:
@@ -6896,7 +7094,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                 # Same bounded finish-the-line follow-up as the single-call path.
                 print("[Amadeus] Voice-first: reply stalled on a check promise - finishing with one bounded follow-up.")
                 owner = context_window.prompt_owner(messages)
-                previous_history = owner.last_history if owner is not None else None
+                previous_prompt = _prompt_result(owner)
                 finish_convo = list(messages) + [
                     {"role": "assistant", "content": _strip_thinking(raw).strip()},
                     {"role": "user",
@@ -6925,7 +7123,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                 except Exception as e3:
                     print("[Amadeus] Voice-first: check-promise follow-up failed; serving the original line:", repr(e3))
                 if owner is not None:
-                    owner.last_history = previous_history
+                    _restore_prompt_result(owner, previous_prompt)
             print("[Amadeus] Voice-first: forced call returned no AmadeusReply; salvaging plain text.")
             return _out(_salvage_jps_plain_text(raw, llm))
     finally:
@@ -7088,7 +7286,12 @@ def _save_user_for_reply(conv, user_message, attachment_ids, client, request_id,
         user_id = save_user()
         # The job becomes cancellable once its attachments are claimed.
         job.anchor_id = user_id
-        job.on_outcome = lambda outcome: store.mark_reply_outcome(conv, user_id, outcome)
+
+        def save_outcome(outcome):
+            store.mark_reply_outcome(conv, user_id, outcome)
+            self_awareness.safe_call(self_awareness.note_reply_outcome, conv, user_id, outcome)
+
+        job.on_outcome = save_outcome
         return user_id
 
 
@@ -7113,6 +7316,7 @@ def _recoverable_reply():
     return job is not None and job.recovery
 
 
+@self_awareness.delivery_turn
 def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=None,
                     client=None, request_id=None, existing_user_id=None):
     # Snapshot the previous turn before the new message becomes the latest one.
@@ -7142,6 +7346,8 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
             japanese=pack.assistant_reply_JPS, reply_to=user_id,
             expected_question=user_message if existing_user_id is not None or _recoverable_reply() else None,
         ))
+        self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
+                                 {"reply_to": user_id})
     except reply_jobs.Cancelled:
         close_aside()
         raise
@@ -7518,6 +7724,7 @@ def retranslate_message(message_id: int) -> str:
 #   row; the returned turn's wait_en() publishes it to the route
 # - on call-1 failure the user turn is removed (the memory stays clean) and
 #   the exception propagates, exactly like getOutputPacked
+@self_awareness.delivery_turn
 def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, conversation_id=None,
                               client=None, request_id=None, job=None, existing_user_id=None) -> VoiceFirstTurn:
     conv_now = conversation_id if conversation_id is not None else store.load_active_conversation()
@@ -7538,6 +7745,8 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
             japanese=pack.assistant_reply_JPS, reply_to=user_id,
             expected_question=user_message if existing_user_id is not None or _recoverable_reply() else None,
         ))
+        self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
+                                 {"reply_to": user_id})
         reply_jobs.report("preparing_voice")
     except reply_jobs.Cancelled:
         raise
@@ -7605,6 +7814,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
 # - the old reply stays saved as a previous version (nothing is deleted); the
 #   fresh reply is stored as the new viewed version, with its Japanese line
 # - returns (AmadeusPack, new_assistant_message_id) for the re-answered turn
+@self_awareness.delivery_turn
 def regenerateReply(conversation_id=None):
     conv = conversation_id if conversation_id is not None else store.load_active_conversation()
     last = store.get_last_message(conversation_id=conv)
@@ -7657,6 +7867,8 @@ def regenerateReply(conversation_id=None):
         "assistant", pack.assistant_reply_ENG, japanese=pack.assistant_reply_JPS,
         created_at=stamp, conversation_id=conv, reply_to=answering_id
     )
+    self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
+                             {"reply_to": answering_id})
     store.set_message_sources(new_id, take_turn_sources())
     store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
     return pack, new_id

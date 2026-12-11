@@ -61,6 +61,11 @@ def sensitive(row, vector):
     return _classified(vector, meaning.SENSITIVE_MOMENT, SENSITIVE_COSINE, SENSITIVE_MARGIN)
 
 
+def sensitive_vector(vector):
+    """Classify the current message without requiring an indexed transcript row."""
+    return _classified(vector, meaning.SENSITIVE_MOMENT, SENSITIVE_COSINE, SENSITIVE_MARGIN)
+
+
 def salient(vector):
     return _classified(vector, meaning.SALIENT_MOMENT, EMOTION_COSINE, EMOTION_MARGIN) is True
 

@@ -80,6 +80,8 @@ PICK_MIN, PICK_MARGIN, PICK_MARGIN_TALK = 0.45, 0.12, 0.05
 ASK_SEARCH_MIN = ASK_TIME_MIN = ASK_LINK_MIN = ASK_AGAIN_MIN = 0.50
 ASK_MARGIN = 0.05
 ASK_TIME_MARGIN = 0.10
+SELF_AWARENESS_MIN, SELF_AWARENESS_MARGIN = 0.48, 0.10
+VITAL_BORDERLINE_MARGIN = 0.06
 FIT_MIN = 0.30             # message vs a file's description, below = blocked
                            # (only clear mismatches: talk that merely shares a
                            # topic scores 0.6 - other_media() handles that)
@@ -274,6 +276,60 @@ OTHER_MEDIA = [
     "There was a documentary about space on TV.",
 ]
 
+SELF_AWARENESS_ASK = [
+    "Amadeus, what can you do in this app?",
+    "What abilities does your system have?",
+    "What new features did your system update give you?",
+    "What has changed in your capabilities since the last release?",
+    "When did you and I first talk here?",
+    "How long have we been talking in Amadeus?",
+    "Is there a new release of the Amadeus app available?",
+]
+VITAL_SIGNS_ASK = [
+    "Why is your voice system not speaking?",
+    "Is your long-term memory service working?",
+    "Can you check the status of your voice and memory subsystems?",
+    "What model is helping you process language right now?",
+    "Which background processor helps with your memory work?",
+    "Is web access enabled in your app right now?",
+]
+CAPABILITY_REQUESTS = {
+    "voice": [
+        "Please read your reply aloud to me.",
+        "Say that out loud so I can hear you.",
+        "Can you speak the whole answer out loud?",
+    ],
+    "memory": [
+        "Use your long-term memory to recall what I told you in an earlier chat.",
+        "Can you recall our first conversation from your saved memories?",
+        "Look this up in your long-term memories for me.",
+    ],
+    "web": [
+        "Search the internet and check the latest news for me.",
+        "Can you open that web page and tell me what it says?",
+        "Look this up online and find a source.",
+    ],
+    "pc_files": [
+        "Edit the file on my computer and save the changes.",
+        "Rename the documents on my desktop for me.",
+        "Delete that folder from my hard drive.",
+        "Can you create and save a file on my computer?",
+    ],
+}
+NOT_SELF_AWARENESS = [
+    "What's new with you lately?",
+    "Are you okay? You sound upset today.",
+    "How have you been feeling?",
+    "What's new in the latest update for that video game?",
+    "What can I do to help my friend?",
+    "When did my partner and I first meet?",
+    "I remember what you said in this chat just now.",
+    "Show me how I can edit a file on my computer myself.",
+    "I changed some files on my computer yesterday.",
+    "Can you explain how web search works?",
+    "Tell me about your favorite voice actor.",
+]
+
 # =============================================================================
 
 _lock = threading.Lock()
@@ -292,7 +348,10 @@ def _all_examples() -> list:
     out = (WEATHER_ASK + CHAT + FORECAST + NOT_FORECAST + OTHER_MEDIA
            + LOOKUP_CLAIM + NOT_LOOKUP_CLAIM + LOOK_AGAIN + NOT_LOOK_AGAIN
            + SEARCH_ASK + TIME_ASK + LINK_ASK + AGAIN_ASK + NOT_ASK
-           + RECALL_ASK + SENSITIVE_MOMENT + SALIENT_MOMENT)
+           + RECALL_ASK + SENSITIVE_MOMENT + SALIENT_MOMENT
+           + SELF_AWARENESS_ASK + VITAL_SIGNS_ASK + NOT_SELF_AWARENESS)
+    for group in CAPABILITY_REQUESTS.values():
+        out += group
     for group in SHARED_FILE.values():
         out += group
     return list(dict.fromkeys(out))
@@ -534,6 +593,47 @@ def _decide(text, yes, no, least, margin):
     if s is None:
         return None
     return s[0] >= least and s[0] - s[1] >= margin
+
+
+_UNFETCHED = object()
+
+
+def _awareness_scores(text, vector, yes, no):
+    if vector is _UNFETCHED:
+        vector = _vec(text)
+    return example_scores(vector, yes, NOT_SELF_AWARENESS + CHAT + no)
+
+
+def is_self_awareness_ask(text, *, vector=_UNFETCHED):
+    """True for explicit questions about her features, release or shared history."""
+    match = _awareness_scores(text, vector, SELF_AWARENESS_ASK, VITAL_SIGNS_ASK)
+    return (None if match is None else match[0] >= SELF_AWARENESS_MIN
+            and match[0] - match[1] >= SELF_AWARENESS_MARGIN)
+
+
+def is_vital_signs_ask(text, *, vector=_UNFETCHED, borderline=False):
+    """Classify system health questions. Callers can also check the borderline band."""
+    match = _awareness_scores(text, vector, VITAL_SIGNS_ASK, SELF_AWARENESS_ASK)
+    if match is None:
+        return None
+    positive, negative = match
+    margin = positive - negative
+    return positive >= SELF_AWARENESS_MIN and (
+        VITAL_BORDERLINE_MARGIN <= margin < SELF_AWARENESS_MARGIN
+        if borderline else margin >= SELF_AWARENESS_MARGIN)
+
+
+def capability_request(text, *, vector=_UNFETCHED):
+    """Return the capability requested by meaning, or None without a clear match."""
+    if vector is _UNFETCHED:
+        vector = _vec(text)
+    for key, group in CAPABILITY_REQUESTS.items():
+        other = [line for name, examples in CAPABILITY_REQUESTS.items() if name != key
+                 for line in examples]
+        match = _awareness_scores(text, vector, group, SELF_AWARENESS_ASK + VITAL_SIGNS_ASK + other)
+        if match and match[0] >= SELF_AWARENESS_MIN and match[0] - match[1] >= SELF_AWARENESS_MARGIN:
+            return key
+    return None
 
 
 def is_weather_question(text: str):

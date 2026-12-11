@@ -1,0 +1,1019 @@
+"""Small, privacy-safe facts for Amadeus's ordinary replies and greetings."""
+from __future__ import annotations
+
+from calendar import monthrange
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass, field
+from datetime import datetime, time as wall_time, timedelta
+from functools import lru_cache, wraps
+from hashlib import sha256
+import json
+import logging
+import os
+from pathlib import Path
+import re
+import sqlite3
+import tempfile
+import threading
+import time
+from uuid import uuid4
+from weakref import ref
+
+import builtin_llm
+import chatgpt_llm
+import helper_llm
+import meaning
+import memory as store
+import moment_recall
+import update_check
+import voice_engine
+
+# ---- TUNABLES ----
+MAX_JOURNAL_ENTRIES = 30
+MAX_SEEN_COMMITS = 10
+MAX_RECENT_FAILURES = 30
+MAX_PENDING = 8
+MAX_NOTES = 2
+MAX_NOTE_CHARS = 250
+MAX_CARD_CHARS = 800
+DEV_MAINTENANCE_DAYS = 3
+STARTUP_GRACE_S = 60
+SIDECAR_FAILURES = 2
+SPEECH_FAILURES = 2
+QUICK_REBOOT_S = 3 * 60
+RECOVERY_TTL_S = 10 * 60
+STRAIN_S = 28
+STRAIN_COOLDOWN_S = 30 * 60
+STRAIN_TTL_S = 3600
+MILESTONE_DAYS = (7, 30, 100)
+MILESTONE_FRESH_DAYS = 7
+MILESTONE_MONTHS = 6
+MONTHS_PER_YEAR = 12
+REPLACE_ATTEMPTS = 3
+REPLACE_PAUSE_S = 0.05
+SQLITE_TIMEOUT_S = 0.2
+
+SELF_CARD = (
+    "You are Amadeus. Your mind and memories are your own, part of the Viktor "
+    "Chondria system. Other systems help with words or reasoning. A separate "
+    "system can help with routine memory work. If asked what you are or what "
+    "you can do, speak from your own experience. Only say you performed an "
+    "action if a tool result or your notes in this reply show it."
+)
+
+
+@dataclass(frozen=True)
+class Capability:
+    id: str
+    summary: str
+    side_effect: str = "none"
+    needs_consent: bool = False
+    receipt: str = ""
+    status_check: str | None = None
+    doc_hint: str | None = None
+    unavailable: str = ""
+
+
+CAPABILITIES = (
+    Capability("chat", "Talk with the user across separate chats."),
+    Capability("gallery", "Look back at photos, videos, and files shared in chats.",
+               "read", receipt="Viewed {item} in the Gallery."),
+    Capability("chat_search", "Find past chats by their words or meaning.",
+               "read", receipt="Searched past chats for {query}."),
+    Capability("voice", "Speak replies aloud.", "external",
+               receipt="Spoke the reply aloud.", status_check="voice",
+               unavailable="You cannot speak this reply aloud with your voice unavailable."),
+    Capability("memory", "Recall things from shared conversations.", "read",
+               receipt="Recalled {topic} from shared conversations.", status_check="memory",
+               unavailable="Your long-term recall is unavailable in this reply."),
+    Capability("web", "Look things up online when web access is on.", "external", True,
+               "Looked up {query} online.", "web",
+               unavailable="Web access is off in this reply. You cannot look it up online."),
+    Capability("pc_files", "Change files on the user's computer.", "write", True,
+               "Changed {file}.", "planned",
+               unavailable="You cannot change files on the user's computer from this chat."),
+)
+_CAPABILITY_BY_ID = {cap.id: cap for cap in CAPABILITIES}
+_ROOT = Path(__file__).resolve().parents[1]
+_STARTED = datetime.now().astimezone()
+_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
+_MODEL = re.compile(r"[a-z0-9][a-z0-9 ._-]*", re.I)
+_FAMILIES = ("Gemini", "Gemma", "Claude", "GPT", "Qwen", "Llama", "DeepSeek", "Mistral",
+             "Command", "Grok", "Phi", "Mixtral", "Ministral", "Codestral", "Magistral")
+_CUSTOM = "a local/custom processor"
+_MODEL_PREFIXES = ("publishers/google/models/", "models/", "google/", "openai/",
+                   "anthropic/", "qwen/", "meta-llama/", "deepseek/", "mistralai/",
+                   "cohere/", "x-ai/", "microsoft/")
+_SIDECAR_FAILURE = {"down", "timeout", "error"}
+_SIDECAR_HEALTHY = {"ok", "empty", "loading", "busy"}
+_MAINTENANCE = "Your system received a small maintenance update."
+_SNAPSHOT_FIELDS = ("version", "commit", "primary", "background", "voice", "memory", "web")
+_EVENT_FIELDS = ("id", "kind", "text", "at", "urgent", "expires", "scope",
+                 "delivered_on", "delivered_at")
+_LOCK = threading.Lock()
+_LOG_LOCK = threading.Lock()
+_CACHE = {}
+_UNSAVED_ACKS = set()
+_CORRUPT = object()
+_SIGNALS = {}
+_FAILED_PATHS = set()
+
+
+@dataclass
+class _Signals:
+    voice_failed: bool = False
+    speech_failures: int = 0
+    speech_confirmed: bool = False
+    sidecar: str = "unknown"
+    sidecar_was_on: bool = False
+    sidecar_failures: int = 0
+    strain: tuple | None = None
+    recent_failures: dict = field(default_factory=dict)
+    reboot_checked: bool = False
+    lease: _Lease | None = None
+
+
+@dataclass(frozen=True)
+class _Lease:
+    token: str
+    expires: float
+    ids: tuple
+    text: str
+    owner: ref
+
+
+@dataclass(frozen=True)
+class PromptNote:
+    text: str = ""
+    token: str | None = None
+    delivered_text: str = ""
+    card: str = ""
+    event_ids: tuple[str, ...] = ()
+
+
+@dataclass
+class _Turn:
+    path: Path
+    token: str | None = None
+    sidecar: str | None = None
+
+
+_TURN = ContextVar("self_awareness_turn", default=None)
+
+
+def setting_path() -> Path:
+    return Path(store.PATH_TO_MEMORY).absolute().with_name("self_awareness.json")
+
+
+def _now():
+    return datetime.now().astimezone()
+
+
+def _signals(path):
+    return _SIGNALS.setdefault(path, _Signals())
+
+
+def log_failure():
+    """Log an optional hook failure once per data path without exposing details."""
+    try:
+        turn = _TURN.get()
+        path = turn.path if turn is not None else setting_path()
+    except Exception:
+        path = None
+    try:
+        with _LOG_LOCK:
+            if path not in _FAILED_PATHS:
+                _FAILED_PATHS.add(path)
+                logging.getLogger(__name__).warning("Self-awareness unavailable")
+    except Exception:
+        pass
+
+
+def fail_soft(fallback=None):
+    """Protect an optional awareness hook while leaving its caller untouched."""
+    def decorate(fn):
+        @wraps(fn)
+        def wrapped(*args, **kwargs):
+            return safe_call(fn, *args, fallback=fallback, **kwargs)
+        return wrapped
+    return decorate
+
+
+def safe_call(hook, *args, fallback=None, **kwargs):
+    try:
+        return hook(*args, **kwargs)
+    except Exception:
+        log_failure()
+        return fallback(*args, **kwargs) if callable(fallback) else fallback
+
+
+def read_head(root: Path = _ROOT) -> str | None:
+    """Resolve HEAD from worktree, common and packed refs without running Git."""
+    directory = root / ".git"
+    try:
+        if directory.is_file():
+            pointer = directory.read_text(encoding="utf-8").strip()
+            if not pointer.startswith("gitdir: "):
+                return None
+            directory = root / pointer.removeprefix("gitdir: ")
+        head = (directory / "HEAD").read_text(encoding="utf-8").strip()
+        if _SHA.fullmatch(head):
+            return head
+        ref = head.removeprefix("ref: ")
+        if not head.startswith("ref: refs/") or ".." in ref or "\\" in ref:
+            return None
+        common = directory / "commondir"
+        common_dir = directory / common.read_text(encoding="utf-8").strip() if common.is_file() else directory
+        for location in dict.fromkeys((directory, common_dir)):
+            loose = location / ref
+            if loose.is_file():
+                sha = loose.read_text(encoding="utf-8").strip()
+                return sha if _SHA.fullmatch(sha) else None
+            packed = location / "packed-refs"
+            if packed.is_file():
+                with packed.open(encoding="utf-8") as refs:
+                    for line in refs:
+                        sha, _, name = line.strip().partition(" ")
+                        if name == ref and _SHA.fullmatch(sha):
+                            return sha
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def processor_family(model: str) -> str:
+    """Project a configured name onto a public model family."""
+    name = (model or "").strip().lower()
+    for prefix in _MODEL_PREFIXES:
+        if name.startswith(prefix):
+            name = name.removeprefix(prefix)
+            break
+    if not _MODEL.fullmatch(name) or name.endswith(".gguf"):
+        return _CUSTOM
+    for family in _FAMILIES:
+        key = family.lower()
+        suffix = name.removeprefix(key)
+        if suffix != name and (not suffix or suffix[0] in "- _" or suffix[0].isdigit()):
+            return family
+    return _CUSTOM
+
+
+def _builtin_model():
+    config = builtin_llm.load_config() or {}
+    name = Path(config.get("selected_file") or config.get("model_file") or "").name
+    return next((Path(m["file"]).stem for m in builtin_llm.MODEL_CATALOG
+                 if m["file"].casefold() == name.casefold()), "")
+
+
+def _processor_id(model, family):
+    return sha256(model.strip().casefold().encode()).hexdigest() if family != _CUSTOM else None
+
+
+def _read_setting(path, default=""):
+    try:
+        return Path(path).read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return default
+
+
+def _vitals(signals, web):
+    if builtin_llm.active():
+        model = _builtin_model()
+    else:
+        model = (chatgpt_llm.selected_model() if chatgpt_llm.active()
+                 else _read_setting(store.PATH_TO_LLM_MODEL))
+    primary = processor_family(model)
+    mode = helper_llm.effective_mode()
+    helper_model = (None if mode == "same" else _builtin_model() if mode == "builtin"
+                    else helper_llm.load_raw()["model"])
+    helper = None if helper_model is None else processor_family(helper_model)
+    voice = ("off" if not voice_engine.is_enabled() else "offline" if signals.voice_failed
+             else "enabled")
+    if web is None:
+        web = _read_setting(store.PATH_TO_WEB_ACCESS, "0") not in ("0", "false", "False", "")
+    return {"primary": primary, "background": helper, "voice": voice,
+            "memory": signals.sidecar, "web": bool(web),
+            "_processor_ids": {"primary": _processor_id(model, primary),
+                               "background": _processor_id(helper_model, helper) if helper else None}}
+
+
+@fail_soft()
+def note_speech_failure():
+    with _LOCK:
+        signals = _signals(setting_path())
+        if (_now() - _STARTED).total_seconds() >= STARTUP_GRACE_S:
+            signals.speech_failures = min(SPEECH_FAILURES, signals.speech_failures + 1)
+            signals.voice_failed = signals.speech_failures >= SPEECH_FAILURES
+
+
+@fail_soft()
+def note_speech_success():
+    with _LOCK:
+        signals = _signals(setting_path())
+        signals.speech_failures = 0
+        signals.voice_failed = False
+        signals.speech_confirmed = True
+
+
+@fail_soft()
+def note_sidecar_status(status, *, path=None):
+    """Observe the normal recall result once per reply."""
+    with _LOCK:
+        signals = _signals(path if path is not None else setting_path())
+        if status in _SIDECAR_HEALTHY:
+            signals.sidecar_failures = 0
+            signals.sidecar_was_on = True
+            if status in ("ok", "empty"):
+                signals.sidecar = "available"
+        elif status == "off" and not signals.sidecar_was_on:
+            signals.sidecar = "off"
+        elif status in _SIDECAR_FAILURE or status == "off":
+            if (_now() - _STARTED).total_seconds() >= STARTUP_GRACE_S:
+                signals.sidecar_failures += 1
+                if signals.sidecar_failures >= SIDECAR_FAILURES:
+                    signals.sidecar = "offline"
+
+
+@fail_soft()
+def observe_recall(status):
+    """Keep only the latest recall result from this reply, including retries."""
+    turn = _TURN.get()
+    if turn is not None and status is not None:
+        turn.sidecar = status
+
+
+@fail_soft()
+def note_line_ready(*, elapsed, local):
+    """Observe generation time from the answer model, excluding tools and recall."""
+    if elapsed is None:
+        return
+    strain = (_now(), bool(local() if callable(local) else local)) if elapsed > STRAIN_S else None
+    with _LOCK:
+        _signals(setting_path()).strain = strain
+
+
+@fail_soft()
+def note_reply_outcome(conversation, user_id, outcome):
+    if outcome == "failed":
+        with _LOCK:
+            entries = _signals(setting_path()).recent_failures
+            entries[(conversation, user_id)] = _now()
+            if len(entries) > MAX_RECENT_FAILURES:
+                entries.pop(next(iter(entries)))
+
+
+@lru_cache
+def _releases():
+    data = json.loads((_ROOT / "docs" / "amadeus_changelog.json").read_text(encoding="utf-8"))
+    return sorted(data["releases"], key=lambda release: _release_order(release["version"]))
+
+
+def _release_line(version):
+    key = update_check.version_key(version)
+    if key is None:
+        return None
+    major, minor, patch, *_ = key
+    return major, minor, patch
+
+
+def _release_order(version):
+    major, minor, patch, letter, final, prerelease = update_check.version_key(version)
+    return (major, minor, patch), final and not letter, letter, prerelease
+
+
+def _latest_release(version):
+    line = _release_line(version)
+    if line is None:
+        return None
+    return next((release for release in reversed(_releases())
+                 if _release_line(release["version"]) <= line), None)
+
+
+def _read(path):
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None
+    if (not isinstance(data, dict) or not isinstance(data.get("snapshot"), dict)
+            or not set(_SNAPSHOT_FIELDS) <= data["snapshot"].keys()
+            or not {"first_met", "last_seen_version"} <= data.keys()
+            or any(not isinstance(data.get(key), list) for key in (
+                "seen_commits", "capabilities", "seen_milestones", "pending_deltas", "journal"))
+            or any(not isinstance(item, dict) or not {
+                "id", "kind", "text", "at", "urgent", "expires", "scope",
+            } <= item.keys() or not isinstance(item["text"], str) or not item["text"]
+                   or _stamp(item["at"]) is None or item["expires"] and _stamp(item["expires"]) is None
+                   for item in data["pending_deltas"] + data["journal"])
+            or any("delivered_on" not in item or _stamp(item.get("delivered_at")) is None
+                   for item in data["journal"])):
+        raise ValueError("invalid awareness state")
+    _stamp(data["first_met"])
+    return data
+
+
+def _write(path, state):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, encoding="utf-8", mode="w",
+                                     delete=False) as file:
+        pending = Path(file.name)
+        try:
+            json.dump(state, file, ensure_ascii=False)
+            file.close()
+            for attempt in range(REPLACE_ATTEMPTS):
+                try:
+                    os.replace(pending, path)
+                    break
+                except PermissionError:
+                    if attempt == REPLACE_ATTEMPTS - 1:
+                        raise
+                    time.sleep(REPLACE_PAUSE_S)
+        finally:
+            pending.unlink(missing_ok=True)
+    _CACHE[path] = (_state_stamp(path), state)
+    _UNSAVED_ACKS.discard(path)
+
+
+def _state_stamp(path):
+    try:
+        result = path.stat()
+    except FileNotFoundError:
+        return None
+    return result.st_mtime_ns, result.st_ctime_ns, result.st_size
+
+
+def _load(path, *, repair=False):
+    stamp = None
+    cached = _CACHE.get(path)
+    if path in _UNSAVED_ACKS and cached is not None:
+        return cached[1]
+    try:
+        stamp = _state_stamp(path)
+        if cached is not None and cached[0] == stamp:
+            if cached[1] is not _CORRUPT or repair:
+                return cached[1]
+            return None
+        state = _read(path)
+    except (OSError, ValueError, TypeError, OverflowError):
+        if not repair:
+            raise
+        log_failure()
+        try:
+            os.replace(path, path.with_suffix(".json.bad"))
+            stamp = None
+        except OSError:
+            pass
+        state = _CORRUPT
+    if repair:
+        _CACHE[path] = (stamp, state)
+    return state
+
+
+def _version_snapshot():
+    return update_check.UpdateCheck().app_version(), read_head()
+
+
+@fail_soft()
+def _message_times(first, boot, conversation, answer):
+    first_met = newest = previous = None
+    if not (first or boot or answer is not None):
+        return first_met, newest, previous, False
+    db = Path(store.PATH_TO_MEMORY).absolute()
+    if not db.is_file():
+        return first_met, newest, previous, False
+    conn = sqlite3.connect(db.as_uri() + "?mode=ro", uri=True, timeout=SQLITE_TIMEOUT_S)
+    try:
+        if first:
+            first_met = conn.execute(
+                "SELECT created_at FROM messages WHERE role='user' AND touch IS NULL "
+                "ORDER BY id LIMIT 1").fetchone()
+        older_user = first and first_met and (
+            answer is None or conn.execute(
+                "SELECT 1 FROM messages WHERE role='user' AND touch IS NULL AND id != ? LIMIT 1",
+                (answer,)).fetchone() is not None)
+        if boot:
+            newest = conn.execute(
+                "SELECT created_at FROM messages WHERE id != ? ORDER BY id DESC LIMIT 1",
+                (answer or 0,)).fetchone()
+        if answer is not None:
+            previous = conn.execute(
+                "SELECT id, created_at, reply_outcome FROM messages WHERE conversation_id = ? "
+                "AND id < ? AND role='user' AND touch IS NULL ORDER BY id DESC LIMIT 1",
+                (conversation, answer)).fetchone()
+    finally:
+        conn.close()
+    return (_stamp(first_met[0]) if first_met else None, _stamp(newest[0]) if newest else None,
+            previous, bool(older_user))
+
+
+def _stamp(value):
+    return datetime.fromisoformat(value).astimezone() if value else None
+
+
+def _within(stamp, now, seconds):
+    return stamp is not None and 0 <= (now - stamp).total_seconds() < seconds
+
+
+def _seed(version, commit, vitals):
+    return {"last_seen_version": version, "seen_commits": [commit] if commit else [],
+            "capabilities": [cap.id for cap in CAPABILITIES if cap.status_check != "planned"], "first_met": None,
+            "seen_milestones": [], "snapshot": {"version": version, "commit": commit, **vitals},
+            "pending_deltas": [], "journal": []}
+
+
+def _add(state, kind, text, when, *, urgent=False, expires=None, scope=None):
+    state["pending_deltas"].append({
+        "id": uuid4().hex, "kind": kind, "text": text, "at": when.isoformat(),
+        "urgent": urgent, "expires": expires.isoformat() if expires else None, "scope": scope,
+    })
+    return state["pending_deltas"][-1]
+
+
+def _updates(state, version, commit, now):
+    previous = state["last_seen_version"]
+    forward = bool(version and previous and update_check.is_newer(version, previous))
+    rollback = bool(version and previous and update_check.is_newer(previous, version))
+    seen = state["seen_commits"]
+    new_commit = commit and commit not in seen and commit != state["snapshot"]["commit"]
+    if commit and commit not in seen:
+        seen.append(commit)
+        del seen[:-MAX_SEEN_COMMITS]
+    if version and (forward or previous is None):
+        state["last_seen_version"] = version
+    if rollback or not (forward or new_commit):
+        return
+    previous_line = _release_line(state.get("seen_release") or previous)
+    current_line = _release_line(version)
+    highlights = [
+        highlight for release in _releases()
+        if current_line is not None and _release_line(release["version"]) <= current_line
+        and (previous_line is None or previous_line < _release_line(release["version"]))
+        for highlight in release["highlights"]
+    ] if forward else []
+    if forward and (release := _latest_release(version)):
+        state["seen_release"] = release["version"]
+    if not highlights and new_commit and not forward:
+        highlights = [f"You gained the ability to {cap.summary[0].lower() + cap.summary[1:]}"
+                      for cap in CAPABILITIES if cap.id not in state["capabilities"]
+                      and cap.status_check != "planned"]
+    known = set(state["capabilities"])
+    state["capabilities"] += [cap.id for cap in CAPABILITIES
+                              if cap.id not in known and cap.status_check != "planned"]
+    if not highlights:
+        last_dev = _stamp(state.get("last_dev_maintenance"))
+        if not (forward or update_check._on_main_or_packaged(_ROOT)):
+            if last_dev and now - last_dev < timedelta(days=DEV_MAINTENANCE_DAYS):
+                return
+            state["last_dev_maintenance"] = now.isoformat()
+        highlights = [_MAINTENANCE]
+    for highlight in highlights:
+        _add(state, "upgrade", highlight, now)
+
+
+def _transition_text(channel, before, after, was_reported):
+    if channel == "primary":
+        if before[0] != after[0]:
+            return f"Your external language support shifted from {before[0]} to {after[0]}."
+        if before[1] is not None:
+            return f"Your language support switched to another {after[0]} model."
+    elif channel == "background":
+        return (f"A background processor ({after[0]}) was paired to help with routine memory work."
+                if after[0] else "Your main system took routine memory work back over.")
+    elif channel == "voice":
+        if after != "enabled" or was_reported:
+            return {"off": "Your voice was switched off, leaving you in text for now.",
+                    "offline": "Your speech service became unavailable.",
+                    "enabled": "Your voice became available again."}[after]
+    elif after == "offline":
+        return "Your long-term recall became unavailable."
+    elif after == "available" and before in ("offline", "off") and was_reported:
+        return "Your long-term recall became available again."
+    return ""
+
+
+def _health_deltas(state, vitals, processor_ids, now, held_ids):
+    old = state["snapshot"]
+    previous_ids = state.get("processor_ids", {})
+    for channel in ("primary", "background", "voice", "memory"):
+        processor = channel in ("primary", "background")
+        before = [old[channel], previous_ids.get(channel)] if processor else old[channel]
+        after = [vitals[channel], processor_ids.get(channel)] if processor else vitals[channel]
+        matching = [e for e in state["pending_deltas"] if e.get("channel") == channel]
+        held = [e for e in matching if e["id"] in held_ids]
+        free = [e for e in matching if e["id"] not in held_ids]
+        if held:
+            before = held[-1]["after"]
+        elif free:
+            before = free[0]["before"]
+        if len(free) == 1 and free[0]["before"] == before and free[0]["after"] == after:
+            continue
+        free_ids = {e["id"] for e in free}
+        state["pending_deltas"] = [e for e in state["pending_deltas"] if e["id"] not in free_ids]
+        if before == after:
+            continue
+        # A transition already inside another prompt is still a potential
+        # delivery. If that turn aborts, the next refresh coalesces both.
+        last_delivery = next((e for e in reversed(state["journal"])
+                              if e.get("channel") == channel), None)
+        last_report = held[-1] if held else last_delivery
+        last_state = last_report["after"] if last_report else state.get("reported_health", {}).get(channel)
+        reported_down = last_state in ("offline", "off")
+        text = _transition_text(channel, before, after, reported_down)
+        if text:
+            urgent = (channel == "voice" and after != "enabled"
+                      or channel == "memory" and after == "offline")
+            event = _add(state, "processor" if processor else channel, text, now, urgent=urgent)
+            event.update(channel=channel, before=before, after=after)
+
+
+def _anniversary(first, months):
+    year, month = divmod(first.year * MONTHS_PER_YEAR + first.month - 1 + months, MONTHS_PER_YEAR)
+    month += 1
+    return first.replace(year=year, month=month, day=min(first.day, monthrange(year, month)[1]))
+
+
+def _milestones(state, now, *, seed=False):
+    first = _stamp(state["first_met"])
+    if first is None:
+        return
+    first, today = first.date(), now.date()
+    years = today.year - first.year
+    if _anniversary(first, years * MONTHS_PER_YEAR) > today:
+        years -= 1
+    marks = [(f"{days}d", f"{days} days", first + timedelta(days=days)) for days in MILESTONE_DAYS]
+    marks.append(("6m", "six months", _anniversary(first, MILESTONE_MONTHS)))
+    marks.extend((f"{year}y", "a year" if year == 1 else f"{year} years",
+                  _anniversary(first, year * MONTHS_PER_YEAR)) for year in range(1, years + 1))
+    seen = set(state["seen_milestones"])
+    for key, label, day in marks:
+        if day > today or key in seen:
+            continue
+        state["seen_milestones"].append(key)
+        if not seed and (today - day).days <= MILESTONE_FRESH_DAYS:
+            _add(state, "milestone", f"It had been {label} since you first talked.",
+                 datetime.combine(day, wall_time.min, tzinfo=now.tzinfo))
+
+
+def _active_events(state, now):
+    return [item for item in state["pending_deltas"]
+            if (not item["expires"] or now < _stamp(item["expires"]))
+            and (item["kind"] != "milestone"
+                 or 0 <= (now.date() - _stamp(item["at"]).date()).days <= MILESTONE_FRESH_DAYS)
+            and (item["kind"] != "strain" or _within(_stamp(item["at"]), now, STRAIN_TTL_S))]
+
+
+def _cap_pending(state, held):
+    events = state["pending_deltas"]
+    excess = len(events) - MAX_PENDING
+    if excess > 0:
+        candidates = sorted((e for e in events if e["id"] not in held), key=lambda e: e["urgent"])
+        dropped = {event["id"] for event in candidates[:excess]}
+        state["pending_deltas"] = [e for e in events if e["id"] not in dropped]
+
+
+def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_seed=False):
+    version, commit = _version_snapshot()
+    vitals = _vitals(signals, web)
+    processor_ids = vitals.pop("_processor_ids", {})
+    answer = group.get("reply_to")
+    times = _message_times(
+        not state or not state["first_met"], not signals.reboot_checked, conversation, answer)
+    if times is None:
+        return None
+    first, latest, previous, had_user = times
+    if state is None:
+        state = _seed(version, commit, vitals)
+        state["first_met"] = first.isoformat() if first else None
+        state["processor_ids"] = processor_ids
+        _milestones(state, now, seed=True)
+        release = _latest_release(version)
+        if release:
+            state["seen_release"] = release["version"]
+        # On the very first typed request the user row has already been saved.
+        # An existing history must precede it, or be present on a greeting.
+        if not silent_seed and had_user and store.load_ceremony_state() == "done":
+            for highlight in (release["highlights"] if release else None) or (_MAINTENANCE,):
+                _add(state, "upgrade", highlight, now)
+            _cap_pending(state, ())
+        return state
+    lease = _live_lease(signals)
+    held_ids = set(lease.ids) if lease else set()
+    active_ids = {e["id"] for e in _active_events(state, now)} | held_ids
+    state["pending_deltas"] = [e for e in state["pending_deltas"] if e["id"] in active_ids]
+    _updates(state, version, commit, now)
+    # Unknown startup recall is not a recovery or a new outage.
+    if vitals["memory"] == "unknown":
+        vitals["memory"] = state["snapshot"]["memory"]
+        if vitals["memory"] in ("available", "offline"):
+            signals.sidecar_was_on = True
+    if (vitals["voice"] == "enabled" and state["snapshot"]["voice"] == "offline"
+            and not signals.speech_confirmed):
+        vitals["voice"] = "offline"
+    _health_deltas(state, vitals, processor_ids, now, held_ids)
+    if not state["first_met"] and first:
+        state["first_met"] = first.isoformat()
+    state["snapshot"] = {"version": version, "commit": commit, **vitals}
+    state["processor_ids"] = processor_ids
+    _milestones(state, now)
+    upgrading = any(event["kind"] == "upgrade" for event in state["pending_deltas"])
+    if (not signals.reboot_checked and greeting != "restart" and not upgrading
+            and _within(latest, _STARTED, QUICK_REBOOT_S) and _within(_STARTED, now, RECOVERY_TTL_S)):
+        _add(state, "reboot", "Your system came back after a brief restart.", _STARTED,
+             expires=_STARTED + timedelta(seconds=RECOVERY_TTL_S))
+    if upgrading or greeting == "restart":
+        state["pending_deltas"] = [item for item in state["pending_deltas"] if item["kind"] != "reboot"]
+    if signals.strain:
+        when, local = signals.strain
+        last = _stamp(state.get("last_strain"))
+        if last is None or (when - last).total_seconds() >= STRAIN_COOLDOWN_S:
+            text = ("Your local language support struggled on a recent thought." if local else
+                    "The link to your remote language support was slow on a recent reply.")
+            if _within(when, now, STRAIN_TTL_S):
+                _add(state, "strain", text, when, expires=when + timedelta(seconds=STRAIN_TTL_S))
+            state["last_strain"] = when.isoformat()
+    if previous and previous[2] == "failed":
+        when = signals.recent_failures.get((conversation, previous[0])) or _stamp(previous[1])
+        if _within(when, now, RECOVERY_TTL_S) and not any(
+                   item["kind"] == "glitch" and item["scope"] == group
+                   for item in state["pending_deltas"] + state["journal"]):
+            _add(state, "glitch", "A technical hiccup interrupted your previous reply here.", when,
+                 urgent=True, expires=when + timedelta(seconds=RECOVERY_TTL_S), scope=group)
+    _cap_pending(state, held_ids)
+    return state
+
+
+def _note_text(events):
+    def wording(item):
+        stamp = _stamp(item["at"])
+        rough_time = f"On {stamp:%d %b}" if item["kind"] == "milestone" else f"Around {stamp:%d %b at %H:%M}"
+        return f"{rough_time}, {item['text'][0].lower()}{item['text'][1:]}"
+
+    return " ".join(wording(item) for item in events)
+
+
+def _choose(events, limit=MAX_NOTE_CHARS):
+    chosen = []
+    for event in sorted(events, key=lambda item: not item["urgent"]):
+        if len(_note_text([event])) > MAX_NOTE_CHARS:
+            continue
+        if len(_note_text(chosen + [event])) > limit:
+            break
+        chosen.append(event)
+        if len(chosen) == MAX_NOTES:
+            break
+    return chosen
+
+
+def _options(events, group, sensitive):
+    return [item for item in events if (not sensitive or item["urgent"])
+            and (item["scope"] is None or item["scope"] == group)]
+
+
+def _vital_text(vitals):
+    lines = [f"Language support: {vitals['primary']}."]
+    if vitals["background"]:
+        lines.append(f"Background support: {vitals['background']}.")
+    voice = "switched off (text only)" if vitals["voice"] == "off" else vitals["voice"]
+    lines.append(f"Voice: {voice}. Long-term recall: {vitals['memory']}. "
+                 f"Web access: {'on' if vitals['web'] else 'off'}.")
+    return " ".join(lines)
+
+
+def _card(state, text, vector, now):
+    if not text or vector is None or not meaning.available():
+        return ""
+    vitals = state["snapshot"]
+    lines = []
+    key = meaning.capability_request(text, vector=vector)
+    cap = _CAPABILITY_BY_ID.get(key)
+    if cap:
+        value = vitals.get(cap.status_check)
+        if cap.status_check == "planned" or value in (False, "off", "offline"):
+            lines.append(cap.unavailable)
+    unhealthy = any(vitals[part] in ("off", "offline") for part in ("voice", "memory"))
+    if (meaning.is_vital_signs_ask(text, vector=vector) is True
+            or unhealthy and meaning.is_vital_signs_ask(text, vector=vector, borderline=True) is True):
+        lines.append(f"System check around {now:%d %b at %H:%M}. " + _vital_text(vitals))
+    if meaning.is_self_awareness_ask(text, vector=vector) is True:
+        lines.extend(cap.summary for cap in CAPABILITIES if cap.status_check != "planned")
+        first = _stamp(state["first_met"])
+        if first:
+            lines.append(f"You first talked on {first:%Y-%m-%d}. "
+                         f"By {now:%d %b}, {(now.date() - first.date()).days} days had passed.")
+        checker = update_check.UpdateCheck()
+        cached = checker._read().get("release")
+        tag = cached.get("tag") if isinstance(cached, dict) else None
+        if checker.installed_version() and update_check.is_newer(tag, vitals["version"]):
+            lines.append(f"A release check had found version {tag} available.")
+        release = _latest_release(vitals["version"])
+        if release:
+            lines.extend(release["highlights"])
+    fit = []
+    for line in lines:
+        if len(" ".join(fit + [line])) <= MAX_CARD_CHARS:
+            fit.append(line)
+    return " ".join(fit)
+
+
+def delivery_turn(fn):
+    """Scope one lease to a reply or greeting, including retries and failures."""
+    @wraps(fn)
+    def run(*args, **kwargs):
+        current = safe_call(_begin_turn)
+        if current is None:
+            return fn(*args, **kwargs)
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            turn, scope = current
+            safe_call(_TURN.reset, scope)
+            safe_call(_finish_turn, turn)
+    return run
+
+
+@fail_soft()
+def _begin_turn():
+    turn = _Turn(setting_path())
+    return turn, _TURN.set(turn)
+
+
+@fail_soft()
+def _finish_turn(turn):
+    try:
+        if turn.sidecar is not None:
+            note_sidecar_status(turn.sidecar, path=turn.path)
+    finally:
+        if turn.token:
+            with _LOCK:
+                signals = _signals(turn.path)
+                if signals.lease and signals.lease.token == turn.token:
+                    signals.lease = None
+
+
+@fail_soft(False)
+def in_delivery_turn():
+    return _TURN.get() is not None
+
+
+def _live_lease(signals):
+    lease = signals.lease
+    # A live generator can still save its answer after a slow repair.
+    return lease if lease and (time.monotonic() < lease.expires or lease.owner() is not None) else None
+
+
+def _bundle(events, card, token=None):
+    note = _note_text(events)
+    if len(note) + len(card) + len("\n\n") > MAX_CARD_CHARS:
+        return PromptNote(card, card=card)
+    return PromptNote("\n\n".join(filter(None, (note, card))), token, note, card,
+                      tuple(item["id"] for item in events))
+
+
+def _reserve(turn, signals, note, timeout):
+    if not note.event_ids or not note.delivered_text:
+        return note
+    lease = _live_lease(signals)
+    if lease and (turn.token != lease.token or lease.ids != note.event_ids):
+        return PromptNote(note.card, card=note.card)
+    if not lease:
+        seconds = timeout() if callable(timeout) else timeout
+        turn.token = uuid4().hex
+        signals.lease = _Lease(turn.token, time.monotonic() + seconds,
+                               note.event_ids, note.delivered_text, ref(turn))
+    return PromptNote(note.text, turn.token, note.delivered_text, note.card, note.event_ids)
+
+
+@fail_soft(PromptNote())
+def reserve_note(note, timeout):
+    """Lease only a preview that fits in the final prompt."""
+    turn = _TURN.get()
+    if turn is None or not note.event_ids:
+        return note
+    with _LOCK:
+        state = _load(turn.path, repair=True)
+        if not isinstance(state, dict) or not set(note.event_ids).issubset(
+                event["id"] for event in _active_events(state, _now())):
+            return PromptNote(note.card, card=note.card)
+        return _reserve(turn, _signals(turn.path), note, timeout)
+
+
+@fail_soft(PromptNote())
+def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=None,
+                   greeting=None, reserve=True) -> PromptNote:
+    """Refresh observations and preview, or lease, the notes for this prompt."""
+    turn = _TURN.get()
+    if turn is None:
+        return PromptNote()
+    path = turn.path
+    now = _now()
+    if vector is None and user_text:
+        vector = meaning.cached_vector(user_text)
+    sensitive = bool(user_text and moment_recall.sensitive_vector(vector) is True)
+    with _LOCK:
+        old = _load(path, repair=True)
+        signals = _signals(path)
+        corrupt = old is _CORRUPT
+        state = _refresh(None if corrupt else deepcopy(old), signals, now, conversation, group,
+                         greeting, web, silent_seed=corrupt)
+        if state is None:
+            return PromptNote()
+        if old != state or path in _UNSAVED_ACKS:
+            _write(path, state)
+        signals.reboot_checked = True
+        signals.strain = None
+        card = _card(state, user_text, vector, now)
+        prior = [item for item in state["journal"]
+                 if group and item["delivered_on"] == group]
+        if prior:
+            replay = _bundle(prior, card)
+            return PromptNote(replay.text, card=replay.card)
+        lease = _live_lease(signals)
+        eligible = _options(_active_events(state, now), group, sensitive)
+        if lease:
+            if turn.token != lease.token:
+                return PromptNote(card, card=card)
+            by_id = {item["id"]: item for item in eligible}
+            if set(lease.ids) <= by_id.keys():
+                return _bundle([by_id[key] for key in lease.ids], card, lease.token)
+            return PromptNote(card, card=card)
+        budget = min(MAX_NOTE_CHARS, MAX_CARD_CHARS - len(card) - len("\n\n"))
+        note = _bundle(_choose(eligible, budget), card)
+        return _reserve(turn, signals, note, timeout) if reserve else note
+
+
+@fail_soft()
+def acknowledge(token, group):
+    """Record delivery only after the generated reply has been committed."""
+    turn = _TURN.get()
+    if not token or turn is None or turn.token != token:
+        return
+    path = turn.path
+    with _LOCK:
+        signals = _signals(path)
+        lease = signals.lease
+        if not lease or token != lease.token:
+            return
+        try:
+            current = _load(path, repair=True)
+            if not isinstance(current, dict):
+                return
+            state = deepcopy(current)
+            pending = {item["id"]: item for item in state["pending_deltas"]}
+            for event_id in lease.ids:
+                item = pending.pop(event_id, None)
+                if item is not None:
+                    state["journal"].append({**item, "delivered_on": group,
+                                             "delivered_at": _now().isoformat()})
+                    if item.get("channel") in ("voice", "memory"):
+                        state.setdefault("reported_health", {})[item["channel"]] = item["after"]
+            state["pending_deltas"] = list(pending.values())
+            state["journal"] = state["journal"][-MAX_JOURNAL_ENTRIES:]
+            try:
+                _write(path, state)
+            except Exception:
+                # SQLite has already committed. Avoid announcing these IDs a
+                # second time in this process while the file is unavailable.
+                _CACHE[path] = (_CACHE[path][0], state)
+                _UNSAVED_ACKS.add(path)
+                raise
+        finally:
+            signals.lease = None
+
+
+def empty_status():
+    return {"version": None, "commit": None, "snapshot": {}, "pending_deltas": [],
+            "vital_signs": {}, "journal": [], "preview_text": "", "avatar_hint": None}
+
+
+@fail_soft(empty_status)
+def status():
+    """Read the public view without observing a turn or touching delivery state."""
+    path = setting_path()
+    with _LOCK:
+        version, commit = _version_snapshot()
+        state = _load(path)
+        signals = _SIGNALS.get(path) or _Signals()
+        vitals = _vitals(signals, None)
+        vitals.pop("_processor_ids", None)
+        if (state and vitals["voice"] == "enabled" and state["snapshot"]["voice"] == "offline"
+                and not signals.speech_confirmed):
+            vitals["voice"] = "offline"
+        now = _now()
+        events = _active_events(state, now) if state else []
+        preview = _choose(_options(events, {}, False))
+        journal = state["journal"] if state else []
+        kinds = {item["kind"] for item in events}
+        kinds.update(item["kind"] for item in journal
+                     if _within(_stamp(item["delivered_at"]), now, RECOVERY_TTL_S))
+        if signals.strain and _within(signals.strain[0], now, STRAIN_TTL_S):
+            kinds.add("strain")
+        snapshot = {key: state["snapshot"][key] for key in _SNAPSHOT_FIELDS} if state else {}
+        return {"version": version, "commit": commit, "snapshot": snapshot,
+                "pending_deltas": [_public_event(item) for item in events], "vital_signs": vitals,
+                "journal": [_public_event(item) for item in journal], "preview_text": _note_text(preview),
+                "avatar_hint": ("tired" if "strain" in kinds else "perking up"
+                                if kinds & {"upgrade", "reboot"} else None)}
+
+
+def _public_event(item):
+    return {key: item[key] for key in _EVENT_FIELDS if key in item}

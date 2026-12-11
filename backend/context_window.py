@@ -8,7 +8,7 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from urllib.parse import quote, urlsplit
 
@@ -464,6 +464,14 @@ def fresh_encoding(encoding):
     return encoding
 
 
+def cached_encoding(encoding):
+    """Reuse existing token counts without sending another tokenize request."""
+    cached = fresh_encoding(encoding)
+    if isinstance(cached, _LocalTokenizer):
+        cached.failed = True
+    return cached
+
+
 def _part_cost(part, encoding):
     if part.get("type") == "text":
         return count_text(part.get("text") or "", encoding) + MESSAGE_FRAMING
@@ -512,6 +520,16 @@ class PromptHistory:
     conversation_id: int
     messages: list
     verbatim_message_ids: tuple[int, ...]
+    pre_search: tuple[int, dict] | None = None
+    search_dropped: bool = False
+
+    def without_search(self):
+        if self.pre_search is None:
+            return self
+        index, message = self.pre_search
+        messages = list(self.messages)
+        messages[index] = message
+        return replace(self, messages=messages, pre_search=None, search_dropped=True)
 
 
 class HistoryDraft(list):
@@ -687,6 +705,7 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
                        count=lambda text: count_text(text, encoding))
         if block:
             wire[index] = with_recall(block["content"])
+            return index, target
         return
 
 
@@ -836,9 +855,9 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             newest_user["content"] = parts + moved
     if summary:
         wire[0]["content"] += "\n\n" + summary
-    _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin,
-                verbatim_since=verbatim_since)
-    return PromptHistory(owner.conversation_id, wire, ids)
+    pre_search = _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin,
+                             verbatim_since=verbatim_since)
+    return PromptHistory(owner.conversation_id, wire, ids, pre_search=pre_search)
 
 
 def encoding_for(client):

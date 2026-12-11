@@ -1,9 +1,13 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.5.0a  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.5.0b  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
 #  This is the official installer for this fork. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.5.0b (December 2026):
+#   - Installer: STEP 3 names files that block an update and repairs leftovers
+#     from an interrupted update; app update: editing her message is faster.
 #
 #  WHAT'S NEW IN v3.5.0a (December 2026):
 #   - App update: fix intermittent web search failures with the built-in model.
@@ -324,7 +328,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.5.0a"
+$InstallerVersion = "v3.5.0b"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{

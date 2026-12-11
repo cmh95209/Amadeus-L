@@ -346,11 +346,13 @@ def observe_recall(status):
 @fail_soft()
 def note_line_ready(*, elapsed, local):
     """Observe generation time from the answer model, excluding tools and recall."""
-    if elapsed is None:
+    if elapsed is None or elapsed <= STRAIN_S:
         return
-    strain = (_now(), bool(local() if callable(local) else local)) if elapsed > STRAIN_S else None
+    strain = (_now(), bool(local() if callable(local) else local))
     with _LOCK:
-        _signals(setting_path()).strain = strain
+        signals = _signals(setting_path())
+        if signals.strain is None or signals.strain[0] <= strain[0]:
+            signals.strain = strain
 
 
 @fail_soft()
@@ -366,28 +368,81 @@ def note_reply_outcome(conversation, user_id, outcome):
 @lru_cache
 def _releases():
     data = json.loads((_ROOT / "docs" / "amadeus_changelog.json").read_text(encoding="utf-8"))
-    return sorted(data["releases"], key=lambda release: _release_order(release["version"]))
+    return sorted(data["releases"], key=lambda release: update_check.version_key(release["version"]))
 
 
-def _release_line(version):
+def _latest_release(version, *, fallback_unknown=False):
+    # Follow the installer: both bare suffixes "a" and "b" are hotfixes.
+    # Hyphenated versions such as "-rc1" and "-beta" are prereleases.
     key = update_check.version_key(version)
     if key is None:
-        return None
-    major, minor, patch, *_ = key
-    return major, minor, patch
-
-
-def _release_order(version):
-    major, minor, patch, letter, final, prerelease = update_check.version_key(version)
-    return (major, minor, patch), final and not letter, letter, prerelease
-
-
-def _latest_release(version):
-    line = _release_line(version)
-    if line is None:
-        return None
+        return next(iter(reversed(_releases())), None) if fallback_unknown else None
     return next((release for release in reversed(_releases())
-                 if _release_line(release["version"]) <= line), None)
+                 if update_check.version_key(release["version"]) <= key), None)
+
+
+def _optional_text(value):
+    return value is None or isinstance(value, str)
+
+
+def _valid_version(value):
+    return value is None or update_check.version_key(value) is not None
+
+
+def _valid_transition_value(channel, value):
+    if channel in ("primary", "background"):
+        return isinstance(value, list) and len(value) == 2 and all(map(_optional_text, value))
+    if channel == "voice":
+        return value in ("enabled", "off", "offline")
+    return channel == "memory" and value in ("unknown", "available", "off", "offline")
+
+
+def _valid_event(item, *, delivered=False):
+    if not isinstance(item, dict) or not {"scope", "expires"} <= item.keys():
+        return False
+    if (not all(isinstance(item.get(key), str) and item[key] for key in ("id", "kind", "text", "at"))
+            or not isinstance(item.get("urgent"), bool)
+            or not _optional_text(item["expires"])
+            or not isinstance(item.get("release_highlight", False), bool)
+            or item["scope"] is not None and not isinstance(item["scope"], dict)):
+        return False
+    if "channel" in item:
+        channel = item["channel"]
+        if not ({"before", "after"} <= item.keys() and all(
+                _valid_transition_value(channel, item[key]) for key in ("before", "after"))):
+            return False
+    if delivered and (not isinstance(item.get("delivered_on"), dict)
+                      or _stamp(item.get("delivered_at")) is None):
+        return False
+    return _stamp(item["at"]) is not None and (not item["expires"] or _stamp(item["expires"]) is not None)
+
+
+def _validate_state(data):
+    if (not isinstance(data, dict) or not isinstance(data.get("snapshot"), dict)
+            or not set(_SNAPSHOT_FIELDS) <= data["snapshot"].keys()
+            or not {"first_met", "last_seen_version"} <= data.keys()
+            or not all(isinstance(data.get(key), list) for key in ("pending_deltas", "journal"))):
+        raise ValueError("invalid awareness state")
+    snapshot = data["snapshot"]
+    if (not all(isinstance(data.get(key), list) and all(isinstance(item, str) for item in data[key])
+                for key in ("seen_commits", "capabilities", "seen_milestones"))
+            or not all(_valid_version(value) for value in (
+                data.get("seen_release"), data["last_seen_version"], snapshot["version"]))
+            or not all(_optional_text(snapshot[key]) for key in ("primary", "background", "commit"))
+            or not isinstance(snapshot["web"], bool)
+            or not all(_valid_transition_value(key, snapshot[key]) for key in ("voice", "memory"))
+            or not all(isinstance(data.get(key, {}), dict)
+                       for key in ("processor_ids", "reported_health"))
+            or not all(_optional_text(value) for value in data.get("processor_ids", {}).values())
+            or not all(_valid_transition_value(key, value)
+                       for key, value in data.get("reported_health", {}).items())
+            or not all(_valid_event(item) for item in data["pending_deltas"])
+            or not all(_valid_event(item, delivered=True) for item in data["journal"])):
+        raise ValueError("invalid awareness state")
+    for key in ("first_met", "last_strain", "last_dev_maintenance"):
+        if not _optional_text(data.get(key)):
+            raise ValueError("invalid awareness timestamp")
+        _stamp(data.get(key))
 
 
 def _read(path):
@@ -395,20 +450,7 @@ def _read(path):
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    if (not isinstance(data, dict) or not isinstance(data.get("snapshot"), dict)
-            or not set(_SNAPSHOT_FIELDS) <= data["snapshot"].keys()
-            or not {"first_met", "last_seen_version"} <= data.keys()
-            or any(not isinstance(data.get(key), list) for key in (
-                "seen_commits", "capabilities", "seen_milestones", "pending_deltas", "journal"))
-            or any(not isinstance(item, dict) or not {
-                "id", "kind", "text", "at", "urgent", "expires", "scope",
-            } <= item.keys() or not isinstance(item["text"], str) or not item["text"]
-                   or _stamp(item["at"]) is None or item["expires"] and _stamp(item["expires"]) is None
-                   for item in data["pending_deltas"] + data["journal"])
-            or any("delivered_on" not in item or _stamp(item.get("delivered_at")) is None
-                   for item in data["journal"])):
-        raise ValueError("invalid awareness state")
-    _stamp(data["first_met"])
+    _validate_state(data)
     return data
 
 
@@ -521,37 +563,37 @@ def _seed(version, commit, vitals):
             "pending_deltas": [], "journal": []}
 
 
-def _add(state, kind, text, when, *, urgent=False, expires=None, scope=None):
+def _add(state, kind, text, when, *, urgent=False, expires=None, scope=None, release_highlight=False):
     state["pending_deltas"].append({
         "id": uuid4().hex, "kind": kind, "text": text, "at": when.isoformat(),
         "urgent": urgent, "expires": expires.isoformat() if expires else None, "scope": scope,
+        "release_highlight": release_highlight,
     })
     return state["pending_deltas"][-1]
 
 
 def _updates(state, version, commit, now):
     previous = state["last_seen_version"]
-    forward = bool(version and previous and update_check.is_newer(version, previous))
-    rollback = bool(version and previous and update_check.is_newer(previous, version))
+    current_key, previous_key = update_check.version_key(version), update_check.version_key(previous)
+    forward = current_key is not None and previous_key is not None and current_key > previous_key
+    rollback = current_key is not None and previous_key is not None and current_key < previous_key
     seen = state["seen_commits"]
     new_commit = commit and commit not in seen and commit != state["snapshot"]["commit"]
     if commit and commit not in seen:
         seen.append(commit)
         del seen[:-MAX_SEEN_COMMITS]
-    if version and (forward or previous is None):
+    if current_key is not None and (forward or previous_key is None):
         state["last_seen_version"] = version
-    if rollback or not (forward or new_commit):
+    if rollback or not (forward or new_commit or (current_key is not None and previous_key is None)):
         return
-    previous_line = _release_line(state.get("seen_release") or previous)
-    current_line = _release_line(version)
-    highlights = [
-        highlight for release in _releases()
-        if current_line is not None and _release_line(release["version"]) <= current_line
-        and (previous_line is None or previous_line < _release_line(release["version"]))
-        for highlight in release["highlights"]
-    ] if forward else []
-    if forward and (release := _latest_release(version)):
-        state["seen_release"] = release["version"]
+    seen_key = update_check.version_key(state.get("seen_release", previous))
+    releases = [release for release in _releases()
+                if (key := update_check.version_key(release["version"])) <= current_key
+                and (seen_key is None or key > seen_key)] if current_key is not None else []
+    if releases:
+        state["seen_release"] = releases[-1]["version"]
+    highlights = [highlight for release in releases for highlight in release["highlights"]]
+    curated = bool(highlights)
     if not highlights and new_commit and not forward:
         highlights = [f"You gained the ability to {cap.summary[0].lower() + cap.summary[1:]}"
                       for cap in CAPABILITIES if cap.id not in state["capabilities"]
@@ -560,6 +602,8 @@ def _updates(state, version, commit, now):
     state["capabilities"] += [cap.id for cap in CAPABILITIES
                               if cap.id not in known and cap.status_check != "planned"]
     if not highlights:
+        if not (forward or new_commit):
+            return
         last_dev = _stamp(state.get("last_dev_maintenance"))
         if not (forward or update_check._on_main_or_packaged(_ROOT)):
             if last_dev and now - last_dev < timedelta(days=DEV_MAINTENANCE_DAYS):
@@ -567,7 +611,7 @@ def _updates(state, version, commit, now):
             state["last_dev_maintenance"] = now.isoformat()
         highlights = [_MAINTENANCE]
     for highlight in highlights:
-        _add(state, "upgrade", highlight, now)
+        _add(state, "upgrade", highlight, now, release_highlight=curated)
 
 
 def _transition_text(channel, before, after, was_reported):
@@ -605,7 +649,9 @@ def _health_deltas(state, vitals, processor_ids, now, held_ids):
             before = held[-1]["after"]
         elif free:
             before = free[0]["before"]
+        urgent = channel in ("voice", "memory") and after == "offline"
         if len(free) == 1 and free[0]["before"] == before and free[0]["after"] == after:
+            free[0]["urgent"] = urgent
             continue
         free_ids = {e["id"] for e in free}
         state["pending_deltas"] = [e for e in state["pending_deltas"] if e["id"] not in free_ids]
@@ -620,8 +666,6 @@ def _health_deltas(state, vitals, processor_ids, now, held_ids):
         reported_down = last_state in ("offline", "off")
         text = _transition_text(channel, before, after, reported_down)
         if text:
-            urgent = (channel == "voice" and after != "enabled"
-                      or channel == "memory" and after == "offline")
             event = _add(state, "processor" if processor else channel, text, now, urgent=urgent)
             event.update(channel=channel, before=before, after=after)
 
@@ -666,13 +710,21 @@ def _cap_pending(state, held):
     events = state["pending_deltas"]
     excess = len(events) - MAX_PENDING
     if excess > 0:
-        candidates = sorted((e for e in events if e["id"] not in held), key=lambda e: e["urgent"])
+        def priority(event):
+            # Older queues did not mark curated highlights explicitly.
+            curated = event.get("release_highlight",
+                                event["kind"] == "upgrade" and event["text"] != _MAINTENANCE)
+            return event["urgent"], curated, _stamp(event["at"])
+
+        candidates = sorted((e for e in events if e["id"] not in held), key=priority)
         dropped = {event["id"] for event in candidates[:excess]}
         state["pending_deltas"] = [e for e in events if e["id"] not in dropped]
 
 
 def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_seed=False):
     version, commit = _version_snapshot()
+    if not _valid_version(version):
+        version = None
     vitals = _vitals(signals, web)
     processor_ids = vitals.pop("_processor_ids", {})
     answer = group.get("reply_to")
@@ -686,14 +738,14 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
         state["first_met"] = first.isoformat() if first else None
         state["processor_ids"] = processor_ids
         _milestones(state, now, seed=True)
-        release = _latest_release(version)
-        if release:
-            state["seen_release"] = release["version"]
-        # On the very first typed request the user row has already been saved.
-        # An existing history must precede it, or be present on a greeting.
-        if not silent_seed and had_user and store.load_ceremony_state() == "done":
-            for highlight in (release["highlights"] if release else None) or (_MAINTENANCE,):
-                _add(state, "upgrade", highlight, now)
+        release = _latest_release(version, fallback_unknown=True)
+        state["seen_release"] = release["version"] if release else None
+        # Real history identifies legacy installs even when they predate the ceremony.
+        # The user row being answered on a first typed turn does not count.
+        if not silent_seed and had_user:
+            highlights = release["highlights"] if release else []
+            for highlight in highlights or (_MAINTENANCE,):
+                _add(state, "upgrade", highlight, now, release_highlight=bool(highlights))
             _cap_pending(state, ())
         return state
     lease = _live_lease(signals)
@@ -725,11 +777,11 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
     if signals.strain:
         when, local = signals.strain
         last = _stamp(state.get("last_strain"))
-        if last is None or (when - last).total_seconds() >= STRAIN_COOLDOWN_S:
+        if (_within(when, now, STRAIN_TTL_S)
+                and (last is None or (when - last).total_seconds() >= STRAIN_COOLDOWN_S)):
             text = ("Your local language support struggled on a recent thought." if local else
                     "The link to your remote language support was slow on a recent reply.")
-            if _within(when, now, STRAIN_TTL_S):
-                _add(state, "strain", text, when, expires=when + timedelta(seconds=STRAIN_TTL_S))
+            _add(state, "strain", text, when, expires=when + timedelta(seconds=STRAIN_TTL_S))
             state["last_strain"] = when.isoformat()
     if previous and previous[2] == "failed":
         when = signals.recent_failures.get((conversation, previous[0])) or _stamp(previous[1])
@@ -920,7 +972,8 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
         if old != state or path in _UNSAVED_ACKS:
             _write(path, state)
         signals.reboot_checked = True
-        signals.strain = None
+        if signals.strain and (now - signals.strain[0]).total_seconds() >= STRAIN_TTL_S:
+            signals.strain = None
         card = _card(state, user_text, vector, now)
         prior = [item for item in state["journal"]
                  if group and item["delivered_on"] == group]
@@ -966,6 +1019,8 @@ def acknowledge(token, group):
                                              "delivered_at": _now().isoformat()})
                     if item.get("channel") in ("voice", "memory"):
                         state.setdefault("reported_health", {})[item["channel"]] = item["after"]
+                    if item["kind"] == "strain" and signals.strain and _stamp(item["at"]) == signals.strain[0]:
+                        signals.strain = None
             state["pending_deltas"] = list(pending.values())
             state["journal"] = state["journal"][-MAX_JOURNAL_ENTRIES:]
             try:
@@ -973,7 +1028,7 @@ def acknowledge(token, group):
             except Exception:
                 # SQLite has already committed. Avoid announcing these IDs a
                 # second time in this process while the file is unavailable.
-                _CACHE[path] = (_CACHE[path][0], state)
+                _CACHE[path] = (_CACHE.get(path, (None,))[0], state)
                 _UNSAVED_ACKS.add(path)
                 raise
         finally:

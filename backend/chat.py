@@ -3593,13 +3593,15 @@ class _ReplyAwareness:
     def __init__(self, draft, conversation, text, web, *, note=None):
         self.draft = draft
         self.conversation = conversation
-        self.text = text
+        self.text = text.strip() if isinstance(text, str) else ""
         self.web = web
         self.note = note
 
     @self_awareness.fail_soft(self_awareness.PromptNote())
     def resolve(self):
         if self.note is None:
+            if not self.text:
+                return self_awareness.PromptNote()
             memory = self.draft.reply_memory
             search = self.draft.reply_recall
             vector = meaning.cached_vector(self.text)
@@ -3651,6 +3653,8 @@ def _fit_awareness(history, messages, slot, ceiling, schema, encoding):
                 without_search, messages, slot, ceiling, schema, encoding, note.card)
             if with_card is without_search:
                 return history
+            if with_card is not None and with_card.release_search is not None:
+                self_awareness.safe_call(with_card.release_search)
         if with_card is not None:
             return with_card
     return history

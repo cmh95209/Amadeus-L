@@ -10,6 +10,7 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, replace
 from decimal import Decimal
+from typing import Callable
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -522,6 +523,7 @@ class PromptHistory:
     verbatim_message_ids: tuple[int, ...]
     pre_search: tuple[int, dict] | None = None
     search_dropped: bool = False
+    release_search: Callable[[], None] | None = None
 
     def without_search(self):
         if self.pre_search is None:
@@ -705,7 +707,7 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
                        count=lambda text: count_text(text, encoding))
         if block:
             wire[index] = with_recall(block["content"])
-            return index, target
+            return (index, target), block.get("_window_release_recall")
         return
 
 
@@ -855,9 +857,11 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             newest_user["content"] = parts + moved
     if summary:
         wire[0]["content"] += "\n\n" + summary
-    pre_search = _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin,
-                             verbatim_since=verbatim_since)
-    return PromptHistory(owner.conversation_id, wire, ids, pre_search=pre_search)
+    search = _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin,
+                         verbatim_since=verbatim_since)
+    pre_search, release_search = search or (None, None)
+    return PromptHistory(owner.conversation_id, wire, ids, pre_search=pre_search,
+                         release_search=release_search)
 
 
 def encoding_for(client):

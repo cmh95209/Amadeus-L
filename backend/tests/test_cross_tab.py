@@ -513,7 +513,7 @@ class MomentPolicyTests(_Base):
         follow_up = "青いランタンを磨いて、天文台の屋上へ上がる階段のそばにレモンケーキを置いたよ。"
         second = self._user(follow_up, tab)
         self.scores = {anchor: 0.5228755792900182, rival: 0.4800520425416377}
-        with patch.object(self.callbacks, "claim", wraps=self.callbacks.claim) as claim:
+        with patch.object(self.callbacks, "claim_for_prompt", wraps=self.callbacks.claim_for_prompt) as claim:
             self.assertIsNone(self._block(follow_up, second, tab))
         claim.assert_called_once()
 

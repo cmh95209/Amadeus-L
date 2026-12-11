@@ -158,7 +158,8 @@ class StateTests(unittest.TestCase):
         self.override(awareness, "_FAILED_PATHS", new=set())
         self.override(awareness, "_UNSAVED_ACKS", new=set())
         self.override(awareness, "_vitals", new=self.current_vitals)
-        self.override(awareness.store, "load_ceremony_state", return_value="done")
+        self.override(awareness.store, "PATH_TO_CEREMONY_STATE",
+                      new=str(Path(directory.name) / "ceremony_state.txt"))
         self.override(awareness.update_check, "_on_main_or_packaged", return_value=True)
         self.override(awareness.meaning, "cached_vector", return_value=None)
         self.override(awareness.moment_recall, "sensitive_vector", return_value=None)
@@ -219,9 +220,69 @@ class StateTests(unittest.TestCase):
 
     def test_incomplete_ceremony_seeds_silently(self):
         self.version = "3.5.0"
-        self.row()
         self.override(awareness.store, "load_ceremony_state", return_value="connecting")
         self.assertEqual(self.turn(mode="wake").text, "")
+
+    def test_migration_without_a_valid_installed_version_uses_real_latest_highlights(self):
+        runtime = self.path.parent / ".runtime"
+        runtime.mkdir()
+        marker = runtime / "version.txt"
+        checker = awareness.update_check.UpdateCheck(runtime)
+        self.row(self.now - timedelta(days=2))
+        expected = awareness._releases()[-1]["highlights"]
+        self.override(awareness, "_version_snapshot", new=lambda: (checker.app_version(), self.commit))
+        for label in ("missing", "", "not a version"):
+            with self.subTest(marker=label):
+                self.path.unlink(missing_ok=True)
+                awareness._CACHE.clear()
+                if label != "missing":
+                    marker.write_text(label, encoding="utf-8")
+                self.turn(delivered_on={"greeting_group": 41})
+                self.turn(delivered_on={"greeting_group": 42})
+                self.assertEqual(self.turn().text, "")
+                self.assertEqual([e["text"] for e in self.state()["journal"]], expected)
+                self.assertIsNone(self.state()["last_seen_version"])
+        marker.write_text(awareness._releases()[-1]["version"], encoding="utf-8")
+        self.assertEqual(self.turn().text, "")
+        self.assertEqual([e["text"] for e in self.state()["journal"]], expected)
+
+    def test_migration_at_known_version_older_than_changelog_uses_maintenance(self):
+        self.version = "3.4.3"
+        self.row(self.now - timedelta(days=2))
+        self.assertIn("small maintenance update",
+                      self.turn(delivered_on={"greeting_group": 41}).text)
+        self.assertEqual(self.turn().text, "")
+        self.assertIsNone(self.state()["seen_release"])
+
+    def test_existing_user_history_counts_without_a_ceremony_marker(self):
+        self.version = "3.5.0"
+        self.row(self.now - timedelta(days=2))
+        self.assertEqual(awareness.store.load_ceremony_state(), "")
+        self.assertIn("shared Gallery", self.turn(delivered_on={"greeting_group": 41}).text)
+
+    def test_hotfix_highlight_is_delivered_once_and_bare_b_is_a_later_hotfix(self):
+        update = awareness.update_check.version_key
+        tags = ("3.5.0-beta", "3.5.0-rc1", "3.5.0", "3.5.0a", "3.5.0b")
+        self.assertEqual(sorted(reversed(tags), key=update), list(tags))
+        base = {"version": "3.5.0", "highlights": ["You gained a Gallery."]}
+        hotfix = {"version": "3.5.0a", "highlights": ["Your Gallery gained sorting."]}
+        releases = [base]
+        self.override(awareness, "_releases", new=lambda: releases)
+        self.assertEqual(awareness._latest_release("3.5.0a"), base)
+        self.assertIsNone(awareness._latest_release("3.5.0-rc1"))
+        self.version = "3.5.0"
+        self.turn()
+        releases.append(hotfix)
+        self.assertEqual(awareness._latest_release("3.5.0a"), hotfix)
+        self.assertEqual(awareness._latest_release("3.5.0b"), hotfix)
+        self.version = "3.5.0a"
+        self.assertIn("Gallery gained sorting", self.turn(delivered_on={"greeting_group": 41}).text)
+        self.assertEqual(self.turn().text, "")
+        self.version = "3.5.0"
+        self.assertEqual(self.turn().text, "")
+        self.version = "3.5.0a"
+        self.assertEqual(self.turn().text, "")
+        self.assertEqual([e["text"] for e in self.state()["journal"]], hotfix["highlights"])
 
     def test_version_bump_highlights_then_hotfix_maintenance(self):
         self.turn()
@@ -429,9 +490,9 @@ class StateTests(unittest.TestCase):
         self.now += timedelta(seconds=awareness.RECOVERY_TTL_S)
         self.assertEqual(self.turn(mode="startup").text, "")
 
-    def test_b03_migration_uses_real_release_for_final_hotfix_and_release_candidate(self):
+    def test_b03_migration_uses_real_release_for_final_and_hotfix(self):
         expected = awareness._releases()[-1]["highlights"]
-        for version in ("3.5.0", "3.5.0b", "3.5.0-rc1"):
+        for version in ("3.5.0", "3.5.0b"):
             with self.subTest(version=version):
                 self.version = version
                 self.execute("DELETE FROM messages")
@@ -479,6 +540,72 @@ class StateTests(unittest.TestCase):
                       self.turn(delivered_on={"greeting_group": 32}).text)
         self.assertEqual(self.turn().text, "")
         self.assertEqual([e["kind"] for e in self.state()["journal"]], ["voice", "voice"])
+
+    def test_user_switching_voice_off_is_held_during_sensitive_turn(self):
+        self.turn()
+        self.vitals["voice"] = "off"
+        with patch.object(awareness.moment_recall, "sensitive_vector", return_value=True):
+            self.assertEqual(self.turn(text="A sensitive moment").text, "")
+        pending, = self.state()["pending_deltas"]
+        self.assertFalse(pending["urgent"])
+        prior_state = self.state()
+        prior_state["pending_deltas"][0]["urgent"] = True
+        awareness._write(self.path, prior_state)
+        with patch.object(awareness.moment_recall, "sensitive_vector", return_value=True):
+            self.assertEqual(self.turn(text="Another sensitive moment").text, "")
+        self.assertFalse(self.state()["pending_deltas"][0]["urgent"])
+        self.assertIn("voice was switched off",
+                      self.turn(delivered_on={"greeting_group": 41}).text)
+
+    def test_pending_eviction_uses_priority_then_event_age_for_ten_mixed_items(self):
+        self.turn()
+        state = self.state()
+        specifications = (
+            ("upgrade", "Old release highlight", 90, False, True),
+            ("voice", "Old urgent outage", 80, True, False),
+            ("upgrade", "New maintenance", 10, False, False),
+            ("milestone", "Oldest ordinary event", 60, False, False),
+            ("voice", "New voice preference", 5, False, False),
+            ("processor", "New processor", 8, False, False),
+            ("memory", "Urgent recall outage", 40, True, False),
+            ("upgrade", "New release highlight", 25, False, True),
+            ("processor", "Second-oldest ordinary event", 45, False, False),
+            ("voice", "Recent voice recovery", 1, False, False),
+        )
+        for kind, label, minutes, urgent, curated in specifications:
+            awareness._add(state, kind, label, self.now - timedelta(minutes=minutes),
+                           urgent=urgent, release_highlight=curated)
+        awareness._write(self.path, state)
+        self.turn()
+        expected = [spec[1] for index, spec in enumerate(specifications) if index not in (3, 8)]
+        self.assertEqual([e["text"] for e in self.state()["pending_deltas"]], expected)
+
+    def test_fast_tab_does_not_erase_another_tabs_strain_before_delivery(self):
+        self.turn()
+        slow = copy_context()
+        fast = copy_context()
+        slow.run(awareness.note_line_ready, elapsed=awareness.STRAIN_S + 1, local=True)
+        fast.run(awareness.note_line_ready, elapsed=awareness.STRAIN_S, local=False)
+        self.assertIn("local language support struggled", self.turn().text)
+        self.assertIsNotNone(awareness._signals(self.path).strain)
+        fast.run(awareness.note_line_ready, elapsed=0, local=False)
+
+        @awareness.delivery_turn
+        def deliver_from_other_tab():
+            group = {"reply_to": self.row(conv=2)}
+            note = awareness.prepare_prompt(conversation=2, group=group, timeout=400, web=False)
+            self.assertIn("local language support struggled", note.text)
+            awareness.acknowledge(note.token, group)
+
+        fast.run(deliver_from_other_tab)
+        self.assertIsNone(awareness._signals(self.path).strain)
+        self.assertEqual(self.turn().text, "")
+        self.assertEqual([e["kind"] for e in self.state()["journal"]], ["strain"])
+        self.now += timedelta(seconds=awareness.STRAIN_COOLDOWN_S)
+        slow.run(awareness.note_line_ready, elapsed=awareness.STRAIN_S + 1, local=True)
+        self.now += timedelta(seconds=awareness.STRAIN_TTL_S)
+        self.assertEqual(self.turn().text, "")
+        self.assertIsNone(awareness._signals(self.path).strain)
 
     def test_b07_cancelled_and_superseded_turns_release_without_acknowledging(self):
         import chat
@@ -555,6 +682,61 @@ class StateTests(unittest.TestCase):
                 self.assertEqual(self.state()["pending_deltas"], [])
                 self.assertEqual(self.state()["seen_milestones"], ["7d", "30d"])
                 self.assertEqual(self.state()["seen_release"], "3.5.0")
+
+    def test_hand_edited_state_with_invalid_fields_is_quarantined_and_reseeded(self):
+        self.version = "3.5.0"
+        first = self.row(self.now - timedelta(days=40))
+        self.turn({"reply_to": first})
+        bad = self.path.with_suffix(".json.bad")
+
+        def missing_transition(state, key):
+            event = awareness._add(state, "voice", "An old voice outage.", self.now, urgent=True)
+            event.update(channel="voice", before="enabled", after="offline")
+            del event[key]
+
+        edits = {
+            "seen_release": lambda state: state.update(seen_release=[]),
+            "last_strain": lambda state: state.update(last_strain={"invalid": True}),
+            "processor_ids": lambda state: state.update(processor_ids=[]),
+            "event without before": lambda state: missing_transition(state, "before"),
+            "event without after": lambda state: missing_transition(state, "after"),
+        }
+        for field, edit in edits.items():
+            with self.subTest(field=field):
+                tampered = self.state()
+                edit(tampered)
+                self.path.write_text(json.dumps(tampered), encoding="utf-8")
+                logs = self.assertNoLogs if bad.exists() else self.assertLogs
+                with logs(awareness.__name__, "WARNING"):
+                    self.assertEqual(self.turn().text, "")
+                self.assertEqual(json.loads(bad.read_text(encoding="utf-8")), tampered)
+                self.assertEqual(self.state()["pending_deltas"], [])
+                self.assertEqual(self.state()["seen_release"], "3.5.0")
+                self.assertEqual(self.state()["seen_milestones"], ["7d", "30d"])
+
+    def test_acknowledgement_preserves_write_error_when_cache_entry_is_missing(self):
+        self.turn()
+        self.commit = SHA_B
+        primary_error = PermissionError("state file could not be replaced")
+
+        def fail_write(path, state):
+            awareness._CACHE.pop(path, None)
+            raise primary_error
+
+        @awareness.delivery_turn
+        def commit_then_fail():
+            note = self.prepare()
+            self.assertTrue(note.token)
+            with patch.object(awareness, "_write", side_effect=fail_write):
+                with self.assertRaises(PermissionError) as caught:
+                    awareness.acknowledge.__wrapped__(note.token, {"greeting_group": 55})
+            self.assertIs(caught.exception, primary_error)
+
+        commit_then_fail()
+        self.assertIn(self.path, awareness._UNSAVED_ACKS)
+        self.assertEqual(self.turn().text, "")
+        self.assertEqual(len(self.state()["journal"]), 1)
+        self.assertNotIn(self.path, awareness._UNSAVED_ACKS)
 
     def test_b16_midnight_reaches_milestone_alongside_update_without_clock_time(self):
         rollover = self.now.replace(hour=0, minute=0)
@@ -959,7 +1141,10 @@ class DeliveryOverlapTests(_AwarenessAppTests):
 
         def search(*a, **k):
             context.reply_recall.last_diag = {"outcome": "hit", "anchor_id": 21}
-            return {"role": "system", "content": self.search_text}
+            block = {"role": "system", "content": self.search_text}
+            if getattr(self, "reserve_recall", None):
+                block["_window_release_recall"] = self.reserve_recall()
+            return block
 
         context.reply_recall = SimpleNamespace(last_diag=None)
         return {"role": "system", "_window_recall": search}
@@ -1039,6 +1224,21 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.say("Reply after the touch")
         self.assertIn("maintenance update", self.system())
         self.assertEqual(len(self.state()["journal"]), 1)
+
+    def test_photo_only_prompt_keeps_update_pending_without_logging_a_failure(self):
+        self.pend_update()
+        pending = self.state()["pending_deltas"]
+        photo = [{"type": "image_url", "image_url": {"url": "data:image/png;base64,AA=="}}]
+        with self.assertNoLogs(awareness.__name__, "WARNING"), \
+                patch.object(awareness.meaning, "cached_vector",
+                             side_effect=AttributeError("a photo has no text")) as cached:
+            pack, draft = self.direct_prompt(photo)
+            raw = self.chat._ReplyAwareness(draft, self.conv, photo, False)
+            self.assertEqual(raw.resolve().text, "")
+            cached.assert_not_called()
+        self.assertNotIn("maintenance update", self.system())
+        self.assertIsNone(pack._awareness_token)
+        self.assertEqual(self.state()["pending_deltas"], pending)
 
     def test_b06_attachment_proactive_and_edit_use_no_pending_awareness(self):
         self.pend_update()
@@ -1272,6 +1472,17 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.direct_prompt(question)
         budget = self.budget_of_last_plan()
         self.vectors[question] = [1.0]
+        cadence = awareness.moment_recall.Cadence()
+        transcript = self.memory.PATH_TO_MEMORY
+        scene = frozenset({21})
+
+        def claim():
+            allowed, release = cadence.claim_for_prompt(transcript, 25, [25], scene)
+            self.assertTrue(allowed)
+            self.assertIsNotNone(release)
+            return release
+
+        self.reserve_recall = claim
         with patch.object(self.chat.context_window, "input_ceiling", return_value=budget), \
                 patch.object(awareness.meaning, "cached_vector", return_value=None):
             self.direct_prompt(question)
@@ -1280,6 +1491,17 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.assertIn("Talk with the user across separate chats.", self.system())
         self.assertEqual(self.last_diagnostic.search, {"outcome": "budget_skip"})
         self.assertEqual(self.last_diagnostic.sidecar["status"], "ok")
+        self.assertTrue(cadence.claim(transcript, 26, [26, 25], scene))
+
+    def test_discarding_a_reused_cadence_claim_preserves_the_earlier_slot(self):
+        cadence = awareness.moment_recall.Cadence()
+        transcript = self.memory.PATH_TO_MEMORY
+        scene = frozenset({21})
+        allowed, release = cadence.claim_for_prompt(transcript, 25, [25], scene)
+        self.assertTrue(allowed)
+        self.assertEqual(cadence.claim_for_prompt(transcript, 25, [25], scene), (True, None))
+        release()
+        self.assertFalse(cadence.claim(transcript, 26, [26, 25], scene))
 
     def test_append_only_wire_is_separate_from_the_planned_history(self):
         expected = {"role": "system", "content": "An older retained note."}

@@ -1111,6 +1111,7 @@ class ReplySearch:
             first_anchor = None
             first_user_led = False
             first_stamp = None
+            release_cadence = None
             secondary_candidates = []
 
             def _strip_header(text: str) -> str:
@@ -1141,9 +1142,12 @@ class ReplySearch:
                     expected = {row["id"]: row for exchange in scene for row in exchange.rows}
                     if not search_on() or {row["id"]: row for row in _candidates(tuple(expected))} != expected:
                         continue
-                    if not (user_led or moment.cadence.claim(store.PATH_TO_MEMORY, self.answering_id, latest, scene_keys)):
-                        cadence_blocked = True
-                        continue
+                    if not user_led:
+                        allowed, release_cadence = moment.cadence.claim_for_prompt(
+                            store.PATH_TO_MEMORY, self.answering_id, latest, scene_keys)
+                        if not allowed:
+                            cadence_blocked = True
+                            continue
                     chosen_parts.append(rendered)
                     chosen_keys.update(scene_keys)
                     chosen_rows.update(scene_row_ids)
@@ -1215,7 +1219,10 @@ class ReplySearch:
                     elapsed_ms=int((time.monotonic() - t0) * 1000),
                 )
                 self.last_diag = diag
-                return {"role": "system", "content": "\n\n".join(chosen_parts)}
+                block = {"role": "system", "content": "\n\n".join(chosen_parts)}
+                if release_cadence is not None:
+                    block["_window_release_recall"] = release_cadence
+                return block
             sem_status = getattr(self.semantic, "status", None)
             if cadence_blocked:
                 diag["outcome"] = "cadence_skip"

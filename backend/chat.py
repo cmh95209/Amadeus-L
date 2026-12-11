@@ -3475,13 +3475,16 @@ def _identity_prompt_blocks():
     return store.load_default_personality_messages() + [voice_rules]
 
 
+def _reply_prompt_start(rules_block, web_block):
+    return _identity_prompt_blocks() + [rules_block, web_block,
+        {"role": "system", "content": cross_tab.RECALL_INSTRUCTION}]
+
+
 def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
                     conversation_id=None, *, label_clients=False, lang_tail=False):
     # Cross-tab catch-up changes only when another tab changes.
     catch_up = cross_tab.catch_up_block(conversation_id)
-    fixed = (_identity_prompt_blocks() + [rules_block]
-             + [web_block]
-             + [{"role": "system", "content": cross_tab.RECALL_INSTRUCTION}])
+    fixed = _reply_prompt_start(rules_block, web_block)
     fixed += _optional_context(catch_up)
     trust = stats.load_stat("trust")
     # Her short-term feelings (2026-10-30): one line after the closeness
@@ -7011,7 +7014,8 @@ def _prepare_turn_captions_for_recall(context, user_id, pictures) -> None:
     if attachments.can_see_pictures() is False:
         return
     try:
-        client = _translation_llm("caption", need_vision=True)
+        with call_log.tag("caption_now"):
+            client = _translation_llm("caption_now", need_vision=True)
     except reply_jobs.Cancelled:
         raise
     except Exception as exc:
@@ -7019,7 +7023,7 @@ def _prepare_turn_captions_for_recall(context, user_id, pictures) -> None:
         return
     if client is None:
         return
-    attachments.ensure_captions_started(client, user_id)
+    attachments.ensure_captions_started(client, user_id, job_tag="caption_now")
     wait_cap = (
         attachments.PRE_REPLY_CAPTION_WAIT_S
         if _is_local(client)
@@ -8000,8 +8004,12 @@ def maybe_schedule_trust_rescore() -> None:
 
 _BACKFILL_STARTED = False
 
+# ---- TUNABLES ----
+EDIT_REWRITE_TIMEOUT_CLOUD_S = 30
+_NAME_READING_TIMEOUT_CLOUD = 30
 
-def _voice_line_for_reply(llm, english_reply: str, previous_user) -> str:
+
+def _voice_rewrite_prompt(english_reply: str, previous_user) -> str:
     lines = [
         "You are Amadeus, an assistant based on the memories and personality of Makise Kurisu. "
         "Below is one of your earlier replies, as the user reads it (a translation). Write the Japanese line "
@@ -8015,7 +8023,11 @@ def _voice_line_for_reply(llm, english_reply: str, previous_user) -> str:
     lines.append("English reply:")
     lines.append(english_reply[:1500])
     lines.append("Output ONLY the Japanese line.")
-    prompt = chr(10).join(lines)
+    return chr(10).join(lines)
+
+
+def _voice_line_for_reply(llm, english_reply: str, previous_user) -> str:
+    prompt = _voice_rewrite_prompt(english_reply, previous_user)
     with call_log.tag("voice_backfill"):
         reply = llm.invoke([{"role": "user", "content": prompt}])
     content = reply.content if isinstance(reply.content, str) else str(reply.content)
@@ -8030,14 +8042,20 @@ def voice_line_for_edit(english_reply: str, previous_user) -> str:
     model is unreachable or returns no Japanese - the caller then refuses
     the edit instead of saving English and Japanese that disagree.
     """
-    llm = _translation_llm()
-    jps = _clean_tts_text(_voice_line_for_reply(llm, english_reply, previous_user))
+    with call_log.tag("edit_rewrite"):
+        client = _translation_llm("edit_rewrite")
+        local = _is_local(client)
+        messages = [{"role": "user", "content": _voice_rewrite_prompt(english_reply, previous_user)}]
+        if local:
+            messages = _merge_leading_system_messages(
+                _reply_prompt_start(_lang_rules(_PLAIN_RULES_JA), NO_WEB_BLOCK) + messages)
+        timeout = reply_timeout() if local else EDIT_REWRITE_TIMEOUT_CLOUD_S
+        reply = _invoke_reply_model(client, messages, single_request=timeout)
+    content = reply.content if isinstance(reply.content, str) else str(reply.content)
+    jps = _clean_tts_text(_strip_thinking(content).strip().strip(chr(34)).strip())
     if not _has_japanese(jps):
         raise ValueError("model returned no Japanese")
     return jps
-
-
-_NAME_READING_TIMEOUT_CLOUD = 30
 
 
 def suggest_name_reading(name: str) -> str:

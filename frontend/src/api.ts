@@ -957,11 +957,12 @@ export type ReasoningInfo = Record<ReasoningKey, ReasoningLevel> & {
   /** Which brain is active: her replies' level is the one for this brain. */
   mode: "builtin" | "custom";
   custom_is_cloud: boolean;
+  edit_rewrite_is_cloud?: boolean;
 };
 
 // Settings -> Connection -> Reasoning (replaced the Deep thinking switch).
-export async function getReasoning(): Promise<ReasoningInfo> {
-  return await parseResponse(await fetch(`${API_BASE}/reasoning`, { cache: "no-store" }));
+export async function getReasoning(signal?: AbortSignal): Promise<ReasoningInfo> {
+  return await parseResponse(await fetch(`${API_BASE}/reasoning`, { cache: "no-store", signal }));
 }
 
 export async function setReasoning(levels: Partial<Record<ReasoningKey, ReasoningLevel>>): Promise<ReasoningInfo> {
@@ -1126,15 +1127,41 @@ export async function deleteTouchOutcome(conversationId: number, id: string): Pr
   await parseResponse(await fetch(touchOutcomeUrl(conversationId, id), { method: "DELETE" }));
 }
 
-/** Saves an edit. For one of HER replies the backend also rewrites her
- * Japanese line (what she actually reads back) and returns it. */
-export async function editMessage(id: number, content: string): Promise<string | undefined> {
-  const data = await parseResponse(await fetch(`${API_BASE}/memory/${id}`, {
-    method: "PATCH",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content }),
+// ---- TUNABLES: message edits ----
+export const EDIT_SAVE_TIMEOUT_MS = 45_000;
+export const EDIT_READ_TIMEOUT_MS = 10_000;
+
+export type SavedMessageEdit = { content: string; japanese?: string; role?: string };
+export class EditSaveRejected extends Error {}
+
+export async function getSavedMessageEdit(conv: number, id: number): Promise<SavedMessageEdit> {
+  return await parseResponse(await fetch(`${API_BASE}/memory/${id}?conversation_id=${conv}`, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(EDIT_READ_TIMEOUT_MS),
   }));
-  return typeof data.japanese === "string" ? data.japanese : undefined;
+}
+
+/** Saves both the display text and, for her replies, the rewritten Japanese. */
+export async function editMessage(id: number, content: string,
+                                  controller: AbortController, timeoutMs = EDIT_SAVE_TIMEOUT_MS): Promise<SavedMessageEdit> {
+  const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`${API_BASE}/memory/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content }),
+      signal: controller.signal,
+    });
+    const data = await response.json();
+    if (!response.ok && typeof data?.message === "string") {
+      throw new EditSaveRejected(codedMessage(data, "Could not save the edit"));
+    }
+    if (!response.ok || data?.status !== "ok") throw new Error("Could not save the edit");
+    return { content: typeof data.content === "string" ? data.content : content,
+      japanese: typeof data.japanese === "string" ? data.japanese : undefined };
+  } finally {
+    globalThis.clearTimeout(timer);
+  }
 }
 
 export async function deleteMessage(id: number, keepAttachments = false): Promise<number[]> {

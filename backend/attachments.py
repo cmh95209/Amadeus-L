@@ -2536,14 +2536,14 @@ CAPTION_PROMPT = (
 )
 
 
-def write_caption(llm, row) -> str:
+def write_caption(llm, row, *, job_tag="caption") -> str:
     url = _data_url(row)
     if not url:
         return ""
     media = store.picker_media_label(row)
     prompt = CAPTION_PROMPT + (f"\nAttachment label: {media}" if media else "")
     import call_log
-    with call_log.tag("caption"):
+    with call_log.tag(job_tag):
         reply = llm.invoke([{"role": "user", "content": [
             {"type": "text", "text": prompt},
             {"type": "image_url", "image_url": {"url": url}}]}])
@@ -2584,7 +2584,7 @@ def write_summary(llm, row) -> str:
     return text[:200]
 
 
-def caption_message(llm, message_id: int) -> list:
+def caption_message(llm, message_id: int, *, picture_job="caption") -> list:
     """Caption every picture of one message that has none yet, and write
     each document's one-line summary (E5). Returns the message's rows
     afterwards. A failure leaves that caption empty."""
@@ -2606,7 +2606,7 @@ def caption_message(llm, message_id: int) -> list:
                 sees = can_see_pictures() if sees is None else sees
                 if sees is False:
                     continue
-                row["caption"] = write_caption(llm, row)
+                row["caption"] = write_caption(llm, row, job_tag=picture_job)
             save_caption(row["id"], row["caption"])
         except Exception as exc:
             print(f"[Amadeus] Attachment #{row['id']}: caption failed:", repr(exc))
@@ -2633,7 +2633,7 @@ def _caption_job_key(message_id: int) -> tuple:
     return (os.path.abspath(store.PATH_TO_MEMORY), int(message_id))
 
 
-def ensure_captions_started(llm, message_id: int):
+def ensure_captions_started(llm, message_id: int, *, job_tag="caption"):
     """Start at most one shared background caption job per persisted message.
 
     Reused by pre-reply recall (bounded wait) and post-reply learning so each
@@ -2661,7 +2661,7 @@ def ensure_captions_started(llm, message_id: int):
     @chatgpt_llm.background_task
     def _work():
         try:
-            job.rows = caption_message(llm, mid)
+            job.rows = caption_message(llm, mid, picture_job=job_tag)
         except Exception as exc:
             print(f"[Amadeus] Message #{mid}: caption job failed:", repr(exc))
             try:

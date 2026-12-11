@@ -12,13 +12,16 @@ Every test runs on a throwaway database; the real memory.db and voice files
 are never touched (_unlink_voice is patched out).
 """
 
+import asyncio
 import sqlite3
 import sys
 import tempfile
+import threading
 import unittest
+from concurrent.futures import Future, ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -116,19 +119,126 @@ class EditRouteTests(_EditJapaneseBase):
         response = self.client.patch("/memory/9999", json={"content": "x"})
         self.assertEqual(response.status_code, 404)
 
+    def _edit_her_message(self, content):
+        with api.application.test_client() as client:
+            return client.patch(f"/memory/{self.her_id}", json={"content": content})
+
+    def test_identical_pending_edits_share_call_and_result(self):
+        entered, joined, release = threading.Event(), threading.Event(), threading.Event()
+
+        class ObservedFuture(Future):
+            def result(self, timeout=None):
+                joined.set()
+                return super().result(timeout)
+
+        def rewrite(content, previous_user):
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return NEW_JA
+
+        with (ThreadPoolExecutor(max_workers=2) as pool,
+              patch.object(api, "Future", ObservedFuture),
+              patch.object(chat, "voice_line_for_edit", side_effect=rewrite) as model):
+            first = pool.submit(self._edit_her_message, NEW_EN)
+            try:
+                self.assertTrue(entered.wait(5))
+                duplicate = pool.submit(self._edit_her_message, NEW_EN)
+                self.assertTrue(joined.wait(5))
+            finally:
+                release.set()
+            first_response, second_response = first.result(5), duplicate.result(5)
+        self.assertEqual(first_response.status_code, 200)
+        self.assertEqual(second_response.status_code, 200)
+        self.assertEqual(first_response.get_json(), second_response.get_json())
+        model.assert_called_once()
+        self.assertEqual(self.unlinked, [self.her_id])
+
+    def test_slower_older_edit_returns_current_saved_state(self):
+        entered, release = threading.Event(), threading.Event()
+        newest_en, newest_ja = "I really missed you.", "本当に会いたかった。"
+
+        def rewrite(content, previous_user):
+            if content == NEW_EN:
+                entered.set()
+                self.assertTrue(release.wait(5))
+                return NEW_JA
+            return newest_ja
+
+        with (ThreadPoolExecutor(max_workers=1) as pool,
+              patch.object(chat, "voice_line_for_edit", side_effect=rewrite)):
+            older = pool.submit(self._edit_her_message, NEW_EN)
+            try:
+                self.assertTrue(entered.wait(5))
+                newest = self._edit_her_message(newest_en)
+                self.assertEqual(newest.status_code, 200)
+            finally:
+                release.set()
+            stale = older.result(5)
+        self.assertEqual(stale.status_code, 200)
+        self.assertEqual(stale.get_json()["content"], newest_en)
+        self.assertEqual(stale.get_json()["japanese"], newest_ja)
+        self.assertEqual(self._row(self.her_id), (newest_en, newest_ja, None))
+        self.assertEqual(self.unlinked, [self.her_id])
+        saved = self.client.get(f"/memory/{self.her_id}?conversation_id=1")
+        self.assertEqual(saved.get_json(), stale.get_json())
+        self.assertEqual(self.client.get(f"/memory/{self.her_id}?conversation_id=2").status_code, 404)
+
 
 class VoiceLineForEditTests(unittest.TestCase):
     def _fake_llm(self, text):
-        return SimpleNamespace(invoke=lambda messages: SimpleNamespace(content=text))
+        return SimpleNamespace(ainvoke_single=AsyncMock(return_value=SimpleNamespace(content=text)))
 
     def test_returns_cleaned_japanese(self):
-        with patch.object(chat, "get_llm", return_value=self._fake_llm(NEW_JA)):
+        model = self._fake_llm(NEW_JA)
+
+        def build(job):
+            self.assertEqual(job, "edit_rewrite")
+            self.assertEqual(chat.call_log.current_job(), "edit_rewrite")
+            return model
+
+        with patch.object(chat, "_translation_llm", side_effect=build):
             self.assertEqual(chat.voice_line_for_edit(NEW_EN, None), NEW_JA)
+        model.ainvoke_single.assert_awaited_once()
+        self.assertEqual(model.ainvoke_single.call_args.kwargs, {"timeout": chat.EDIT_REWRITE_TIMEOUT_CLOUD_S})
 
     def test_rejects_answer_without_japanese(self):
-        with patch.object(chat, "get_llm", return_value=self._fake_llm("Sorry, I can't.")):
+        with patch.object(chat, "_translation_llm", return_value=self._fake_llm("Sorry, I can't.")):
             with self.assertRaises(ValueError):
                 chat.voice_line_for_edit(NEW_EN, None)
+
+    def test_local_edit_uses_plain_reply_prefix_and_reply_timeout(self):
+        model = self._fake_llm(NEW_JA)
+        model.openai_api_base = "http://localhost:8091/v1"
+        identity = [{"role": "system", "content": "Personality and voice."}]
+        with (patch.object(chat, "_translation_llm", return_value=model),
+              patch.object(chat, "_identity_prompt_blocks", return_value=identity),
+              patch.object(chat, "_lang_rules", side_effect=lambda rules: rules),
+              patch.object(chat, "reply_timeout", return_value=600)):
+            self.assertEqual(chat.voice_line_for_edit(NEW_EN, None), NEW_JA)
+        messages, = model.ainvoke_single.call_args.args
+        self.assertTrue(messages[0]["content"].startswith("Personality and voice.\n\n"))
+        self.assertIn("only her spoken japanese line", messages[0]["content"].lower())
+        self.assertIn(NEW_EN, messages[1]["content"])
+        self.assertEqual(model.ainvoke_single.call_args.kwargs, {"timeout": 600})
+
+    def test_local_timeout_closes_request_before_raising(self):
+        closed = False
+
+        async def send(messages, *, timeout):
+            nonlocal closed
+            try:
+                await asyncio.Event().wait()
+            finally:
+                closed = True
+
+        model = SimpleNamespace(openai_api_base="http://localhost:8091/v1", ainvoke_single=send)
+        with (patch.object(chat, "_translation_llm", return_value=model),
+              patch.object(chat, "_identity_prompt_blocks", return_value=[]),
+              patch.object(chat, "_lang_rules", side_effect=lambda rules: rules),
+              patch.object(chat, "reply_timeout", return_value=0.05)):
+            with self.assertRaises(TimeoutError):
+                chat.voice_line_for_edit(NEW_EN, None)
+        self.assertTrue(closed)
 
 
 if __name__ == "__main__":

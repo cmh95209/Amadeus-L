@@ -1,3 +1,29 @@
+import type { SavedMessageEdit } from "./api";
+
+const PENDING_EDIT_KEY = "amadeus.pendingEdit";
+export type PendingReplyEdit = { conv: number; id: number; text: string };
+
+export function readPendingReplyEdit(): PendingReplyEdit | null {
+  try {
+    const edit = JSON.parse(sessionStorage.getItem(PENDING_EDIT_KEY) ?? "null");
+    if (Number.isSafeInteger(edit?.conv) && Number.isSafeInteger(edit?.id) && typeof edit.text === "string") {
+      return edit;
+    }
+  } catch { /* The page can still save when storage is unavailable. */ }
+  return null;
+}
+
+export function rememberPendingReplyEdit(edit: PendingReplyEdit | null) {
+  try {
+    if (edit) sessionStorage.setItem(PENDING_EDIT_KEY, JSON.stringify(edit));
+    else sessionStorage.removeItem(PENDING_EDIT_KEY);
+  } catch { /* The running edit can still be checked in this page. */ }
+}
+
+export function savedEditMatches(edit: PendingReplyEdit, saved: SavedMessageEdit, isUser = saved.role === "user") {
+  return saved.content === edit.text && (isUser || Boolean(saved.japanese?.trim()));
+}
+
 export type ReplyProgress = {
   step: string;
   text?: string;

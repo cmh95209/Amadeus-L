@@ -140,6 +140,11 @@ import {
   setTouchMode as saveTouchMode,
   sendTouchReaction,
   editMessage,
+  EDIT_READ_TIMEOUT_MS,
+  EDIT_SAVE_TIMEOUT_MS,
+  EditSaveRejected,
+  getSavedMessageEdit,
+  type SavedMessageEdit,
   deleteMessage,
   undoLastReply,
   regenerate,
@@ -244,9 +249,18 @@ import type { TouchBurst, TouchMode, TouchSpot } from "./touchBursts";
 import { createTouchReplyGate, deliverNaturalTouch, interruptTouchSpeech } from "./touchDelivery";
 import type { TouchReplyGate } from "./touchDelivery";
 import { latestRealUserId, mergeTouchRows, pendingTouchReducer, savedTouchRows, touchLines } from "./touchMessages";
-import { replyProgressText, saveReplyEdit, updateReplyProgress } from "./replyProgress";
-import type { ReplyProgress } from "./replyProgress";
+import {
+  readPendingReplyEdit, rememberPendingReplyEdit, replyProgressText, savedEditMatches, saveReplyEdit, updateReplyProgress,
+} from "./replyProgress";
+import type { PendingReplyEdit, ReplyProgress } from "./replyProgress";
 import type { TouchDetail } from "./touchMessages";
+
+type EditAttempt = {
+  draft: PendingReplyEdit;
+  controller?: AbortController;
+  read?: Promise<SavedMessageEdit | undefined>;
+  afterSave?: () => void;
+};
 
 // Server tags can carry an "org/" prefix (e.g. "unsloth/Qwen3.8-27B-GGUF")
 // while the model Amadeus actually talks to is the bare name. Compare on the
@@ -261,6 +275,8 @@ function baseName(path: string): string {
 }
 
 // Settings choices for the "about you" section.
+// TUNABLE: how often a reloaded page re-checks a save still running on the server.
+const EDIT_RECHECK_MS = 5_000;
 const PRONOUN_PRESETS = ["he/him", "she/her", "they/them"];
 
 // Settings -> Preferences: how long after her last startup greeting a
@@ -402,7 +418,10 @@ export default function App() {
   const [pendingSpeech, setPendingSpeech] = useState<PendingSpeech | null>(null);
   const replaySeqRef = useRef(0);
   const japaneseShown = showJapanese || voiceEarly;
-  const [editSaving, setEditSaving] = useState(false);
+  const [initialEdit] = useState(readPendingReplyEdit);
+  const pendingEditRef = useRef<EditAttempt | null>(initialEdit ? { draft: initialEdit } : null);
+  const failedEditDrafts = useRef(new Map<number, PendingReplyEdit>());
+  const [editSaving, setEditSaving] = useState(initialEdit !== null);
   const [voiceRetention, setVoiceRetentionState] = useState<number>(100);
   const [contextBudget, setContextBudgetState] = useState<number | null>(null);
   const [serverAddress, setServerAddressState] = useState<string>("");
@@ -2397,7 +2416,10 @@ export default function App() {
 
   useEffect(() => {
     const resume = () => {
-      if (document.visibilityState === "visible") void resumeConversation(displayedConvIdRef.current);
+      if (document.visibilityState === "visible") {
+        void resumeConversation(displayedConvIdRef.current);
+        if (displayedConvIdRef.current != null) void recoverMessageEdit();
+      }
     };
     window.addEventListener("online", resume);
     document.addEventListener("visibilitychange", resume);
@@ -2408,6 +2430,19 @@ export default function App() {
     // Call through refs so this listener always uses the chat on screen.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  useEffect(() => {
+    if (displayedConvId == null) return;
+    const draft = failedEditDrafts.current.get(displayedConvId);
+    if (draft) {
+      failedEditDrafts.current.delete(displayedConvId);
+      restoreMessageEdit(draft);
+      setStatus("Could not save the edit");
+    }
+    if (!pendingEditRef.current?.controller) void recoverMessageEdit();
+    // The selected conversation and refs determine which draft to restore.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [displayedConvId]);
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -3527,7 +3562,7 @@ export default function App() {
 
   function startEdit(message: MemoryMessage, retry = false) {
     const key = message.not_sent ? message.request_id : message.id;
-    if (key == null || loading || sendInFlight.current) return;
+    if (key == null || loading || sendInFlight.current || pendingEditRef.current) return;
     setEditingId(key);
     setEditDraft(message.content);
     setEditBeforeRetry(retry);
@@ -3543,9 +3578,75 @@ export default function App() {
     setEditBeforeRetry(false);
   }
 
+  function restoreMessageEdit(draft: PendingReplyEdit) {
+    setEditingId(draft.id);
+    setEditDraft(draft.text);
+    const index = visibleMessages.findIndex((message) => message.id === draft.id);
+    if (index >= 0) setShownCount((count) => requiredShownCount(visibleMessages.length, index, count));
+  }
+
+  function settleMessageEdit(attempt: EditAttempt, saved?: SavedMessageEdit, error = "Could not save the edit") {
+    if (pendingEditRef.current !== attempt) return;
+    pendingEditRef.current = null;
+    rememberPendingReplyEdit(null);
+    setEditSaving(false);
+    const { draft } = attempt;
+    if (displayedConvIdRef.current !== draft.conv) {
+      if (!saved) failedEditDrafts.current.set(draft.conv, draft);
+      return;
+    }
+    if (!saved) {
+      restoreMessageEdit(draft);
+      setStatus(error);
+      return;
+    }
+    setMessages((current) => current.map((message) => {
+      if (message.id !== draft.id) return message;
+      if (!saved.japanese) return { ...message, content: saved.content };
+      // Replay re-speaks the rewritten line.
+      return { ...message, content: saved.content, japanese: saved.japanese, has_japanese: true,
+        audio_url: undefined, translation_failed: undefined };
+    }));
+    setStatus("Message updated");
+    cancelEdit();
+    attempt.afterSave?.();
+  }
+
+  function readMessageEdit(attempt: EditAttempt) {
+    if (!attempt.read) {
+      const { conv, id } = attempt.draft;
+      attempt.read = getSavedMessageEdit(conv, id).catch(() => undefined).finally(() => { attempt.read = undefined; });
+    }
+    return attempt.read;
+  }
+
+  async function recoverMessageEdit() {
+    const attempt = pendingEditRef.current;
+    if (!attempt) return;
+    // A reloaded page has no PATCH left to wait for, but the server may still
+    // be writing it: keep checking until the longest save could have finished.
+    const giveUpAt = Date.now() + (attempt.controller ? 0 : SEND_TIMEOUT_MS);
+    for (;;) {
+      const saved = await readMessageEdit(attempt);
+      if (pendingEditRef.current !== attempt) return;
+      if (saved && savedEditMatches(attempt.draft, saved)) {
+        settleMessageEdit(attempt, saved);
+        attempt.controller?.abort();
+        return;
+      }
+      if (attempt.controller) return;
+      if (Date.now() >= giveUpAt) {
+        settleMessageEdit(attempt);
+        return;
+      }
+      setStatus("Saving edit - rewriting her Japanese line...");
+      await new Promise((resolve) => setTimeout(resolve, EDIT_RECHECK_MS));
+    }
+  }
+
   async function saveEdit(id: number | string, sendAfter = false) {
     const text = editDraft.trim();
-    if (loading || sendInFlight.current || editSaving) return;
+    if (loading || sendInFlight.current || editSaving || pendingEditRef.current) return;
     if (typeof id === "string") {
       const conv = displayedConvIdRef.current ?? readDisplayedConversation();
       if (conv == null) return;
@@ -3558,34 +3659,36 @@ export default function App() {
     }
     if (!text) return;
     const message = messages.find((m) => m.id === id);
-    if (!message) return;
     const conv = displayedConvIdRef.current;
+    if (!message || conv == null) return;
     const isHers = message.role !== "user";
     const retry = sendAfter && editBeforeRetry;
     const audio = retry ? prepareReplyAudio() : undefined;
+    const draft = { conv, id, text };
+    const controller = new AbortController();
+    const attempt: EditAttempt = { draft, controller, afterSave: retry
+      ? () => { void sendComposer(undefined, undefined, { ...message, content: text }, audio); } : undefined };
+    pendingEditRef.current = attempt;
+    rememberPendingReplyEdit(draft);
     setEditSaving(true);
     if (isHers) setStatus("Saving edit - rewriting her Japanese line...");
     try {
-      await saveReplyEdit(text, (value) => editMessage(id, value), (japanese) => {
-        if (displayedConvIdRef.current !== conv) return;
-        setMessages((current) => current.map((m) => {
-          if (m.id !== id) return m;
-          if (japanese === undefined) return { ...m, content: text };
-          // Her line changed: the old voice clip is gone; Replay re-speaks it.
-          return { ...m, content: text, japanese, has_japanese: true, audio_url: undefined,
-            translation_failed: undefined };
-        }));
-        setStatus("Message updated");
-        cancelEdit();
-      }, retry ? (value) => {
-        if (displayedConvIdRef.current !== conv) return;
-        void sendComposer(undefined, undefined, { ...message, content: value }, audio);
-      } : undefined);
+      const info = isHers
+        ? await getReasoning(AbortSignal.timeout(EDIT_READ_TIMEOUT_MS)).catch(() => null)
+        : null;
+      if (pendingEditRef.current !== attempt) return;
+      const timeout = !isHers || info?.edit_rewrite_is_cloud === true ? EDIT_SAVE_TIMEOUT_MS : SEND_TIMEOUT_MS;
+      await saveReplyEdit(text, (value) => editMessage(id, value, controller, timeout), (saved) => {
+        settleMessageEdit(attempt, savedEditMatches(draft, saved, !isHers) ? saved : undefined);
+      });
     } catch (error) {
-      // Keep the edit box open so the draft is not lost.
-      setStatus(error instanceof Error ? error.message : "Could not save the edit");
-    } finally {
-      setEditSaving(false);
+      if (pendingEditRef.current !== attempt) return;
+      if (error instanceof EditSaveRejected) {
+        settleMessageEdit(attempt, undefined, error.message);
+      } else {
+        const saved = await readMessageEdit(attempt);
+        settleMessageEdit(attempt, saved && savedEditMatches(draft, saved) ? saved : undefined);
+      }
     }
   }
 
@@ -4448,6 +4551,7 @@ export default function App() {
                 <div className="edit-box">
                   <textarea
                     value={editDraft}
+                    readOnly={editSaving}
                     onChange={(event) => setEditDraft(event.target.value)}
                     autoFocus={editBeforeRetry}
                     rows={3}

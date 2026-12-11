@@ -81,6 +81,7 @@ import queue
 import threading
 import uuid
 import time
+from concurrent.futures import Future
 from html import escape
 from urllib.parse import unquote
 from itertools import chain
@@ -2000,9 +2001,11 @@ def set_web_access():
 def get_reasoning():
     """Settings -> Reasoning: the three levels (defaults applied), which brain
     is active, and whether the custom model is a cloud service."""
+    server = llm._configured_server_url()
     return jsonify({**llm.reasoning_levels(),
                     "mode": "builtin" if builtin_llm.active() else "custom",
-                    "custom_is_cloud": not llm._is_local_host(llm._configured_server_url()),
+                    "custom_is_cloud": not llm._is_local_host(server),
+                    "edit_rewrite_is_cloud": helper_llm.edit_rewrite_is_cloud(server),
                     "levels": list(llm.REASONING_LEVELS)})
 
 
@@ -2038,12 +2041,44 @@ def set_deep_thinking():
     return jsonify({"status": "ok", "enabled": enabled})
 
 
-# pre: message_id exists; JSON body contains "content"
-# post: the stored message text is replaced (this changes what she remembers).
-#       Her context reads the JAPANESE line of her replies, so editing one of
-#       HER replies also rewrites that line from the edited English (one short
-#       model call) and drops the old voice file; if that call fails the edit
-#       is refused, so the two lines never disagree.
+class _MessageEdits:
+    def __init__(self):
+        self.pending: dict[str, Future] = {}
+        self.latest: Future | None = None
+
+
+_MESSAGE_EDITS_LOCK = threading.Lock()
+_MESSAGE_EDITS: dict[int, _MessageEdits] = {}
+
+
+def _saved_edit_result(message_id, conversation_id=None):
+    saved = memory.get_saved_edit(message_id, conversation_id)
+    if saved is None:
+        return {"message": "Message not found"}, 404
+    return {"status": "ok", **saved}, 200
+
+
+@application.route("/memory/<int:message_id>", methods=["GET"])
+def read_message_edit(message_id):
+    conv = request.args.get("conversation_id", type=int)
+    result, status = _saved_edit_result(message_id, conv)
+    response = jsonify(result)
+    response.headers["Cache-Control"] = "no-store"
+    return response, status
+
+
+def _rewrite_message_edit(message_id, content):
+    reply_ctx = memory.get_reply_edit_context(message_id)
+    if reply_ctx is None:
+        return None, None
+    try:
+        return chat.voice_line_for_edit(content, reply_ctx["prev_user"]), None
+    except Exception as exc:
+        print("[Flask] Edit: Japanese line rewrite failed:", repr(exc))
+        return None, {"message": "Edit not saved - her Japanese line could not be "
+                                 "rewritten. " + _llm_error_message(exc)}
+
+
 @application.route("/memory/<int:message_id>", methods=["PATCH"])
 def edit_message(message_id):
     data = request.get_json(silent=True)
@@ -2051,21 +2086,47 @@ def edit_message(message_id):
     if not isinstance(content, str) or not content.strip():
         return jsonify({"message": "No content received"}), 400
     content = content.strip()
-    reply_ctx = memory.get_reply_edit_context(message_id)
-    if reply_ctx is None:
-        if not memory.update_message_content(message_id, content):
-            return jsonify({"message": "Message not found"}), 404
-        return jsonify({"status": "ok"})
+    with _MESSAGE_EDITS_LOCK:
+        edits = _MESSAGE_EDITS.get(message_id)
+        if edits is None:
+            edits = _MESSAGE_EDITS[message_id] = _MessageEdits()
+        future = edits.pending.get(content)
+        shared = future is not None and not future.done()
+        if not shared:
+            future = edits.pending[content] = Future()
+            # A duplicate shares the original edit's order and result.
+            edits.latest = future
+    if shared:
+        result, status = future.result()
+        return jsonify(result), status
+
     try:
-        japanese = chat.voice_line_for_edit(content, reply_ctx["prev_user"])
-    except Exception as exc:
-        print("[Flask] Edit: Japanese line rewrite failed:", repr(exc))
-        return jsonify({"message": "Edit not saved - her Japanese line could not be "
-                                   "rewritten. " + _llm_error_message(exc)}), 502
-    if not memory.update_message_content(message_id, content, japanese=japanese):
-        return jsonify({"message": "Message not found"}), 404
-    _unlink_voice(message_id)
-    return jsonify({"status": "ok", "japanese": japanese})
+        japanese, failure = _rewrite_message_edit(message_id, content)
+        with _MESSAGE_EDITS_LOCK:
+            # Keep the ordering check and the SQLite write under the same lock.
+            if edits.latest is not future:
+                result, status = _saved_edit_result(message_id)
+            elif failure is not None:
+                result, status = failure, 502
+            elif not memory.update_message_content(message_id, content, japanese=japanese):
+                result, status = {"message": "Message not found"}, 404
+            else:
+                result, status = {"status": "ok", "content": content}, 200
+                if japanese is not None:
+                    _unlink_voice(message_id)
+                    result["japanese"] = japanese
+            future.set_result((result, status))
+        return jsonify(result), status
+    except BaseException as exc:
+        if not future.done():
+            future.set_exception(exc)
+        raise
+    finally:
+        with _MESSAGE_EDITS_LOCK:
+            if edits.pending.get(content) is future:
+                del edits.pending[content]
+            if not edits.pending and _MESSAGE_EDITS.get(message_id) is edits:
+                del _MESSAGE_EDITS[message_id]
 
 
 # pre: message_id exists

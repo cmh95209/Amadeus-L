@@ -26,6 +26,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 import attachments
+import call_log
 import chat
 import cm_bridge
 import context_window
@@ -58,12 +59,14 @@ class _FakeCaptionLLM:
         self.delay = delay
         self.calls = 0
         self.prompts = []
+        self.jobs = []
         self.started = threading.Event()
         self.release = threading.Event()
 
     def invoke(self, messages):
         self.calls += 1
         self.prompts.append(messages)
+        self.jobs.append(call_log.current_job())
         self.started.set()
         if self.delay > 0:
             self.release.wait(timeout=self.delay)
@@ -123,12 +126,13 @@ class CaptionPromptAndSharedJobTests(unittest.TestCase):
         uid, _ = self._upload_and_claim("Look at this!")
         llm = _FakeCaptionLLM("A ceramic mug with AUG 19 printed on the side.")
 
-        j1 = attachments.ensure_captions_started(llm, uid)
+        j1 = attachments.ensure_captions_started(llm, uid, job_tag="caption_now")
         j2 = attachments.ensure_captions_started(llm, uid)
         self.assertIs(j1, j2)
         rows, timed_out = attachments.wait_captions(uid, timeout=5.0)
         self.assertFalse(timed_out)
         self.assertEqual(llm.calls, 1)
+        self.assertEqual(llm.jobs, ["caption_now"])
         self.assertIn("AUG 19", attachments.rows_caption_text(rows))
 
         # Post-reply reuse must NOT invoke the vision LLM a second time.

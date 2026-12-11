@@ -114,11 +114,15 @@ class GoogleTierTests(unittest.TestCase):
         vertex_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"
         gemini_url = "https://generativelanguage.googleapis.com/v1beta/openai"
 
-        # Interactive web helpers & name_reading use replies tier; background jobs use background tier
+        # Foreground helpers use the replies tier.
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "reply"), "priority")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "web_triage"), "priority")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "web_reader"), "priority")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "name_reading"), "priority")
+        self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "edit_rewrite"), "priority")
+        self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "caption_now"), "priority")
+        self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "caption"), "flex")
+        self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "voice_backfill"), "flex")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "summary"), "flex")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "trust_feelings"), "flex")
         self.assertEqual(google_tier.tier_for(vertex_url, "google/gemini-3.8-flash", "sidecar_extract"), "flex")

@@ -4337,20 +4337,33 @@ def load_message_sources(message_id: int) -> list:
 #       replaced in the same write and the stale voice-file link is cleared,
 #       so Replay re-synthesizes the edited line.
 def update_message_content(message_id: int, content: str, japanese: str | None = None) -> bool:
-    conn = _connect_db()
-    c = conn.cursor()
-    _ensure_messages_table(c)
-    row = c.execute("SELECT conversation_id FROM messages WHERE id = ? AND touch IS NULL",
-                    (message_id,)).fetchone()
-    if japanese is None:
-        c.execute("UPDATE messages SET content = ? WHERE id = ?", (content, message_id))
-    else:
-        c.execute("UPDATE messages SET content = ?, japanese = ?, audio = NULL WHERE id = ?",
-                  (content, japanese, message_id))
-    ok = c.rowcount > 0
-    _commit_history_mutation(conn, row[0] if row else None)
-    conn.close()
-    return ok
+    with closing(_connect_db()) as conn:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        row = c.execute("SELECT conversation_id FROM messages WHERE id = ? AND touch IS NULL",
+                        (message_id,)).fetchone()
+        if japanese is None:
+            c.execute("UPDATE messages SET content = ? WHERE id = ?", (content, message_id))
+        else:
+            c.execute("UPDATE messages SET content = ?, japanese = ?, audio = NULL WHERE id = ?",
+                      (content, japanese, message_id))
+        ok = c.rowcount > 0
+        _commit_history_mutation(conn, row[0] if row else None)
+        return ok
+
+
+def get_saved_edit(message_id: int, conversation_id: int | None = None) -> dict | None:
+    """Read the current display and voice lines together, including old versions."""
+    with closing(_connect_db()) as conn:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        row = c.execute("SELECT role, content, japanese, conversation_id FROM messages WHERE id = ?",
+                        (message_id,)).fetchone()
+    if row is None or (conversation_id is not None and row[3] != conversation_id):
+        return None
+    role, content, japanese, _ = row
+    return {"role": role, "content": content or "",
+            **({"japanese": japanese} if role == "assistant" and japanese else {})}
 
 
 # ---------- TUNABLES: how delete / undo treat a line's versions ----------

@@ -35,6 +35,7 @@ HELPER_JOBS = frozenset({
     "sidecar_extract",
     "sidecar_profile_refresh",
     "caption",
+    "caption_now",
     "doc_summary",
     "web_triage",
     "web_reader",
@@ -42,6 +43,7 @@ HELPER_JOBS = frozenset({
     "concerns_seed",
     "voice_backfill",
     "translation",
+    "edit_rewrite",
 })
 
 # Background jobs raise HelperUnavailable when a configured helper is offline
@@ -60,10 +62,12 @@ BACKGROUND_JOBS = frozenset({
 # is unavailable or lacks vision (e.g. picture captions on a text-only helper).
 INTERACTIVE_JOBS = frozenset({
     "caption",
+    "caption_now",
     "web_triage",
     "web_reader",
     "name_reading",
     "translation",
+    "edit_rewrite",
 })
 # =============================================================================
 
@@ -281,6 +285,21 @@ def _builtin_has_vision() -> bool:
     import builtin_server
     st = builtin_server.status()
     return bool(st.get("state") == "loaded" and st.get("pictures"))
+
+
+def edit_rewrite_is_cloud(main_url: str) -> bool:
+    """Whether the page can use its short deadline, without probing a model."""
+    import llm
+
+    mode = effective_mode()
+    if mode == "builtin" and _builtin_ready():
+        return False
+    if mode == "custom_server":
+        raw = load_raw()
+        if raw["server_url"] and raw["model"]:
+            return not llm._is_local_host(raw["server_url"])
+    # HTTP main endpoints can fall back to a local auto-detected server.
+    return main_url.lower().startswith("https://") and not llm._is_local_host(main_url)
 
 
 def client_for_job(

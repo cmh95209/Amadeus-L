@@ -75,6 +75,14 @@ recovery bubble dismisses it and keeps the sent message. The UI history
 response alone exposes recovery metadata. Prompt, summary, transcript, lookup
 and CharacterMemory inputs use their normal dialogue projections.
 
+Editing an assistant message uses one `edit_rewrite` call at the replies tier.
+Identical in-flight requests share the original edit's result. The newest
+distinct edit for a row owns the text and voice update. The page stores a
+pending draft in session storage and checks the saved row after a dropped
+response or a reload.
+Picture captions awaited by a typed reply use `caption_now` at the replies
+tier and can finish in the shared caption job after that reply stops waiting.
+
 Other entry points in `chat.py`: `generate_greeting` (startup, tab switch, wake;
 greetings READ the sidecar but never WRITE to it), `regenerateReply`,
 `regenerate_greeting`, the picture reaction, and `generate_touch_pack`.

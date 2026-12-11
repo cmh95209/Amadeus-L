@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { askAgain, cancelReply, getMemory, ReplyConflict, sendMessage } from "../src/api";
-import { saveReplyEdit } from "../src/replyProgress";
+import { askAgain, cancelReply, editMessage, getMemory, getSavedMessageEdit, ReplyConflict, sendMessage } from "../src/api";
+import { readPendingReplyEdit, rememberPendingReplyEdit, savedEditMatches, saveReplyEdit } from "../src/replyProgress";
 import { ReplyRecoveryActions } from "../src/components/ReplyRecoveryActions";
 import { guessDevice, parseDevice, saveDevicePreference, currentDevice } from "../src/clientContext";
 import {
@@ -80,6 +80,12 @@ try {
     [undefined, "another-id"]);
   removePendingTurn(91, "another-id");
   assert.deepEqual(withNotSentMessages(history, readPendingTurns(91)), history);
+
+  const pendingEdit = { conv: 91, id: 44, text: "The edited reply." };
+  rememberPendingReplyEdit(pendingEdit);
+  assert.deepEqual(readPendingReplyEdit(), pendingEdit);
+  rememberPendingReplyEdit(null);
+  assert.equal(readPendingReplyEdit(), null);
 } finally {
   if (originalStorage) Object.defineProperty(globalThis, "sessionStorage", originalStorage);
   else Reflect.deleteProperty(globalThis, "sessionStorage");
@@ -226,5 +232,28 @@ await saveReplyEdit("Edited again", save, apply, send);
 await assert.rejects(saveReplyEdit<string>("Offline", async () => { throw new Error("offline"); }, apply, send), /offline/);
 assert.deepEqual(actions, ["save Edited", "show Edited", "save Edited again", "show Edited again",
   "ask again with Edited again"]);
+
+const edit = { conv: 4, id: 28, text: "Edited reply." };
+const editedJapanese = "編集した返事よ。";
+try {
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(url.pathname, "/memory/28");
+    if (init?.method === "PATCH") {
+      assert.equal(JSON.parse(String(init.body)).content, edit.text);
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener("abort", () => reject(init.signal!.reason), { once: true });
+      });
+    }
+    assert.equal(url.searchParams.get("conversation_id"), "4");
+    return Response.json({ content: edit.text, japanese: editedJapanese, role: "assistant" });
+  };
+  await assert.rejects(editMessage(edit.id, edit.text, new AbortController(), 1), { name: "AbortError" });
+  assert.equal(savedEditMatches(edit, await getSavedMessageEdit(edit.conv, edit.id)), true);
+  assert.equal(savedEditMatches(edit, { content: edit.text, japanese: "" }), false);
+  assert.equal(savedEditMatches(edit, { content: "Old reply.", japanese: editedJapanese }), false);
+} finally {
+  globalThis.fetch = previousFetch;
+}
 
 console.log("replyRecovery.test.ts: ok");

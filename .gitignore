@@ -1,4 +1,3 @@
-```gitignore
 # =====================
 # Python / Conda
 # =====================
@@ -48,6 +47,7 @@ backend/data/llm_provider.txt
 backend/data/memory.db
 backend/data/transcript_vectors.sqlite3*
 backend/data/memory.json
+backend/data/self_awareness.json
 backend/data/stats.db
 backend/data/active_conversation.txt
 backend/data/web_access.txt
@@ -126,4 +126,3 @@ UsefulInfo/
 /logs/
 # Manual .bak_* snapshots made while editing (never commit these)
 *.bak_*
-```

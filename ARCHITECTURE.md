@@ -153,7 +153,7 @@ so providers can reuse (and discount) the start of the prompt:
 
 1. **Fixed part**, merged into ONE system message
    (`chat._merge_leading_system_messages`; some local chat templates accept only
-   one): personality -> voice rules (`ja_voice.py`) -> reply-format rules -> web
+   one): personality -> voice rules (`ja_voice.py`) -> static self-card -> reply-format rules -> web
    rules (on/off) -> other-tabs catch-up (`cross_tab.py`) -> this tab's running
    summary.
 2. **Chat history**: this tab's recent turns inside the token budget
@@ -169,7 +169,8 @@ so providers can reuse (and discount) the start of the prompt:
    `stats.record_trust_peak`; never a tier she has not reached), feelings,
    concerns, character book (when asked),
    long-term memory (`cm_bridge.fetch_memory_block`), search results from old
-   chats, lookup and picture index, time and situation.
+   chats, lookup and picture index, self-awareness when there is something to
+   report or the user asks, then time and situation.
    - Built-in model or any cloud provider: placed after the newest user message
      as one "RIGHT NOW" note (`chat._right_now_note`; sent as a **user** message
      to cloud providers by `llm._right_now_note_as_user`).
@@ -276,6 +277,7 @@ memory data in an issue, log paste or test fixture.
 | `recall_diag.py` | privacy-safe per-reply recall diagnostics line (sidecar + chat-search IDs, scores, outcomes) |
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
 | `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule |
+| `self_awareness.py` | cached self-card, curated release notes, local system and shared-life signals, and delivery tracking for generated replies and greetings |
 | `cross_tab.py` | what she knows about the user's other tabs (catch-up block, search block) |
 | `recall_policy.py` | tunables for single-rare-term direct recall, follow-up subject carry-over, and multi-scene transcript search |
 | `moment_recall.py` | scene boundaries, recall evidence, cadence and excerpt rendering |
@@ -501,6 +503,13 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
   that provider.
 - **Prompt cache.** Anything that changes every turn belongs in the changing
   part, or it makes every prompt new for the provider.
+- **Self-awareness delivery.** Fit the note immediately before timing in the
+  existing greeting or reply layout. Keep all recall when holding a note for
+  a later turn. A direct self-awareness answer can replace transcript search
+  while keeping long-term memory. Only generated greetings and typed or
+  voice-first replies carry the note. Acknowledge its lease after the answer
+  is saved. Use the curated JSON for release highlights and keep the status
+  route read-only and PC-only (`backend/tests/test_self_awareness.py`).
 - **Label sync.** `llm.RIGHT_NOW_LABEL` must equal `chat._RIGHT_NOW_LABEL`
   (`tests/test_prompt_order.py`).
 - **No per-language word lists** for new behaviour: use the model or `meaning.py`.

@@ -1978,6 +1978,14 @@ def _ensure_conversations(c: sqlite3.Cursor) -> None:
     _add_column(c, "conversations", "summary_covers", "INTEGER NOT NULL DEFAULT 0")
     _add_column(c, "conversations", "history_revision", "INTEGER NOT NULL DEFAULT 0")
     _add_column(c, "conversations", "summary_budget", "INTEGER NOT NULL DEFAULT 0")
+    _add_column(c, "conversations", "group_id", "INTEGER")
+    _add_column(c, "conversations", "archived", "INTEGER NOT NULL DEFAULT 0")
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS conversation_groups (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL
+        )
+    """)
 
 
 def _ensure_history_revision(c):
@@ -4679,7 +4687,9 @@ def _active_conv_id(conversation_id, c: sqlite3.Cursor | None = None) -> int:
 def _active_conv_id_from_conn(c: sqlite3.Cursor) -> int:
     """Return a usable conversation id on this cursor, creating one if needed."""
     _ensure_conversations(c)
-    row = c.execute("SELECT id FROM conversations ORDER BY id ASC LIMIT 1").fetchone()
+    row = c.execute(
+        "SELECT id FROM conversations WHERE archived = 0 ORDER BY id ASC LIMIT 1"
+    ).fetchone()
     if row is None:
         c.execute("INSERT INTO conversations (title) VALUES ('New chat')")
         conv_id: int = c.lastrowid
@@ -4691,7 +4701,9 @@ def _active_conv_id_from_conn(c: sqlite3.Cursor) -> int:
     except ValueError:
         stored = -1
     if stored != conv_id:
-        saved = c.execute("SELECT id FROM conversations WHERE id = ?", (stored,)).fetchone()
+        saved = c.execute(
+            "SELECT id FROM conversations WHERE id = ? AND archived = 0", (stored,)
+        ).fetchone()
         if saved is None:
             # The stored pointer was empty, corrupt, or names a session that no
             # longer exists. Recover to the MOST RECENTLY USED session (newest
@@ -4704,7 +4716,7 @@ def _active_conv_id_from_conn(c: sqlite3.Cursor) -> int:
             # silent recovery here is how the chat pane and the backend can
             # drift apart on which conversation is active (observed 2026-09-20).
             rec = c.execute(
-                "SELECT id FROM conversations "
+                "SELECT id FROM conversations WHERE archived = 0 "
                 "ORDER BY updated_at DESC, id ASC LIMIT 1"
             ).fetchone()
             if rec is not None:
@@ -4754,26 +4766,127 @@ def save_active_conversation(conversation_id: int) -> None:
     os.replace(tmp_path, PATH_TO_ACTIVE_CONV)
 
 
-def list_conversations() -> List[Dict]:
-    conn = _connect_db()
-    c = conn.cursor()
-    _ensure_messages_table(c)
+def _list_conversations(c: sqlite3.Cursor) -> List[Dict]:
     rows = c.execute(
-        "SELECT id, title, created_at, COALESCE(updated_at, last_message_at) AS updated_at "
+        "SELECT id, title, created_at, COALESCE(updated_at, last_message_at) AS updated_at, group_id, archived "
         "FROM ("
         "  SELECT conv.id AS id, conv.title AS title, conv.created_at AS created_at, "
-        "         conv.updated_at AS updated_at, "
+        "         conv.updated_at AS updated_at, conv.group_id, conv.archived, "
         "         MAX(msg.created_at) AS last_message_at "
         "  FROM conversations conv "
         "  LEFT JOIN messages msg ON msg.conversation_id = conv.id "
         "  GROUP BY conv.id" ") "
         "ORDER BY updated_at DESC, id ASC"
     ).fetchall()
-    conn.close()
     return [
-        {"id": r[0], "title": r[1], "created_at": r[2], "updated_at": r[3] or r[2]}
+        {"id": r[0], "title": r[1], "created_at": r[2], "updated_at": r[3] or r[2],
+         "group_id": r[4], "archived": bool(r[5])}
         for r in rows
     ]
+
+
+def list_conversations() -> List[Dict]:
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        return _list_conversations(c)
+    finally:
+        conn.close()
+
+
+# --- Chat organization tunables ---
+CONVERSATION_GROUP_NAME_LIMIT = 60
+
+
+def conversation_sidebar() -> Dict:
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        # Keep the active ID, group membership and archive flags in one snapshot.
+        c.execute("BEGIN")
+        active = _active_conv_id_from_conn(c)
+        groups = [{"id": group_id, "name": name}
+                  for group_id, name in c.execute("SELECT id, name FROM conversation_groups ORDER BY id")]
+        state = {"active_id": active, "groups": groups, "conversations": _list_conversations(c)}
+        conn.commit()
+        return state
+    finally:
+        conn.close()
+
+
+def save_conversation_group(name: str, group_id: int | None = None) -> int | None:
+    clean = name.strip()[:CONVERSATION_GROUP_NAME_LIMIT]
+    if not clean:
+        raise ValueError("Enter a group name.")
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_conversations(c)
+        if group_id is None:
+            c.execute("INSERT INTO conversation_groups (name) VALUES (?)", (clean,))
+            group_id = c.lastrowid
+        else:
+            c.execute("UPDATE conversation_groups SET name = ? WHERE id = ?", (clean, group_id))
+            if not c.rowcount:
+                return None
+        conn.commit()
+        return group_id
+    finally:
+        conn.close()
+
+
+def delete_conversation_group(group_id: int) -> bool:
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_conversations(c)
+        c.execute("DELETE FROM conversation_groups WHERE id = ?", (group_id,))
+        if not c.rowcount:
+            return False
+        c.execute("UPDATE conversations SET group_id = NULL WHERE group_id = ?", (group_id,))
+        conn.commit()
+        return True
+    finally:
+        conn.close()
+
+
+def move_conversation(conversation_id: int, group_id: int | None) -> bool:
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_conversations(c)
+        c.execute("BEGIN IMMEDIATE")
+        if group_id is not None and not c.execute(
+            "SELECT 1 FROM conversation_groups WHERE id = ?", (group_id,)
+        ).fetchone():
+            raise ValueError("Group not found.")
+        c.execute("UPDATE conversations SET group_id = ? WHERE id = ?", (group_id, conversation_id))
+        found = bool(c.rowcount)
+        conn.commit()
+        return found
+    finally:
+        conn.close()
+
+
+def set_conversation_archived(conversation_id: int, archived: bool) -> bool:
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        c.execute("UPDATE conversations SET archived = ? WHERE id = ?", (archived, conversation_id))
+        if not c.rowcount:
+            return False
+        if archived:
+            c.execute(
+                "INSERT INTO conversations (title) SELECT 'New chat' "
+                "WHERE NOT EXISTS (SELECT 1 FROM conversations WHERE archived = 0)"
+            )
+        conn.commit()
+        return True
+    finally:
+        conn.close()
 
 
 def create_conversation(title: str | None = None) -> int:
@@ -4806,7 +4919,9 @@ def set_active_conversation(conversation_id: int) -> int:
     conv = _connect_db()
     c = conv.cursor()
     _ensure_messages_table(c)
-    row = c.execute("SELECT id FROM conversations WHERE id = ?", (int(conversation_id),)).fetchone()
+    row = c.execute(
+        "SELECT id FROM conversations WHERE id = ? AND archived = 0", (int(conversation_id),)
+    ).fetchone()
     conv.close()
     if row is None:
         raise ValueError("Unknown conversation")
@@ -4833,13 +4948,14 @@ def delete_conversation(conversation_id: int) -> bool:
     conn = _connect_db()
     c = conn.cursor()
     _ensure_messages_table(c)
-    count = c.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
-    row = c.execute("SELECT id FROM conversations WHERE id = ?", (conv,)).fetchone()
+    c.execute("BEGIN IMMEDIATE")
+    count = c.execute("SELECT COUNT(*) FROM conversations WHERE archived = 0").fetchone()[0]
+    row = c.execute("SELECT archived FROM conversations WHERE id = ?", (conv,)).fetchone()
     if row is None:
         conn.close()
         return False
-    if count <= 1:
-        # Never delete the last remaining session.
+    if not row[0] and count <= 1:
+        # Keep an open conversation even when there are archived ones.
         conn.close()
         raise ValueError("Cannot delete the last conversation")
     c.execute("DELETE FROM conversations WHERE id = ?", (conv,))
@@ -4860,7 +4976,9 @@ def delete_conversation(conversation_id: int) -> bool:
         next_conn = _connect_db()
         c2 = next_conn.cursor()
         _ensure_conversations(c2)
-        nxt = c2.execute("SELECT id FROM conversations ORDER BY updated_at DESC, id ASC LIMIT 1").fetchone()
+        nxt = c2.execute(
+            "SELECT id FROM conversations WHERE archived = 0 ORDER BY updated_at DESC, id ASC LIMIT 1"
+        ).fetchone()
         next_conn.close()
         save_active_conversation(nxt[0] if nxt else create_conversation())
     return True

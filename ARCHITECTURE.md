@@ -246,7 +246,7 @@ memory data in an issue, log paste or test fixture.
 | `reply_jobs.py` | worker ownership, cooperative deadlines, context-scoped status, reply-save cancellation, HTTP interruption for local touches, and foreground preemption of local summaries |
 | `client_context.py` | validated device metadata and response-prompt labels |
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
-| `memory.py` | SQLite storage for messages, tabs, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
+| `memory.py` | SQLite storage for messages, tabs, chat groups and archive status, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
@@ -328,6 +328,7 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `App.tsx` | the whole screen: chat, tabs, Settings, status (the biggest file) |
+| `components/ChatOrganization.tsx` | collapsible chat groups, tab organization actions, group editor and read-only archive viewer |
 | `api.ts` | shared backend address (`API_BASE`), conversation-scoped chat and settings calls, typed-message reply stream and Natural touch stream |
 | `clientContext.ts` | per-browser device preference and default detection |
 | `replyRecovery.ts` | local unsent messages, retry request IDs, unanswered history, and reply-status polling |

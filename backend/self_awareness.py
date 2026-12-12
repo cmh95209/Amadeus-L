@@ -25,7 +25,7 @@ import chatgpt_llm
 import helper_llm
 import meaning
 import memory as store
-import moment_recall
+import self_judge
 import update_check
 import voice_engine
 
@@ -53,8 +53,7 @@ MONTHS_PER_YEAR = 12
 REPLACE_ATTEMPTS = 3
 REPLACE_PAUSE_S = 0.05
 SQLITE_TIMEOUT_S = 0.2
-AWARENESS_EMBED_WAIT_S = 1.5
-SAID_MIN = 0.60
+AWARENESS_EMBED_WAIT_S = self_judge.AWARENESS_EMBED_WAIT_S
 MAX_OFFERS = 3
 
 SELF_CARD = (
@@ -224,7 +223,7 @@ def question_vector(text):
 
 
 def can_judge():
-    return meaning.available()
+    return self_judge.available()
 
 
 def read_head(root: Path = _ROOT) -> str | None:
@@ -879,21 +878,21 @@ def _vital_text(vitals):
 
 
 def _card(state, text, vector, now):
-    if not text or vector is None or not meaning.available():
+    if not text:
         return ""
     vitals = state["snapshot"]
     lines = []
-    key = meaning.capability_request(text, vector=vector)
+    key = self_judge.capability_request(text, vector=vector)
     cap = _CAPABILITY_BY_ID.get(key)
     if cap:
         value = vitals.get(cap.status_check)
         if cap.status_check == "planned" or value in (False, "off", "offline"):
             lines.append(cap.unavailable)
     unhealthy = any(vitals[part] in ("off", "offline") for part in ("voice", "memory"))
-    if (meaning.is_vital_signs_ask(text, vector=vector) is True
-            or unhealthy and meaning.is_vital_signs_ask(text, vector=vector, borderline=True) is True):
+    kind = self_judge.asks_about_self(text, vector=vector, allow_borderline=unhealthy)
+    if kind == "vital":
         lines.append(f"System check around {now:%d %b at %H:%M}. " + _vital_text(vitals))
-    if meaning.is_self_awareness_ask(text, vector=vector) is True:
+    if kind == "self":
         lines.extend(cap.summary for cap in CAPABILITIES if cap.status_check != "planned")
         first = _stamp(state["first_met"])
         if first:
@@ -1009,7 +1008,7 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
     now = _now()
     if vector is None and user_text:
         vector = meaning.cached_vector(user_text)
-    sensitive = bool(user_text and moment_recall.sensitive_vector(vector) is True)
+    sensitive = bool(user_text and self_judge.is_sensitive(user_text, vector=vector) is True)
     with _LOCK:
         old = _load(path, repair=True)
         signals = _signals(path)
@@ -1138,21 +1137,12 @@ def _start_judgment(path, group, work, japanese, translation):
 
 
 def _judge_offers(path, group, work, japanese, translation):
-    said = [False] * len(work)
+    said = [True] * len(work)
     try:
-        if not can_judge():
-            said = [True] * len(work)
-        else:
-            lines = list(dict.fromkeys(text.strip() for text in (japanese, translation)
-                                       if isinstance(text, str) and text.strip()))
-            scores, reason = meaning.response_similarities(
-                lines, [text for _, text in work], timeout=AWARENESS_EMBED_WAIT_S)
-            if scores is not None and len(scores) == len(work):
-                said = [score >= SAID_MIN for score in scores]
-            elif reason in ("off", "down"):
-                said = [True] * len(work)
-            elif reason == "timeout":
-                log_failure("Self-awareness mention check timed out")
+        if can_judge():
+            verdicts = self_judge.reply_mentions_many([text for _, text in work], japanese, translation)
+            if len(verdicts) == len(work):
+                said = [verdict is not False for verdict in verdicts]
     except Exception:
         log_failure()
     finally:

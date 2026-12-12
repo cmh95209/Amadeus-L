@@ -80,7 +80,12 @@ PICK_MIN, PICK_MARGIN, PICK_MARGIN_TALK = 0.45, 0.12, 0.05
 ASK_SEARCH_MIN = ASK_TIME_MIN = ASK_LINK_MIN = ASK_AGAIN_MIN = 0.50
 ASK_MARGIN = 0.05
 ASK_TIME_MARGIN = 0.10
-SELF_AWARENESS_MIN, SELF_AWARENESS_MARGIN = 0.48, 0.10
+# Self-awareness + vital-signs asks are one family vs NOT_SELF_AWARENESS + CHAT
+# (the nearer of the two names the kind). Measured 2026-12-12, real embedder,
+# 177 lines EN/JA/ZH/ms/ta/hi/mixed: EN/JA/ZH asks 72/78 (old lists + split
+# 27/78), held-out 26/34; false fires 1/72 + 0/40, emotional "are you ok" 0.
+# MIN 0.40-0.48 made no difference; margin 0.06 = 74/78 but 2/72 false.
+SELF_AWARENESS_MIN, SELF_AWARENESS_MARGIN = 0.48, 0.08
 VITAL_BORDERLINE_MARGIN = 0.06
 FIT_MIN = 0.30             # message vs a file's description, below = blocked
                            # (only clear mismatches: talk that merely shares a
@@ -284,6 +289,19 @@ SELF_AWARENESS_ASK = [
     "When did you and I first talk here?",
     "How long have we been talking in Amadeus?",
     "Is there a new release of the Amadeus app available?",
+    "Which version are you running right now?",
+    "Were you updated recently?",
+    "What's new in your latest update?",
+    "What changed in you since the previous version?",
+    "When did we first meet each other?",
+    "How long have you and I known each other?",
+    "What are you, exactly?",
+    "Who created you?",
+    "What AI model are you running on?",
+    "Are you an AI or a real person?",
+    "Can you see my screen or my camera?",
+    "What are you able to do?",
+    "Do you have any new features now?",
 ]
 VITAL_SIGNS_ASK = [
     "Why is your voice system not speaking?",
@@ -292,12 +310,19 @@ VITAL_SIGNS_ASK = [
     "What model is helping you process language right now?",
     "Which background processor helps with your memory work?",
     "Is web access enabled in your app right now?",
+    "Is something wrong with your systems?",
+    "Are all your systems running normally?",
+    "Is your memory system okay?",
+    "Did your voice stop working?",
+    "Is your speech engine offline?",
+    "Can you hear my voice through the microphone?",
 ]
 CAPABILITY_REQUESTS = {
     "voice": [
         "Please read your reply aloud to me.",
         "Say that out loud so I can hear you.",
         "Can you speak the whole answer out loud?",
+        "Can you read this out loud for me?",
     ],
     "memory": [
         "Use your long-term memory to recall what I told you in an earlier chat.",
@@ -308,12 +333,14 @@ CAPABILITY_REQUESTS = {
         "Search the internet and check the latest news for me.",
         "Can you open that web page and tell me what it says?",
         "Look this up online and find a source.",
+        "Can you search the web for that?",
     ],
     "pc_files": [
         "Edit the file on my computer and save the changes.",
         "Rename the documents on my desktop for me.",
         "Delete that folder from my hard drive.",
         "Can you create and save a file on my computer?",
+        "Are you able to change files on my PC?",
     ],
 }
 NOT_SELF_AWARENESS = [
@@ -328,6 +355,19 @@ NOT_SELF_AWARENESS = [
     "I changed some files on my computer yesterday.",
     "Can you explain how web search works?",
     "Tell me about your favorite voice actor.",
+    "How are you doing today?",
+    "You seem sad, is everything alright?",
+    "Should I install the new update on my phone?",
+    "My laptop got slow after the update.",
+    "Which version of the software should I install?",
+    "Do you remember the trip we took together?",
+    "My throat hurts and I lost my voice.",
+    "I keep forgetting things lately.",
+    "Can you hear the waves where you are?",
+    "Who wrote this song?",
+    "Did you change your profile picture?",
+    "Did you post something new on social media?",
+    "How long have I lived in this city?",
 ]
 
 # =============================================================================
@@ -630,9 +670,9 @@ def reply_vector(text, *, timeout):
 
 
 def response_similarities(lines, notes, *, timeout):
-    """Return the best cosine for each note across both lines of one reply."""
+    """Return each note line's mean cosine across the available reply lines."""
     if not lines:
-        return [0.0] * len(notes), None
+        return None, "invalid"
     vectors, reason = request_vectors([*lines, *notes], timeout=timeout, background=True)
     if vectors is None:
         return None, reason
@@ -641,7 +681,7 @@ def response_similarities(lines, notes, *, timeout):
               for vector in vectors[:len(lines)]]
     if any(score is None for score in scores):
         return None, "invalid"
-    return list(map(max, zip(*scores))), None
+    return [sum(matches) / len(matches) for matches in zip(*scores)], None
 
 
 def _decide(text, yes, no, least, margin):
@@ -660,23 +700,50 @@ def _awareness_scores(text, vector, yes, no):
     return example_scores(vector, yes, NOT_SELF_AWARENESS + CHAT + no)
 
 
+def _family(text, vector):
+    """Score both ask kinds against chat, then let the closer kind win."""
+    if vector is _UNFETCHED:
+        vector = _vec(text)
+    own = _awareness_scores(text, vector, SELF_AWARENESS_ASK, [])
+    vital = _awareness_scores(text, vector, VITAL_SIGNS_ASK, [])
+    if own is None or vital is None:
+        return None
+    return own[0], vital[0], own[1]
+
+
+def _self_ask(own, vital, other):
+    return own >= vital and own >= SELF_AWARENESS_MIN and own - other >= SELF_AWARENESS_MARGIN
+
+
+def _vital_ask(own, vital, other, *, borderline=False):
+    margin = vital - other
+    return vital > own and vital >= SELF_AWARENESS_MIN and (
+        VITAL_BORDERLINE_MARGIN <= margin < SELF_AWARENESS_MARGIN
+        if borderline else margin >= SELF_AWARENESS_MARGIN)
+
+
+def awareness_kind(text, *, vector=_UNFETCHED, allow_borderline=False):
+    """Return the nearer qualifying kind, including borderline health if requested."""
+    match = _family(text, vector)
+    if match is None:
+        return None
+    if _self_ask(*match):
+        return "self"
+    if _vital_ask(*match) or allow_borderline and _vital_ask(*match, borderline=True):
+        return "vital"
+    return None
+
+
 def is_self_awareness_ask(text, *, vector=_UNFETCHED):
     """True for explicit questions about her features, release or shared history."""
-    match = _awareness_scores(text, vector, SELF_AWARENESS_ASK, VITAL_SIGNS_ASK)
-    return (None if match is None else match[0] >= SELF_AWARENESS_MIN
-            and match[0] - match[1] >= SELF_AWARENESS_MARGIN)
+    match = _family(text, vector)
+    return None if match is None else _self_ask(*match)
 
 
 def is_vital_signs_ask(text, *, vector=_UNFETCHED, borderline=False):
     """Classify system health questions. Callers can also check the borderline band."""
-    match = _awareness_scores(text, vector, VITAL_SIGNS_ASK, SELF_AWARENESS_ASK)
-    if match is None:
-        return None
-    positive, negative = match
-    margin = positive - negative
-    return positive >= SELF_AWARENESS_MIN and (
-        VITAL_BORDERLINE_MARGIN <= margin < SELF_AWARENESS_MARGIN
-        if borderline else margin >= SELF_AWARENESS_MARGIN)
+    match = _family(text, vector)
+    return None if match is None else _vital_ask(*match, borderline=borderline)
 
 
 def capability_request(text, *, vector=_UNFETCHED):

@@ -278,6 +278,7 @@ memory data in an issue, log paste or test fixture.
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
 | `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule |
 | `self_awareness.py` | cached self-card, curated release notes, local system and shared-life signals, and delivery tracking for generated replies and greetings |
+| `self_judge.py` | self-awareness question, capability, sensitivity and mention decisions, with the local embedder as the baseline and fallback |
 | `cross_tab.py` | what she knows about the user's other tabs (catch-up block, search block) |
 | `recall_policy.py` | tunables for single-rare-term direct recall, follow-up subject carry-over, and multi-scene transcript search |
 | `moment_recall.py` | scene boundaries, recall evidence, cadence and excerpt rendering |

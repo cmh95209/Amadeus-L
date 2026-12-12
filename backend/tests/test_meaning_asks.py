@@ -5,6 +5,7 @@ link / again requests in any language. Fake embedder: one axis per group
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -73,6 +74,48 @@ class AsksTests(unittest.TestCase):
         self.assertTrue(chat._web_triage_candidate("帮我查一下新塞尔达的发售日", msgs))
         msgs = [{"role": "user", "content": "penatnya hari ni"}]
         self.assertFalse(chat._web_triage_candidate("penatnya hari ni", msgs))
+
+
+class SelfAwarenessFamilyTests(unittest.TestCase):
+    def setUp(self):
+        examples = dict.fromkeys(meaning._all_examples(), [0.0, 0.0, 0.0])
+        examples[meaning.SELF_AWARENESS_ASK[0]] = [1.0, 0.0, 0.0]
+        examples[meaning.VITAL_SIGNS_ASK[0]] = [0.0, 1.0, 0.0]
+        examples[meaning.NOT_SELF_AWARENESS[1]] = [0.0, 0.0, 1.0]
+        for attribute, value in (("_examples", examples), ("_ready", True), ("ENABLED", True)):
+            p = patch.object(meaning, attribute, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_close_self_and_vital_scores_choose_the_nearer_kind(self):
+        self_question = [0.72, 0.70, 0.20]
+        health_question = [0.70, 0.72, 0.20]
+        self.assertEqual(meaning.awareness_kind("自分の機能は？", vector=self_question), "self")
+        self.assertTrue(meaning.is_self_awareness_ask("自分の機能は？", vector=self_question))
+        self.assertFalse(meaning.is_vital_signs_ask("自分の機能は？", vector=self_question))
+        self.assertEqual(meaning.awareness_kind("系统还好吗？", vector=health_question), "vital")
+        self.assertFalse(meaning.is_self_awareness_ask("系统还好吗？", vector=health_question))
+        self.assertTrue(meaning.is_vital_signs_ask("系统还好吗？", vector=health_question))
+
+    def test_chat_and_minimum_confidence_still_reject_asks(self):
+        emotional = [0.71, 0.72, 0.75]
+        below_minimum = [0.47, 0.46, 0.0]
+        self.assertIsNone(meaning.awareness_kind("Are you upset?", vector=emotional, allow_borderline=True))
+        self.assertIsNone(meaning.awareness_kind("A vague ask", vector=below_minimum))
+        with patch.object(meaning, "ENABLED", False):
+            self.assertIsNone(meaning.awareness_kind("Are you upset?", vector=emotional))
+            self.assertIsNone(meaning.is_self_awareness_ask("What can you do?", vector=[1.0, 0.0, 0.0]))
+
+    def test_borderline_health_is_opt_in_and_requires_vital_to_win(self):
+        health_borderline = [0.73, 0.74, 0.67]
+        self_borderline = [0.74, 0.73, 0.67]
+        self.assertIsNone(meaning.awareness_kind("Is your voice working?", vector=health_borderline))
+        self.assertTrue(meaning.is_vital_signs_ask("Is your voice working?", vector=health_borderline,
+                                                   borderline=True))
+        self.assertEqual(meaning.awareness_kind("Is your voice working?", vector=health_borderline,
+                                                allow_borderline=True), "vital")
+        self.assertIsNone(meaning.awareness_kind("What are you?", vector=self_borderline,
+                                               allow_borderline=True))
 
 
 if __name__ == "__main__":

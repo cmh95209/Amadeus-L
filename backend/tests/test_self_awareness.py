@@ -23,6 +23,7 @@ sys.path.insert(0, str(BACKEND))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import self_awareness as awareness
+import self_judge
 from test_ceremony import _FreshAppTests
 
 QUESTION_VECTOR = awareness.question_vector
@@ -165,7 +166,7 @@ class StateTests(unittest.TestCase):
                       new=str(Path(directory.name) / "ceremony_state.txt"))
         self.override(awareness.update_check, "_on_main_or_packaged", return_value=True)
         self.override(awareness.meaning, "cached_vector", return_value=None)
-        self.override(awareness.moment_recall, "sensitive_vector", return_value=None)
+        self.override(self_judge.moment_recall, "sensitive_vector", return_value=None)
         self.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, role TEXT, created_at TEXT, "
                      "touch TEXT, conversation_id INTEGER, reply_outcome TEXT)")
 
@@ -332,7 +333,7 @@ class StateTests(unittest.TestCase):
     def test_sensitive_message_keeps_nonurgent_notes_pending(self):
         self.turn()
         self.commit = SHA_B
-        self.override(awareness.moment_recall, "sensitive_vector", side_effect=[True, None])
+        self.override(self_judge.moment_recall, "sensitive_vector", side_effect=[True, None])
         self.assertEqual(self.turn(text="I feel awful").text, "")
         self.assertEqual(len(self.state()["pending_deltas"]), 1)
         self.assertIn("maintenance", self.turn(text="I'm back").text)
@@ -547,14 +548,14 @@ class StateTests(unittest.TestCase):
     def test_user_switching_voice_off_is_held_during_sensitive_turn(self):
         self.turn()
         self.vitals["voice"] = "off"
-        with patch.object(awareness.moment_recall, "sensitive_vector", return_value=True):
+        with patch.object(self_judge.moment_recall, "sensitive_vector", return_value=True):
             self.assertEqual(self.turn(text="A sensitive moment").text, "")
         pending, = self.state()["pending_deltas"]
         self.assertFalse(pending["urgent"])
         prior_state = self.state()
         prior_state["pending_deltas"][0]["urgent"] = True
         awareness._write(self.path, prior_state)
-        with patch.object(awareness.moment_recall, "sensitive_vector", return_value=True):
+        with patch.object(self_judge.moment_recall, "sensitive_vector", return_value=True):
             self.assertEqual(self.turn(text="Another sensitive moment").text, "")
         self.assertFalse(self.state()["pending_deltas"][0]["urgent"])
         self.assertIn("voice was switched off",
@@ -660,10 +661,9 @@ class StateTests(unittest.TestCase):
         self.commit = SHA_B
         self.override(awareness.meaning, "cached_vector", return_value=[1.0])
         self.override(awareness.meaning, "available", return_value=True)
-        self.override(awareness.meaning, "is_self_awareness_ask", return_value=True)
-        self.override(awareness.meaning, "is_vital_signs_ask", return_value=False)
+        self.override(awareness.meaning, "awareness_kind", return_value="self")
         self.override(awareness.meaning, "capability_request", return_value=None)
-        self.override(awareness.moment_recall, "sensitive_vector", return_value=True)
+        self.override(self_judge.moment_recall, "sensitive_vector", return_value=True)
         note = self.turn(text="A sensitive moment and a question about your app")
         self.assertIn("Talk with the user across separate chats.", note.card)
         self.assertNotIn("maintenance", note.text)
@@ -1085,10 +1085,10 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 (awareness.update_check, "_on_main_or_packaged", lambda *_: True),
                 (awareness.meaning, "available", lambda: self.meaning_enabled),
                 (awareness.meaning, "cached_vector", lambda text: self.vectors.get(text)),
-                (awareness.meaning, "is_self_awareness_ask", lambda text, *, vector: vector == [1.0]),
-                (awareness.meaning, "is_vital_signs_ask", lambda *a, **k: False),
+                (awareness.meaning, "awareness_kind",
+                 lambda text, *, vector, allow_borderline: "self" if vector == [1.0] else None),
                 (awareness.meaning, "capability_request", lambda *a, **k: None),
-                (awareness.moment_recall, "sensitive_vector", lambda *_: False),
+                (self_judge.moment_recall, "sensitive_vector", lambda *_: False),
                 (chat, "_reply_llm", lambda **_: self.model),
                 (chat, "_translation_llm", lambda *a, **k: self.model),
                 (chat, "get_llm", lambda *a, **k: self.model),
@@ -1292,7 +1292,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
     def test_typed_note_is_told_only_after_a_background_mention(self):
         self.pend_update()
         checked = self.override(awareness.meaning, "response_similarities",
-                                return_value=([awareness.SAID_MIN], None))
+                                return_value=([self_judge.SAID_MIN], None))
         queued = self.queue_judges()
         _, user_id, _, _ = self.say("A typed reply")
         event, = self.state()["pending_deltas"]
@@ -1333,6 +1333,14 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         embed.assert_not_called()
         self.assertEqual(self.state()["journal"][0]["result"], "told")
 
+    def test_unknown_mention_verdict_counts_as_told(self):
+        self.pend_update()
+        queued = self.queue_judges(scores=[(None, "busy")])
+        self.say("A reply while the embedder is busy")
+        awareness._judge_offers(*queued.pop())
+        self.assertEqual(self.state()["pending_deltas"], [])
+        self.assertEqual(self.state()["journal"][0]["result"], "told")
+
     def test_regenerated_reply_judges_again_without_counting_another_offer(self):
         self.pend_update()
         queued = self.queue_judges(scores=[([0.0], None), ([1.0], None)])
@@ -1355,7 +1363,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         queued = self.queue_judges()
         self.say("A reply that mentions just one highlight")
         with patch.object(awareness.meaning, "_embed_vectors",
-                          return_value=[[1, 0], [0, 1], [0, 1], [-1, -1]]) as embed:
+                          return_value=[[1, 0], [0, 1], [1, 1], [0, 1]]) as embed:
             awareness._judge_offers(*queued.pop())
         embed.assert_called_once_with([self.japanese, self.line, *highlights], awareness.AWARENESS_EMBED_WAIT_S,
                                       background=True, report_busy=True)
@@ -1558,13 +1566,12 @@ class DeliveryOverlapTests(_AwarenessAppTests):
 
     def test_b14_without_sidecar_vector_matchers_are_unknown_and_reply_stays_normal(self):
         self.meaning_enabled = False
-        with patch.object(awareness.meaning, "is_self_awareness_ask") as ask, \
-                patch.object(awareness.meaning, "is_vital_signs_ask") as vital, \
+        with patch.object(awareness.meaning, "awareness_kind") as ask, \
                 patch.object(awareness.meaning, "capability_request") as guard:
             pack, *_ = self.say("Tell me what your app can do")
         self.assertEqual(pack.assistant_reply_ENG, self.line)
         self.assertNotIn("Talk with the user across separate chats.", self.system())
-        for matcher in (ask, vital, guard):
+        for matcher in (ask, guard):
             matcher.assert_not_called()
 
     def test_b18_japanese_and_chinese_self_asks_keep_malay_or_hindi_translation(self):
@@ -1724,7 +1731,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.direct_prompt(question)
         budget = self.budget_of_last_plan()
         self.vectors[question] = [1.0]
-        cadence = awareness.moment_recall.Cadence()
+        cadence = self_judge.moment_recall.Cadence()
         transcript = self.memory.PATH_TO_MEMORY
         scene = frozenset({21})
 
@@ -1746,7 +1753,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.assertTrue(cadence.claim(transcript, 26, [26, 25], scene))
 
     def test_discarding_a_reused_cadence_claim_preserves_the_earlier_slot(self):
-        cadence = awareness.moment_recall.Cadence()
+        cadence = self_judge.moment_recall.Cadence()
         transcript = self.memory.PATH_TO_MEMORY
         scene = frozenset({21})
         allowed, release = cadence.claim_for_prompt(transcript, 25, [25], scene)

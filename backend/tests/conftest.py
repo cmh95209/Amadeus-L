@@ -33,6 +33,9 @@ def _isolate_self_awareness(monkeypatch, tmp_path):
         return tmp_path / path.name if path.parent.resolve() in live_paths else path
 
     monkeypatch.setattr(self_awareness, "setting_path", test_path)
+    # Tests that exercise the embedder hooks opt in with local doubles.
+    monkeypatch.setattr(self_awareness, "question_vector", lambda _text: None)
+    monkeypatch.setattr(self_awareness, "can_judge", lambda: False)
 
 
 @pytest.fixture(autouse=True)

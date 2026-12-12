@@ -422,15 +422,25 @@ class _LocalTokenizer:
         self.model = model
         self.deadline = time.monotonic() + TOKENIZE_BUDGET_SECONDS
         self.failed = False
+        self.measured = {}
 
-    def count(self, text):
+    def cached_count(self, text):
         if not text:
             return 0
         key = self.url, self.model, hashlib.sha256(text.encode("utf-8", errors="replace")).digest()
+        if key in self.measured:
+            return self.measured[key]
         with _token_counts_lock:
             if key in _token_counts:
                 _token_counts.move_to_end(key)
-                return _token_counts[key]
+                self.measured[key] = _token_counts[key]
+                return self.measured[key]
+        return None
+
+    def count(self, text):
+        cached = self.cached_count(text)
+        if cached is not None:
+            return cached
         remaining = self.deadline - time.monotonic()
         if not self.failed and remaining > 0:
             try:
@@ -444,6 +454,8 @@ class _LocalTokenizer:
             except (requests.RequestException, ValueError, KeyError, TypeError):
                 self.failed = True
             else:
+                key = self.url, self.model, hashlib.sha256(text.encode("utf-8", errors="replace")).digest()
+                self.measured[key] = len(tokens)
                 with _token_counts_lock:
                     _token_counts[key] = len(tokens)
                     _token_counts.move_to_end(key)
@@ -470,6 +482,7 @@ def cached_encoding(encoding):
     cached = fresh_encoding(encoding)
     if isinstance(cached, _LocalTokenizer):
         cached.failed = True
+        cached.measured = encoding.measured
     return cached
 
 
@@ -524,6 +537,8 @@ class PromptHistory:
     pre_search: tuple[int, dict] | None = None
     search_dropped: bool = False
     release_search: Callable[[], None] | None = None
+    token_cost: int | None = None
+    pre_search_cost: int | None = None
 
     def without_search(self):
         if self.pre_search is None:
@@ -531,7 +546,8 @@ class PromptHistory:
         index, message = self.pre_search
         messages = list(self.messages)
         messages[index] = message
-        return replace(self, messages=messages, pre_search=None, search_dropped=True)
+        return replace(self, messages=messages, pre_search=None, search_dropped=True,
+                       token_cost=self.pre_search_cost)
 
 
 class HistoryDraft(list):
@@ -860,8 +876,16 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     search = _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin,
                          verbatim_since=verbatim_since)
     pre_search, release_search = search or (None, None)
+    token_cost = pre_search_cost = None
+    if isinstance(encoding, _LocalTokenizer) and any("_window_awareness" in m for m in messages):
+        offline = cached_encoding(encoding)
+        token_cost = REQUEST_FRAMING + schema_cost + sum(message_cost(m, offline) for m in wire)
+        if pre_search:
+            index, before = pre_search
+            pre_search_cost = token_cost - message_cost(wire[index], offline) + message_cost(before, offline)
     return PromptHistory(owner.conversation_id, wire, ids, pre_search=pre_search,
-                         release_search=release_search)
+                         release_search=release_search, token_cost=token_cost,
+                         pre_search_cost=pre_search_cost)
 
 
 def encoding_for(client):

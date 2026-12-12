@@ -3610,6 +3610,10 @@ class _ReplyAwareness:
             if vector is None and search is not None and not self.draft.turn_caption:
                 embedded = getattr(getattr(search, "semantic", None), "embedded", None)
                 vector = embedded[1] if embedded else None
+            diag = getattr(self.draft, "recall_diag", None)
+            sidecar_status = (getattr(diag, "sidecar", None) or {}).get("status")
+            if vector is None and sidecar_status != "down" and meaning.available():
+                vector = self_awareness.question_vector(self.text)
             user = next((m for m in reversed(self.draft) if m["role"] == "user"), {})
             answering = (user.get("_window_ids") or (None,))[-1]
             self.note = self_awareness.prepare_prompt(
@@ -3678,19 +3682,17 @@ def _add_awareness_to_history(history, messages, slot, ceiling, schema, encoding
     if offset < 0:
         return None
     changed, _ = context_window._splice_at(content, offset, text)
-    offline = context_window.cached_encoding(encoding)
-    local_tokenizer = isinstance(encoding, context_window._LocalTokenizer)
-    if not local_tokenizer:
-        wire[target] = {**wire[target], "content": changed}
-    cost = context_window.REQUEST_FRAMING + sum(context_window.message_cost(m, offline) for m in wire)
-    if schema:
-        cost += (context_window.count_text(json.dumps(schema, ensure_ascii=False), offline)
-                 + context_window.MESSAGE_FRAMING)
-    if local_tokenizer:
-        # Bound the added tokens by their bytes and reuse the baseline counts.
-        # The awareness feature never sends its own tokenizer request.
-        cost += context_window.byte_tokens(changed) - context_window.byte_tokens(content)
-        wire[target] = {**wire[target], "content": changed}
+    wire[target] = {**wire[target], "content": changed}
+    if history.token_cost is not None:
+        # The plan retained counts for the baseline even if the shared cache
+        # has since evicted entries. Only the added bytes need an upper bound.
+        cost = history.token_cost + context_window.byte_tokens(changed) - context_window.byte_tokens(content)
+    else:
+        offline = context_window.cached_encoding(encoding)
+        cost = context_window.REQUEST_FRAMING + sum(context_window.message_cost(m, offline) for m in wire)
+        if schema:
+            cost += (context_window.count_text(json.dumps(schema, ensure_ascii=False), offline)
+                     + context_window.MESSAGE_FRAMING)
     if cost <= ceiling:
         return replace(history, messages=wire)
     return None
@@ -6537,7 +6539,8 @@ def generate_greeting(mode: str = "startup",
         print("[Amadeus] Greeting dropped - the user spoke first.")
         raise
     self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
-                             {"greeting_group": group or assistant_id})
+                             {"greeting_group": group or assistant_id},
+                             pack.assistant_reply_JPS, pack.assistant_reply_ENG)
     print("[Amadeus] Greeting generated and stored (assistant id %d)." % assistant_id)
     return pack, assistant_id, conv_id
 
@@ -7351,7 +7354,7 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
             expected_question=user_message if existing_user_id is not None or _recoverable_reply() else None,
         ))
         self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
-                                 {"reply_to": user_id})
+                                 {"reply_to": user_id}, pack.assistant_reply_JPS, pack.assistant_reply_ENG)
     except reply_jobs.Cancelled:
         close_aside()
         raise
@@ -7736,6 +7739,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
     internal_context = store.load_internal_context(conversation_id=conv_now, **timing_context)
     user_id = _save_user_for_reply(conv_now, user_message, attachment_ids, client, request_id, existing_user_id)
     spoken = action_lines.dialogue(user_message)
+    judge_offer = None
     try:
         pictures = _pictures_for_reply(conv_now, user_id, attachment_ids, existing_user_id)
         context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
@@ -7749,65 +7753,80 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
             japanese=pack.assistant_reply_JPS, reply_to=user_id,
             expected_question=user_message if existing_user_id is not None or _recoverable_reply() else None,
         ))
-        self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
-                                 {"reply_to": user_id})
+        judge_offer = self_awareness.safe_call(
+            self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
+            {"reply_to": user_id}, pack.assistant_reply_JPS, defer=True)
         reply_jobs.report("preparing_voice")
     except reply_jobs.Cancelled:
+        if judge_offer:
+            self_awareness.safe_call(judge_offer, "")
         raise
     except Exception:
+        if judge_offer:
+            self_awareness.safe_call(judge_offer, "")
         if existing_user_id is None and not _recoverable_reply():
             if attachment_ids:
                 attachments.release(user_id)
             store.delete_message(user_id)
         raise
-    store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
-    # CharacterMemory: mirror the line she actually spoke (same rule as the
-    # single-call path: the Japanese line when present).
-    her_line = (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG
-    turn = VoiceFirstTurn(pack, user_id, assistant_id, conv_now)
-    turn.job = job
-    if pictures:
-        # The caption call waits for the English line (2026-11-19).
-        turn.after_english.append(lambda: _after_picture_turn(
-            conv_now, user_id, user_message, her_line, assistant_id))
-    elif spoken.strip():
-        _save_memory_turn(conv_now, "user", spoken, message_id=user_id)
-        _save_memory_turn(conv_now, "assistant", her_line, message_id=assistant_id)
-    _note_reply_feelings()
-    turn.after_english.append(maybe_schedule_trust_rescore)
-
     try:
-        llm = _translation_llm()
-    except reply_jobs.Cancelled:
-        raise
-    except Exception as exc:
-        # The Japanese line is stored and will be spoken; the English line
-        # degrades to the Japanese line rather than blocking her voice.
-        print("[Amadeus] Voice-first: model server unreachable for the English "
-              f"backfill: {exc!r}")
-        llm = None
-    def translate():
-        if job is None:
-            _backfill_english(turn, llm, context_lines)
-            return
+        store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
+        # CharacterMemory: mirror the line she actually spoke (same rule as the
+        # single-call path: the Japanese line when present).
+        her_line = (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG
+        turn = VoiceFirstTurn(pack, user_id, assistant_id, conv_now)
+        turn.job = job
+        if pictures:
+            # The caption call waits for the English line (2026-11-19).
+            turn.after_english.append(lambda: _after_picture_turn(
+                conv_now, user_id, user_message, her_line, assistant_id))
+        elif spoken.strip():
+            _save_memory_turn(conv_now, "user", spoken, message_id=user_id)
+            _save_memory_turn(conv_now, "assistant", her_line, message_id=assistant_id)
+        _note_reply_feelings()
+        turn.after_english.append(maybe_schedule_trust_rescore)
+
         try:
-            with reply_jobs.work(job):
-                _backfill_english(turn, llm, context_lines)
+            llm = _translation_llm()
+        except reply_jobs.Cancelled:
+            raise
+        except Exception as exc:
+            # The Japanese line is stored and will be spoken; the English line
+            # degrades to the Japanese line rather than blocking her voice.
+            print("[Amadeus] Voice-first: model server unreachable for the English "
+                  f"backfill: {exc!r}")
+            llm = None
+        def translate():
+            try:
+                if job is None:
+                    _backfill_english(turn, llm, context_lines)
+                else:
+                    with reply_jobs.work(job):
+                        _backfill_english(turn, llm, context_lines)
+            finally:
+                if judge_offer:
+                    self_awareness.safe_call(judge_offer, turn._en_text)
+                if job is not None:
+                    reply_jobs.finish(job)
+
+        if llm is not None:
+            try:
+                threading.Thread(target=translate, daemon=True, name="voice-first-en").start()
+                return turn
+            except RuntimeError as exc:
+                print("[Amadeus] Voice-first: could not start the backfill:", repr(exc))
+        try:
+            store.update_message_content(assistant_id, her_line)
         finally:
-            reply_jobs.finish(job)
-
-    if llm is not None:
-        try:
-            threading.Thread(target=translate, daemon=True, name="voice-first-en").start()
-            return turn
-        except RuntimeError as exc:
-            print("[Amadeus] Voice-first: could not start the backfill:", repr(exc))
-    try:
-        store.update_message_content(assistant_id, her_line)
-    finally:
-        turn._set_en(her_line, failed=True)
-        turn._run_after_english()
-    return turn
+            turn._set_en(her_line, failed=True)
+            turn._run_after_english()
+            if judge_offer:
+                self_awareness.safe_call(judge_offer, her_line)
+        return turn
+    except Exception:
+        if judge_offer:
+            self_awareness.safe_call(judge_offer, "")
+        raise
 
 
 # pre:
@@ -7872,7 +7891,7 @@ def regenerateReply(conversation_id=None):
         created_at=stamp, conversation_id=conv, reply_to=answering_id
     )
     self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
-                             {"reply_to": answering_id})
+                             {"reply_to": answering_id}, pack.assistant_reply_JPS, pack.assistant_reply_ENG)
     store.set_message_sources(new_id, take_turn_sources())
     store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
     return pack, new_id

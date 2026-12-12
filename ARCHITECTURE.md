@@ -507,9 +507,11 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
   existing greeting or reply layout. Keep all recall when holding a note for
   a later turn. A direct self-awareness answer can replace transcript search
   while keeping long-term memory. Only generated greetings and typed or
-  voice-first replies carry the note. Acknowledge its lease after the answer
-  is saved. Use the curated JSON for release highlights and keep the status
-  route read-only and PC-only (`backend/tests/test_self_awareness.py`).
+  voice-first replies carry the note. Record offers after the answer is saved.
+  An embedder check in the background marks ordinary announcements as told
+  when the reply mentions them. Use the curated JSON for release highlights
+  and keep the status route read-only and PC-only
+  (`backend/tests/test_self_awareness.py`).
 - **Label sync.** `llm.RIGHT_NOW_LABEL` must equal `chat._RIGHT_NOW_LABEL`
   (`tests/test_prompt_order.py`).
 - **No per-language word lists** for new behaviour: use the model or `meaning.py`.

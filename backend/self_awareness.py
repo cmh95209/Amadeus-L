@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from calendar import monthrange
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from copy import deepcopy
 from dataclasses import dataclass, field
 from datetime import datetime, time as wall_time, timedelta
@@ -53,6 +53,9 @@ MONTHS_PER_YEAR = 12
 REPLACE_ATTEMPTS = 3
 REPLACE_PAUSE_S = 0.05
 SQLITE_TIMEOUT_S = 0.2
+AWARENESS_EMBED_WAIT_S = 1.5
+SAID_MIN = 0.60
+MAX_OFFERS = 3
 
 SELF_CARD = (
     "You are Amadeus. Your mind and memories are your own, part of the Viktor "
@@ -110,7 +113,7 @@ _SIDECAR_HEALTHY = {"ok", "empty", "loading", "busy"}
 _MAINTENANCE = "Your system received a small maintenance update."
 _SNAPSHOT_FIELDS = ("version", "commit", "primary", "background", "voice", "memory", "web")
 _EVENT_FIELDS = ("id", "kind", "text", "at", "urgent", "expires", "scope",
-                 "delivered_on", "delivered_at")
+                 "delivered_on", "delivered_at", "result")
 _LOCK = threading.Lock()
 _LOG_LOCK = threading.Lock()
 _CACHE = {}
@@ -132,6 +135,7 @@ class _Signals:
     recent_failures: dict = field(default_factory=dict)
     reboot_checked: bool = False
     lease: _Lease | None = None
+    judging: dict = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -150,6 +154,7 @@ class PromptNote:
     delivered_text: str = ""
     card: str = ""
     event_ids: tuple[str, ...] = ()
+    replay: bool = False
 
 
 @dataclass
@@ -174,18 +179,19 @@ def _signals(path):
     return _SIGNALS.setdefault(path, _Signals())
 
 
-def log_failure():
+def log_failure(message=None):
     """Log an optional hook failure once per data path without exposing details."""
     try:
         turn = _TURN.get()
         path = turn.path if turn is not None else setting_path()
     except Exception:
         path = None
+    key = (path, message) if message else path
     try:
         with _LOG_LOCK:
-            if path not in _FAILED_PATHS:
-                _FAILED_PATHS.add(path)
-                logging.getLogger(__name__).warning("Self-awareness unavailable")
+            if key not in _FAILED_PATHS:
+                _FAILED_PATHS.add(key)
+                logging.getLogger(__name__).warning(message or "Self-awareness unavailable")
     except Exception:
         pass
 
@@ -206,6 +212,19 @@ def safe_call(hook, *args, fallback=None, **kwargs):
     except Exception:
         log_failure()
         return fallback(*args, **kwargs) if callable(fallback) else fallback
+
+
+@fail_soft()
+def question_vector(text):
+    try:
+        return meaning.reply_vector(text, timeout=AWARENESS_EMBED_WAIT_S)
+    except TimeoutError:
+        log_failure("Self-awareness meaning query timed out")
+        return None
+
+
+def can_judge():
+    return meaning.available()
 
 
 def read_head(root: Path = _ROOT) -> str | None:
@@ -405,6 +424,10 @@ def _valid_event(item, *, delivered=False):
             or not _optional_text(item["expires"])
             or not isinstance(item.get("release_highlight", False), bool)
             or item["scope"] is not None and not isinstance(item["scope"], dict)):
+        return False
+    offers = item.get("offers", [])
+    if not isinstance(offers, list) or len(offers) > MAX_OFFERS or not all(
+            isinstance(group, dict) for group in offers):
         return False
     if "channel" in item:
         channel = item["channel"]
@@ -660,7 +683,7 @@ def _health_deltas(state, vitals, processor_ids, now, held_ids):
         # A transition already inside another prompt is still a potential
         # delivery. If that turn aborts, the next refresh coalesces both.
         last_delivery = next((e for e in reversed(state["journal"])
-                              if e.get("channel") == channel), None)
+                              if e.get("channel") == channel and e.get("result") != "offered_not_said"), None)
         last_report = held[-1] if held else last_delivery
         last_state = last_report["after"] if last_report else state.get("reported_health", {}).get(channel)
         reported_down = last_state in ("offline", "off")
@@ -721,6 +744,29 @@ def _cap_pending(state, held):
         state["pending_deltas"] = [e for e in events if e["id"] not in dropped]
 
 
+def _record_result(state, signals, item, group, now, *, said):
+    state["journal"].append({**item, "delivered_on": dict(group), "delivered_at": now.isoformat(),
+                             "result": "told" if said else "offered_not_said"})
+    state["journal"] = state["journal"][-MAX_JOURNAL_ENTRIES:]
+    if said:
+        if item.get("channel") in ("voice", "memory"):
+            state.setdefault("reported_health", {})[item["channel"]] = item["after"]
+        if item["kind"] == "strain" and signals.strain and _stamp(item["at"]) == signals.strain[0]:
+            signals.strain = None
+
+
+def _finish_abandoned_offers(state, signals, now):
+    # A restart or interrupted translation can leave recorded offers with no judge.
+    kept = []
+    for item in state["pending_deltas"]:
+        offers = item.get("offers", ())
+        if len(offers) >= MAX_OFFERS and item["id"] not in signals.judging:
+            _record_result(state, signals, item, offers[-1], now, said=False)
+        else:
+            kept.append(item)
+    state["pending_deltas"] = kept
+
+
 def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_seed=False):
     version, commit = _version_snapshot()
     if not _valid_version(version):
@@ -749,7 +795,8 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
             _cap_pending(state, ())
         return state
     lease = _live_lease(signals)
-    held_ids = set(lease.ids) if lease else set()
+    held_ids = (set(lease.ids) if lease else set()) | signals.judging.keys()
+    _finish_abandoned_offers(state, signals, now)
     active_ids = {e["id"] for e in _active_events(state, now)} | held_ids
     state["pending_deltas"] = [e for e in state["pending_deltas"] if e["id"] in active_ids]
     _updates(state, version, commit, now)
@@ -932,7 +979,7 @@ def _reserve(turn, signals, note, timeout):
         turn.token = uuid4().hex
         signals.lease = _Lease(turn.token, time.monotonic() + seconds,
                                note.event_ids, note.delivered_text, ref(turn))
-    return PromptNote(note.text, turn.token, note.delivered_text, note.card, note.event_ids)
+    return PromptNote(note.text, turn.token, note.delivered_text, note.card, note.event_ids, note.replay)
 
 
 @fail_soft(PromptNote())
@@ -943,10 +990,12 @@ def reserve_note(note, timeout):
         return note
     with _LOCK:
         state = _load(turn.path, repair=True)
+        signals = _signals(turn.path)
         if not isinstance(state, dict) or not set(note.event_ids).issubset(
-                event["id"] for event in _active_events(state, _now())):
+                event["id"] for event in _active_events(state, _now())
+                if note.replay or event["id"] not in signals.judging):
             return PromptNote(note.card, card=note.card)
-        return _reserve(turn, _signals(turn.path), note, timeout)
+        return _reserve(turn, signals, note, timeout)
 
 
 @fail_soft(PromptNote())
@@ -975,13 +1024,22 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
         if signals.strain and (now - signals.strain[0]).total_seconds() >= STRAIN_TTL_S:
             signals.strain = None
         card = _card(state, user_text, vector, now)
-        prior = [item for item in state["journal"]
-                 if group and item["delivered_on"] == group]
-        if prior:
-            replay = _bundle(prior, card)
-            return PromptNote(replay.text, card=replay.card)
         lease = _live_lease(signals)
-        eligible = _options(_active_events(state, now), group, sensitive)
+        active = _active_events(state, now)
+        prior = [item for item in state["journal"] if group and (
+                 item["delivered_on"] == group or group in item.get("offers", ()))]
+        offered = [item for item in active if group and group in item.get("offers", ())]
+        if prior or offered:
+            remembered = [item for item in prior if item["delivered_on"] == group
+                          and item.get("result") != "offered_not_said"]
+            available = offered if not lease or turn.token == lease.token else []
+            replay = _bundle(remembered + available, card)
+            ids = tuple(item["id"] for item in available) if replay.delivered_text else ()
+            note = PromptNote(replay.text, delivered_text=replay.delivered_text, card=card,
+                              event_ids=ids, replay=True)
+            return _reserve(turn, signals, note, timeout) if reserve else note
+        eligible = [item for item in _options(active, group, sensitive)
+                    if item["id"] not in signals.judging]
         if lease:
             if turn.token != lease.token:
                 return PromptNote(card, card=card)
@@ -994,13 +1052,26 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
         return _reserve(turn, signals, note, timeout) if reserve else note
 
 
+def _save_delivery(path, state):
+    try:
+        _write(path, state)
+    except Exception:
+        # The answer already committed. Keep offer counts and receipts in
+        # memory while the state file is temporarily unavailable.
+        _CACHE[path] = (_CACHE.get(path, (None,))[0], state)
+        _UNSAVED_ACKS.add(path)
+        raise
+
+
 @fail_soft()
-def acknowledge(token, group):
-    """Record delivery only after the generated reply has been committed."""
+def acknowledge(token, group, japanese="", translation="", *, defer=False):
+    """After commit, record one offer per event and start its mention check."""
     turn = _TURN.get()
     if not token or turn is None or turn.token != token:
         return
     path = turn.path
+    judge = can_judge()
+    work = []
     with _LOCK:
         signals = _signals(path)
         lease = signals.lease
@@ -1013,26 +1084,106 @@ def acknowledge(token, group):
             state = deepcopy(current)
             pending = {item["id"]: item for item in state["pending_deltas"]}
             for event_id in lease.ids:
-                item = pending.pop(event_id, None)
-                if item is not None:
-                    state["journal"].append({**item, "delivered_on": group,
-                                             "delivered_at": _now().isoformat()})
-                    if item.get("channel") in ("voice", "memory"):
-                        state.setdefault("reported_health", {})[item["channel"]] = item["after"]
-                    if item["kind"] == "strain" and signals.strain and _stamp(item["at"]) == signals.strain[0]:
-                        signals.strain = None
+                item = pending.get(event_id)
+                if item is None:
+                    continue
+                if not item["urgent"]:
+                    offers = item.setdefault("offers", [])
+                    if group not in offers:
+                        if len(offers) >= MAX_OFFERS:
+                            continue
+                        offers.append(dict(group))
+                    if judge:
+                        work.append((event_id, item["text"]))
+                        continue
+                del pending[event_id]
+                _record_result(state, signals, item, group, _now(), said=True)
             state["pending_deltas"] = list(pending.values())
-            state["journal"] = state["journal"][-MAX_JOURNAL_ENTRIES:]
-            try:
-                _write(path, state)
-            except Exception:
-                # SQLite has already committed. Avoid announcing these IDs a
-                # second time in this process while the file is unavailable.
-                _CACHE[path] = (_CACHE.get(path, (None,))[0], state)
-                _UNSAVED_ACKS.add(path)
-                raise
+            if state != current:
+                try:
+                    _save_delivery(path, state)
+                except Exception:
+                    if not work:
+                        raise
+                    # The offer is in the cache. Its judge can still settle it
+                    # while the state file is temporarily unavailable.
+                    log_failure()
+            for event_id, _ in work:
+                signals.judging[event_id] = signals.judging.get(event_id, 0) + 1
         finally:
             signals.lease = None
+    if work:
+        if defer:
+            started = False
+            guard = threading.Lock()
+
+            def complete(display):
+                nonlocal started
+                with guard:
+                    if started:
+                        return
+                    started = True
+                _start_judgment(path, group, work, japanese, display)
+            return complete
+        _start_judgment(path, group, work, japanese, translation)
+
+
+def _start_judgment(path, group, work, japanese, translation):
+    try:
+        threading.Thread(target=copy_context().run, daemon=True, name="self-awareness-judge",
+                         args=(_judge_offers, path, group, work, japanese, translation)).start()
+    except Exception:
+        log_failure()
+        _apply_verdicts(path, group, work, [True] * len(work))
+
+
+def _judge_offers(path, group, work, japanese, translation):
+    said = [False] * len(work)
+    try:
+        if not can_judge():
+            said = [True] * len(work)
+        else:
+            lines = list(dict.fromkeys(text.strip() for text in (japanese, translation)
+                                       if isinstance(text, str) and text.strip()))
+            scores, reason = meaning.response_similarities(
+                lines, [text for _, text in work], timeout=AWARENESS_EMBED_WAIT_S)
+            if scores is not None and len(scores) == len(work):
+                said = [score >= SAID_MIN for score in scores]
+            elif reason in ("off", "down"):
+                said = [True] * len(work)
+            elif reason == "timeout":
+                log_failure("Self-awareness mention check timed out")
+    except Exception:
+        log_failure()
+    finally:
+        _apply_verdicts(path, group, work, said)
+
+
+@fail_soft()
+def _apply_verdicts(path, group, work, said):
+    with _LOCK:
+        signals = _signals(path)
+        for event_id, _ in work:
+            remaining = signals.judging.get(event_id, 0) - 1
+            if remaining > 0:
+                signals.judging[event_id] = remaining
+            else:
+                signals.judging.pop(event_id, None)
+        current = _load(path, repair=True)
+        if not isinstance(current, dict):
+            return
+        state = deepcopy(current)
+        pending = {item["id"]: item for item in state["pending_deltas"]}
+        for (event_id, _), mentioned in zip(work, said):
+            item = pending.get(event_id)
+            if item is None or group not in item.get("offers", ()):
+                continue
+            if mentioned or (len(item["offers"]) >= MAX_OFFERS and event_id not in signals.judging):
+                del pending[event_id]
+                _record_result(state, signals, item, group, _now(), said=mentioned)
+        state["pending_deltas"] = list(pending.values())
+        if state != current:
+            _save_delivery(path, state)
 
 
 def empty_status():
@@ -1055,7 +1206,7 @@ def status():
             vitals["voice"] = "offline"
         now = _now()
         events = _active_events(state, now) if state else []
-        preview = _choose(_options(events, {}, False))
+        preview = _choose(_options([event for event in events if event["id"] not in signals.judging], {}, False))
         journal = state["journal"] if state else []
         kinds = {item["kind"] for item in events}
         kinds.update(item["kind"] for item in journal
@@ -1071,4 +1222,7 @@ def status():
 
 
 def _public_event(item):
-    return {key: item[key] for key in _EVENT_FIELDS if key in item}
+    public = {key: item[key] for key in _EVENT_FIELDS if key in item}
+    if "offers" in item:
+        public["offer_count"] = len(item["offers"])
+    return public

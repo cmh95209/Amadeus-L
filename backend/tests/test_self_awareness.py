@@ -1,5 +1,6 @@
 """Offline checks using a temporary state file and SQLite metadata only."""
 import ast
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from datetime import datetime, timedelta
@@ -24,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import self_awareness as awareness
 from test_ceremony import _FreshAppTests
 
+QUESTION_VECTOR = awareness.question_vector
 SHA_A, SHA_B, SHA_C = "a" * 40, "b" * 40, "c" * 40
 SYSTEM_NOTE = "Around 11 Dec at 12:00, your system received a small maintenance update."
 BOUNDARY = re.compile(
@@ -158,6 +160,7 @@ class StateTests(unittest.TestCase):
         self.override(awareness, "_FAILED_PATHS", new=set())
         self.override(awareness, "_UNSAVED_ACKS", new=set())
         self.override(awareness, "_vitals", new=self.current_vitals)
+        self.override(awareness, "can_judge", return_value=False)
         self.override(awareness.store, "PATH_TO_CEREMONY_STATE",
                       new=str(Path(directory.name) / "ceremony_state.txt"))
         self.override(awareness.update_check, "_on_main_or_packaged", return_value=True)
@@ -1001,7 +1004,7 @@ class StatusAndPromptTests(_AwarenessAppTests):
                 self.assertEqual(prepare.called, expected)
                 if expected:
                     self.assertLess(system.index(SYSTEM_NOTE), system.index(timing["content"]))
-        acknowledge.assert_called_once_with("delivery-token", {"greeting_group": 10})
+        acknowledge.assert_called_once_with("delivery-token", {"greeting_group": 10}, jps, eng)
         mode = "greeting"
         self.override(store, "compute_greeting_situation", return_value={"situation": "continuous"})
         self.override(chat, "_greeting_time_lie_check", return_value="contradiction")
@@ -1011,7 +1014,7 @@ class StatusAndPromptTests(_AwarenessAppTests):
         self.override(chat, "_greeting_timing_log_line", return_value="")
         pack, _, _ = chat.generate_greeting(conversation_id=1)
         self.assertIsNone(pack._awareness_token)
-        acknowledge.assert_called_with(None, {"greeting_group": 10})
+        acknowledge.assert_called_with(None, {"greeting_group": 10}, "おはよう。", "Good morning.")
 
     def test_generated_pack_needs_actual_prompt_text_for_delivery(self):
         chat = self.chat
@@ -1074,6 +1077,8 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 (awareness, "_now", lambda: self.now),
                 (awareness, "_STARTED", self.now - timedelta(hours=1)),
                 (awareness, "_version_snapshot", lambda: (self.version, self.commit)),
+                (awareness, "can_judge", lambda: False),
+                (awareness, "question_vector", lambda _text: None),
                 (awareness, "_vitals", lambda signals, web: {
                     "primary": "Gemma", "background": None, "voice": "enabled",
                     "memory": signals.sidecar, "web": bool(web)}),
@@ -1154,6 +1159,8 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.mono += self.model_delay
         if self.local or self.mode == "edit":
             return SimpleNamespace(content=self.japanese)
+        if self.mode == "voice":
+            return self.chat.AmadeusReply(assistant_reply_JPS=self.japanese)
         if self.mode in ("greeting", "touch"):
             return SimpleNamespace(content="", tool_calls=[{
                 "name": "AmadeusPack",
@@ -1187,6 +1194,251 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.commit = SHA_B
         self.direct_prompt("Check for observations")
         self.assertTrue(self.state()["pending_deltas"])
+
+    def queue_judges(self, scores=None):
+        queued = []
+        self.override(awareness, "can_judge", return_value=True)
+        self.override(awareness, "_start_judgment", new=lambda *args: queued.append(args))
+        if scores is not None:
+            self.override(awareness.meaning, "response_similarities", side_effect=scores)
+        return queued
+
+    def test_local_plan_uses_measured_japanese_history_for_both_awareness_layouts(self):
+        self.pend_update()
+        chat, window = self.chat, self.chat.context_window
+
+        @awareness.delivery_turn
+        def check(right_now, roomy):
+            note = awareness.prepare_prompt(conversation=self.conv, group={}, timeout=400,
+                                            web=False, reserve=False)
+            self.assertEqual(len(note.event_ids), 1)
+            draft = window.HistoryDraft(self.conv, [
+                {"role": "user", "content": "古い対話の内容です。" * 600, "_window_exchange": "old"},
+                {"role": "assistant", "content": "その話を覚えています。" * 600, "_window_exchange": "old"},
+                {"role": "user", "content": "次の話です。"},
+            ], None)
+            request = chat._ReplyAwareness(draft, self.conv, "次の話です。", False, note=note)
+            messages = chat._ordered_prompt(chat._PLAIN_RULES_JA, chat.NO_WEB_BLOCK, [
+                {"role": "system", "_window_awareness": request}, self.timing,
+            ], draft, right_now=right_now)
+            tokenizer = window._LocalTokenizer("http://tokenizer.test", "local")
+            with patch.object(window, "_token_counts", new=OrderedDict()), \
+                    patch.object(window.requests, "post", side_effect=lambda _url, *, json, **_: SimpleNamespace(
+                        raise_for_status=lambda: None,
+                        json=lambda: {"tokens": list(range(max(1, len(json["content"]) // 8)))})) as tokenize:
+                history = window.plan_history(messages, draft, 6000, encoding=tokenizer, builtin=True)
+                self.assertGreater(sum(window.message_cost(m) for m in history.messages), 6000)
+                self.assertLess(history.token_cost, 6000)
+                window._token_counts.clear()
+                requests = tokenize.call_count
+                message = messages[-1] if right_now else messages[0]
+                ceiling = history.token_cost + (window.byte_tokens(note.text) + 16 if roomy else 0)
+                fitted = chat._fit_awareness(history, messages, message["_window_awareness"],
+                                             ceiling, None, tokenizer)
+                self.assertEqual(tokenize.call_count, requests)
+            self.assertEqual(fitted is not history, roomy)
+            self.assertEqual(bool(awareness._signals(awareness.setting_path()).lease), roomy)
+            self.assertEqual(any(note.text in m["content"] for m in fitted.messages), roomy)
+
+        for right_now in (False, True):
+            for roomy in (False, True):
+                with self.subTest(right_now=right_now, roomy=roomy):
+                    check(right_now, roomy)
+
+    def test_available_embedder_fills_a_missing_question_vector_with_bounded_wait(self):
+        question = "What can you do in this application?"
+        with patch.object(awareness, "question_vector", new=QUESTION_VECTOR), \
+                patch.object(awareness.meaning, "_recent_vecs", new={}), \
+                patch.object(awareness.meaning, "_embed_vectors", return_value=[[1.0]]) as embed:
+            self.direct_prompt(question)
+        embed.assert_called_once_with([question], awareness.AWARENESS_EMBED_WAIT_S,
+                                      background=False, report_busy=True)
+        self.assertIn("Talk with the user across separate chats.", self.system())
+
+    def test_unavailable_embedder_never_waits_for_a_question_vector(self):
+        self.meaning_enabled = False
+        with patch.object(awareness, "question_vector", side_effect=AssertionError) as fetch, \
+                patch.object(awareness.meaning, "_embed_vectors") as embed, \
+                patch.object(self.chat, "time", SimpleNamespace(monotonic=lambda: self.mono)):
+            before = self.mono
+            self.direct_prompt("What can you do in this application?")
+            self.assertLess(self.mono - before, 0.1)
+        fetch.assert_not_called()
+        embed.assert_not_called()
+        self.assertNotIn("Talk with the user across separate chats.", self.system())
+
+    def test_recall_reporting_sidecar_down_skips_question_wait_even_with_warm_examples(self):
+        def down(_conversation, *, meta_out, **_kwargs):
+            meta_out["status"] = "down"
+            return None
+
+        with patch.object(self.chat.cm_bridge, "fetch_memory_block", side_effect=down), \
+                patch.object(awareness, "question_vector", side_effect=AssertionError) as fetch:
+            self.direct_prompt("What can you do in this application?")
+        fetch.assert_not_called()
+        self.assertNotIn("Talk with the user across separate chats.", self.system())
+
+    def test_question_embed_timeout_logs_once_and_preserves_pending_updates(self):
+        self.pend_update()
+        with patch.object(awareness, "question_vector", new=QUESTION_VECTOR), \
+                patch.object(awareness.meaning, "_recent_vecs", new={}), \
+                patch.object(awareness.meaning, "_embed_vectors", side_effect=TimeoutError), \
+                self.assertLogs(awareness.__name__, "WARNING") as logs:
+            self.direct_prompt("First question")
+            self.direct_prompt("Second question")
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("maintenance update", self.system())
+
+    def test_typed_note_is_told_only_after_a_background_mention(self):
+        self.pend_update()
+        checked = self.override(awareness.meaning, "response_similarities",
+                                return_value=([awareness.SAID_MIN], None))
+        queued = self.queue_judges()
+        _, user_id, _, _ = self.say("A typed reply")
+        event, = self.state()["pending_deltas"]
+        self.assertEqual(event["offers"], [{"reply_to": user_id}])
+        self.assertEqual(self.state()["journal"], [])
+        awareness._judge_offers(*queued.pop())
+        checked.assert_called_once_with([self.japanese, self.line], [event["text"]],
+                                        timeout=awareness.AWARENESS_EMBED_WAIT_S)
+        entry, = self.state()["journal"]
+        self.assertEqual(entry["result"], "told")
+        self.say("A new question")
+        self.assertNotIn("maintenance update", self.system())
+
+    def test_unsaid_note_reoffers_then_drops_quietly_at_limit(self):
+        self.pend_update()
+        queued = self.queue_judges(scores=[([0.0], None)] * awareness.MAX_OFFERS)
+        groups = []
+        for offer in range(awareness.MAX_OFFERS):
+            _, user_id, _, _ = self.say(f"Question {offer}")
+            groups.append({"reply_to": user_id})
+            event, = self.state()["pending_deltas"]
+            self.assertEqual(event["offers"], groups)
+            self.assertIn("maintenance update", self.system())
+            awareness._judge_offers(*queued.pop())
+        self.assertEqual(self.state()["pending_deltas"], [])
+        entry, = self.state()["journal"]
+        self.assertEqual((entry["result"], entry["offers"]), ("offered_not_said", groups))
+        self.say("A question after the limit")
+        self.assertNotIn("maintenance update", self.system())
+
+    def test_embedder_going_offline_before_judgment_counts_as_told(self):
+        self.pend_update()
+        queued = self.queue_judges()
+        self.say("The embedder will go offline after this reply")
+        with patch.object(awareness, "can_judge", return_value=False), \
+                patch.object(awareness.meaning, "response_similarities") as embed:
+            awareness._judge_offers(*queued.pop())
+        embed.assert_not_called()
+        self.assertEqual(self.state()["journal"][0]["result"], "told")
+
+    def test_regenerated_reply_judges_again_without_counting_another_offer(self):
+        self.pend_update()
+        queued = self.queue_judges(scores=[([0.0], None), ([1.0], None)])
+        _, user_id, _, _ = self.say("A reply to regenerate")
+        awareness._judge_offers(*queued.pop())
+        self.chat.regenerateReply(conversation_id=self.conv)
+        self.assertIn("maintenance update", self.system())
+        self.assertEqual(self.state()["pending_deltas"][0]["offers"], [{"reply_to": user_id}])
+        awareness._judge_offers(*queued.pop())
+        entry, = self.state()["journal"]
+        self.assertEqual((entry["result"], entry["offers"]), ("told", [{"reply_to": user_id}]))
+
+    def test_two_highlights_receive_separate_cosine_verdicts(self):
+        self.say("Seed")
+        state = self.state()
+        highlights = awareness._releases()[-1]["highlights"][:2]
+        for highlight in highlights:
+            awareness._add(state, "upgrade", highlight, self.now, release_highlight=True)
+        awareness._write(awareness.setting_path(), state)
+        queued = self.queue_judges()
+        self.say("A reply that mentions just one highlight")
+        with patch.object(awareness.meaning, "_embed_vectors",
+                          return_value=[[1, 0], [0, 1], [0, 1], [-1, -1]]) as embed:
+            awareness._judge_offers(*queued.pop())
+        embed.assert_called_once_with([self.japanese, self.line, *highlights], awareness.AWARENESS_EMBED_WAIT_S,
+                                      background=True, report_busy=True)
+        self.assertEqual([e["text"] for e in self.state()["journal"]], highlights[:1])
+        self.assertEqual([e["text"] for e in self.state()["pending_deltas"]], highlights[1:])
+
+    def test_in_flight_judge_blocks_a_second_tab_and_a_late_verdict_cannot_overwrite_told(self):
+        self.pend_update()
+        queued = self.queue_judges(scores=[([1.0], None), ([0.0], None)])
+        first_tab = self.conv
+        self.say("First offer")
+        self.conv = self.memory.create_conversation("Other tab")
+        self.say("Other tab while the first judge is running")
+        self.assertNotIn("maintenance update", self.system())
+        self.assertEqual(len(queued), 1)
+        self.conv = first_tab
+        self.chat.regenerateReply(conversation_id=self.conv)
+        self.assertEqual(len(queued), 2)
+        awareness._judge_offers(*queued.pop())  # The regeneration finishes first.
+        journal = self.state()["journal"]
+        awareness._judge_offers(*queued.pop())
+        self.assertEqual(self.state()["journal"], journal)
+        self.assertEqual(journal[0]["result"], "told")
+
+    def test_greeting_records_an_offer_then_judges_both_lines(self):
+        self.pend_update()
+        queued = self.queue_judges(scores=[([1.0], None)])
+        self.mode = "greeting"
+        _, assistant_id, _ = self.chat.generate_greeting(conversation_id=self.conv)
+        self.assertEqual(self.state()["pending_deltas"][0]["offers"], [{"greeting_group": assistant_id}])
+        self.assertEqual(queued[0][-2:], (self.japanese, self.line))
+        awareness._judge_offers(*queued.pop())
+        self.assertEqual(self.state()["journal"][0]["delivered_on"], {"greeting_group": assistant_id})
+
+    def test_voice_first_records_offer_at_spoken_commit_and_judges_after_translation(self):
+        self.pend_update()
+        queued = self.queue_judges(scores=[([1.0], None)])
+        self.mode = "voice"
+        translations = []
+
+        def fake_thread(*, target, daemon, name):
+            self.assertTrue(daemon)
+            self.assertEqual(name, "voice-first-en")
+            return SimpleNamespace(start=lambda: translations.append(target))
+
+        with patch.object(self.chat, "threading", SimpleNamespace(Event=Event, Thread=fake_thread)), \
+                patch.object(self.chat, "_backfill_english",
+                             side_effect=lambda turn, *_: turn._set_en(self.line)):
+            turn = self.chat.getOutputPackedVoiceFirst("A voice-first reply", conversation_id=self.conv)
+            self.assertEqual(self.state()["pending_deltas"][0]["offers"], [{"reply_to": turn.user_id}])
+            self.assertEqual(queued, [])
+            translations.pop()()
+        self.assertEqual(queued[0][-2:], (self.japanese, self.line))
+        awareness._judge_offers(*queued.pop())
+        self.assertEqual(self.state()["journal"][0]["result"], "told")
+
+    def test_judge_launches_daemon_with_copied_context(self):
+        self.pend_update()
+        self.override(awareness, "can_judge", return_value=True)
+        captured = {}
+
+        def fake_thread(**kwargs):
+            captured.update(kwargs)
+            return SimpleNamespace(start=lambda: captured.update(started=True))
+
+        with patch.object(awareness.threading, "Thread", side_effect=fake_thread), \
+                patch.object(awareness.meaning, "response_similarities", return_value=([1.0], None)):
+            self.say("A reply with a background judgment")
+            self.assertTrue(captured["daemon"] and captured["started"])
+            self.assertEqual(self.state()["journal"], [])
+            self.assertIsNone(awareness._TURN.get())
+            captured["target"](*captured["args"])
+        self.assertEqual(self.state()["journal"][0]["result"], "told")
+
+    def test_urgent_note_is_still_told_on_commit_without_a_judge(self):
+        self.say("Seed")
+        state = self.state()
+        awareness._add(state, "voice", "Your speech service became unavailable.", self.now, urgent=True)
+        awareness._write(awareness.setting_path(), state)
+        queued = self.queue_judges()
+        self.say("Reply carrying an urgent outage")
+        self.assertEqual(queued, [])
+        self.assertEqual(self.state()["journal"][0]["result"], "told")
 
     def test_b01_fitted_meaning_card_keeps_sidecar_memory_and_fixed_prefix(self):
         self.memory_text = "LONG-TERM MEMORY: she likes the night train."

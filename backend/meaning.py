@@ -377,9 +377,12 @@ def _http_embed(texts, timeout, *, with_fingerprint=False, background=False):
     return (data.get("embedding_fingerprint"), vectors) if with_fingerprint else vectors
 
 
-def _embed_vectors(texts, timeout, *, background=False):
+def _embed_vectors(texts, timeout, *, background=False, report_busy=False):
     if _embed_fn is not None:
         return [list(v) for v in _embed_fn(list(texts))]
+    if report_busy:
+        result = _http_embed(texts, timeout, with_fingerprint=True, background=background)
+        return result[1] if isinstance(result, tuple) else result
     return _http_embed(texts, timeout, background=background)
 
 
@@ -586,6 +589,59 @@ def example_scores(vector, yes, no):
 
 def cached_vector(text):
     return _recent_vecs.get((text or "").strip())
+
+
+def request_vectors(texts, *, timeout, background=False):
+    """One bounded embedder request, with a reason when no vectors arrive."""
+    if not available():
+        return None, "off"
+    if timeout <= 0:
+        return None, "timeout"
+    try:
+        vectors = _embed_vectors(texts, timeout, background=background, report_busy=True)
+    except OSError as exc:
+        return None, "timeout" if isinstance(getattr(exc, "reason", exc), TimeoutError) else "down"
+    except Exception:
+        return None, "invalid"
+    if vectors is EMBED_BUSY:
+        return None, "busy"
+    if not isinstance(vectors, (tuple, list)) or len(vectors) != len(texts):
+        return None, "invalid"
+    return vectors, None
+
+
+def reply_vector(text, *, timeout):
+    """Like the normal query cache, with a caller-supplied blocking timeout."""
+    if not isinstance(text, str) or not (text := text.strip()) or not available():
+        return None
+    vector = cached_vector(text)
+    if vector is not None:
+        return vector
+    vectors, reason = request_vectors([text], timeout=timeout)
+    if reason in ("timeout", "busy"):
+        raise TimeoutError("Meaning query timed out")
+    if vectors:
+        with _lock:
+            _recent_vecs[text] = vectors[0]
+            while len(_recent_vecs) > RECENT_KEEP:
+                _recent_vecs.pop(next(iter(_recent_vecs)))
+        return vectors[0]
+    return None
+
+
+def response_similarities(lines, notes, *, timeout):
+    """Return the best cosine for each note across both lines of one reply."""
+    if not lines:
+        return [0.0] * len(notes), None
+    vectors, reason = request_vectors([*lines, *notes], timeout=timeout, background=True)
+    if vectors is None:
+        return None, reason
+    note_vectors = vectors[len(lines):]
+    scores = [_batch_cosines([vector, *note_vectors], len(notes) + 1)
+              for vector in vectors[:len(lines)]]
+    if any(score is None for score in scores):
+        return None, "invalid"
+    return list(map(max, zip(*scores))), None
 
 
 def _decide(text, yes, no, least, margin):

@@ -897,6 +897,9 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
     upgrading = any(event["kind"] == "upgrade" for event in state["pending_deltas"])
     if (not signals.reboot_checked and greeting != "restart" and not upgrading
             and _within(latest, _STARTED, QUICK_REBOOT_S) and _within(_STARTED, now, RECOVERY_TTL_S)):
+        # A second quick restart replaces a still-untold one (live run 7: two
+        # identical restart notes in one prompt).
+        state["pending_deltas"] = [item for item in state["pending_deltas"] if item["kind"] != "reboot"]
         _add(state, "reboot", "You came back online after a brief restart.", _STARTED,
              expires=_STARTED + timedelta(seconds=RECOVERY_TTL_S))
     if upgrading or greeting == "restart":

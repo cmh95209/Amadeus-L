@@ -526,6 +526,21 @@ class StateTests(unittest.TestCase):
         self.now += timedelta(seconds=awareness.RECOVERY_TTL_S)
         self.assertEqual(self.turn(mode="startup").text, "")
 
+    def test_second_quick_restart_replaces_an_untold_restart_note(self):
+        # Live run 7: a second quick restart while the first restart note was
+        # still untold put two identical restart notes in one prompt.
+        self.turn()
+        self.override(awareness.store, "load_ceremony_state", return_value="done")
+        for _ in range(2):
+            self.row(self.now - timedelta(minutes=1), role="assistant")
+            self.override(awareness, "_STARTED", new=self.now)
+            awareness._SIGNALS.clear()
+            self.turn(text="hello", delivered_on=None)
+            self.now += timedelta(seconds=30)
+        reboots = [e for e in self.state()["pending_deltas"] if e["kind"] == "reboot"]
+        self.assertEqual(len(reboots), 1)
+        self.assertEqual(self.turn(mode="startup").text.count("brief restart"), 1)
+
     def test_b03_migration_uses_real_release_for_final_and_hotfix(self):
         expected = awareness._releases()[-1]["highlights"]
         for version in ("3.5.0", "3.5.0b"):

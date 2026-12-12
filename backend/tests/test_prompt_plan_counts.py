@@ -39,6 +39,15 @@ class _CoveredSummary:
         return "SUMMARY:\n" + self.text[:cap] if cap > 0 else ""
 
 
+class _LaggingSummary(_CoveredSummary):
+    """memory._SummarySnapshot while the summary worker lags (busy chat):
+    the saved summary is far behind, so the headroom cutoff is used."""
+
+    def batch_cutoff(self, targets, cutoff, headroom_cutoff):
+        covered = sum(1 for t in targets if t <= self.covers)
+        return covered if cutoff <= covered else headroom_cutoff
+
+
 def _long_chat(exchanges, note_chars=3000, summary=None):
     owner = window.HistoryDraft(1, [], summary or _CoveredSummary(exchanges - 40, "要約の文。" * 400))
     messages = [{"role": "system", "content": "You are Amadeus. " * 200, "_window_owner": owner}]
@@ -123,6 +132,29 @@ class LongChatPlanTests(unittest.TestCase):
         again = self._plan(longer, owner2)
         self.assertEqual(again.messages, short.messages)
         self.assertEqual(len(self.tokenizer.texts), posts)  # every count came from the cache
+
+    def _starts(self, replies=12):
+        starts = []
+        for k in range(replies):
+            owner, messages = _long_chat(1400 + k, summary=_LaggingSummary(100, "要約の文。" * 400))
+            starts.append(self._plan(messages, owner).verbatim_message_ids[0])
+        return [b != a for a, b in zip(starts, starts[1:])]
+
+    def test_oldest_kept_line_stays_put_for_several_replies(self):
+        # Live run 5: the window dropped one old exchange per reply, so the
+        # line right after the instructions changed and her built-in model
+        # re-read ~6k tokens on half the replies.
+        with patch.object(window, "HISTORY_START_STEP", 1):
+            one_by_one = sum(self._starts())
+        stepped = self._starts()
+        self.assertGreaterEqual(one_by_one, 9)
+        self.assertLessEqual(sum(stepped), 11 // window.HISTORY_START_STEP + 1)
+
+    def test_a_step_never_drops_the_newest_lines(self):
+        self.assertEqual(window._stepped_start(5, 7), 5)      # 6 would leave 1 exchange
+        self.assertEqual(window._stepped_start(4, 20), 6)
+        self.assertEqual(window._stepped_start(6, 20), 6)
+        self.assertEqual(window._stepped_start(0, 20), 0)
 
     def test_summary_text_stays_the_same_when_the_note_changes(self):
         # The live test's shape: a 13.4k ceiling and a RIGHT NOW note whose size

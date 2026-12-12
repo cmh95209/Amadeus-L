@@ -183,7 +183,9 @@ Verbatim history starts after the saved summary's coverage. The planner counts t
 always-sent parts first, then chat lines lazily from the newest, so a long chat's old
 lines are never counted and each reply's tokenizer budget goes to what is sent. A
 summary squeezed below its cap is cut in `SUMMARY_RENDER_STEP` steps so small changes
-in room keep the same leading message. Connections without a token counter scale the
+in room keep the same leading message. A full window drops old exchanges
+`HISTORY_START_STEP` at a time, so the oldest kept line stays put for several replies.
+Connections without a token counter scale the
 character guess by a ratio learned from earlier replies (`token_calibration.py`).
 A larger budget gives
 new exchanges more room and preserves the same summary. Unpinned pictures and

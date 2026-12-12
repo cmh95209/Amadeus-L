@@ -71,6 +71,24 @@ SAID_MIN_TRANSLATION_ONLY = 0.69
 # app (0.592) against the maintenance note; above 0.59 the rule never fires
 # on this set, so 0.56 is the highest bar that still catches the run-5 line.
 SAID_MIN_JA_IN_PAIR = 0.56
+# Sentence pieces (fix round 10): a note also counts as said when ONE sentence
+# of either reply line reaches this bar (a long reply dilutes the whole-line
+# cosine). Measured 2026-12-13, real embedder on an own sidecar
+# (sa-livetest/measure/f10_item1.py): said / false "said" per set; "longer" =
+# 8 replies of 6-7 sentences with the note in one of them (EN/ZH translation);
+# "multi" = 12 multi-topic replies without the note x 6 notes (72).
+#   bar    70-set said  70-set false  longer said  multi false
+#   off    32/35        2/35          1/8          0/72
+#   0.66   33/35        4/35          8/8          2/72
+#   0.69   32/35        2/35          8/8          2/72
+#   0.72   32/35        2/35          8/8          1/72
+#   0.74   32/35        2/35          7/8          0/72   <- chosen
+#   0.78   32/35        2/35          7/8          0/72
+# Highest false piece 0.727 ("Welcome back." vs the restart note). The run-6
+# two-topic Japanese sentence scores only 0.52 / 0.61 as a piece (no safe bar
+# catches it).
+SAID_MIN_PIECE = 0.74
+MAX_PIECES_PER_LINE = 6
 
 SOURCE = "meaning"
 NONE = "none"
@@ -78,6 +96,8 @@ SELF_OPTIONS = ("self", "vital", NONE)
 
 _ENGINES = {}
 _NOTE_LINES = re.compile(r"\s*\n\s*|(?<=[.!?])\s+|(?<=[。！？])\s*")
+_REPLY_BREAK = re.compile(
+    r"\n+|(?<=\.)\s+|(?<=[!?。！？｡؟۔।॥…])(?![!?。！？｡؟۔।॥…])\s*")
 
 
 class Verdicts(list):
@@ -225,23 +245,43 @@ def _reply_lines(reply_jp, reply_translation):
     return ([tr], SAID_MIN_TRANSLATION_ONLY, None) if tr else ([], SAID_MIN, None)
 
 
-def _line_verdict(matches, least, japanese_bar):
+def _reply_pieces(lines):
+    """Keep both languages represented even if one has many more sentences."""
+    seen = set(lines)
+    for line in lines:
+        count = 0
+        for part in _REPLY_BREAK.split(line):
+            piece = part.strip()
+            if piece in seen or not any(map(str.isalnum, piece)):
+                continue
+            seen.add(piece)
+            yield piece
+            count += 1
+            if count >= MAX_PIECES_PER_LINE:
+                break
+
+
+def _line_verdict(matches, least, japanese_bar, whole_count):
     """(said, score) for one note line: `matches` are its cosines with the
     reply lines (Japanese first)."""
-    mean = sum(matches) / len(matches)
+    mean = sum(matches[:whole_count]) / whole_count
+    best_piece = max(matches[whole_count:], default=-1.0)
+    if best_piece >= SAID_MIN_PIECE:
+        return True, max(best_piece, mean)
     if mean >= least:
         return True, mean
     if japanese_bar is not None and matches[0] >= japanese_bar:
         return True, matches[0]
-    return False, mean
+    return False, max(mean, best_piece)
 
 
 def _meaning_mentions(notes, reply_jp, reply_translation, timeout=JUDGE_WAIT_S):
     """One Judgement per note, or (None, reason) when the embedder could not
     answer within `timeout`."""
-    lines, least, japanese_bar = _reply_lines(reply_jp, reply_translation)
-    flat = [line for note in notes for line in note]
     deadline = time.monotonic() + timeout
+    whole, least, japanese_bar = _reply_lines(reply_jp, reply_translation)
+    lines = [*whole, *_reply_pieces(whole)]
+    flat = [line for note in notes for line in note]
     attempt = 0
     while True:
         scores, reason = meaning.response_line_similarities(
@@ -256,7 +296,8 @@ def _meaning_mentions(notes, reply_jp, reply_translation, timeout=JUDGE_WAIT_S):
     if scores is None or len(scores) != sum(map(len, notes)):
         return None, reason or "invalid"
     try:
-        verdicts = iter([_line_verdict(tuple(matches), least, japanese_bar) for matches in scores])
+        verdicts = iter([_line_verdict(tuple(matches), least, japanese_bar, len(whole))
+                         for matches in scores])
     except (TypeError, ValueError, ZeroDivisionError, IndexError):
         return None, "invalid"
     best = [max(islice(verdicts, len(note))) for note in notes]

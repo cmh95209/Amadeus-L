@@ -97,6 +97,35 @@ class MentionTests(unittest.TestCase):
             self.assertTrue(0 < call.kwargs["timeout"] <= judge.JUDGE_WAIT_S)
             self.assertTrue(call.kwargs["background"])
 
+    def test_multitopic_sentences_score_each_note_in_either_language(self):
+        jp = "雨だね。声を消せるよ！また明日。"
+        tr = "It's raining. You can mute me! See you tomorrow."
+        bar = judge.SAID_MIN_PIECE
+        scores = [(0.50, 0.50, 0.1, bar, 0.1, 0.1, 0.1, 0.1),
+                  (0.54, 0.56, 0.1, 0.1, 0.1, 0.1, bar, 0.1),
+                  (0.20, 0.20, 0.1, bar - 0.01, 0.1, 0.1, bar - 0.01, 0.1)]
+        with patch.object(judge.meaning, "response_line_similarities", return_value=(scores, None)) as score:
+            answers = judge.reply_mentions_many(["Mute.", "Voice controls.", "Gallery."], jp, tr)
+        self.assertEqual([answer.value for answer in answers], [True, True, False])
+        score.assert_called_once()
+        self.assertEqual(score.call_args.args[0], [jp, tr, "雨だね。", "声を消せるよ！", "また明日。",
+                                                  "It's raining.", "You can mute me!", "See you tomorrow."])
+
+    def test_piece_budget_per_language_and_duplicate_display(self):
+        with patch.object(judge, "MAX_PIECES_PER_LINE", 2):
+            self.assertEqual(list(judge._reply_pieces(["下雨了！？下雨了！？晚安。再见。", "3.5.0 works. Hi! Bye."])),
+                             ["下雨了！？", "晚安。", "3.5.0 works.", "Hi!"])
+        jp = "雨だね。声が戻った。"
+        with patch.object(judge.meaning, "response_line_similarities",
+                          return_value=([(0.1, 0.1, judge.SAID_MIN_PIECE)], None)) as score:
+            self.assertTrue(judge.reply_mentions("Voice restored.", jp, jp).value)
+        self.assertEqual(score.call_args.args[0], [jp, "雨だね。", "声が戻った。"])
+
+    def test_whole_reply_mean_excludes_sentence_scores(self):
+        with patch.object(judge.meaning, "response_line_similarities",
+                          return_value=([(0.54, 0.64, 0.1, 0.1)], None)):
+            self.assertTrue(judge.reply_mentions("Search.", "検索。", "Search. Hi.").value)
+
     def test_uses_one_reply_line_when_the_other_is_missing(self):
         for jp, translation in (("写真を見返せるよ。", ""), (" ", "You can revisit photos.")):
             with self.subTest(jp=jp, translation=translation), \

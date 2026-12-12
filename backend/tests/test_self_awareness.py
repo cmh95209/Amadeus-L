@@ -622,7 +622,7 @@ class StateTests(unittest.TestCase):
         fast = copy_context()
         slow.run(awareness.note_line_ready, elapsed=awareness.STRAIN_S + 1, local=True)
         fast.run(awareness.note_line_ready, elapsed=awareness.STRAIN_S, local=False)
-        self.assertIn("local language support struggled", self.turn().text)
+        self.assertIn("felt your local language support struggle", self.turn().text)
         self.assertIsNotNone(awareness._signals(self.path).strain)
         fast.run(awareness.note_line_ready, elapsed=0, local=False)
 
@@ -630,7 +630,7 @@ class StateTests(unittest.TestCase):
         def deliver_from_other_tab():
             group = {"reply_to": self.row(conv=2)}
             note = awareness.prepare_prompt(conversation=2, group=group, timeout=400, web=False)
-            self.assertIn("local language support struggled", note.text)
+            self.assertIn("felt your local language support struggle", note.text)
             awareness.acknowledge(note.token, group)
 
         fast.run(deliver_from_other_tab)
@@ -697,7 +697,7 @@ class StateTests(unittest.TestCase):
         self.override(awareness.meaning, "capability_request", return_value=None)
         self.override(self_judge.moment_recall, "sensitive_vector", return_value=True)
         note = self.turn(text="A sensitive moment and a question about your app")
-        self.assertIn("Talk with the user across separate chats.", note.card)
+        self.assertIn("You can talk with the user across separate chats.", note.card)
         self.assertNotIn("maintenance", note.text)
         self.assertIsNone(note.token)
         self.assertEqual([e["kind"] for e in self.state()["pending_deltas"]], ["upgrade"])
@@ -709,6 +709,39 @@ class StateTests(unittest.TestCase):
         checker.installed_version.return_value = installed
         with patch.object(awareness.update_check, "UpdateCheck", return_value=checker):
             return awareness._card(state, (key, kind), self.now)
+
+    def test_restart_with_vitals_reads_as_sentences(self):
+        self.vitals.update(background="Qwen", voice="off", web=True)
+        awareness._signals(self.path).sidecar = "available"
+        self.turn()
+        self.row(self.now - timedelta(minutes=1), role="assistant")
+        self.override(awareness, "_STARTED", new=self.now)
+        self.override(awareness.store, "load_ceremony_state", return_value="done")
+        awareness._SIGNALS.clear()
+        self.override(awareness, "_card_questions", return_value=((None, "vital"), True))
+        text = self.turn().text
+        self.assertIn("you came back online after a brief restart.", text)
+        self.assertIn(f"Around {self.now:%d %b at %H:%M}, you were relying on Gemma", text)
+        self.assertIn("You also had Qwen to help with routine memory work.", text)
+        self.assertIn("Your voice was switched off, leaving you with text only.", text)
+        self.assertIn("Your long-term recall was available.", text)
+        self.assertIn("You had web access.", text)
+        self.assertNotIn("System check", text)
+        self.assertNotRegex(text, r"(?<!\d):")
+        self.assertLessEqual(len(text), awareness.MAX_CARD_CHARS)
+
+    def test_vitals_distinguish_unknown_off_and_offline(self):
+        card = self._card_with("3.5.0", "vital")
+        self.assertIn("Your voice was enabled.", card)
+        self.assertIn("couldn't tell yet whether your long-term recall was available.", card)
+        self.assertIn("Your web access was off.", card)
+        self.assertNotIn("routine memory work", card)
+        self.vitals.update(voice="offline", memory="offline")
+        card = self._card_with("3.5.0", "vital")
+        self.assertIn("Your voice was offline.", card)
+        self.assertIn("Your long-term recall was offline.", card)
+        self.vitals.update(memory="off")
+        self.assertIn("Your long-term recall was off.", self._card_with("3.5.0", "vital"))
 
     def test_card_always_states_the_running_version_first(self):
         for kind in ("self", "vital"):
@@ -725,7 +758,7 @@ class StateTests(unittest.TestCase):
     def test_screen_capability_card_says_she_cannot_see_the_screen(self):
         card = self._card_with("3.5.0", None, key="screen")
         self.assertIn("You cannot see the user's screen or camera live.", card)
-        self.assertNotIn("Talk with the user", card)  # not the self card
+        self.assertNotIn("You can talk with the user", card)  # not the self card
         self.assertNotIn("See the user's screen", self._card_with("3.5.0", "self"))  # planned: not listed
 
     def test_card_says_the_version_is_unknown_instead_of_guessing(self):
@@ -760,7 +793,7 @@ class StateTests(unittest.TestCase):
                 patch.object(self_judge, "capability_request", return_value=no):
             note = self.turn(text="What are you?")
         self.assertTrue(note.card.startswith("You are running version 3.4.0."))
-        self.assertIn("Talk with the user across separate chats.", note.card)
+        self.assertIn("You can talk with the user across separate chats.", note.card)
         self.assertEqual(note.text.count("running version"), 1)
         # Switched off: the old behaviour.
         self.override(awareness, "UNJUDGED_VERSION_LINE", new=False)
@@ -1476,7 +1509,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 patch.object(awareness, "question_vector", side_effect=AssertionError):
             self.direct_prompt(question)
         self.assertEqual(calls, [question])
-        self.assertIn("Talk with the user across separate chats.", self.wire[-1][-1]["content"])
+        self.assertIn("You can talk with the user across separate chats.", self.wire[-1][-1]["content"])
 
     def test_available_embedder_fills_a_missing_question_vector_with_bounded_wait(self):
         question = "What can you do in this application?"
@@ -1486,7 +1519,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
             self.direct_prompt(question)
         embed.assert_called_once_with([question], awareness.AWARENESS_EMBED_WAIT_S,
                                       background=False, report_busy=True)
-        self.assertIn("Talk with the user across separate chats.", self.system())
+        self.assertIn("You can talk with the user across separate chats.", self.system())
 
     def test_unavailable_embedder_never_waits_for_a_question_vector(self):
         self.meaning_enabled = False
@@ -1499,7 +1532,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
             self.assertLess(self.mono - before, 0.1)
         fetch.assert_not_called()
         embed.assert_not_called()
-        self.assertNotIn("Talk with the user across separate chats.", self.system())
+        self.assertNotIn("You can talk with the user across separate chats.", self.system())
 
     def test_recall_reporting_sidecar_down_skips_question_wait_even_with_warm_examples(self):
         def down(_conversation, *, meta_out, **_kwargs):
@@ -1510,7 +1543,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 patch.object(awareness, "question_vector", side_effect=AssertionError) as fetch:
             self.direct_prompt("What can you do in this application?")
         fetch.assert_not_called()
-        self.assertNotIn("Talk with the user across separate chats.", self.system())
+        self.assertNotIn("You can talk with the user across separate chats.", self.system())
 
     def test_question_embed_timeout_logs_once_and_preserves_pending_updates(self):
         self.pend_update()
@@ -1534,7 +1567,8 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.assertEqual(self.state()["journal"], [])
         awareness._judge_offers(*queued.pop())
         checked.assert_called_once()
-        self.assertEqual(checked.call_args.args, ([self.japanese, self.line], [event["text"]]))
+        self.assertEqual(checked.call_args.args, (
+            [self.japanese, self.line, "Hello.", "It's quiet today."], [event["text"]]))
         self.assertJudgeBudget(checked.call_args.kwargs["timeout"])
         entry, = self.state()["journal"]
         self.assertEqual(entry["result"], "told")
@@ -1679,13 +1713,14 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         awareness._write(awareness.setting_path(), state)
         queued = self.queue_judges()
         self.say("A reply that mentions just one highlight")
-        with patch.object(awareness.meaning, "_embed_vectors",
-                          return_value=[[1, 0], [0, 1], [1, 1], [0, 1]]) as embed:
+        with patch.object(awareness.meaning, "_embed_vectors", side_effect=[
+                [[1, 0], [0, 1], [-1, 0], [-1, 0]], [[1, 1], [0, 1]]]) as embed:
             awareness._judge_offers(*queued.pop())
-        embed.assert_called_once()
-        self.assertEqual(embed.call_args.args[0], [self.japanese, self.line, *highlights])
-        self.assertJudgeBudget(embed.call_args.args[1])
-        self.assertEqual(embed.call_args.kwargs, {"background": True, "report_busy": True})
+        self.assertEqual([call.args[0] for call in embed.call_args_list],
+                         [[self.japanese, self.line, "Hello.", "It's quiet today."], highlights])
+        for call in embed.call_args_list:
+            self.assertJudgeBudget(call.args[1])
+            self.assertEqual(call.kwargs, {"background": True, "report_busy": True})
         self.assertEqual([e["text"] for e in self.state()["journal"]], highlights[:1])
         self.assertEqual([e["text"] for e in self.state()["pending_deltas"]], highlights[1:])
 
@@ -1778,7 +1813,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         with patch.object(awareness.meaning, "cached_vector", return_value=None):
             self.direct_prompt(ask)
         self.assertEqual(self.wire[-1][0]["content"].encode(), plain_prefix)
-        self.assertIn("Talk with the user across separate chats.", self.system())
+        self.assertIn("You can talk with the user across separate chats.", self.system())
         self.assertIn(self.memory_text, self.system())
         self.assertEqual(self.last_diagnostic.sidecar["status"], "ok")
 
@@ -1894,7 +1929,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 patch.object(awareness.meaning, "capability_request") as guard:
             pack, *_ = self.say("Tell me what your app can do")
         self.assertEqual(pack.assistant_reply_ENG, self.line)
-        self.assertNotIn("Talk with the user across separate chats.", self.system())
+        self.assertNotIn("You can talk with the user across separate chats.", self.system())
         for matcher in (ask, guard):
             matcher.assert_not_called()
 
@@ -1907,7 +1942,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 self.vectors[prompt] = [1.0]
                 pack, *_ = self.say(prompt)
                 note = self.wire[-1][-1]["content"]
-                self.assertIn("Talk with the user across separate chats.", note)
+                self.assertIn("You can talk with the user across separate chats.", note)
                 self.assertTrue(note.endswith(self.chat.reply_lang.tail_line()))
                 self.assertEqual(pack.assistant_reply_ENG, line)
 
@@ -1953,7 +1988,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         observe_finished(*self.say("Slow local model"))
         self.say("A local reply following slow generation")
         note = self.wire[-1][-1]["content"]
-        self.assertIn("local language support struggled", note)
+        self.assertIn("felt your local language support struggle", note)
         self.assertNotIn("assistant_reply_ENG", note)
         self.assertIn(self.chat._PLAIN_RULES_JA["content"], self.wire[-1][0]["content"])
         self.now += timedelta(seconds=awareness.STRAIN_COOLDOWN_S + 1)
@@ -1961,7 +1996,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         observe_finished(*self.say("Slow cloud model"))
         self.say("A cloud reply following slow generation")
         note = self.wire[-1][-1]["content"]
-        self.assertIn("link to your remote language support was slow", note)
+        self.assertIn("slow connection to your remote language support", note)
         self.assertTrue(note.endswith(self.chat.reply_lang.tail_line()))
 
     def test_b19_raising_awareness_hooks_leave_reply_greeting_and_speech_available(self):
@@ -2071,7 +2106,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
             self.direct_prompt(question)
         self.assertIn(self.memory_text, self.system())
         self.assertNotIn("CHAT RECALL:", self.system())
-        self.assertIn("Talk with the user across separate chats.", self.system())
+        self.assertIn("You can talk with the user across separate chats.", self.system())
         self.assertEqual(self.last_diagnostic.search, {"outcome": "budget_skip"})
         self.assertEqual(self.last_diagnostic.sidecar["status"], "ok")
         self.assertTrue(cadence.claim(transcript, 26, [26, 25], scene))

@@ -380,6 +380,12 @@ CAPABILITY_REQUESTS = {
     ],
 }
 NOT_SELF_AWARENESS = [
+    "Amadeus-chan, is that tight hug your way of saying I'm yours?",
+    "You're so innocent when I tease you, Amadeus.",
+    "アマデウスちゃん、そんなにぎゅっと抱きしめて、僕を独り占めしたいの？",
+    "アマデウス、ちょっとからかっただけで照れちゃうのがかわいいね。",
+    "阿玛迪斯，抱得这么紧，是想让我只属于你吗？",
+    "阿玛迪斯，我才逗你一下你就脸红了，真可爱。",
     "What's new with you lately?",
     "Are you okay? You sound upset today.",
     "How have you been feeling?",
@@ -402,6 +408,7 @@ NOT_SELF_AWARENESS = [
     "Can you hear the waves where you are?",
     "Who wrote this song?",
     "Did you change your profile picture?",
+    "Have you updated your status on the chat server?",
     "Did you post something new on social media?",
     "How long have I lived in this city?",
     "Let's fix the remote connection first, it's the easiest part.",

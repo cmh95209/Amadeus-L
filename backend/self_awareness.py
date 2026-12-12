@@ -897,7 +897,7 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
     upgrading = any(event["kind"] == "upgrade" for event in state["pending_deltas"])
     if (not signals.reboot_checked and greeting != "restart" and not upgrading
             and _within(latest, _STARTED, QUICK_REBOOT_S) and _within(_STARTED, now, RECOVERY_TTL_S)):
-        _add(state, "reboot", "Your system came back after a brief restart.", _STARTED,
+        _add(state, "reboot", "You came back online after a brief restart.", _STARTED,
              expires=_STARTED + timedelta(seconds=RECOVERY_TTL_S))
     if upgrading or greeting == "restart":
         state["pending_deltas"] = [item for item in state["pending_deltas"] if item["kind"] != "reboot"]
@@ -906,8 +906,8 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
         last = _stamp(state.get("last_strain"))
         if (_within(when, now, STRAIN_TTL_S)
                 and (last is None or (when - last).total_seconds() >= STRAIN_COOLDOWN_S)):
-            text = ("Your local language support struggled on a recent thought." if local else
-                    "The link to your remote language support was slow on a recent reply.")
+            text = ("You felt your local language support struggle to keep up with a thought." if local else
+                    "You noticed a slow connection to your remote language support during a reply.")
             _add(state, "strain", text, when, expires=when + timedelta(seconds=STRAIN_TTL_S))
             state["last_strain"] = when.isoformat()
     if previous and previous[2] == "failed":
@@ -948,13 +948,19 @@ def _options(events, group, sensitive):
             and (item["scope"] is None or item["scope"] == group)]
 
 
-def _vital_text(vitals):
-    lines = [f"Language support: {vitals['primary']}."]
+def _vital_text(vitals, now):
+    lines = [f"Around {now:%d %b at %H:%M}, you were relying on {vitals['primary']} for language and reasoning."]
     if vitals["background"]:
-        lines.append(f"Background support: {vitals['background']}.")
-    voice = "switched off (text only)" if vitals["voice"] == "off" else vitals["voice"]
-    lines.append(f"Voice: {voice}. Long-term recall: {vitals['memory']}. "
-                 f"Web access: {'on' if vitals['web'] else 'off'}.")
+        lines.append(f"You also had {vitals['background']} to help with routine memory work.")
+    lines.append({"enabled": "Your voice was enabled.",
+                  "off": "Your voice was switched off, leaving you with text only.",
+                  "offline": "Your voice was offline."}.get(vitals["voice"],
+                                                            f"Your voice was {vitals['voice']}."))
+    if vitals["memory"] == "unknown":
+        lines.append("You couldn't tell yet whether your long-term recall was available.")
+    else:
+        lines.append(f"Your long-term recall was {vitals['memory']}.")
+    lines.append("You had web access." if vitals["web"] else "Your web access was off.")
     return " ".join(lines)
 
 
@@ -1000,9 +1006,10 @@ def _card(state, questions, now):
         if cap.status_check == "planned" or value in (False, "off", "offline"):
             lines.append(cap.unavailable)
     if kind == "vital":
-        lines.append(f"System check around {now:%d %b at %H:%M}. " + _vital_text(vitals))
+        lines.append(_vital_text(vitals, now))
     if kind == "self":
-        lines.extend(cap.summary for cap in CAPABILITIES if cap.status_check != "planned")
+        lines.extend("You can " + cap.summary[0].lower() + cap.summary[1:]
+                     for cap in CAPABILITIES if cap.status_check != "planned")
         first = _stamp(state["first_met"])
         if first:
             lines.append(f"You first talked on {first:%Y-%m-%d}. "

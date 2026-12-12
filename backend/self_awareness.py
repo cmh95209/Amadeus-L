@@ -964,18 +964,12 @@ def _card_questions(text, vector):
     `judged` is False when nothing could tell whether this turn asks about her
     (sidecar loading, off or busy; examples not ready): see _unjudged_line."""
     if not text:
-        # A greeting has no message to judge: the matcher's readiness decides.
-        return (None, None), _matcher_ready()
+        # A greeting answers no question: no version line (it would otherwise
+        # ride on every greeting right after a start, while the sidecar loads).
+        return (None, None), True
     key = self_judge.value_of(self_judge.capability_request(text, vector=vector))
     ask = self_judge.asks_about_self(text, vector=vector)
     return (key, self_judge.value_of(ask)), ask is not None
-
-
-def _matcher_ready():
-    try:
-        return bool(self_judge.available())
-    except Exception:
-        return True  # unknown: no extra line (the old behaviour)
 
 
 def _version_line(version):

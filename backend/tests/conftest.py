@@ -42,6 +42,9 @@ def _isolate_self_awareness(monkeypatch, tmp_path):
     import meaning
     monkeypatch.setattr(meaning, "_disk_cache_path", lambda: str(tmp_path / meaning.DISK_CACHE_NAME))
     monkeypatch.setattr(self_awareness, "warm_examples", lambda: False)
+    # Test copies never have the matcher: the cold-start version line would
+    # ride on every reply. Tests of that line opt in.
+    monkeypatch.setattr(self_awareness, "UNJUDGED_VERSION_LINE", False)
 
 
 @pytest.fixture(autouse=True)

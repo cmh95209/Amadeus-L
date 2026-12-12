@@ -744,7 +744,7 @@ class StateTests(unittest.TestCase):
         self.assertEqual(note.card, line)
         self.assertEqual(note.text.count(line), 1)
         with patch.object(self_judge, "available", return_value=False):
-            self.assertEqual(self.turn(mode="fresh").card, line)  # greeting, matcher not ready
+            self.assertEqual(self.turn(mode="fresh").card, "")  # greetings answer no question
 
     def test_judged_turn_has_no_lone_version_line(self):
         self.override(awareness, "UNJUDGED_VERSION_LINE", new=True)
@@ -754,8 +754,7 @@ class StateTests(unittest.TestCase):
             note = self.turn(text="Nice weather today.")
         self.assertEqual(note.card, "")
         self.assertNotIn("version", note.text)
-        with patch.object(self_judge, "available", return_value=True):
-            self.assertEqual(self.turn(mode="fresh").card, "")  # greeting, matcher ready
+        self.assertEqual(self.turn(mode="fresh").card, "")  # greeting
         # A card already states the version: never a second line.
         with patch.object(self_judge, "asks_about_self", return_value=self_judge.Judgement("self", 0.9)), \
                 patch.object(self_judge, "capability_request", return_value=no):

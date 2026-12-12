@@ -195,16 +195,15 @@ class GreetingGenerationTests(unittest.TestCase):
             {"role": "assistant", "content": "Decided to take the night train."},
             {"role": "user", "content": "[The user just opened the app.]"}])
 
-    def test_greeting_while_matcher_not_ready_names_the_running_version(self):
-        # Fix round 9: right after a start the meaning matcher is not ready, so
-        # the greeting's RIGHT NOW note carries the version line alone (cloud
-        # brains otherwise guessed an old version from the chat history).
-        fake, _result, exc, _rows, _reset, _db = self._run(matcher_ready=False)
+    def test_greeting_while_matcher_not_ready_has_no_version_line(self):
+        # The cold-start version line answers a question; a greeting asks none,
+        # so it never rides on the greeting right after a start.
+        import self_awareness
+        with patch.object(self_awareness, "UNJUDGED_VERSION_LINE", True):
+            fake, _result, exc, _rows, _reset, _db = self._run(matcher_ready=False)
         self.assertIsNone(exc)
         last = fake.last_messages[-1]["content"]
-        self.assertTrue(last.startswith("[The user just opened the app.]"))
-        self.assertIn("RIGHT NOW", last)
-        self.assertRegex(last, r"You are running version [0-9]|Your running version is unknown\.")
+        self.assertNotIn("running version", last)
 
     def test_forced_call_offers_only_amadeuspack_tool(self):
         # Regression anchor for the 2026-09-21 NInfer fix: the greeting must

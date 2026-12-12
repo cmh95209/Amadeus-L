@@ -263,6 +263,7 @@ memory data in an issue, log paste or test fixture.
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
 | `memory.py` | SQLite storage for messages, tabs, chat groups and archive status, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
+| `dot_lines.py` | her old lines' runs of dots collapsed to one "…" in the prompt and summary text (stored lines unchanged), and the "has real words" check that keeps a dots-only reply from being saved |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
 | `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `data/token_ratios.json` |

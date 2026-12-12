@@ -34,6 +34,7 @@ import webreader
 import websearch
 import weather
 import action_lines
+import dot_lines
 import cm_bridge
 import cross_tab
 import attachments
@@ -3118,6 +3119,21 @@ _LOOP_SALVAGE_MIN_LETTERS = 4
 _LOOP_RETRY_NOTE = (
     "(Internal note: say it in a few real words - do not trail off into repeated dots.)"
 )
+# Her built-in model, her own line only (not translations, summaries or other
+# helper calls): llama-server's DRY sampler - it lowers only a token that would
+# extend a stretch already seen, so particles and names stay natural, while a
+# "……。……。" run fades (live run 4: 9/55 replies lost to dots). "\n" is left
+# out of the sequence breakers so a run does not restart on every new line.
+# min_p trims the rare noise tokens of the small quantized model. Values the
+# user set in Settings -> Sampling win over these.
+_BUILTIN_REPLY_SAMPLING = {
+    "dry_multiplier": 0.6,
+    "dry_base": 1.75,
+    "dry_allowed_length": 3,
+    "dry_penalty_last_n": 1024,
+    "dry_sequence_breakers": ["\"", "*"],
+    "min_p": 0.02,
+}
 
 
 class NoModelReply(ValueError):
@@ -3135,6 +3151,11 @@ class _EarlyPlainReplyStop(ValueError):
 
 class _RepeatedPlainReply(ValueError):
     """The line was otherwise usable but repeated her previous one."""
+
+
+class _DotOnlyPlainReply(ValueError):
+    """The line had no real words - only dots, punctuation or gasps (live run
+    4, built-in model: "… … …"). Never saved; the retry asks for real words."""
 
 
 def _plain_stream_check():
@@ -3189,8 +3210,8 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
     cap, no Japanese, markup/tool-call text, a long loop)."""
     reply = initial_reply
     if reply is None:
-        reply = _invoke_prompt(client, messages, deadline=deadline, refresh=refresh,
-                               abort_check=_plain_stream_check())
+        reply = _invoke_prompt(_with_reply_sampling(client), messages, deadline=deadline,
+                               refresh=refresh, abort_check=_plain_stream_check())
     owner = context_window.prompt_owner(messages)
     if owner is not None:
         messages = owner.last_history.messages
@@ -3205,6 +3226,8 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
         why = "unexpected tool call"
     if str(meta.get("finish_reason") or "").lower() in ("content_filter", "safety", "prohibited_content"):
         raise NoModelReply("plain reply was blocked")
+    if text and not why and not dot_lines.has_words(text):
+        raise _DotOnlyPlainReply(f"plain reply unusable (no words, only dots): {text[:80]!r}")
     # Asked to "answer in English only", a small model may agree and write
     # English (2026-10-24, twice in a row -> the honest line). Her words are
     # kept: translated into her Japanese line (the display line shows anyway).
@@ -3228,6 +3251,21 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
     return text
 
 
+def _with_reply_sampling(client):
+    """Her line on her built-in model: the client with _BUILTIN_REPLY_SAMPLING
+    added to this request (its own request fields, e.g. thinking off, kept).
+    Any other server: the client unchanged."""
+    try:
+        core, bound = context_window._binding(client)
+    except Exception:
+        return client
+    if getattr(core, "_amadeus_builtin", False) is not True or not hasattr(client, "bind"):
+        return client
+    extra = {**_BUILTIN_REPLY_SAMPLING, **(getattr(core, "extra_body", None) or {}),
+             **(bound.get("extra_body") or {})}
+    return client.bind(extra_body=extra)
+
+
 def _repeats_last_line(text: str, messages) -> bool:
     """Her new line is (almost) word for word her previous one - a small
     model did this once in 186 test replies (2026-10-24); worth one retry."""
@@ -3238,7 +3276,14 @@ def _repeats_last_line(text: str, messages) -> bool:
 
 
 def _with_repeat_retry_note(messages, note=_REPEAT_RETRY_NOTE):
+    """The prompt with a retry note: inside the RIGHT NOW note when the prompt
+    ends with one (order B - never a stray user message after it), else at
+    the end of the newest user message."""
     last = messages[-1] if messages else {}
+    content = last.get("content")
+    if (last.get("role") == "system" and isinstance(content, str)
+            and content.startswith(_RIGHT_NOW_LABEL)):
+        return [*messages[:-1], {**last, "content": content + "\n\n" + note}]
     if last.get("role") == "user":
         content = last.get("content")
         if isinstance(content, str):
@@ -3253,9 +3298,9 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
                  raise_unusable=False, strict=False, on_attempt=None, loop_rescue=False):
     """_plain_jps with one retry. Strict callers raise on an unusable result.
     Other callers get None after two unusable lines and supply their own fallback.
-    `loop_rescue` (touches): a line that ran into a repetition loop keeps its
-    clean start when it has real words; otherwise the retry is asked for real
-    words (_LOOP_RETRY_NOTE)."""
+    A line that ran into a repetition loop, or had only dots, is retried with
+    a note asking for real words (_LOOP_RETRY_NOTE). `loop_rescue` (touches):
+    such a line first keeps its clean start when it has real words."""
     retry_note = None
 
     def refresh_prompt():
@@ -3280,9 +3325,9 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
             raise
         except ValueError as exc:
             print(f"[Amadeus] {label}: plain reply attempt {attempt} unusable - {exc}")
-            looped = (loop_rescue and isinstance(exc, _EarlyPlainReplyStop)
-                      and bool(exc.loop_text))
-            if looped:
+            looped = ((isinstance(exc, _EarlyPlainReplyStop) and bool(exc.loop_text))
+                      or isinstance(exc, _DotOnlyPlainReply))
+            if loop_rescue and isinstance(exc, _EarlyPlainReplyStop) and exc.loop_text:
                 kept = _loop_salvage(exc.loop_text)
                 if kept:
                     print(f"[Amadeus] {label}: kept the part before the repetition loop")

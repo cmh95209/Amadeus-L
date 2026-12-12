@@ -8,14 +8,16 @@ processes your conversations in the background:
   running **summary** of who you are and what you care about;
 - before each reply it renders the relevant memories into her prompt, so she
   can reference things you told her days or weeks ago;
-- her memory is **user data**, stored locally in
-  `backend/data/character_memory/` — nothing is ever sent anywhere except the
-  turns mirrored to her LLM, which go to whatever model server you configured.
+- learned memories are stored locally in `backend/data/character_memory/`.
 
-The sidecar runs in its own process with its own Python environment, so the
-memory engine (and its license) stays cleanly separated from the rest of the
-app: if it is missing or fails, the app runs exactly as it did before v2.0
-(without long-term memory) and the launcher only warns.
+Memory learning uses your main model by default. If you select a separate
+helper in **Settings → Connection**, it can process conversation text for
+learning. Recalled details can also be included in the prompt sent to your
+reply model. Choosing a cloud model for either task can send that information
+to the provider.
+
+The sidecar runs in its own Python environment. If it is unavailable, the
+launcher warns you. Chat, local history and saved summaries remain available.
 
 The memory engine is built on **CharacterMemory** by
 [Francesco Caracciolo](https://github.com/FrancescoCaracciolo/CharacterMemory)
@@ -23,22 +25,21 @@ The memory engine is built on **CharacterMemory** by
 runs as a separate helper process. See `memory_sidecar/LICENSE-NOTE.md` for
 the full license notes.
 
-## Across chat tabs (v3.1)
+## Remembering conversations
 
-Each chat tab keeps its own recent messages and a running summary. Since v3.1
-she also remembers your OTHER tabs (Settings → Preferences, both on by default):
+Each chat keeps recent messages and a running summary. As the conversation
+grows, the amount kept word for word depends on how much fits in the model's
+input. Two switches in **Settings → Preferences** are on by default.
 
-- **Remember my other chats** — a short catch-up on your other tabs (newest
-  first: what each was about and its last lines).
-- **Search old chats** — your newest message is searched for in all other
-  tabs, in any language, and the best few matches (with the tab's name and
-  date) go to her for that reply. No extra model calls.
-- When you leave a tab with several new messages, her long-term memory learns
-  from it right away instead of waiting for more.
+- **Remember my other chats** gives Amadeus a brief overview of other tabs,
+  starting with the most recent.
+- **Search old chats** helps her recall a relevant passage from the current
+  chat or another tab. She can match words and, when available, meaning.
+  The search skips messages she can already see in the current exchange.
 
-Turning both switches off keeps her long-term memory and what she knows about
-you; only the other tabs' conversations are left out.
+Turning both off leaves her learned facts and recent conversation available.
+Leaving a tab with enough new messages can trigger background learning.
+To look up a message yourself, use conversation search.
 
-The launcher starts the sidecar automatically (its one-time setup takes a few
-minutes on first launch). It follows the same LLM settings as the app, so
-there is nothing extra to configure.
+The launcher starts the sidecar automatically. Its first setup can take a few
+minutes. While it loads, recent turns wait in a limited queue for learning.

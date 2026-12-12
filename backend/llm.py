@@ -1190,7 +1190,7 @@ def reasoning_levels() -> dict:
 def reasoning_for(kind: str) -> str:
     """The level for one kind of call right now: "replies" (her replies, the
     web-search decision, greetings) follows the active brain; "translations"
-    (English line, repair passes) is one setting. Anything else: "off"."""
+    (display line, repair passes) is one setting. Anything else: "off"."""
     if kind in ("replies", "translations") and chatgpt_llm.active():
         return chatgpt_llm.selection()["level"]
     try:

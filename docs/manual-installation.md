@@ -281,12 +281,9 @@ first video you send her).
 
 The installers can set up her own model (Gemma 4, run by llama.cpp on your
 graphics card) so she needs no server of yours and no cloud account. By
-hand there are two ways. Both need a graphics card with **8 GB** or more
-(6-7 GB works, slowly).
-
-These values match installer **v4.13** (Windows) / **v1.7** (Mac) /
-**v1.1** (Linux). On a Mac with an Apple chip, the Mac installer is the
-easier route.
+hand there are two ways. On Windows and Linux the smallest tier starts
+at **6 GB** of graphics memory. The 6–7 GB tier can be slow. On a Mac
+with an Apple chip, use the Mac installer for automatic model selection.
 
 ### Download the files
 

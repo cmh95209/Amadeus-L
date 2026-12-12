@@ -247,7 +247,7 @@ def load_voice_block() -> str:
 
 # Her voice reads Latin letters with an English model (voice layer 3,
 # 2026-10-17): asking for katakana in the Japanese line prevents most of it;
-# speech_text converts whatever slips through. The English line is written
+# speech_text converts whatever slips through. The display line is written
 # separately and keeps the original spelling.
 FOREIGN_WORDS_RULE = (
     "FOREIGN WORDS: in assistant_reply_JPS write foreign words, names and "

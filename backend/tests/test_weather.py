@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from fake_models import FakeLLM, FakeReply, pack_call, triage_call  # noqa: E402
 import weather  # noqa: E402
 import chat  # noqa: E402
 
@@ -90,68 +91,6 @@ def fake_get_json(url, params, timeout):
     if "api.open-meteo" in url:
         return FC
     raise AssertionError("unexpected url: " + url)
-
-
-# --- the faked LLM (same pattern as test_web_search_resilience.py) -----------
-class FakeReply:
-    def __init__(self, content="", tool_calls=None, tool_call_chunks=None):
-        self.content = content
-        self.tool_calls = tool_calls
-        self.tool_call_chunks = tool_call_chunks
-
-
-class FakeBound:
-    def __init__(self, handler, log, triage=None):
-        self.handler = handler
-        self.log = log
-        self.triage = triage  # canned answer for the web-triage router call
-
-    def invoke(self, convo):
-        self.log.append(list(convo))
-        # The web-triage router call is answered with a canned tool call
-        # (default: "no/no" - defer to the keyword routing), never with the
-        # test's own handler.
-        last = convo[-1] if convo else {}
-        if (last.get("role") == "user"
-                and isinstance(last.get("content"), str)
-                and last["content"].startswith("Classify the user's latest")):
-            return FakeReply(tool_calls=self.triage
-                                        if self.triage is not None
-                                        else triage_call())
-        return self.handler(convo)
-
-    def bind(self, **kwargs):
-        return self
-
-    async def ainvoke(self, convo, **kwargs):
-        return self.invoke(convo)
-
-
-class FakeLLM:
-    def __init__(self, handler, log, triage=None):
-        self.handler = handler
-        self.log = log
-        self.last_tools = None
-        self.triage = triage if triage is not None else triage_call()
-
-    def bind_tools(self, tools, tool_choice=None):
-        self.last_tools = [t.get("function", {}).get("name") for t in tools]
-        return FakeBound(self.handler, self.log, self.triage)
-
-    def invoke(self, messages):
-        return self.handler(messages)
-
-
-def pack_call(eng="ok", jps="\u3057\u3083\u3088"):
-    return [{"name": "AmadeusPack",
-             "args": {"assistant_reply_JPS": jps, "assistant_reply_ENG": eng}}]
-
-
-def triage_call(weather="no", place="none", search="no", topic="none"):
-    """A canned web_triage tool call (the router speaks yes/no/none)."""
-    return [{"name": "WebTriagePack",
-             "args": {"wants_weather": weather, "weather_place": place,
-                      "wants_search": search, "search_topic": topic}}]
 
 
 # The router's answer for MESSAGES_WEATHER ("...weather in Springfield?").

@@ -9,10 +9,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from installer_powershell import definitions
+
 _INSTALLER = Path(__file__).resolve().parents[2] / "scripts" / "install_windows.ps1"
 _POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
-_LOAD_HELPERS = r"""
-param($Installer, $Fixture, $FixturePython)
+_EXTRACT = r"""
+param($Installer, $Out)
 $ErrorActionPreference = 'Stop'
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
 $names = @('Test-InstallDirOk', 'Get-DefaultInstallDir', 'Test-SamePath', 'Get-InstallLayout', 'Get-EnvPath', 'Get-EnvSelector',
@@ -46,7 +48,12 @@ $setup = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.
     $variables -contains $n.Left.Extent.Text }, $true)
 if (@($setup).Count -ne $variables.Count) { throw 'Installer setup assignments missing' }
 $helpers = @($setup | ForEach-Object { $_.Extent.Text }) + @($defs | ForEach-Object { $_.Extent.Text })
-. ([scriptblock]::Create($helpers -join "`n"))
+Set-Content -LiteralPath $Out -Value ($helpers -join "`n") -Encoding utf8
+"""
+_LOAD_HELPERS = r"""
+param($Installer, $Fixture, $FixturePython)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $Fixture 'defs.ps1')
 function Log($message, $color) { }
 function Write-LogOnly($message) { }
 function Get-InstallerPython { $FixturePython }
@@ -88,6 +95,7 @@ class WindowsInstallLayoutTests(unittest.TestCase):
 
     def run_helpers(self, body, expected_code=0):
         runner = self.tmp / "run.ps1"
+        (self.tmp / "defs.ps1").write_bytes(definitions(_EXTRACT, _INSTALLER.read_bytes()))
         runner.write_text(_LOAD_HELPERS + "\n" + body, encoding="utf-8-sig")
         env = {name: value for name, value in os.environ.items() if name.upper() != "PSMODULEPATH"}
         result = subprocess.run(

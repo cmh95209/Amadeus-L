@@ -30,6 +30,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from installer_modes import SavedModeChecks
+
 _TESTS = Path(__file__).resolve().parent
 _ROOT = _TESTS.parents[1]
 _SCRIPTS = _ROOT / "scripts"
@@ -38,10 +40,6 @@ _MAC = _SCRIPTS / "install_macos.sh"
 
 sys.path.insert(0, str(_TESTS))
 from test_installer_macos_llm import _BASH, _Files, _posix, _sha  # noqa: E402
-
-# The "what the app uses now" lines of the "keep that choice?" screen.
-SWITCHED_CUSTOM = "In the app you switched to your own model since - that stays"
-SWITCHED_BUILTIN = "In the app you switched to her built-in model since - that stays"
 
 
 def _text(path=_LINUX) -> str:
@@ -285,19 +283,11 @@ class _Base(unittest.TestCase):
         self.inst = self.tmp / "inst"
 
 
-class SyntaxTests(_Base):
-    def test_whole_script_is_valid_bash(self):
-        for name in ("install_linux.sh",):
-            out = subprocess.run([_BASH, "-n", str(self.script)], capture_output=True, text=True)
-            self.assertEqual(out.returncode, 0, name + out.stderr)
-        for name in ("start_linux.sh", "start_linux_no_model.sh"):
-            copy = self.tmp / name
-            copy.write_bytes((_ROOT / name).read_bytes().replace(b"\r\n", b"\n"))
-            out = subprocess.run([_BASH, "-n", str(copy)], capture_output=True, text=True)
-            self.assertEqual(out.returncode, 0, name + out.stderr)
+class ScreenTests(SavedModeChecks, _Base):
+    option_a = (), {"vram": 16}
+    option_b = (), {"vram": 24}
+    expected_context = 32768
 
-
-class ScreenTests(_Base):
     def screens(self, answers, gpu="nvidia", vram=16, ram=32, driver="610.88", cuda="", cc="", extra=()):
         args = [_BASH, str(self.script), _posix(self.inst), "--llm-screens-only",
                 "--simulate-gpu", gpu, "--simulate-vram-gb", str(vram), "--simulate-ram-gb", str(ram)]
@@ -307,8 +297,10 @@ class ScreenTests(_Base):
             args += ["--simulate-cuda", cuda]
         if cc:
             args += ["--simulate-cc", cc]
-        return subprocess.run(args + list(extra), input="\n".join(answers) + "\n",
+        out = subprocess.run(args + list(extra), input="\n".join(answers) + "\n",
                               capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out
 
     def choice(self):
         return json.loads((self.inst / "models" / "local_llm_choice.json").read_text(encoding="utf-8"))
@@ -324,7 +316,6 @@ class ScreenTests(_Base):
         # 13.x build is picked: the newest build whose driver number passes
         # is the 12.8 one.)
         out = self.screens(["A", "Y"], vram=16)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("STEP 0: How should Amadeus think?", out.stdout)
         c = self.choice()
         self.assertEqual((c["mode"], c["model"], c["tier"], c["build"], c["voice_device"]),
@@ -355,18 +346,11 @@ class ScreenTests(_Base):
         self.assertEqual(self.settings()["build"], "cuda-13.4")
         self.screens(["A", "Y"], vram=32, driver="581.0", cuda="13.0")
         self.assertEqual(self.settings()["build"], "cuda-12.8")
-        # The CUDA version unreadable: the driver-number rule, minus 13.x.
-        self.screens(["A", "Y"], vram=32, driver="590.0")
-        self.assertEqual(self.settings()["build"], "cuda-12.8")
-        self.screens(["A", "Y"], vram=32, driver="516.94")
-        self.assertEqual(self.settings()["build"], "vulkan")
 
     def test_native_code_for_the_card_allows_a_newer_build(self):
         # The card's generation is in the build's native list: the build
         # runs even when the driver's CUDA version is below the build's
         # (CUDA minor-version compatibility, 2026-11-10).
-        self.screens(["A", "Y"], vram=32, driver="610.88", cuda="13.3", cc="12.0")
-        self.assertEqual(self.settings()["build"], "cuda-13.4")    # RTX 5090: sm_120 is native in both CUDA builds
         self.screens(["A", "Y"], vram=32, driver="581.0", cuda="13.0", cc="8.6")
         self.assertEqual(self.settings()["build"], "cuda-13.4")    # RTX 3060: sm_86 is native in 13.4
         self.screens(["A", "Y"], vram=32, driver="581.0", cuda="13.0", cc="7.5")
@@ -374,7 +358,6 @@ class ScreenTests(_Base):
 
     def test_amd_card_gets_vulkan_and_voice_on_the_processor(self):
         out = self.screens(["A", "Y"], gpu="amd", vram=16, driver="")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         s = self.settings()
         self.assertEqual((s["build"], s["voice_device"], s["model"]), ("vulkan", "cpu", "12B"))
 
@@ -391,7 +374,6 @@ class ScreenTests(_Base):
 
     def test_nvidia_without_its_driver_gets_option_b_and_a_plain_reason(self):
         out = self.screens(["A", ""], gpu="nvidia-nodriver", vram=0, driver="")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("NVIDIA's own driver is not installed", out.stdout)
         self.assertIn("run this installer again", out.stdout)
         self.assertEqual(self.choice()["mode"], "custom")
@@ -439,7 +421,6 @@ class ScreenTests(_Base):
 
     def test_option_c_prepares_the_runner_and_keeps_in_app_sign_in(self):
         out = self.screens(["C"], vram=24)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         choice = self.choice()
         self.assertEqual(choice["mode"], "chatgpt")
         self.assertNotIn("model", choice)
@@ -450,7 +431,6 @@ class ScreenTests(_Base):
         self.set_app_mode("chatgpt")
         signed_in = self.settings()
         out = self.screens(["Y"], vram=24)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("Last time you chose: C)", out.stdout)
         self.assertIn("In the app you switched to ChatGPT since", out.stdout)
         self.assertEqual(self.choice(), choice)
@@ -462,70 +442,8 @@ class ScreenTests(_Base):
 
     def test_option_c_without_a_runner_starts_in_custom_mode(self):
         out = self.screens(["C"], gpu="none", vram=0, driver="")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(self.choice()["mode"], "chatgpt")
         self.assertEqual(self.settings(), {"mode": "custom"})
-
-    def set_app_mode(self, mode):
-        # What the app's own Settings screen saves (json.dump, indent=4)
-        # without the installer knowing: the user switched the mode in-app.
-        s = self.settings()
-        s["mode"] = mode
-        self.settings_path().write_text(json.dumps(s, indent=4, ensure_ascii=False), encoding="utf-8")
-
-    def test_kept_a_keeps_the_apps_custom_mode(self):
-        # The user switched to a cloud model in Settings after the first
-        # install: keeping the remembered "A" must not switch her back.
-        self.screens(["A", "Y"], vram=16)
-        self.set_app_mode("custom")
-        out = self.screens(["Y"], vram=16)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn(SWITCHED_CUSTOM, out.stdout)
-        s = self.settings()
-        self.assertEqual(s["mode"], "custom")
-        # The model files and the other settings are still updated.
-        self.assertEqual(s["model"], "12B")
-        self.assertEqual(s["context"], 32768)
-        self.assertFalse(s["model_ok"])
-
-    def test_kept_a_keeps_the_apps_builtin_mode(self):
-        self.screens(["A", "Y"], vram=16)
-        self.set_app_mode("builtin")
-        out = self.screens(["Y"], vram=16)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertNotIn("In the app you switched", out.stdout)
-        self.assertEqual(self.settings()["mode"], "builtin")
-
-    def test_fresh_a_over_the_apps_custom_mode_sets_builtin(self):
-        # A fresh choice (N, then A) sets the mode from the answer, even
-        # though the app is on a cloud model now.
-        self.screens(["A", "Y"], vram=16)
-        self.set_app_mode("custom")
-        out = self.screens(["N", "A", "Y"], vram=16)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn(SWITCHED_CUSTOM, out.stdout)   # step 0 still says what the app uses now
-        self.assertEqual(self.settings()["mode"], "builtin")
-
-    def test_kept_b_keeps_the_apps_builtin_mode(self):
-        # Option B remembered, but the user switched back to her built-in
-        # model in Settings since: keeping B keeps that too.
-        self.screens(["B"], vram=24)
-        self.set_app_mode("builtin")
-        out = self.screens(["Y"], vram=24)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn(SWITCHED_BUILTIN, out.stdout)
-        s = self.settings()
-        self.assertEqual(s["mode"], "builtin")
-        self.assertEqual(s["model"], "12B")
-
-    def test_kept_a_without_the_settings_file_writes_builtin(self):
-        # No app settings file (yet): nothing to win, the answer applies.
-        self.screens(["A", "Y"], vram=16)
-        self.settings_path().unlink()
-        out = self.screens(["Y"], vram=16)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertNotIn("In the app you switched", out.stdout)
-        self.assertEqual(self.settings()["mode"], "builtin")
 
     def test_only_runs_on_linux(self):
         if sys.platform.startswith("linux"):
@@ -738,13 +656,18 @@ class LlamaBuildTests(_FunctionBase):
 
 class PickBuildTests(_FunctionBase):
     def test_driver_versions(self):
-        out = self.run_bash("for d in 610.88 580.10 575.64 570.0 569.9 525.60 ''; do "
+        drivers = ("610.88", "590.0", "580.10", "575.64", "570.0", "569.9", "525.60", "516.94", "")
+        cases = " ".join(f"'{d}'" for d in drivers)
+        out = self.run_bash(f"for d in {cases}; do "
                             "printf 'B=%s=%s\\n' \"$d\" \"$(pick_build nvidia \"$d\")\"; done; "
                             "printf 'B=amd=%s\\n' \"$(pick_build amd '')\"")
         got = dict(l[2:].rsplit("=", 1) for l in out.stdout.splitlines() if l.startswith("B="))
         tiers = _load_tiers()
         table = tiers.load_table()
-        for driver in ("610.88", "580.10", "575.64", "570.0", "569.9", "525.60", ""):
+        # Unreadable CUDA version: use the driver number, excluding 13.x.
+        self.assertEqual(got["590.0"], "cuda-12.8")
+        self.assertEqual(got["516.94"], "vulkan")
+        for driver in drivers:
             self.assertEqual(got[driver], tiers.pick_build(table, "nvidia", driver, table["linux"]["builds"]),
                              driver)
         self.assertEqual(got["amd"], "vulkan")

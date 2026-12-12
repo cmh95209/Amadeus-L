@@ -11,6 +11,7 @@ background work that waits for quiet (summary clean-up) stalls. Each test
 starts and ends with no voice lines pending.
 """
 import pytest
+import os
 
 import prompt_reuse
 import voice_gate
@@ -22,6 +23,25 @@ def _prompt_reuse_off(monkeypatch):
     prompt_reuse.forget()
     yield
     prompt_reuse.forget()
+
+
+# On Windows, restoring os.environ with patch.dict can delete empty values
+# from the native process environment while Python still reports them as "".
+# Git then rejects the entire numbered configuration inherited by a child.
+_EMPTY_GIT_VALUES = tuple(key for key, value in os.environ.items()
+                          if key.startswith("GIT_CONFIG_VALUE_") and value == "")
+
+
+if os.name == "nt" and _EMPTY_GIT_VALUES:
+    import ctypes
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_runtest_setup():
+        """Repair only inherited empty entries before fixtures start Git."""
+        for key in _EMPTY_GIT_VALUES:
+            if os.environ.get(key) == "":
+                if not ctypes.windll.kernel32.SetEnvironmentVariableW(key, ""):
+                    raise ctypes.WinError()
 
 
 def _clear_voice_lines():

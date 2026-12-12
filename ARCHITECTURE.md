@@ -508,9 +508,14 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
 
 ## 11. Tests
 
-- Backend (from `backend/`, with the app's Python environment):
-  `python -m pytest tests -n 4 --dist worksteal -q`
-  (or `python -m unittest discover -s tests -p "test_*.py"`). One file:
-  `python -m pytest tests/test_x.py -q`.
+- Backend (from `backend/`, with the app's Python environment): run
+  `python -m pytest tests -q` or add `-n 2 --dist worksteal` for parallel
+  workers. Use pytest in both modes so standalone tests and shared setup
+  in `tests/conftest.py` run too. For one file use `python -m pytest tests/test_x.py -q`.
+- `backend/tests/fake_models.py` supplies offline greeting and search
+  responses. `backend/tests/installer_modes.py` shares saved-mode checks across the three
+  installers. `backend/tests/installer_powershell.py` caches extracted definitions per worker,
+  keeping the folder and shell private to each test.
 - Page (from `frontend/`): `node tests/run.mjs` and
-  `node node_modules/typescript/bin/tsc -b`.
+  `node node_modules/typescript/bin/tsc -b`. Register each new `*.test.ts`
+  file once in `tests/run.mjs`. The list sets the execution order.

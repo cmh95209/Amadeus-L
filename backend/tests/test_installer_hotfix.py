@@ -10,10 +10,7 @@ installed. Covers:
   2. `conda env list` lines are read into an environment's folder (paths
      with spaces, the active-environment star), and an environment without
      a working Python counts as broken;
-  3. nvidia-smi's card line is read, and the voice PyTorch choice: no card or
-     a card older than generation 7.5 (GTX 10 series and before) -> processor
-     version; 7.5 and newer or unknown -> graphics-card version;
-  4. (v4.12.3) conda's "package ... appears to be corrupted" errors are read
+  3. (v4.12.3) conda's "package ... appears to be corrupted" errors are read
      into the damaged cache folders, and only those (inside "pkgs") are
      deleted before one retry.
 """
@@ -32,12 +29,10 @@ _POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
 _EXTRACT = r"""
 param($Installer, $Out)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
-$names = @('Test-InstallDirOk', 'Find-EnvPathIn', 'Test-EnvWorks', 'ConvertFrom-NvidiaQuery', 'Select-VoiceTorchBuild', 'Find-CorruptPackageDirs', 'Repair-CondaCache')
+$names = @('Test-InstallDirOk', 'Find-EnvPathIn', 'Test-EnvWorks', 'Find-CorruptPackageDirs', 'Repair-CondaCache')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw ('expected ' + $names.Count + ' functions, found ' + @($defs).Count) }
-$cap = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$VoiceMinComputeCap' }, $true)
-if (@($cap).Count -ne 1) { throw 'expected one $VoiceMinComputeCap' }
-Set-Content -Path $Out -Value ((@($cap)[0].Extent.Text) + "`n`n" + ((@($defs) | ForEach-Object { $_.Extent.Text }) -join "`n`n")) -Encoding utf8
+Set-Content -Path $Out -Value ((@($defs) | ForEach-Object { $_.Extent.Text }) -join "`n`n") -Encoding utf8
 """
 
 
@@ -116,27 +111,7 @@ class InstallerHotfixTests(unittest.TestCase):
                 f"(Test-EnvWorks {_ps_str(str(real))})) | ConvertTo-Json -Compress")
         self.assertEqual(self.run_json(body), [False, False, True])
 
-    # 3. graphics card --------------------------------------------------
-    def parse(self, lines):
-        arr = "@(" + ", ".join(_ps_str(l) for l in lines) + ")"
-        return self.run_json(f"$c = ConvertFrom-NvidiaQuery {arr}\n"
-                             "if ($c) { $c | ConvertTo-Json -Compress } else { 'null' }")
-
-    def test_reads_the_card_line(self):
-        self.assertEqual(self.parse(["NVIDIA GeForce RTX 3050 Laptop GPU, 6144, 581.57, 8.6"]),
-                         {"name": "NVIDIA GeForce RTX 3050 Laptop GPU", "vram_mb": 6144,
-                          "driver": "581.57", "compute_cap": 8.6})
-        self.assertIsNone(self.parse(["NVIDIA GeForce GTX 970, 4096, 456.71"])["compute_cap"])
-        self.assertIsNone(self.parse(['Field "compute_cap" is not a valid field to query.']))
-
-    def test_voice_build_choice(self):
-        cases = [("$false", "$null", "cpu"), ("$true", "6.1", "cpu"), ("$true", "7.0", "cpu"),
-                 ("$true", "7.5", "cuda"), ("$true", "8.6", "cuda"), ("$true", "$null", "cuda")]
-        body = "@(" + ", ".join(f"(Select-VoiceTorchBuild {g} {c})" for g, c, _ in cases) + \
-               ") | ConvertTo-Json -Compress"
-        self.assertEqual(self.run_json(body), [want for _, _, want in cases])
-
-    # 4. damaged conda download cache -----------------------------------
+    # 3. damaged conda download cache -----------------------------------
     @staticmethod
     def corrupt_lines(pkgs):
         # conda's real wording (seen on a tester's PC, 2026-11-02)

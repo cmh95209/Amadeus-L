@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR MAC OS   v3.5.0b  (resumable / safe to re-run)
-#  This is the official macOS installer, served from the fork to new Mac
+#  AMADEUS - ONE-SHOT INSTALLER FOR MAC OS   v3.5.1  (resumable / safe to re-run)
+#  This is the official macOS installer, served from Amadeus-L to new Mac
 #  installs. (Any local test copy made outside the repo during development
 #  is never committed.)
 #
 #  Installs everything Amadeus needs to run on a Mac:
-#    - the app itself (a copy of the project, straight from the fork)
+#    - the app itself (a copy of the project, straight from Amadeus-L)
 #    - her three Python toolboxes (the app, her long-term memory, her voice)
 #    - the voice engine and its voice models
 #    - the web page (Node.js)
@@ -16,14 +16,14 @@
 #  them in the system location.
 #
 #  HOW TO RUN:
-#     curl -fsSL "<installer URL from the fork>" -o install_macos.sh
+#     curl -fsSL "<installer URL from Amadeus-L>" -o install_macos.sh
 #     bash install_macos.sh                 # lands in ~/Amadeus
 #     bash install_macos.sh ~/Some/Folder   # or anywhere you like
 #
 #
 #  TEST OPTIONS (for the project's own test installs; nobody else needs
 #  them - they change only where the code comes from, never the steps):
-#     --branch NAME           install that branch of the fork (default: main)
+#     --branch NAME           install that branch of Amadeus-L (default: main)
 #     --source DIR            get the project files from a local Git checkout
 #     --simulate-ram-gb N     pretend this Mac has N GB of memory
 #     --simulate-chip apple|intel   pretend the chip
@@ -49,6 +49,10 @@
 #   - Every Git-LFS failure now shows its real reason in the install log
 #     (plus what the downloaded archive contains) instead of a generic line.
 #   - Step 1 now prints the actual chip name (the first version had a typo).
+#
+#  WHAT'S NEW IN v3.5.1 (December 2026):
+#   - App update: chat groups and archive; Avatar Director (livelier Live2D,
+#     mood levels, stronger smile); older launchers can see updates again.
 #
 #  WHAT'S NEW IN v3.5.0b (December 2026):
 #   - Installer: STEP 3 names files that block an update and repairs leftovers
@@ -294,7 +298,7 @@ REPO_URL="https://github.com/cmh95209/Amadeus-L"
 # on the old feature branch and are moved to main in step 3 (when they hold
 # nothing of the user's own).
 BRANCH="main"
-INSTALLER_VERSION="v3.5.0b"
+INSTALLER_VERSION="v3.5.1"
 LEGACY_BRANCH="feature/character-memory-spike"
 GPT_REPO_URL="https://github.com/RVC-Boss/GPT-SoVITS.git"
 # Her voice's model files: only the 8 she loads (about 1.2 GB), pinned to
@@ -3546,7 +3550,7 @@ prepare_checkout_tools
 setup_git_tools checkout
 
 # ----------------------------------------------------------------------------
-#  STEP 3: the app itself (from the fork, main branch)
+#  STEP 3: the app itself (from Amadeus-L, main branch)
 # ----------------------------------------------------------------------------
 step 3 "Getting Amadeus (the project files)"
 

@@ -2,34 +2,32 @@
 
 Runs the vendored charactermemory library (0.1.2, see lib/ and
 LICENSE-NOTE.md) as its own local HTTP process, exactly like GPT-SoVITS.
-The Amadeus backend mirrors each persisted turn to /save and fetches
-/context before each reply.
+The backend mirrors eligible dialogue to /save and requests memory via
+/context. Greetings can read context without being mirrored.
 
 Design decisions:
-- Context-only adoption (their "mode B"): the app keeps its whole reply
-  pipeline; this service only LEARNS from mirrored turns and serves a
-  rendered memory block.
+- The app owns reply generation. This service learns from mirrored turns,
+  renders memory context and provides embeddings for search and recall.
 - Memories IN: character_info (lore RAG) + user_facts, episodic,
   user_summary, emotion, user_directives.
 - Memories OUT: world, knowledge graph, calendar (user decisions).
-- LLM: follows the APP'S OWN settings (backend/llm_server.txt +
-  backend/data/llm_model.txt + backend/data/api_key.txt), so any local or
-  cloud server the app uses works. Thinking is DISABLED via
+- Learning defaults to the main model. See _learning_mode and
+  _learning_provider for helper overrides and the ChatGPT bridge path.
+  For compatible local servers the client can disable thinking via
   chat_template_kwargs when the server accepts it (required where
   supported - the thinking budget otherwise truncates the extraction
   JSON); servers that reject the parameter get one plain retry (mirrors
   the app's maybe_strip_rejected_params). The LLM is NOT required at
   startup: context serving is pure local retrieval. The learning worker
   waits for an available local model and retries failed jobs independently.
-- Embeddings: Qwen3-Embedding-0.6B IN-PROCESS on CPU (zero VRAM; the GPU
-  stays free for the 27 B).
+- Embeddings: Qwen3-Embedding-0.6B runs in this process on the CPU.
 - LAZY ENGINE (2026-10-07, launch #4 in the 18 GB test box): the HTTP
   surface comes up in seconds; the heavy memory engine (16-bit embedder
   + persisted lore cache + extraction state, a few GB of load-time peak)
   builds in a BACKGROUND thread after a short stagger (default 30 s,
   CM_ENGINE_DELAY_SECONDS). While it loads, /context returns the
-  no-memory baseline and /save QUEUES turns (nothing is dropped; the
-  queue flushes when the engine is ready). On a RAM-constrained machine
+  no-memory baseline and /save queues up to _SAVE_QUEUE_MAX turns.
+  Overflow discards the oldest pending entries. On a RAM-constrained machine
   that staggering keeps the sidecar's load peak out of the moment the
   voice engine is loading, which is when the box exhausts its memory
   (launch #4: the voice engine was killed mid-synthesis - WinError 1450 -
@@ -1383,9 +1381,7 @@ def _build_engine():
             _learning_jobs = LearningJobs(store)
             log(f"agent built in {time.time()-t1:.1f}s (a ~508s number would mean a lore REBUILD)")
 
-            # Flush the turns that /save queued while the engine loaded
-            # (nothing is ever dropped), then resume any unprocessed turns
-            # from before a restart.
+            # Flush retained startup turns, then resume work saved before restart.
             with _queue_lock:
                 queued = list(_pending_saves)
                 _pending_saves.clear()
@@ -1721,10 +1717,11 @@ def health():
 
 @app.post("/save")
 def save(req: SaveIn):
-    """Mirror one persisted turn. Fast (one SQLite write); learning runs in
-    the background once EXTRACT_INTERVAL new user turns have arrived. While
-    the engine is still loading the turn is QUEUED (and flushed when the
-    load finishes) - nothing is dropped."""
+    """Mirror a turn for background learning.
+
+    During startup the queue retains the newest _SAVE_QUEUE_MAX turns.
+    Once ready, the engine persists incoming turns and schedules learning.
+    """
     global _queue_truncated
     if not _engine_state["ready"]:
         with _queue_lock:

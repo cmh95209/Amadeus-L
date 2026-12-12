@@ -188,7 +188,7 @@ def server_command(cfg: dict, model_file: str, safe: bool = False,
     if cfg.get("tier") != SMALL_CARD_TIER:
         cmd += ["-ngl", str(int(cfg.get("gpu_layers") if cfg.get("gpu_layers") is not None else 999))]
     # Two reply slots sharing ONE context (her reply + the memory helper or
-    # the English line at the same time); the default 4 slots cost card
+    # the display line at the same time); the default 4 slots cost card
     # memory (the short-window cache is kept per slot) and -np without -kvu
     # would split her context in halves (measured 2026-10-20).
     cmd += ["-np", "2", "-kvu"]

@@ -1,7 +1,7 @@
 import { CubismMatrix44 } from "@framework/math/cubismmatrix44";
 
 import { initializeCubism } from "./cubismBootstrap";
-import { KurisuModel } from "./KurisuModel";
+import { KurisuModel, type ParameterOverlay } from "./KurisuModel";
 import type { PlayMotionResult } from "./MotionPlayer";
 
 import { nextDrawAt } from "./frameRate";
@@ -19,10 +19,15 @@ export class KurisuController {
   private drawDue = 0;
   private resizeObserver: ResizeObserver | null = null;
   private pixelRatio = 0;
+  private readonly matrix = new CubismMatrix44();
+  private readonly viewport = [0, 0, 0, 0];
 
   constructor(
     canvas: HTMLCanvasElement,
-    modelPath: string
+    modelPath: string,
+    private readonly beforeFrame: (dt: number) => void,
+    private readonly overlay: ParameterOverlay,
+    private readonly onReady: (parameterIds: readonly string[]) => void,
   ) {
     this.canvas = canvas;
     this.modelPath = modelPath;
@@ -71,7 +76,7 @@ export class KurisuController {
 
     if (this.destroyed) return;
     this.lastFrameTime = performance.now();
-
+    this.onReady(model.parameterIds());
     this.render();
   }
 
@@ -164,10 +169,10 @@ export class KurisuController {
     const now = performance.now();
     const deltaSeconds = Math.min((now - this.lastFrameTime) / 1000, 0.1);
     this.lastFrameTime = now;
-    this.model.update(deltaSeconds);
+    this.beforeFrame(deltaSeconds);
+    this.model.update(deltaSeconds, this.overlay);
 
-    const matrix =
-      new CubismMatrix44();
+    const matrix = this.matrix;
 
     const aspect =
       this.canvas.width /
@@ -192,12 +197,9 @@ export class KurisuController {
       -0.12
     );
 
-    const viewport = [
-      0,
-      0,
-      this.canvas.width,
-      this.canvas.height,
-    ];
+    const viewport = this.viewport;
+    viewport[2] = this.canvas.width;
+    viewport[3] = this.canvas.height;
 
     this.model.draw(
       matrix,
@@ -222,8 +224,12 @@ export class KurisuController {
     if (!this.destroyed) this.model?.setLipSyncValue(value);
   }
 
-  setLooking(looking: boolean): void {
-    if (!this.destroyed) this.model?.setLooking(looking);
+  get motionPriority(): number {
+    return this.model?.motionPriority ?? 0;
+  }
+
+  resetMotion(): void {
+    if (!this.destroyed) this.model?.resetMotion();
   }
 
   /** Android may take the graphics memory back while the app is in the

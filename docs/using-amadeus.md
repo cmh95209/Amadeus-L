@@ -24,18 +24,19 @@ Configuration, launching, manual startup, the Live2D WebUI, updates, and where h
 Everything is stored locally as plain text (`backend/llm_server.txt`,
 `backend/data/llm_model.txt`, the keys in `backend/data/`).
 
-The memory sidecar follows these same settings automatically — there is no
-separate memory configuration.
+Memory learning normally uses your main model. You can choose a separate
+helper in Connection. See [Long-term memory](long-term-memory.md) for what
+each model receives.
 
 You can change all of these at any time without reinstalling anything.
 
-### Her Built-in Model (Windows and Mac)
+### Her Built-in Model (Windows, Linux and Mac)
 
 When the installer set up her own model (option A), she needs no server
 address or key: **Settings → Connection** shows it as **Built-in**, and can
 unload, load or switch it (for example when a game needs the graphics
 memory - or start her with `Start Amadeus without her model.bat` on Windows,
-`start_macos_no_model.command` on a Mac). You can switch to a cloud service
+`start_linux_no_model.sh` on Linux or `start_macos_no_model.command` on a Mac). You can switch to a cloud service
 or your own server there at any time.
 
 On a Mac (Apple chip, M1 or newer, 16 GB of memory or more) her model runs on
@@ -50,12 +51,11 @@ conversation memory. Intel Macs and Macs with less memory use option B.
 
 - **Remember my other chats** — she keeps up with your other chat tabs: what
   each was about and how it ended, newest first.
-- **Search old chats** — each time you write, she looks through all your other
-  chats for the same topic and remembers the best matches. It works in any
-  language and costs no extra model calls.
+- **Search old chats** helps her find relevant earlier messages in this chat
+  and others, using words and, when available, meaning.
 
-With both off she only knows the open tab, plus her long-term memory and what
-she knows about you. More in [Long-term memory](long-term-memory.md).
+Both switches are separate from her learned long-term memory.
+See [Long-term memory](long-term-memory.md) for details.
 
 ### Your Language and Voice Language (v3.2)
 
@@ -138,8 +138,9 @@ The `logs/` and `.runtime/` folders are ignored by Git.
 (installer option A), the launcher first checks that the graphics card has
 room for it (NVIDIA cards). If a game or another program is using the memory,
 it asks: close that program and press Enter, start anyway, or start without
-her model. `Start Amadeus without her model.bat` (macOS:
-`start_macos_no_model.command`) always starts without it. In Settings ->
+her model. To skip loading it, use `Start Amadeus without her model.bat` on
+Windows, `start_linux_no_model.sh` on Linux or `start_macos_no_model.command`
+on macOS. In Settings ->
 Connection -> Built-in you can unload her model (freeing its graphics memory),
 load it again, or pick another GGUF file: put your own model in the `models`
 folder next to the project folder and press "Refresh list".

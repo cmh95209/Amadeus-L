@@ -151,6 +151,8 @@ class AmadeusPack(BaseModel):
     assistant_reply_ENG: str = Field(..., description="Translation of assistant_reply_JPS into the language the user reads (English unless the instructions name another), shown in the UI for the user to read.")
 
 
+# This class description also goes to the model as tool metadata. The
+# separate display step uses the selected language and can reuse Japanese.
 class AmadeusReply(BaseModel):
     """Voice-first call 1 output: ONLY the Japanese line she actually speaks.
 
@@ -169,18 +171,9 @@ class AmadeusReply(BaseModel):
     ))
     
 
-# pre:
-# - message_context is a List[Dict[str, str]] with keys: "role" and "content"
-# - message_context contains recent user/assistant messages only (no system persona)
-# - personality is read from disk for each reply; internal system context is available
-# - LLM (via LangChain + OpenRouter) is properly configured
-#
-# post:
-# - returns an AmadeusPack with:
-#     - assistant_reply_JPS: Japanese dialogue written natively (primary, for TTS)
-#     - assistant_reply_ENG: English translation of it, for the UI
-# - exactly ONE LLM call is made under normal operation
-# - on structured output failure, falls back to a plain LLM call with a safe default Japanese reply
+# Reply packs keep the Japanese source in assistant_reply_JPS. The legacy
+# assistant_reply_ENG field carries the chosen display text and can be empty
+# while voice-first translation is pending.
 
 
 # =============================================================================
@@ -2603,7 +2596,7 @@ def _salvage_plain_text(raw, llm) -> "AmadeusPack":
         raise ValueError("The model returned no usable reply (no AmadeusPack and no text).")
 
     if _has_japanese(text):
-        # She already spoke Japanese - use it as the TTS line, add English for the UI.
+        # Keep the Japanese source and prepare the selected display text.
         jps = text
         eng = ""
         if _display_is_japanese():
@@ -2925,7 +2918,7 @@ def _helper_llm(job: str, *, reasoning: str = "off", need_vision: bool = False,
 
 
 def _translation_llm(job: str = "translation", *, need_vision: bool = False):
-    """The English line / Japanese rewrites / helper calls: the Translations level."""
+    """The display line / Japanese rewrites / helper calls: the Translations level."""
     reply_jobs.check_cancelled()
     level = _reasoning_level("translations")
     return _helper_llm(job, reasoning=level or "off", need_vision=need_vision)
@@ -3043,9 +3036,13 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     if not builtin and prompt_reuse.needs_append_only(
             str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
         wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
+    reports_before = context_window.reply_reports_mark()
     started = time.monotonic()
     reply = _invoke_reply_model(client, wire, abort_check=abort_check)
     owner.last_model_elapsed_s = time.monotonic() - started
+    if context_window.learns_from_replies(encoding):
+        context_window.learn_from_reports(core, wire, options.get("tools") or options.get("response_format"),
+                                          reports_before)
     reply_jobs.remaining()
     owner.last_history = history
     owner.last_wire = wire
@@ -3210,7 +3207,7 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
         raise NoModelReply("plain reply was blocked")
     # Asked to "answer in English only", a small model may agree and write
     # English (2026-10-24, twice in a row -> the honest line). Her words are
-    # kept: translated into her Japanese line (the English line shows anyway).
+    # kept: translated into her Japanese line (the display line shows anyway).
     if (not strict and text and not why and meta.get("finish_reason") != "length"
             and (not _speaks_japanese(text) or _mostly_english(text))):
         repaired = _translate_to_japanese(_translation_llm(), text)
@@ -4105,8 +4102,7 @@ def _reply_memory_block(conversation_id, *, context=None, query=None):
 
 
 def _append_only_server() -> bool:
-    """The configured server reuses only whole earlier requests (NInfer):
-    her prompt grows only at the end (prompt_reuse)."""
+    """Check for a supported local server only when prompt reuse is enabled."""
     server = getattr(_llm_module, "_configured_server_url", None)
     is_local = getattr(_llm_module, "_is_local_host", None)
     try:
@@ -4118,10 +4114,8 @@ def _append_only_server() -> bool:
 
 
 def _right_now_note() -> bool:
-    """Order B on her built-in model, on every cloud provider and on a local
-    server that needs append-only prompts (NInfer - prompt_reuse); order A on
-    a user's other local / LAN servers (looked up at call time - several
-    tests stand in a fake `llm` module)."""
+    """Use a trailing note on built-in and cloud models. Local servers use
+    leading context unless append-only reuse is enabled for that server."""
     if _append_only_server():
         return True
     builtin = getattr(_llm_module, "builtin_llm", None)
@@ -6065,7 +6059,7 @@ def _store_greeting_line(pack: "AmadeusPack",
 # is the narrow safety fence the design agreed on: hard facts, soft voice -
 # it catches PROVABLY false time claims only, never tone. It runs on the
 # EN+JA of the SAME pack (the greeting is a single call, so there is no async
-# English line to chase).
+# display line to chase).
 #
 # Scale ladder: none < hours < days < weeks < months < years.
 #   * non-return situations (first/continuous/unanswered/unknown): the user
@@ -6542,7 +6536,7 @@ def generate_greeting(mode: str = "startup",
             lang_tail=not _is_local(client),
         )
         if _is_local(client):
-            # Local model: plain Japanese line + translated English line. An
+            # Local model: plain Japanese line + display text. An
             # unusable line raises, so the bounded retry below applies.
             jps = _plain_jps(client, messages)
             return _with_prompt_ids(_plain_display_pack(jps, _voice_first_context_lines(ctx)),
@@ -7055,20 +7049,9 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         _emit_recall_diag(message_context, picture_conv)
 
 
-# pre:
-# - message_context is recent user/assistant messages (no system persona);
-#   internal_context is the previous turn's snapshot
-# - web access is OFF (the caller routes web-on turns to getResponsePacked -
-#   web results have to be gathered before writing the answer)
-#
-# post:
-# - voice-first call 1: ONE structured call (AmadeusReply) that produces only
-#   the Japanese line; every JA guard of the single-call path applies (TTS
-#   cleaning, Japanese repair, repetition cut, check-promise finish, the
-#   web-off honesty net); the returned pack carries that line in
-#   assistant_reply_JPS and an EMPTY assistant_reply_ENG - the English display
-#   line is written by call 2 (getOutputPackedVoiceFirst's background
-#   backfill) while her voice is already playing
+# The shared prompt builder below serves both combined and voice-first replies.
+# Voice-first generation requests only Japanese (plain locally, structured on
+# cloud). Display text is handled after the Japanese line has been saved.
 _UNFETCHED_REPLY_MEMORY = object()
 
 
@@ -7498,7 +7481,7 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
     store.set_message_sources(assistant_id, take_turn_sources())
     store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (prompt-history
-    # rule: the japanese column when present, else the English text).
+    # rule: the japanese column when present, else the display text).
     her_line = (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG
     if pictures:
         _after_picture_turn(conv_now, user_id, user_message, her_line, assistant_id)
@@ -7510,27 +7493,15 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
     return pack, user_id, assistant_id, conv_now
 
 
-# ---------- VOICE-FIRST REPLY (web-OFF turns, 2026-07) ----------
-#
-# A reply is two deliverables: the Japanese line HER VOICE speaks, and the
-# English line the UI shows. The single-call path produced both before
-# anything happened, so her voice could not start until the translation was
-# decoded too. Voice-first splits that: call 1 writes and stores the Japanese
-# line (so the route can start TTS at once); call 2 - one short translation
-# call in a background thread - fills the English display field and the stored
-# row while she is already talking. Web-ON turns keep the single-call path
-# (the search loop already makes several calls; splitting its final answer
-# buys nothing). Regenerate/greetings keep it too (not latency-critical).
+# Voice-first sends can start speech before the display text is ready.
+# request_message selects this path. Web-enabled sends and some cloud
+# sends with web disabled return both lines together instead.
 
 class VoiceFirstTurn:
     """State of one voice-first turn.
 
-    By the time the route receives this, call 1 is complete: the user and
-    assistant rows are stored (the assistant row's English text is still
-    empty), the spoken line is mirrored to CharacterMemory, and her voice can
-    start. wait_en() blocks until the background backfill stored the English
-    line (or the timeout expires, in which case the Japanese line itself is
-    returned so the UI never shows an empty box).
+    The Japanese source is saved before this turn reaches the route.
+    wait_en() supplies the display line or the Japanese fallback.
     """
 
     def __init__(self, pack: "AmadeusPack", user_id: int, assistant_id: int, conv_id: int):
@@ -7540,14 +7511,14 @@ class VoiceFirstTurn:
         self.conv_id = conv_id
         self._en_event = threading.Event()
         self._en_text = ""
-        # English line state for the page (2026-11-19): pending = a
-        # rate-limited English call is waiting to retry; failed = no
-        # English line (the text falls back to the Japanese line).
+        # display line state for the page (2026-11-19): pending = a
+        # rate-limited translation is waiting to retry; failed = no
+        # display line (the text falls back to the Japanese line).
         self.en_pending = threading.Event()
         self.en_failed = False
         self.en_error = ""
         # Low-priority calls of this turn (captions, trust rescore): run
-        # after the English line so they do not compete with it.
+        # after the display line so they do not compete with it.
         self.after_english = []
         self.job = None
         # Set by the route once her line has a speech id (see hold_english).
@@ -7676,18 +7647,12 @@ def _user_hint_lines(jps: str = "") -> list:
 
 
 def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> str:
-    """Voice-first call 2: the English display line for the Japanese line call
-    1 already spoke. One short, fast call (JA line + a few context lines, not
-    the full prompt). Returns "" when nothing usable comes back - the caller
-    then shows the Japanese line itself, the same fallback the English guard
-    uses when its translation pass fails. Every unusable result is logged
-    with a short snippet of what the model actually returned, so a silent
-    backfill failure is visible in the log instead of found only by digging
-    through the memory DB.
+    """Translate a Japanese source using a short excerpt of the conversation.
 
-    `language` aims the SAME call at another language (the voice-language
-    setting, voice_lang.py): its English name and script hint replace the
-    display language's. None = the reader's language, exactly as before."""
+    Default to the display language. Voice playback can request another
+    target via voice_lang. Japanese reuses the source without a model call.
+    An unusable result returns an empty string for the caller to handle.
+    """
     if not _usable_source(jps):
         return ""
     if language is None:
@@ -7741,7 +7706,7 @@ def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> s
     return en
 
 
-# --- English line retry (2026-11-19) ------------------------------------------
+# --- display line retry (2026-11-19) ------------------------------------------
 # Vertex answered her Japanese line, then 429'd the English call right after
 # it (three replies in a row on MH's install): the page showed the Japanese
 # line in the English box until a regenerate. A rate-limited English call now
@@ -7767,7 +7732,7 @@ def _translate_retry_wait(exc) -> float:
 
 @chatgpt_llm.deferred_translation
 def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
-    """Call 2, in a background thread: write the English display line for the
+    """Call 2, in a background thread: write the display line for the
     Japanese line call 1 already stored, then publish it (the stored row and
     the UI). A rate limit (429, not a daily quota) gets ONE wait and retry -
     unless the 429 already came back marked ``amadeus_retried`` (cloud_retry:
@@ -7832,9 +7797,10 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
 
 
 def retranslate_message(message_id: int) -> str:
-    """"Translate again" on a reply whose English line failed: one English
-    call for its stored Japanese line; stores and returns the English.
-    Raises on a model error (the route shows the plain error message)."""
+    """Rebuild and save the display text from an existing Japanese reply.
+
+    Propagate failures so the route can report them to the page.
+    """
     jps = (store.get_message_japanese(message_id) or "").strip()
     if not jps:
         raise ValueError("This reply has no Japanese line to translate")
@@ -7846,19 +7812,10 @@ def retranslate_message(message_id: int) -> str:
     return en
 
 
-# pre:
-# - user_message is a non-empty string from the user
-# - web access is OFF (the route calls this only for web-off turns)
-#
-# post:
-# - appends the user message to memory; call 1 stores the assistant row with
-#   the Japanese line (English text still empty); mirrors both lines to
-#   CharacterMemory; schedules the trust rescore exactly like the single-call
-#   path
-# - a background thread runs call 2 (the English line) and updates the stored
-#   row; the returned turn's wait_en() publishes it to the route
-# - on call-1 failure the user turn is removed (the memory stays clean) and
-#   the exception propagates, exactly like getOutputPacked
+# Save the Japanese reply before starting display translation. A cancelled
+# or recoverable job keeps the user's message for recovery. Other failures
+# before the assistant save remove only a newly created user row. Retrying
+# an existing row never deletes it here.
 @self_awareness.delivery_turn
 def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, conversation_id=None,
                               client=None, request_id=None, job=None, existing_user_id=None) -> VoiceFirstTurn:
@@ -7905,7 +7862,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
         turn = VoiceFirstTurn(pack, user_id, assistant_id, conv_now)
         turn.job = job
         if pictures:
-            # The caption call waits for the English line (2026-11-19).
+            # The caption call waits for the display line (2026-11-19).
             turn.after_english.append(lambda: _after_picture_turn(
                 conv_now, user_id, user_message, her_line, assistant_id))
         elif spoken.strip():
@@ -7919,8 +7876,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
         except reply_jobs.Cancelled:
             raise
         except Exception as exc:
-            # The Japanese line is stored and will be spoken; the English line
-            # degrades to the Japanese line rather than blocking her voice.
+            # The saved Japanese source remains available if translation fails.
             print("[Amadeus] Voice-first: model server unreachable for the English "
                   f"backfill: {exc!r}")
             llm = None

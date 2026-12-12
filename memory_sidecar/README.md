@@ -5,10 +5,11 @@ you across conversations: it learns facts, episodes and a running
 summary from mirrored turns and renders a memory block into the
 app's prompt.
 
-- Started automatically by the launcher; the first run installs its
-  own venv (requirements.txt, a few minutes of downloads).
-- If the sidecar is absent or fails, the app runs exactly as before
-  (no memory) - the launcher only warns.
+- The installer prepares a separate Python environment. The launcher can
+  finish setup and starts the service automatically.
+- Chat and local history remain available if the memory service fails.
+- Learning follows the main model by default and supports a separate helper.
+  See [long-term memory](../docs/long-term-memory.md) for data flow.
 - Her learned memory is USER DATA in backend/data/character_memory/
   (git-ignored). Deleting that folder resets her memory; the lore
   index in seed_index/ is re-seeded automatically on next start.

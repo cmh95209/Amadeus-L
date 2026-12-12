@@ -24,7 +24,7 @@ file updates this map in the same commit.
 
 The launcher (`scripts/launcher.py`) starts the parts, waits for each, writes
 one log per part to `logs/`, and stops everything on exit. The sidecar is
-**soft-fail**: when it is down, chat works exactly as without memory.
+**soft-fail**: when it is down, chat can continue with local history and summaries.
 
 ## 2. One message, end to end
 
@@ -33,21 +33,16 @@ page  POST /  (frontend/src/api.ts -> backend/api.py request_message)
   pin the conversation; atomically admit one foreground reply per conversation
   a persisted request ID resolves to the saved reply without a new model call
   the page opts into live progress and cancellation with live_reply
-  web access OFF (default): chat.getOutputPackedVoiceFirst()
-    1. store the user turn (memory.py), including its request ID and device
-    2. build the prompt (section 3) and make ONE model call -> her spoken line
-       (plain Japanese on local servers, AmadeusReply format on cloud)
-    3. after saving the spoken line, stream event "voice": speech id -> page opens GET /speech/<id>
-       -> tts.streamVoiceChunks -> GPT-SoVITS :9880 -> audio streams to the page
-    4. background: a second call translates the line into the user's display
-       language (chat._backfill_english / _translate_reply_en)
-       -> stream event "text"
-    5. mirror both turns to the sidecar after the spoken reply is saved
-       background trust check (run_trust_rescore), rolling-summary fold
-  web access ON: chat.getOutputPacked() inside api._web_stream
-    triage (weather / explicit search / neither) -> action tool loop
-    -> pages read (webreader.py) -> plain Japanese and a translation on local
-    servers, or an AmadeusPack answer on cloud
+  web ON -> chat.getOutputPacked(): triage, tools and page reading as needed
+  web OFF -> choose the reply path in api._request_turn:
+    cloud + no early voice + non-Japanese display -> chat.getOutputPacked()
+      request Japanese and display text together, without web tools
+    otherwise -> chat.getOutputPackedVoiceFirst()
+      save Japanese first (plain text locally, AmadeusReply on cloud)
+      "voice" event -> GET /speech/<id> when speech is requested
+      background display text -> "text" event (reuse Japanese for Japanese display)
+  packed replies deliver both lines in the "reply" event
+  live requests use api._live_reply_stream; older web clients use api._web_stream
 ```
 
 On reload, reconnect, or a cut stream, the page polls
@@ -148,7 +143,7 @@ receiving a gesture or retry.
 
 ## 3. Her prompt
 
-`chat._ordered_prompt` builds every prompt. Things that stay the same go first,
+`chat._ordered_prompt` orders conversation prompts. Things that stay the same go first,
 so providers can reuse (and discount) the start of the prompt:
 
 1. **Fixed part**, merged into ONE system message
@@ -173,10 +168,9 @@ so providers can reuse (and discount) the start of the prompt:
    - Built-in model or any cloud provider: placed after the newest user message
      as one "RIGHT NOW" note (`chat._right_now_note`; sent as a **user** message
      to cloud providers by `llm._right_now_note_as_user`).
-   - A local NInfer server (found by its `/props`): the same note, kept in the
-     chat after the message it answered (`prompt_reuse.py`; NInfer reuses only
-     a whole earlier request); closeness stays in the fixed part there.
-   - The user's other local or LAN servers: inside the fixed system message.
+   - Custom local and LAN servers, including NInfer, normally keep changing
+     context in the leading system message. The optional NInfer append-only
+     path is disabled (`prompt_reuse.ENABLED`).
 4. **Self-awareness notes and cards** (when there is something to report or the
    user asks) always come LAST, after the newest user message, and never change
    the fixed part: inside the RIGHT NOW note before the language reminder (order
@@ -192,7 +186,13 @@ text labels. With consent, ChatGPT attachment reactions can also use media previ
 
 The history planner sizes summary storage from the connection's input capacity
 and accounts for fixed instructions, closeness, tools and the recall reserve.
-Verbatim history starts after the saved summary's coverage. A larger budget gives
+Verbatim history starts after the saved summary's coverage. The planner counts the
+always-sent parts first, then chat lines lazily from the newest, so a long chat's old
+lines are never counted and each reply's tokenizer budget goes to what is sent. A
+summary squeezed below its cap is cut in `SUMMARY_RENDER_STEP` steps so small changes
+in room keep the same leading message. Connections without a token counter scale the
+character guess by a ratio learned from earlier replies (`token_calibration.py`).
+A larger budget gives
 new exchanges more room and preserves the same summary. Unpinned pictures and
 incoming text above `STEADY_USER_TEXT_TOKENS` (512) can displace extra exchanges
 from the current prompt. Those exchanges can return verbatim on a later turn.
@@ -261,14 +261,15 @@ memory data in an issue, log paste or test fixture.
 | `reply_jobs.py` | worker ownership, cooperative deadlines, context-scoped status, reply-save cancellation, HTTP interruption for local touches, and foreground preemption of local summaries |
 | `client_context.py` | validated device metadata and response-prompt labels |
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
-| `memory.py` | SQLite storage for messages, tabs, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
+| `memory.py` | SQLite storage for messages, tabs, chat groups and archive status, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
+| `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `data/token_ratios.json` |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
 | `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels, background usage limits and bounded cloud triage |
 | `origin_guard.py` | browser origin, host and route checks |
-| `prompt_reuse.py` | append-only prompts for NInfer: each reply's RIGHT NOW note stays where it was sent, so the server reuses the earlier request |
+| `prompt_reuse.py` | optional NInfer reuse of earlier requests by preserving prior notes (disabled) |
 | `providers.py` | the provider list in Settings, per-provider keys and connection tests using each provider's reply format |
 | `vertex_auth.py` | Google Vertex AI sign-in (service-account JSON -> short-lived token) |
 | `vertex_priority.py` | the legacy Vertex "Priority" switch (request headers, kept synced with `google_tier.py`) |
@@ -345,6 +346,7 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `App.tsx` | the whole screen: chat, tabs, Settings, status (the biggest file) |
+| `components/ChatOrganization.tsx` | collapsible chat groups, tab organization actions, group editor and read-only archive viewer |
 | `api.ts` | shared backend address (`API_BASE`), conversation-scoped chat and settings calls, typed-message reply stream and Natural touch stream |
 | `clientContext.ts` | per-browser device preference and default detection |
 | `replyRecovery.ts` | local unsent messages, retry request IDs, unanswered history, and reply-status polling |
@@ -371,6 +373,11 @@ memory data in an issue, log paste or test fixture.
 | `scripts/build_emoji_data.mjs` (under `frontend/`) | builds the picker's Unicode emoji data and localized search names |
 | `i18n.ts`, `lang/*.json` | page text in every display language |
 | `live2d/`, `components/Live2DCharacter.tsx` | her Live2D model |
+| `avatar/contract.ts`, `avatar/ratings.ts`, `avatar/fallbacks.ts`, `avatar/emotionDims.ts` | versioned cue vocabulary, content ratings and fallbacks |
+| `avatar/director.ts`, `avatar/backend.ts`, `avatar/microLife.ts` | scoped cue ownership, backend interface, and procedural eyes and breathing |
+| `avatar/preferences.ts`, `components/AdultContentDialog.tsx` | browser-local liveliness and the adult content switch with age confirmation |
+| `avatar/touchCues.ts`, `avatar/moodSource.ts` | existing touch gesture mapping and numeric mood updates |
+| `live2d/Live2DBackend.ts` | Live2D parameter capabilities and post-motion pose overlays |
 | `components/` | the other panels (mood, system, mobile access, quit, ...) |
 
 ## 7. Memory sidecar (`memory_sidecar/`)
@@ -480,7 +487,7 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
 |---|---|
 | what she says / reply format / a guard or retry | `chat.py` (search the section banners) |
 | what goes into her prompt, and in what order | `chat._ordered_prompt`, `memory.build_prompt_messages` |
-| context window, history budgets and recall | `context_window.py`, `memory.py`, `moment_recall.py`, `transcript_vector_index.py` |
+| context window, history budgets and recall | `context_window.py`, `token_calibration.py`, `memory.py`, `moment_recall.py`, `transcript_vector_index.py` |
 | her personality or speaking rules | `backend/data/personality.default.txt`, `ja_voice.py` |
 | a new setting | reader in `memory.py` (or its own module), route in `api.py`, UI in `App.tsx` + `api.ts`, text in `lang/*.json` |
 | a new model provider | `providers.py`, `llm.py` |

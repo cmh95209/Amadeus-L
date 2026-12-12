@@ -4,35 +4,19 @@ How the pieces fit together, what lives where, and the stack behind each compone
 
 ## Architecture
 
-Amadeus is split into five runtime components (the LLM server is external):
+The page talks to the backend. The backend coordinates the model, voice and
+long-term memory. You can use the built-in model, connect your own local
+server or choose a cloud provider.
 
 ```text
-┌─────────────────────────────────────────────┐
-│ React / TypeScript WebUI                    │
-│                                             │
-│  Chat UI          Live2D Cubism / WebGL    │
-└───────────────────────┬─────────────────────┘
-                        │ HTTP
-                        ▼
-┌─────────────────────────────────────────────┐
-│ Python / Flask Backend                      │
-│                                             │
-│  Chat   Memory   LLM   TTS API             │
-└──────────┬──────────────────┬───────────────┘
-           │                  │
-           ▼                  ▼
-┌─────────────────────┐  ┌──────────────────────────────────┐
-│ GPT-SoVITS          │  │ CharacterMemory sidecar          │
-│ Character voice     │  │ Long-term memory (separate       │
-│ synthesis           │  │ process; GPL engine; optional)   │
-└─────────────────────┘  └──────────────────────────────────┘
-           │
-           ▼
-┌─────────────────────────────────────────────┐
-│ LLM server (yours: local or cloud)          │
-│ Unsloth / Ollama / LM Studio / llama.cpp /  │
-│ vLLM / OpenRouter / any OpenAI-compatible   │
-└─────────────────────────────────────────────┘
+React / TypeScript WebUI (Live2D)
+              |
+              | HTTP
+              v
+        Flask backend
+              +-- Model: built-in llama-server, custom server or cloud
+              +-- Speech: GPT-SoVITS (when enabled)
+              +-- Long-term memory: CharacterMemory sidecar
 ```
 
 Default local services:
@@ -42,7 +26,8 @@ GPT-SoVITS voice     http://127.0.0.1:9880
 Amadeus backend      http://127.0.0.1:5050
 Amadeus WebUI        http://127.0.0.1:5173
 Memory sidecar       http://127.0.0.1:9870
-LLM server           (yours — local port or cloud URL)
+Built-in model       http://127.0.0.1:8091 (when selected)
+External model       configured local address or cloud provider
 ```
 
 The WebUI on 5173 is a built copy of `frontend/` that the launcher prepares
@@ -64,7 +49,7 @@ Amadeus-Project/
 ├── backend/                   # Flask backend: chat pipeline, memory, model access, voice client
 │   ├── main.py                # Flask app entry point
 │   ├── api.py                 # REST API
-│   ├── chat.py                # conversation pipeline (voice-first)
+│   ├── chat.py                # combined and voice-first reply paths
 │   ├── attachments.py         # attachment preparation and model previews
 │   ├── memory.py              # SQLite conversation history and rolling summaries
 │   ├── context_window.py      # Provider limits, prompt accounting, and history selection
@@ -269,7 +254,7 @@ using a failure attempt. Stored voice replay accepts audio files beneath
 - Python 3.13 (memory sidecar environment)
 - Flask
 - SQLite
-- Any OpenAI-compatible LLM server (local) or a cloud provider (OpenRouter, Google Vertex AI and others)
+- Built-in llama-server, a custom model server or a cloud provider
 - GPT-SoVITS
 - CharacterMemory (vendored, GPL-3.0 — isolated in the sidecar process)
 

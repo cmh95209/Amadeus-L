@@ -6,7 +6,7 @@ bit of randomness in each wait (Google's own advice for its shared-capacity
 
 Two profiles:
   * foreground - her reply and the helper calls that run in it (greetings,
-    the English line, captions). Short waits: the user is watching.
+    the display line, captions). Short waits: the user is watching.
   * background - the CharacterMemory sidecar's learning calls. They run
     in their own process and can wait much longer, so they wait longer
     (their own copy of this logic lives in memory_sidecar/cm_sidecar.py -

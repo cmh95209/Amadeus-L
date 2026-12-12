@@ -6,7 +6,7 @@ Two independent features, each with its own switch in Settings -> Preferences
 1. CATCH-UP ("Remember my other chats") - catch_up_block():
    a short note on the user's other tabs, newest first, filled up to a token
    budget: the newest FULL_TABS tabs get their rolling summary + last lines,
-   older ones a one-line mention. No day or tab limit - the budget decides.
+   older ones a short mention. MAX_TABS and the token budget limit the overview.
    It changes only when another tab changes (dates, not "2 hours ago"), so it
    sits with her fixed blocks and keeps the prompt-cache discount.
 
@@ -14,13 +14,11 @@ Two independent features, each with its own switch in Settings -> Preferences
    language-agnostic keyword and semantic ranking across all chats. Messages
    already in the reply are masked. One scene can go in its changing note.
 
-Plus LEARN ON LEAVE (always on): when the user leaves a tab with enough new
-messages, the memory service learns from it at once instead of waiting for
-its usual 10 messages (cm_bridge.learn_now).
+LEARN ON LEAVE asks the sidecar to process a tab with enough pending
+messages (cm_bridge.learn_now). Learning remains separate from both switches.
 
-Every number worth tuning is in the TUNABLES block below. Neither feature
-ever writes to the chat database; both fail closed (any error -> no block,
-her prompt is simply without it).
+See recall_policy.py for ranking policy and transcript_vector_index.py for
+index maintenance. Missing context can be omitted from the reply prompt.
 """
 from __future__ import annotations
 

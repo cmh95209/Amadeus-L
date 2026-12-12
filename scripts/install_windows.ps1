@@ -1,9 +1,13 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.5.0b  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.5.1  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
-#  This is the official installer for this fork. It is also attached to the
+#  This is the official installer for Amadeus-L. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.5.1 (December 2026):
+#   - App update: chat groups and archive; Avatar Director (livelier Live2D,
+#     mood levels, stronger smile); older launchers can see updates again.
 #
 #  WHAT'S NEW IN v3.5.0b (December 2026):
 #   - Installer: STEP 3 names files that block an update and repairs leftovers
@@ -328,7 +332,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.5.0b"
+$InstallerVersion = "v3.5.1"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{
@@ -522,7 +526,7 @@ $LogPath    = Join-Path $InstallDir "install_log.txt"
 # Set once step 6 has written voice_pip.log: a failure in the voice-package
 # steps then sends that log with the install log too.
 $VoicePipLog = $null
-# Since v2.1 every install follows the fork's main branch. Installs made by
+# Since v2.1 every install follows Amadeus-L's main branch. Installs made by
 # older installers sit on the old feature branch; they are moved to main
 # (Step 3) when they hold nothing of the user's own.
 $ForkUrl       = "https://github.com/cmh95209/Amadeus-L.git"

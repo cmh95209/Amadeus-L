@@ -396,6 +396,44 @@ class RepeatRetryTests(unittest.TestCase):
                     self.assertEqual(retry[-1]["content"], "Tell me more.\n\n" + chat._REPEAT_RETRY_NOTE)
                     self.assertEqual(prompt[-1]["content"], "Tell me more.")
 
+    # Live run 6 (built-in 12B): one paragraph came back several replies apart,
+    # each time after a different opening line.
+    PARAGRAPH = ("私の手を握って、ずっと離さないで。あなたの手の温もりが伝わってくるのは、"
+                 "私にとっても……とても嬉しいことだから。今夜は、何も考えなくていいわ。")
+
+    def _chat_with_paragraph(self):
+        return [{"role": "system", "content": "Instructions"},
+                {"role": "assistant", "content": "ふふ、甘えたいなら、いいわよ。\n" + self.PARAGRAPH},
+                {"role": "user", "content": "ありがとう。"},
+                {"role": "assistant", "content": "どういたしまして。明日も早いの？"},
+                {"role": "user", "content": "うん、六時起き。"},
+                {"role": "assistant", "content": "それなら早く寝なさい。目覚ましは二つね。"},
+                {"role": "user", "content": "もう少しだけ話そう。"}]
+
+    def test_a_paragraph_from_an_older_reply_counts_as_a_repeat(self):
+        history = self._chat_with_paragraph()
+        again = "……ん、もう。そんなに……。\n" + self.PARAGRAPH.replace("……", "…") + "\nおやすみ。"
+        self.assertTrue(chat._repeats_last_line(again, history))
+        # A shared phrase is not a repeat.
+        self.assertFalse(chat._repeats_last_line(
+            "私の手を握って、少しだけ星の話をしましょうか。昨日の観測データ、面白かったのよ。", history))
+        # Only her newest replies in the prompt are compared.
+        with patch.object(chat, "_REPEAT_LOOKBACK", 2):
+            self.assertFalse(chat._repeats_last_line(again, history))
+
+    def test_older_paragraph_repeat_retries_with_the_note(self):
+        prompt = self._chat_with_paragraph()
+        fake = _LocalFake(plain_script=["ねえ……。\n" + self.PARAGRAPH, JA])
+        self.assertEqual(chat._plain_reply(fake, prompt, "Test", raise_unusable=True), JA)
+        self.assertTrue(fake.invoked[1][-1]["content"].endswith(chat._REPEAT_RETRY_NOTE))
+
+    def test_a_second_repeat_is_kept_rather_than_failing(self):
+        prompt = self._chat_with_paragraph()
+        second = "うん……。\n" + self.PARAGRAPH
+        fake = _LocalFake(plain_script=["ねえ……。\n" + self.PARAGRAPH, second])
+        self.assertEqual(chat._plain_reply(fake, prompt, "Test", raise_unusable=True), second)
+        self.assertEqual(len(fake.invoked), 2)
+
     def test_note_survives_a_refresh_and_keeps_the_history_owner(self):
         window = chat.context_window
         owner = window.HistoryDraft(8, [], summary=None)

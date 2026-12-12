@@ -3044,7 +3044,7 @@ def _with_prompt_ids(pack, messages):
 
 _PLAIN_LABEL = re.compile(r"^\s*(?:JA|JP|Japanese|日本語|Amadeus|アマデウス)\s*[:：]\s*", re.I)
 _REPEAT_RETRY_NOTE = (
-    "(Internal note: your last line repeated what you just said. Answer in new words.)"
+    "(Internal note: your last line repeated what you already said. Answer in new words.)"
 )
 
 # --- TUNABLES: local plain reply stream ---
@@ -3059,6 +3059,12 @@ _PLAIN_STREAM_MIN_HITS = 5
 # "ふふ……。ちょっと、そんなところを……。" then "……。" forever) keeps the part
 # before the loop when it has at least this many letters - not only dots.
 _LOOP_SALVAGE_MIN_LETTERS = 4
+# Her line repeats one of her replies in the prompt when they share one stretch
+# of this many letters (dots, spaces and marks left out). Live run 6 (built-in
+# 12B): a ~100-letter paragraph came back in 6/41 replies, several replies
+# apart; 50 caught all 6 and 1 of 1,500 replies of a long real chat.
+_REPEAT_SPAN_MIN_LETTERS = 50
+_REPEAT_LOOKBACK = 10            # her newest replies in the prompt compared
 # Nothing worth keeping: the second try gets this line at the end of the prompt.
 _LOOP_RETRY_NOTE = (
     "(Internal note: say it in a few real words - do not trail off into repeated dots.)"
@@ -3094,7 +3100,12 @@ class _EarlyPlainReplyStop(ValueError):
 
 
 class _RepeatedPlainReply(ValueError):
-    """The line was otherwise usable but repeated her previous one."""
+    """The line was otherwise usable but repeated one of her replies. `text`
+    is the line: a second repeat is kept rather than failing the reply."""
+
+    def __init__(self, message, text=""):
+        super().__init__(message)
+        self.text = text
 
 
 class _DotOnlyPlainReply(ValueError):
@@ -3189,7 +3200,8 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
     elif not _has_japanese_script(text) or (strict and not _speaks_japanese(_clean_tts_text(text))):
         why = why or "no Japanese"
     elif not why and _repeats_last_line(text, messages):
-        raise _RepeatedPlainReply(f"plain reply unusable (repeated her previous line): {text[:80]!r}")
+        raise _RepeatedPlainReply(f"plain reply unusable (repeated an earlier line of hers): {text[:80]!r}",
+                                  text=text)
     if why:
         raise ValueError(f"plain reply unusable ({why}): {text[:80]!r}")
     return text
@@ -3210,13 +3222,33 @@ def _with_reply_sampling(client):
     return client.bind(extra_body=extra)
 
 
+def _letters_only(text: str) -> str:
+    return "".join(ch for ch in (text or "") if ch.isalnum())
+
+
 def _repeats_last_line(text: str, messages) -> bool:
     """Her new line is (almost) word for word her previous one - a small
-    model did this once in 186 test replies (2026-10-24); worth one retry."""
-    prev = next((m.get("content", "") for m in reversed(messages or [])
-                 if m.get("role") == "assistant"), "")
-    return (len(text) >= 20 and bool(prev)
-            and difflib.SequenceMatcher(None, prev.strip(), text.strip()).ratio() > 0.9)
+    model did this once in 186 test replies (2026-10-24) - or shares a long
+    stretch with one of her newest replies in the prompt (live run 6: the
+    same paragraph several replies apart). Worth one retry."""
+    mine = [m.get("content") for m in (messages or []) if m.get("role") == "assistant"
+            and isinstance(m.get("content"), str)][-_REPEAT_LOOKBACK:]
+    prev = mine[-1] if mine else ""
+    if (len(text) >= 20 and prev
+            and difflib.SequenceMatcher(None, prev.strip(), text.strip()).ratio() > 0.9):
+        return True
+    new = _letters_only(text)
+    if len(new) < _REPEAT_SPAN_MIN_LETTERS:
+        return False
+    for old in mine:
+        old = _letters_only(old)
+        if len(old) < _REPEAT_SPAN_MIN_LETTERS:
+            continue
+        match = difflib.SequenceMatcher(None, new, old, autojunk=False).find_longest_match(
+            0, len(new), 0, len(old))
+        if match.size >= _REPEAT_SPAN_MIN_LETTERS:
+            return True
+    return False
 
 
 def _with_repeat_retry_note(messages, note=_REPEAT_RETRY_NOTE):
@@ -3276,6 +3308,9 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
                 if kept:
                     print(f"[Amadeus] {label}: kept the part before the repetition loop")
                     return kept
+            if attempt == 2 and isinstance(exc, _RepeatedPlainReply) and exc.text:
+                print(f"[Amadeus] {label}: kept the second line although it repeats an earlier one")
+                return exc.text
             if raise_unusable and attempt == 2:
                 raise
             retry_note = (_REPEAT_RETRY_NOTE if isinstance(exc, _RepeatedPlainReply)

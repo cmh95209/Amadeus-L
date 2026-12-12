@@ -179,7 +179,13 @@ text labels. With consent, ChatGPT attachment reactions can also use media previ
 
 The history planner sizes summary storage from the connection's input capacity
 and accounts for fixed instructions, closeness, tools and the recall reserve.
-Verbatim history starts after the saved summary's coverage. A larger budget gives
+Verbatim history starts after the saved summary's coverage. The planner counts the
+always-sent parts first, then chat lines lazily from the newest, so a long chat's old
+lines are never counted and each reply's tokenizer budget goes to what is sent. A
+summary squeezed below its cap is cut in `SUMMARY_RENDER_STEP` steps so small changes
+in room keep the same leading message. Connections without a token counter scale the
+character guess by a ratio learned from earlier replies (`token_calibration.py`).
+A larger budget gives
 new exchanges more room and preserves the same summary. Unpinned pictures and
 incoming text above `STEADY_USER_TEXT_TOKENS` (512) can displace extra exchanges
 from the current prompt. Those exchanges can return verbatim on a later turn.
@@ -252,6 +258,7 @@ memory data in an issue, log paste or test fixture.
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
+| `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `data/token_ratios.json` |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
 | `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels, background usage limits and bounded cloud triage |
 | `origin_guard.py` | browser origin, host and route checks |
@@ -471,7 +478,7 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
 |---|---|
 | what she says / reply format / a guard or retry | `chat.py` (search the section banners) |
 | what goes into her prompt, and in what order | `chat._ordered_prompt`, `memory.build_prompt_messages` |
-| context window, history budgets and recall | `context_window.py`, `memory.py`, `moment_recall.py`, `transcript_vector_index.py` |
+| context window, history budgets and recall | `context_window.py`, `token_calibration.py`, `memory.py`, `moment_recall.py`, `transcript_vector_index.py` |
 | her personality or speaking rules | `backend/data/personality.default.txt`, `ja_voice.py` |
 | a new setting | reader in `memory.py` (or its own module), route in `api.py`, UI in `App.tsx` + `api.ts`, text in `lang/*.json` |
 | a new model provider | `providers.py`, `llm.py` |

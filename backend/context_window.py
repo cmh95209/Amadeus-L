@@ -15,6 +15,8 @@ from urllib.parse import quote, urlsplit
 import requests
 
 import client_context
+import timing
+import token_calibration
 
 
 # TUNABLES
@@ -22,6 +24,8 @@ VERBATIM_SHARE = 0.85
 SUMMARY_SHARE = 0.15
 SUMMARY_MAX_TOKENS = 4096
 STEADY_USER_TEXT_TOKENS = 512   # current user text above this size only pressures this turn
+SUMMARY_RENDER_STEP = 128       # a summary squeezed below its cap is cut in steps of this size,
+                                # so small changes in room keep the same text (prompt reuse)
 DEFAULT_TOTAL_CAP_CLOUD = 65536
 DEFAULT_TOTAL_CAP_LOCAL = 16384
 LOCAL_WINDOW_FALLBACK = 8192
@@ -33,7 +37,7 @@ METADATA_TIMEOUT = (1, 2)
 LOCAL_METADATA_RETRY = 5
 TOKENIZE_TIMEOUT = 0.2
 TOKENIZE_BUDGET_SECONDS = 1.0
-TOKEN_COUNT_CACHE_SIZE = 1024
+TOKEN_COUNT_CACHE_SIZE = 8192  # exact counts kept across replies (about 1 MB)
 # Budget one token per two ASCII characters, including punctuation (ordinary
 # English and Malay prose pack more per token). Allow two per non-ASCII code
 # point for split CJK characters, accents and Indic letters/combining marks.
@@ -452,8 +456,30 @@ class _LocalTokenizer:
         return _estimate_text(text)
 
 
+def _guess_parts(text):
+    """The character guess split into (ASCII part, non-ASCII part)."""
+    ascii_chars = len(text) if text.isascii() else sum(ch.isascii() for ch in text)
+    return (math.ceil(ascii_chars / ASCII_CHARS_PER_TOKEN),
+            (len(text) - ascii_chars) * NON_ASCII_TOKENS_PER_CHAR)
+
+
+class _CalibratedEstimate:
+    """For connections with no counter: the character guess with its non-ASCII
+    part scaled by what this model really reported on earlier replies
+    (token_calibration). ASCII keeps the plain, safe guess."""
+
+    def __init__(self, ratio):
+        self.ratio = ratio
+
+    def count(self, text):
+        if not text:
+            return 0
+        ascii_part, other = _guess_parts(text)
+        return ascii_part + math.ceil(other * self.ratio)
+
+
 def count_text(text, encoding=None):
-    if isinstance(encoding, _LocalTokenizer):
+    if isinstance(encoding, (_LocalTokenizer, _CalibratedEstimate)):
         return encoding.count(text)
     return len(encoding.encode_ordinary(text)) if encoding is not None else _estimate_text(text)
 
@@ -471,7 +497,8 @@ def _part_cost(part, encoding):
         frame = getattr(part, "is_video_frame", False)
         if frame:
             return (OPENAI_VIDEO_FRAME_TOKENS if encoding is not None
-                    and not isinstance(encoding, _LocalTokenizer) else VIDEO_FRAME_TOKENS)
+                    and not isinstance(encoding, (_LocalTokenizer, _CalibratedEstimate))
+                    else VIDEO_FRAME_TOKENS)
         return IMAGE_TOKENS
     if part.get("type") == "video_url":
         return _positive(getattr(part, "context_tokens", None)) or UNKNOWN_VIDEO_TOKENS
@@ -722,9 +749,39 @@ def _picture_note_cost(content, notes, encoding):
     return max(0, count_text(content, encoding) - count_text(steady.rstrip(), encoding))
 
 
+class _LazyCosts(dict):
+    """Costs counted on first use: a long chat's old lines are never counted."""
+
+    def __init__(self, cost):
+        super().__init__()
+        self._cost = cost
+
+    def __missing__(self, key):
+        value = self[key] = self._cost(key)
+        return value
+
+
+def _newest_total(targets, exchange_costs, limit):
+    """Sum exchange costs from the newest, stopping once the total passes `limit`
+    (enough to compare with `limit`, without counting the whole chat)."""
+    total = 0
+    for exchange in reversed(targets):
+        total += exchange_costs[exchange]
+        if total > limit:
+            break
+    return total
+
+
 def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builtin=False):
-    """Fit the complete call and return its exact stored-message coverage."""
+    """Fit the complete call and return its exact stored-message coverage.
+
+    The parts always sent (instructions, the current turn, notes after it) are
+    counted first, while this plan's tokenizer budget is fresh. Chat lines are
+    counted lazily from the newest and only as far as the plan looks, so a
+    long chat's old lines cost nothing and the lines that are sent get exact
+    counts."""
     costs = {}
+    desk_costs = {}
     groups = {}
     schema_cost = 0
     has_desk_parts = False
@@ -732,16 +789,16 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
         schema_cost = count_text(json.dumps(schema, ensure_ascii=False), encoding) + MESSAGE_FRAMING
     fixed = REQUEST_FRAMING + schema_cost
     for i, message in enumerate(messages):
-        costs[i] = message_cost(message, encoding)
         exchange = message.get("_window_exchange")
         if exchange is None:
+            costs[i] = message_cost(message, encoding)
             fixed += costs[i]
         else:
             groups.setdefault(exchange, []).append(i)
             desk_parts = message.get("_window_desk_parts") or ()
             if desk_parts:
                 cost = sum(_part_cost(part, encoding) for part in desk_parts)
-                costs[i] -= cost
+                desk_costs[i] = cost
                 fixed += cost
                 has_desk_parts = True
     if has_desk_parts:
@@ -780,21 +837,27 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     steady_fixed = REQUEST_FRAMING + schema_cost + message_cost(
         {"content": lead.get("_window_steady_content", lead.get("content", ""))}, steady_encoding)
     steady_room = max(0, ceiling - steady_fixed - reserve)
-    wire_costs = {exchange: sum(costs[i] for i in indices) for exchange, indices in groups.items()}
-    steady_costs = {
-        exchange: sum(message_cost({"content": messages[i]["_window_steady_content"]}, steady_encoding)
-                      if "_window_steady_content" in messages[i] else costs[i]
-                      for i in indices)
-        for exchange, indices in groups.items()
-    }
+
+    def wire_cost(i):
+        if i not in costs:
+            costs[i] = message_cost(messages[i], encoding) - desk_costs.get(i, 0)
+        return costs[i]
+
+    def steady_cost(i):
+        if "_window_steady_content" in messages[i]:
+            return message_cost({"content": messages[i]["_window_steady_content"]}, steady_encoding)
+        return wire_cost(i)
+
+    wire_costs = _LazyCosts(lambda exchange: sum(wire_cost(i) for i in groups[exchange]))
+    steady_costs = _LazyCosts(lambda exchange: sum(steady_cost(i) for i in groups[exchange]))
     summary_cap = min(SUMMARY_MAX_TOKENS, int(ceiling * SUMMARY_SHARE))
     steady_verbatim = min(max(0, steady_room - summary_cap), int(steady_room * VERBATIM_SHARE))
     planned = 0
-    wire_total = sum(wire_costs.values())
     if owner.summary is not None:
         normal_room = max(0, room - reserve + _turn_only_history_pressure(messages, encoding))
-        steady_overflow = sum(steady_costs.values()) > steady_room
-        if steady_overflow or wire_total > normal_room or getattr(owner.summary, "visible", False):
+        steady_overflow = _newest_total(targets, steady_costs, steady_room) > steady_room
+        if (steady_overflow or _newest_total(targets, wire_costs, normal_room) > normal_room
+                or getattr(owner.summary, "visible", False)):
             normal_verbatim = max(0, normal_room - summary_cap)
             required = suffix(normal_verbatim, wire_costs)
             headroom = suffix(int(normal_verbatim * (1 - VERBATIM_HEADROOM)), wire_costs)
@@ -804,8 +867,11 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             planned = owner.summary.batch_cutoff(targets, required, headroom)
     render_cap = 0
     cutoff = 0
-    if planned or wire_total > history_room or getattr(owner.summary, "visible", False):
+    if (planned or _newest_total(targets, wire_costs, history_room) > history_room
+            or getattr(owner.summary, "visible", False)):
         render_cap = min(summary_cap, history_room)
+        if render_cap < summary_cap and render_cap > SUMMARY_RENDER_STEP:
+            render_cap -= render_cap % SUMMARY_RENDER_STEP
         cutoff = max(planned, suffix(history_room - render_cap, wire_costs))
     summary = ""
     if owner.summary is not None:
@@ -861,4 +927,64 @@ def encoding_for(client):
         expiry, props, _ = _metadata.get(_local_metadata_key(base, model), (0, None, None))
     if expiry > time.monotonic() and _local_context(props):
         return _LocalTokenizer(_server_root(base), (model, expiry))
-    return None
+    return _calibrated(base, model)
+
+
+def _calibrated(base, model):
+    ratio = token_calibration.ratio(base, model)
+    return _CalibratedEstimate(ratio) if ratio else None
+
+
+def learns_from_replies(encoding):
+    """True when this plan used the character guess (no exact counter)."""
+    return encoding is None or isinstance(encoding, _CalibratedEstimate)
+
+
+def _text_only(message):
+    content = message.get("content")
+    return not isinstance(content, list) or all(
+        isinstance(part, dict) and part.get("type") == "text" for part in content)
+
+
+def reply_reports_mark():
+    """How many model-call reports this thread holds before a reply call."""
+    return len(getattr(timing._local, "reports", None) or ())
+
+
+def learn_from_reports(client, wire, schema, mark):
+    """After a reply call on a connection without a token counter: learn from
+    the prompt tokens the service reported for it (timing's per-thread call
+    reports). Best effort: never fails the reply."""
+    try:
+        reports = getattr(timing._local, "reports", None) or []
+        new = reports[mark:] if len(reports) >= mark else reports
+        cloud = [r for r in new if r.get("kind") == "cloud" and r.get("prompt")]
+        # Exactly one call: a reply that made several (a retry with other
+        # settings) cannot say which prompt the count belongs to.
+        if len(cloud) == 1:
+            learn_from_reply(client, wire, schema, cloud[0]["prompt"])
+    except Exception:  # noqa: BLE001 - learning is optional
+        pass
+
+
+def learn_from_reply(client, wire, schema, real_prompt_tokens):
+    """Teach token_calibration from one text-only reply: the plain character
+    guess for what was sent against the prompt tokens the service reported."""
+    if not real_prompt_tokens or not wire or not all(
+            isinstance(m, dict) and _text_only(m) for m in wire):
+        return
+    guess = REQUEST_FRAMING + sum(message_cost(m) for m in wire)
+    texts = [json.dumps(schema, ensure_ascii=False)] if schema else []
+    if schema:
+        guess += count_text(texts[0]) + MESSAGE_FRAMING
+    for message in wire:
+        content = message.get("content")
+        texts.extend(part.get("text") or "" for part in content) if isinstance(content, list) \
+            else texts.append(str(content or ""))
+        fields = {k: v for k, v in message.items() if k not in ("content", "role")}
+        if fields:
+            texts.append(json.dumps(fields, ensure_ascii=False))
+    other = sum(_guess_parts(text)[1] for text in texts)
+    base = str(getattr(client, "openai_api_base", None) or "")
+    model = str(getattr(client, "model_name", "") or "").strip().lower()
+    token_calibration.record(base, model, guess - other, other, real_prompt_tokens)

@@ -3024,7 +3024,11 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     if not builtin and prompt_reuse.needs_append_only(
             str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
         wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
+    reports_before = context_window.reply_reports_mark()
     reply = _invoke_reply_model(client, wire, abort_check=abort_check)
+    if context_window.learns_from_replies(encoding):
+        context_window.learn_from_reports(core, wire, options.get("tools") or options.get("response_format"),
+                                          reports_before)
     reply_jobs.remaining()
     owner.last_history = history
     return reply

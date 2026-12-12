@@ -35,3 +35,14 @@ def _no_voice_lines_pending():
     _clear_voice_lines()
     yield
     _clear_voice_lines()
+
+
+@pytest.fixture(autouse=True)
+def _token_ratios_in_temp(monkeypatch, tmp_path):
+    """Learned cloud token ratios (token_calibration) go to a temp file, never
+    the real data folder, and start empty in every test."""
+    import token_calibration
+    monkeypatch.setattr(token_calibration, "PATH", str(tmp_path / "token_ratios.json"))
+    token_calibration.forget()
+    yield
+    token_calibration.forget()

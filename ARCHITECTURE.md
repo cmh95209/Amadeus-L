@@ -169,8 +169,7 @@ so providers can reuse (and discount) the start of the prompt:
    `stats.record_trust_peak`; never a tier she has not reached), feelings,
    concerns, character book (when asked),
    long-term memory (`cm_bridge.fetch_memory_block`), search results from old
-   chats, lookup and picture index, self-awareness when there is something to
-   report or the user asks, then time and situation.
+   chats, lookup and picture index, then time and situation.
    - Built-in model or any cloud provider: placed after the newest user message
      as one "RIGHT NOW" note (`chat._right_now_note`; sent as a **user** message
      to cloud providers by `llm._right_now_note_as_user`).
@@ -178,6 +177,13 @@ so providers can reuse (and discount) the start of the prompt:
      chat after the message it answered (`prompt_reuse.py`; NInfer reuses only
      a whole earlier request); closeness stays in the fixed part there.
    - The user's other local or LAN servers: inside the fixed system message.
+4. **Self-awareness notes and cards** (when there is something to report or the
+   user asks) always come LAST, after the newest user message, and never change
+   the fixed part: inside the RIGHT NOW note before the language reminder (order
+   B), as their own RIGHT NOW note after a greeting's arrival line, or appended
+   to the newest user message on order A servers (`chat._place_awareness`). Their
+   room is kept free while planning (`chat._plan_with_awareness`,
+   `context_window.plan_history(extra=...)`): only the oldest chat lines give way.
 
 Pictures are added after building (`attachments.with_pictures`). Stored history uses
 text labels. With consent, ChatGPT attachment reactions can also use media previews.
@@ -276,9 +282,9 @@ memory data in an issue, log paste or test fixture.
 | `cm_bridge.py` | backend calls to the memory sidecar: `save_turn`, `learn_now`, `fetch_memory_block` |
 | `recall_diag.py` | privacy-safe per-reply recall diagnostics line (sidecar + chat-search IDs, scores, outcomes) |
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
-| `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule |
+| `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule; the self-awareness examples warm first, in one request |
 | `self_awareness.py` | cached self-card, curated release notes, local system and shared-life signals, and delivery tracking for generated replies and greetings |
-| `self_judge.py` | self-awareness question, capability, sensitivity and mention decisions, with the local embedder as the baseline and fallback |
+| `self_judge.py` | self-awareness question, capability, sensitivity and mention decisions as small results (value, confidence, source); one engine registry where the planned decision engine (Phase 1) plugs in, the local embedder stays the baseline and fallback |
 | `cross_tab.py` | what she knows about the user's other tabs (catch-up block, search block) |
 | `recall_policy.py` | tunables for single-rare-term direct recall, follow-up subject carry-over, and multi-scene transcript search |
 | `moment_recall.py` | scene boundaries, recall evidence, cadence and excerpt rendering |

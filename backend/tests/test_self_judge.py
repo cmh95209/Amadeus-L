@@ -14,23 +14,66 @@ class FallbackTests(unittest.TestCase):
                 patch.object(judge.meaning, "capability_request", return_value="web"), \
                 patch.object(judge.moment_recall, "sensitive_vector", return_value=True) as sensitive, \
                 patch.object(judge.meaning, "response_similarities", return_value=([0.7], None)):
-            self.assertEqual(judge.asks_about_self("Your system?", vector), "vital")
-            self.assertEqual(judge.capability_request("Can you look it up?", vector), "web")
-            self.assertTrue(judge.is_sensitive("I had a difficult day.", vector=vector))
-            self.assertTrue(judge.reply_mentions(["Your Gallery opened."], "開いたよ。", "It opened."))
-        family.assert_called_once_with("Your system?", vector=vector, allow_borderline=False)
+            self.assertEqual(judge.asks_about_self("Your system?", vector).value, "vital")
+            self.assertEqual(judge.capability_request("Can you look it up?", vector).value, "web")
+            self.assertTrue(judge.is_sensitive("I had a difficult day.", vector=vector).value)
+            mention = judge.reply_mentions(["Your Gallery opened."], "開いたよ。", "It opened.")
+            self.assertTrue(mention.value)
+        family.assert_called_once_with("Your system?", vector=vector)
         sensitive.assert_called_once_with(vector)
-        self.assertEqual([call.args[0] for call in broken.call_args_list],
-                         ["asks_about_self", "capability_request", "is_sensitive", "reply_mentions"])
+        self.assertEqual([call.args[:2] for call in broken.call_args_list],
+                         [("asks_about_self", "choice"), ("capability_request", "choice"),
+                          ("is_sensitive", "bool"), ("reply_mentions", "bool")])
 
-    def test_unknown_engine_answer_falls_back_but_false_is_authoritative(self):
-        custom = Mock(side_effect=[None, False])
+    def test_unknown_or_invalid_engine_answer_falls_back_but_a_judgement_is_authoritative(self):
+        custom = Mock(side_effect=[None, "self", judge.Judgement(False, 0.9, "engine")])
         with patch.object(judge, "ENGINE", "custom"), patch.dict(judge._ENGINES, custom=custom), \
                 patch.object(judge.meaning, "awareness_kind", return_value="self"), \
                 patch.object(judge.moment_recall, "sensitive_vector") as sensitive:
-            self.assertEqual(judge.asks_about_self("What can you do?", [1.0]), "self")
-            self.assertIs(judge.is_sensitive([1.0]), False)
+            self.assertEqual(judge.asks_about_self("What can you do?", [1.0]).value, "self")
+            self.assertEqual(judge.asks_about_self("What can you do?", [1.0]).source, "meaning")
+            answer = judge.is_sensitive("A calm day.", vector=[1.0])
+            self.assertEqual((answer.value, answer.confidence, answer.source), (False, 0.9, "engine"))
             sensitive.assert_not_called()
+
+
+class ResultShapeTests(unittest.TestCase):
+    def test_engine_gets_question_kind_state_and_options(self):
+        seen = []
+
+        def engine(question_id, kind, state, options):
+            seen.append((question_id, kind, state, options))
+            return judge.Judgement(options[-1] if kind == "choice" else True, 0.8, "engine")
+
+        with patch.object(judge, "ENGINE", "engine"), patch.dict(judge._ENGINES, engine=engine):
+            self.assertEqual(judge.asks_about_self("Who made you?").value, "none")
+            self.assertEqual(judge.capability_request("Read it aloud.").value, "none")
+            self.assertTrue(judge.reply_mentions(["A note."], "言ったよ。", "I said it.").value)
+        self.assertEqual(seen[0], ("asks_about_self", "choice", "Who made you?", ("self", "vital", "none")))
+        self.assertEqual(seen[1][3], (*judge.meaning.CAPABILITY_REQUESTS, "none"))
+        self.assertEqual(seen[2], ("reply_mentions", "bool",
+                                   {"note": ("A note.",), "reply": ("言ったよ。", "I said it.")}, ()))
+
+    def test_meaning_baseline_returns_value_confidence_and_source(self):
+        with patch.object(judge.meaning, "awareness_kind", return_value="self"), \
+                patch.object(judge.meaning, "awareness_scores", return_value=(0.81, 0.5, 0.4)):
+            answer = judge.asks_about_self("What can you do?", [1.0])
+        self.assertEqual((answer.value, answer.confidence, answer.source), ("self", 0.81, "meaning"))
+        with patch.object(judge.meaning, "awareness_kind", return_value=None), \
+                patch.object(judge.meaning, "awareness_scores", return_value=(0.3, 0.2, 0.7)):
+            answer = judge.asks_about_self("Nice weather.", [1.0])
+        self.assertEqual((answer.value, answer.confidence), ("none", 0.7))
+        with patch.object(judge.meaning, "capability_request", return_value="web"), \
+                patch.object(judge.meaning, "capability_match", return_value=("web", 1.3)):
+            self.assertEqual(judge.capability_request("Search it.", [1.0]).confidence, 1.0)
+
+    def test_cannot_judge_returns_none_and_value_of_reads_it(self):
+        with patch.object(judge.meaning, "cached_vector", return_value=None):
+            self.assertIsNone(judge.asks_about_self("What can you do?"))
+            self.assertIsNone(judge.capability_request("Read it aloud."))
+            self.assertIsNone(judge.is_sensitive("A sad day."))
+        self.assertIsNone(judge.value_of(None))
+        self.assertEqual(judge.value_of(judge.Judgement("self", 0.5)), "self")
 
 
 class MentionTests(unittest.TestCase):
@@ -45,18 +88,18 @@ class MentionTests(unittest.TestCase):
         second_note = "Search was added."
         with patch.object(judge.meaning, "request_vectors", return_value=(
                 [[1, 0], [0, 1], [-1, 0], [1, 1], [0, 1]], None)) as embed:
-            self.assertEqual(judge.reply_mentions_many([first_note, second_note], jp, translation),
-                             [True, False])
+            self.assertEqual([answer.value for answer in judge.reply_mentions_many(
+                [first_note, second_note], jp, translation)], [True, False])
         embed.assert_called_once_with(
             [jp, translation, "The gallery changed in 3.5.0.", "You can revisit photos.", second_note],
-            timeout=judge.AWARENESS_EMBED_WAIT_S, background=True)
+            timeout=judge.JUDGE_WAIT_S, background=True)
 
     def test_uses_one_reply_line_when_the_other_is_missing(self):
         for jp, translation in (("写真を見返せるよ。", ""), (" ", "You can revisit photos.")):
             with self.subTest(jp=jp, translation=translation), \
                     patch.object(judge.meaning, "request_vectors", return_value=(
                         [[1, 0], [1, 0]], None)) as embed:
-                self.assertTrue(judge.reply_mentions(["You can revisit photos."], jp, translation))
+                self.assertTrue(judge.reply_mentions(["You can revisit photos."], jp, translation).value)
                 self.assertEqual(embed.call_args.args[0], [jp.strip() or translation, "You can revisit photos."])
 
     def test_missing_reply_or_unavailable_embedder_returns_unknown(self):
@@ -67,7 +110,7 @@ class MentionTests(unittest.TestCase):
 
     def test_japanese_sentence_boundaries_are_independent_note_lines(self):
         with patch.object(judge.meaning, "response_similarities", return_value=([0.2, 0.58, 0.3], None)) as score:
-            self.assertTrue(judge.reply_mentions("声が戻った。新機能だよ！\n検索できます。", "新機能だね。", "A feature."))
+            self.assertTrue(judge.reply_mentions("声が戻った。新機能だよ！\n検索できます。", "新機能だね。", "A feature.").value)
         score.assert_called_once_with(["新機能だね。", "A feature."],
                                       ["声が戻った。", "新機能だよ！", "検索できます。"],
-                                      timeout=judge.AWARENESS_EMBED_WAIT_S)
+                                      timeout=judge.JUDGE_WAIT_S)

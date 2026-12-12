@@ -6,16 +6,18 @@ from contextvars import copy_context
 from datetime import datetime, timedelta
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
 import sys
 import tempfile
 from threading import Event
+import threading
 import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from weakref import ref
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -27,6 +29,8 @@ import self_judge
 from test_ceremony import _FreshAppTests
 
 QUESTION_VECTOR = awareness.question_vector
+REPLY_MENTIONS_MANY = self_judge.reply_mentions_many
+START_JUDGMENT = awareness._start_judgment
 SHA_A, SHA_B, SHA_C = "a" * 40, "b" * 40, "c" * 40
 SYSTEM_NOTE = "Around 11 Dec at 12:00, your system received a small maintenance update."
 BOUNDARY = re.compile(
@@ -58,11 +62,12 @@ class DefinitionTests(unittest.TestCase):
 
     def test_self_card_is_a_fixed_identity_anchor(self):
         self.assertEqual(hashlib.sha256(awareness.SELF_CARD.encode()).hexdigest(),
-                         "1e5ed637211d46ace9093a4aa4bff2fbf0586849f6f800db68745f02a715b841")
+                         "aee5ca5dd0959be18ebe904e8209ee9b727ff4976c60ccf3064e699606fc1a0e")
         self.assertIsNone(re.search(r"\d|Gemini|Gemma|Claude|GPT|Qwen|Llama|offline|"
                                     r"January|February|December", awareness.SELF_CARD, re.I))
-        self.assertIn("Only say you performed an action if a tool result or your notes "
-                      "in this reply show it.", awareness.SELF_CARD)
+        # The notes now sit under the RIGHT NOW label at the end of the prompt.
+        self.assertIn("Only say you performed an action if a tool result or your RIGHT NOW "
+                      "notes show it.", awareness.SELF_CARD)
 
     def test_capabilities_with_effects_have_receipts(self):
         ids = set()
@@ -160,8 +165,15 @@ class StateTests(unittest.TestCase):
         self.override(awareness, "_SIGNALS", new={})
         self.override(awareness, "_FAILED_PATHS", new=set())
         self.override(awareness, "_UNSAVED_ACKS", new=set())
+        self.override(awareness, "_SET_ASIDE", new={})
         self.override(awareness, "_vitals", new=self.current_vitals)
-        self.override(awareness, "can_judge", return_value=False)
+        # A delivered note is told only when the reply said it. Here the
+        # stand-in judge answers at once with `self.said` (True = mentioned).
+        self.said = True
+        self.override(awareness, "can_judge", return_value=True)
+        self.override(awareness, "_start_judgment", new=awareness._judge_offers)
+        self.override(self_judge, "reply_mentions_many", new=lambda notes, *_, **__: [
+            None if self.said is None else self_judge.Judgement(self.said, 1.0) for _ in notes])
         self.override(awareness.store, "PATH_TO_CEREMONY_STATE",
                       new=str(Path(directory.name) / "ceremony_state.txt"))
         self.override(awareness.update_check, "_on_main_or_packaged", return_value=True)
@@ -686,6 +698,64 @@ class StateTests(unittest.TestCase):
                 self.assertEqual(self.state()["seen_milestones"], ["7d", "30d"])
                 self.assertEqual(self.state()["seen_release"], "3.5.0")
 
+    def test_corrupt_reseed_keeps_untold_highlights_from_a_readable_bad_file(self):
+        self.version = "3.5.0"
+        first = self.row(self.now - timedelta(days=40))
+        self.turn({"reply_to": first})
+        tampered = self.state()
+        untold = awareness._add(tampered, "upgrade", "Your system gained a Gallery.", self.now,
+                                release_highlight=True)
+        untold["offers"] = [{"reply_to": 3}]
+        expired = awareness._add(tampered, "upgrade", "An expired highlight.", self.now,
+                                 expires=self.now - timedelta(minutes=1), release_highlight=True)
+        voice = awareness._add(tampered, "voice", "An old voice outage.", self.now, urgent=True)
+        voice.update(channel="voice", before="enabled", after="offline")
+        tampered["processor_ids"] = []  # makes the whole file invalid
+        self.path.write_text(json.dumps(tampered), encoding="utf-8")
+        with self.assertLogs(awareness.__name__, "WARNING"):
+            self.turn()
+        kept, = self.state()["pending_deltas"]
+        self.assertEqual((kept["id"], kept["text"], kept["offers"]),
+                         (untold["id"], untold["text"], [{"reply_to": 3}]))
+        self.assertNotIn(expired["id"], json.dumps(self.state()))
+        self.assertEqual(self.state()["seen_release"], "3.5.0")
+
+    def test_corrupt_reseed_ignores_an_older_bad_file_and_ids_already_journaled(self):
+        self.version = "3.5.0"
+        first = self.row(self.now - timedelta(days=40))
+        self.turn({"reply_to": first})
+        old = self.state()
+        told = awareness._add(old, "upgrade", "An old highlight told long ago.", self.now,
+                              release_highlight=True)
+        bad = self.path.with_suffix(".json.bad")
+        bad.write_text(json.dumps(old), encoding="utf-8")
+        # A corrupt file that cannot be set aside: the older .json.bad is not read.
+        self.path.write_text("{", encoding="utf-8")
+        real_replace = os.replace
+
+        def replace(source, target):
+            if str(target).endswith(".json.bad"):
+                raise OSError("in use")
+            return real_replace(source, target)
+
+        with patch.object(awareness.os, "replace", side_effect=replace), \
+                self.assertLogs(awareness.__name__, "WARNING"):
+            self.turn()
+        self.assertNotIn(told["id"], json.dumps(self.state()))
+        # A file this load sets aside: an id its journal already has is skipped.
+        tampered = self.state()
+        again = awareness._add(tampered, "upgrade", "A highlight told before.", self.now,
+                               release_highlight=True)
+        fresh = awareness._add(tampered, "upgrade", "A highlight not told yet.", self.now,
+                               release_highlight=True)
+        tampered["journal"].append({**again, "delivered_on": {"reply_to": 2},
+                                    "delivered_at": self.now.isoformat(), "result": "told"})
+        tampered["processor_ids"] = []
+        self.path.write_text(json.dumps(tampered), encoding="utf-8")
+        self.turn()
+        self.assertEqual([item["id"] for item in self.state()["pending_deltas"]], [fresh["id"]])
+        self.assertEqual(awareness._SET_ASIDE, {})
+
     def test_hand_edited_state_with_invalid_fields_is_quarantined_and_reseeded(self):
         self.version = "3.5.0"
         first = self.row(self.now - timedelta(days=40))
@@ -717,7 +787,9 @@ class StateTests(unittest.TestCase):
                 self.assertEqual(self.state()["seen_release"], "3.5.0")
                 self.assertEqual(self.state()["seen_milestones"], ["7d", "30d"])
 
-    def test_acknowledgement_preserves_write_error_when_cache_entry_is_missing(self):
+    def test_acknowledgement_keeps_offer_and_verdict_in_memory_when_cache_entry_is_missing(self):
+        # Every ordinary offer now has a judge, so a failed write is logged
+        # and kept in memory instead of failing the committed reply.
         self.turn()
         self.commit = SHA_B
         primary_error = PermissionError("state file could not be replaced")
@@ -730,10 +802,9 @@ class StateTests(unittest.TestCase):
         def commit_then_fail():
             note = self.prepare()
             self.assertTrue(note.token)
-            with patch.object(awareness, "_write", side_effect=fail_write):
-                with self.assertRaises(PermissionError) as caught:
-                    awareness.acknowledge.__wrapped__(note.token, {"greeting_group": 55})
-            self.assertIs(caught.exception, primary_error)
+            with patch.object(awareness, "_write", side_effect=fail_write) as write:
+                awareness.acknowledge.__wrapped__(note.token, {"greeting_group": 55})
+            self.assertEqual(write.call_count, 2)
 
         commit_then_fail()
         self.assertIn(self.path, awareness._UNSAVED_ACKS)
@@ -867,6 +938,11 @@ class _AwarenessAppTests(_FreshAppTests):
         self.override(awareness, "_SIGNALS", new={})
         self.override(awareness, "_FAILED_PATHS", new=set())
         self.override(awareness, "_UNSAVED_ACKS", new=set())
+        self.override(awareness, "_SET_ASIDE", new={})
+
+    def assertJudgeBudget(self, timeout):
+        self.assertGreater(timeout, 0)
+        self.assertLessEqual(timeout, self_judge.JUDGE_WAIT_S)
 
 
 class StatusAndPromptTests(_AwarenessAppTests):
@@ -1003,7 +1079,10 @@ class StatusAndPromptTests(_AwarenessAppTests):
                 self.assertEqual(SYSTEM_NOTE in system, expected)
                 self.assertEqual(prepare.called, expected)
                 if expected:
-                    self.assertLess(system.index(SYSTEM_NOTE), system.index(timing["content"]))
+                    # The note is the end of the prompt, after the timing block.
+                    self.assertGreater(system.index(SYSTEM_NOTE), system.index(timing["content"]))
+                    self.assertIn(SYSTEM_NOTE, wire[-1][-1]["content"])
+                    self.assertNotIn(SYSTEM_NOTE, wire[-1][0]["content"])
         acknowledge.assert_called_once_with("delivery-token", {"greeting_group": 10}, jps, eng)
         mode = "greeting"
         self.override(store, "compute_greeting_situation", return_value={"situation": "continuous"})
@@ -1035,9 +1114,8 @@ class StatusAndPromptTests(_AwarenessAppTests):
         broken = SimpleNamespace(resolve=lambda: object())
         request = chat._ReplyAwareness(SimpleNamespace(), 1, "", False)
         self.assertEqual(request.resolve().text, "")
-        self.assertIs(chat._fit_awareness(history, messages, (0, broken), 100, None, None), history)
-        self.assertIs(chat._add_awareness_to_history(history, messages, (0, broken),
-                                                      100, None, None, SYSTEM_NOTE), history)
+        self.assertIs(chat._plan_with_awareness(history, messages, None, 100, None, None, False,
+                                                (("right_now", ""), broken), {}), history)
 
 
 class DeliveryOverlapTests(_AwarenessAppTests):
@@ -1066,6 +1144,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.search_text = ""
         self.last_diagnostic = None
         self.last_plan = None
+        self.said = True
         plan_history = chat.context_window.plan_history
 
         def plan(messages, owner, ceiling, **kwargs):
@@ -1077,7 +1156,12 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 (awareness, "_now", lambda: self.now),
                 (awareness, "_STARTED", self.now - timedelta(hours=1)),
                 (awareness, "_version_snapshot", lambda: (self.version, self.commit)),
-                (awareness, "can_judge", lambda: False),
+                # Delivered notes are judged at once: `self.said` (True = the
+                # reply mentioned it, None = the judge could not answer).
+                (awareness, "can_judge", lambda: True),
+                (awareness, "_start_judgment", awareness._judge_offers),
+                (self_judge, "reply_mentions_many", lambda notes, *_, **__: [
+                    None if self.said is None else self_judge.Judgement(self.said, 1.0) for _ in notes]),
                 (awareness, "question_vector", lambda _text: None),
                 (awareness, "_vitals", lambda signals, web: {
                     "primary": "Gemma", "background": None, "voice": "enabled",
@@ -1086,7 +1170,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 (awareness.meaning, "available", lambda: self.meaning_enabled),
                 (awareness.meaning, "cached_vector", lambda text: self.vectors.get(text)),
                 (awareness.meaning, "awareness_kind",
-                 lambda text, *, vector, allow_borderline: "self" if vector == [1.0] else None),
+                 lambda text, *, vector: "self" if vector == [1.0] else None),
                 (awareness.meaning, "capability_request", lambda *a, **k: None),
                 (self_judge.moment_recall, "sensitive_vector", lambda *_: False),
                 (chat, "_reply_llm", lambda **_: self.model),
@@ -1199,51 +1283,101 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         queued = []
         self.override(awareness, "can_judge", return_value=True)
         self.override(awareness, "_start_judgment", new=lambda *args: queued.append(args))
+        self.override(self_judge, "reply_mentions_many", new=REPLY_MENTIONS_MANY)
         if scores is not None:
             self.override(awareness.meaning, "response_similarities", side_effect=scores)
         return queued
 
-    def test_local_plan_uses_measured_japanese_history_for_both_awareness_layouts(self):
+    def test_note_fits_a_long_japanese_history_with_every_counter(self):
+        # Live 2026-12-12 (built-in, ceiling 13.8k): the sent pieces were never
+        # measured, the 2-tokens-per-character estimate said 21-25k against a
+        # real 8.3k, and the note never fitted. Room is now kept for the note
+        # with the planner's own counter, so it fits whatever counter is used.
         self.pend_update()
         chat, window = self.chat, self.chat.context_window
+        ceiling = 13800
+        lines = ["今日は駅前のカフェで少し休んだよ。", "そうなの？ゆっくりできた？",
+                 "うん、新しいケーキを試したの。", "いいわね、また話を聞かせて。"]
+        history = []
+        for index in range(1500):
+            for role, offset in (("user", 0), ("assistant", 1)):
+                history.append({"role": role, "content": lines[(2 * index + offset) % 4],
+                                "_window_exchange": index, "_window_ids": (2 * index + offset + 1,)})
+        history.append({"role": "user", "content": "次の話です。", "_window_ids": (3001,)})
+
+        def real_count(text):
+            return max(1, int(len(text) * 0.8))  # ~2.5x below the estimate for Japanese
+
+        def tokenize(_url, *, json, **_kwargs):
+            return SimpleNamespace(raise_for_status=lambda: None,
+                                   json=lambda: {"tokens": list(range(real_count(json["content"])))})
+
+        offline = SimpleNamespace(side_effect=window.requests.ConnectionError("no server"))
+        cloud = SimpleNamespace(encode_ordinary=lambda text: list(range(real_count(text))))
+        counters = {
+            "local, counts unknown (estimate)": ("local", offline),
+            "local, measured": ("local", SimpleNamespace(side_effect=tokenize)),
+            "cloud, no tokenizer (estimate)": (None, None),
+            "cloud, tokenizer": (cloud, None),
+        }
 
         @awareness.delivery_turn
-        def check(right_now, roomy):
+        def check(encoding, right_now):
             note = awareness.prepare_prompt(conversation=self.conv, group={}, timeout=400,
                                             web=False, reserve=False)
             self.assertEqual(len(note.event_ids), 1)
-            draft = window.HistoryDraft(self.conv, [
-                {"role": "user", "content": "古い対話の内容です。" * 600, "_window_exchange": "old"},
-                {"role": "assistant", "content": "その話を覚えています。" * 600, "_window_exchange": "old"},
-                {"role": "user", "content": "次の話です。"},
-            ], None)
+            draft = window.HistoryDraft(self.conv, [dict(m) for m in history], None)
             request = chat._ReplyAwareness(draft, self.conv, "次の話です。", False, note=note)
             messages = chat._ordered_prompt(chat._PLAIN_RULES_JA, chat.NO_WEB_BLOCK, [
                 {"role": "system", "_window_awareness": request}, self.timing,
             ], draft, right_now=right_now)
-            tokenizer = window._LocalTokenizer("http://tokenizer.test", "local")
-            with patch.object(window, "_token_counts", new=OrderedDict()), \
-                    patch.object(window.requests, "post", side_effect=lambda _url, *, json, **_: SimpleNamespace(
-                        raise_for_status=lambda: None,
-                        json=lambda: {"tokens": list(range(max(1, len(json["content"]) // 8)))})) as tokenize:
-                history = window.plan_history(messages, draft, 6000, encoding=tokenizer, builtin=True)
-                self.assertGreater(sum(window.message_cost(m) for m in history.messages), 6000)
-                self.assertLess(history.token_cost, 6000)
-                window._token_counts.clear()
-                requests = tokenize.call_count
-                message = messages[-1] if right_now else messages[0]
-                ceiling = history.token_cost + (window.byte_tokens(note.text) + 16 if roomy else 0)
-                fitted = chat._fit_awareness(history, messages, message["_window_awareness"],
-                                             ceiling, None, tokenizer)
-                self.assertEqual(tokenize.call_count, requests)
-            self.assertEqual(fitted is not history, roomy)
-            self.assertEqual(bool(awareness._signals(awareness.setting_path()).lease), roomy)
-            self.assertEqual(any(note.text in m["content"] for m in fitted.messages), roomy)
+            slot = messages[0]["_window_awareness"]
+            recorded = {}
+            first = window.plan_history(chat._with_renderers(messages, chat._recorder(recorded)),
+                                        draft, ceiling, encoding=encoding, builtin=True)
+            planned = chat._plan_with_awareness(first, messages, draft, ceiling, None, encoding,
+                                                True, slot, recorded)
+            self.assertIn(note.text, planned.messages[-1]["content"])
+            self.assertNotIn(note.text, planned.messages[0]["content"])
+            self.assertEqual(planned.messages[0], first.messages[0])
+            self.assertTrue(request.note.token)
+            self.assertLessEqual(len(planned.verbatim_message_ids), len(first.verbatim_message_ids))
+            self.assertIn(3001, planned.verbatim_message_ids)
+            check_encoding = (window._LocalTokenizer("http://tokenizer.test", "local")
+                              if isinstance(encoding, window._LocalTokenizer) else encoding)
+            with patch.object(window, "_token_counts", new=OrderedDict()):
+                total = window.REQUEST_FRAMING + sum(window.message_cost(m, check_encoding)
+                                                     for m in planned.messages)
+            self.assertLessEqual(total, ceiling)
 
-        for right_now in (False, True):
-            for roomy in (False, True):
-                with self.subTest(right_now=right_now, roomy=roomy):
-                    check(right_now, roomy)
+        for name, (kind, post) in counters.items():
+            for right_now in (True, False):
+                with self.subTest(counter=name, right_now=right_now), \
+                        patch.object(window, "_token_counts", new=OrderedDict()), \
+                        patch.object(window.requests, "post", **(vars(post) if post else {})), \
+                        patch.object(window, "TOKENIZE_BUDGET_SECONDS", 60):
+                    encoding = (window._LocalTokenizer("http://tokenizer.test", "local")
+                                if kind == "local" else kind)
+                    check(encoding, right_now)
+
+    def test_meaning_warm_up_with_a_ready_vector_warms_the_examples_within_the_reply(self):
+        # Right after a start the memory fetch already gives the message's
+        # vector, but the examples are not warm yet: fetch them now (bounded).
+        question = "What can you do in this application?"
+        self.meaning_enabled = False
+        self.vectors[question] = [1.0]
+        calls = []
+
+        def warm():
+            calls.append(question)
+            self.meaning_enabled = True
+            return True
+
+        with patch.object(awareness, "warm_examples", side_effect=warm), \
+                patch.object(awareness, "question_vector", side_effect=AssertionError):
+            self.direct_prompt(question)
+        self.assertEqual(calls, [question])
+        self.assertIn("Talk with the user across separate chats.", self.wire[-1][-1]["content"])
 
     def test_available_embedder_fills_a_missing_question_vector_with_bounded_wait(self):
         question = "What can you do in this application?"
@@ -1257,7 +1391,8 @@ class DeliveryOverlapTests(_AwarenessAppTests):
 
     def test_unavailable_embedder_never_waits_for_a_question_vector(self):
         self.meaning_enabled = False
-        with patch.object(awareness, "question_vector", side_effect=AssertionError) as fetch, \
+        with patch.object(awareness.meaning, "ENABLED", False), \
+                patch.object(awareness, "question_vector", side_effect=AssertionError) as fetch, \
                 patch.object(awareness.meaning, "_embed_vectors") as embed, \
                 patch.object(self.chat, "time", SimpleNamespace(monotonic=lambda: self.mono)):
             before = self.mono
@@ -1299,8 +1434,9 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.assertEqual(event["offers"], [{"reply_to": user_id}])
         self.assertEqual(self.state()["journal"], [])
         awareness._judge_offers(*queued.pop())
-        checked.assert_called_once_with([self.japanese, self.line], [event["text"]],
-                                        timeout=awareness.AWARENESS_EMBED_WAIT_S)
+        checked.assert_called_once()
+        self.assertEqual(checked.call_args.args, ([self.japanese, self.line], [event["text"]]))
+        self.assertJudgeBudget(checked.call_args.kwargs["timeout"])
         entry, = self.state()["journal"]
         self.assertEqual(entry["result"], "told")
         self.say("A new question")
@@ -1323,23 +1459,80 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.say("A question after the limit")
         self.assertNotIn("maintenance update", self.system())
 
-    def test_embedder_going_offline_before_judgment_counts_as_told(self):
+    def test_embedder_going_offline_before_judgment_counts_as_one_offer(self):
         self.pend_update()
         queued = self.queue_judges()
-        self.say("The embedder will go offline after this reply")
+        _, user_id, _, _ = self.say("The embedder will go offline after this reply")
         with patch.object(awareness, "can_judge", return_value=False), \
+                patch.object(awareness, "warm_for_judge", return_value=False) as warm, \
                 patch.object(awareness.meaning, "response_similarities") as embed:
             awareness._judge_offers(*queued.pop())
+        warm.assert_called_once()
+        self.assertJudgeBudget(warm.call_args.args[0])
         embed.assert_not_called()
-        self.assertEqual(self.state()["journal"][0]["result"], "told")
+        self.assertEqual(self.state()["journal"], [])
+        event, = self.state()["pending_deltas"]
+        self.assertEqual(event["offers"], [{"reply_to": user_id}])
 
-    def test_unknown_mention_verdict_counts_as_told(self):
+    def test_judge_shares_one_budget_and_holds_no_lock_while_waiting(self):
         self.pend_update()
-        queued = self.queue_judges(scores=[(None, "busy")])
-        self.say("A reply while the embedder is busy")
-        awareness._judge_offers(*queued.pop())
+        queued = self.queue_judges()
+        self.say("A reply right after a start")
+        clock = [500.0]
+        free = []
+
+        def warm(timeout):
+            self.assertEqual(timeout, self_judge.JUDGE_WAIT_S)
+            probe = threading.Thread(target=lambda: free.append(
+                awareness._LOCK.acquire(timeout=1) and (awareness._LOCK.release() or True)))
+            probe.start()
+            probe.join(2)
+            clock[0] += 4.0
+            return True
+
+        mentions = Mock(side_effect=lambda notes, *_a, **_k: [None for _ in notes])
+        with patch.object(awareness, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
+                patch.object(awareness, "can_judge", side_effect=[False, True]), \
+                patch.object(awareness, "warm_for_judge", side_effect=warm), \
+                patch.object(self_judge, "reply_mentions_many", new=mentions):
+            awareness._judge_offers(*queued.pop())
+        self.assertEqual(free, [True])
+        self.assertAlmostEqual(mentions.call_args.kwargs["timeout"], self_judge.JUDGE_WAIT_S - 4.0)
+
+    def test_failure_after_the_lease_releases_it_and_keeps_the_news(self):
+        self.pend_update()
+        seen = []
+        plan_with_awareness = self.chat._plan_with_awareness
+
+        def watch(*args):
+            result = plan_with_awareness(*args)
+            seen.append((awareness._signals(awareness.setting_path()).lease, args[7][1].note))
+            return result
+
+        self.override(self.chat, "_plan_with_awareness", new=watch)
+        with patch.object(self.chat, "_place_awareness", side_effect=RuntimeError("placement")), \
+                self.assertLogs(awareness.__name__, "WARNING"):
+            self.say("A reply whose note placement fails")
+        self.assertTrue(seen)
+        self.assertEqual(seen[-1], (None, awareness.PromptNote()))
+        self.assertNotIn("maintenance update", self.system())
+        event, = self.state()["pending_deltas"]
+        self.assertFalse(event.get("offers"))
+        self.say("The next reply")
+        self.assertIn("maintenance update", self.system())
+
+    def test_unknown_mention_verdict_counts_as_one_offer_then_drops_quietly(self):
+        self.pend_update()
+        queued = self.queue_judges(scores=[(None, "busy")] * awareness.MAX_OFFERS)
+        for turn in range(awareness.MAX_OFFERS):
+            self.say(f"A reply while the embedder is busy {turn}")
+            awareness._judge_offers(*queued.pop())
+            if turn < awareness.MAX_OFFERS - 1:
+                event, = self.state()["pending_deltas"]
+                self.assertEqual(len(event["offers"]), turn + 1)
+                self.assertEqual(self.state()["journal"], [])
         self.assertEqual(self.state()["pending_deltas"], [])
-        self.assertEqual(self.state()["journal"][0]["result"], "told")
+        self.assertEqual([e["result"] for e in self.state()["journal"]], ["offered_not_said"])
 
     def test_regenerated_reply_judges_again_without_counting_another_offer(self):
         self.pend_update()
@@ -1365,8 +1558,10 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         with patch.object(awareness.meaning, "_embed_vectors",
                           return_value=[[1, 0], [0, 1], [1, 1], [0, 1]]) as embed:
             awareness._judge_offers(*queued.pop())
-        embed.assert_called_once_with([self.japanese, self.line, *highlights], awareness.AWARENESS_EMBED_WAIT_S,
-                                      background=True, report_busy=True)
+        embed.assert_called_once()
+        self.assertEqual(embed.call_args.args[0], [self.japanese, self.line, *highlights])
+        self.assertJudgeBudget(embed.call_args.args[1])
+        self.assertEqual(embed.call_args.kwargs, {"background": True, "report_busy": True})
         self.assertEqual([e["text"] for e in self.state()["journal"]], highlights[:1])
         self.assertEqual([e["text"] for e in self.state()["pending_deltas"]], highlights[1:])
 
@@ -1423,6 +1618,8 @@ class DeliveryOverlapTests(_AwarenessAppTests):
     def test_judge_launches_daemon_with_copied_context(self):
         self.pend_update()
         self.override(awareness, "can_judge", return_value=True)
+        self.override(awareness, "_start_judgment", new=START_JUDGMENT)
+        self.override(self_judge, "reply_mentions_many", new=REPLY_MENTIONS_MANY)
         captured = {}
 
         def fake_thread(**kwargs):
@@ -1551,13 +1748,17 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.assertIn("maintenance update", self.system())
         self.assertEqual(len(self.state()["journal"]), 1)
 
-    def test_b11_greeting_delivers_update_and_keeps_arrival_last(self):
+    def test_b11_greeting_delivers_update_after_the_arrival_line(self):
         self.pend_update()
         self.mode = "greeting"
         _, assistant_id, _ = self.chat.generate_greeting(conversation_id=self.conv)
         self.assertIn("maintenance update", self.system())
-        self.assertNotIn(self.chat._RIGHT_NOW_LABEL, self.system())
-        self.assertEqual(self.wire[-1][-1]["role"], "user")
+        arrival, note = self.wire[-1][-2:]
+        self.assertEqual(arrival["role"], "user")
+        self.assertEqual(note["role"], "system")
+        self.assertTrue(note["content"].startswith(self.chat._RIGHT_NOW_LABEL))
+        self.assertIn("maintenance update", note["content"])
+        self.assertNotIn("maintenance update", self.wire[-1][0]["content"])
         self.assertEqual(self.state()["journal"][0]["delivered_on"], {"greeting_group": assistant_id})
         self.mode = "typed"
         self.say("The first typed turn after greeting")
@@ -1796,3 +1997,172 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.say("A reply that reaches the user")
         self.assertIn("maintenance update", self.system())
         self.assertEqual(len(self.state()["journal"]), 1)
+
+class WarmUpTests(unittest.TestCase):
+    """Meaning warm-up right after a start, with a local stand-in embedder."""
+
+    def setUp(self):
+        meaning = awareness.meaning
+        meaning.reset()
+        self.addCleanup(meaning.reset)
+        self.calls = []
+        self.own = set(meaning.SELF_AWARENESS_ASK)
+        self.vital = set(meaning.VITAL_SIGNS_ASK)
+
+    def vector(self, text):
+        if text in self.own or text.startswith("Q:"):
+            return [1.0, 0.0, 0.0]
+        return [0.0, 1.0, 0.0] if text in self.vital else [0.0, 0.0, 1.0]
+
+    def embed(self, texts, timeout, **_kwargs):
+        self.calls.append((list(texts), timeout))
+        return [self.vector(text) for text in texts]
+
+    def clock(self, per_text=0.0):
+        """A fake clock for meaning.py; the stand-in embedder costs `per_text`
+        seconds per text and gives up (None) when its timeout runs out."""
+        meaning = awareness.meaning
+        self.now, self.per_text = 1000.0, per_text
+        self.override_time = patch.object(meaning, "time", SimpleNamespace(
+            monotonic=lambda: self.now, sleep=lambda _s: None))
+        self.override_time.start()
+        self.addCleanup(self.override_time.stop)
+
+        def embed(texts, timeout, **_kwargs):
+            self.calls.append((list(texts), timeout))
+            cost = self.per_text * len(texts)
+            if cost > timeout:
+                self.now += timeout
+                return None
+            self.now += cost
+            return [self.vector(text) for text in texts]
+        return embed
+
+    def test_self_groups_come_first_in_chunks_and_stay_when_later_chunks_fail(self):
+        meaning = awareness.meaning
+        own = meaning._self_examples()
+        chunks = -(-len(own) // meaning.WARM_CHUNK)
+        results = iter([True] * chunks + [False])
+
+        def embed(texts, timeout, **kwargs):
+            self.calls.append((list(texts), timeout))
+            return [self.vector(t) for t in texts] if next(results, False) else None
+
+        with patch.object(meaning, "_embed", side_effect=embed):
+            self.assertFalse(meaning._warm())
+        self.assertTrue(all(len(texts) <= meaning.WARM_CHUNK for texts, _ in self.calls))
+        self.assertEqual([t for texts, _ in self.calls[:chunks] for t in texts][:len(own)], own)
+        self.assertEqual(own[:len(meaning.SELF_AWARENESS_ASK)], list(meaning.SELF_AWARENESS_ASK))
+        self.assertTrue(meaning.self_ready())
+        self.assertFalse(meaning.available())
+        self.calls.clear()
+        with patch.object(meaning, "_embed", side_effect=self.embed):
+            self.assertTrue(meaning._warm())
+        self.assertTrue(all(len(texts) <= meaning.WARM_CHUNK for texts, _ in self.calls))
+        self.assertTrue(set(own).isdisjoint(text for texts, _ in self.calls for text in texts))
+        self.assertTrue(meaning.available())
+
+    def test_first_self_question_right_after_start_gets_a_card_answer(self):
+        meaning = awareness.meaning
+        question = "Q: what version are you on now?"
+        with patch.object(meaning, "_embed", side_effect=self.clock(per_text=0.001)):
+            vector = QUESTION_VECTOR(question)
+        self.assertEqual(vector, [1.0, 0.0, 0.0])
+        self.assertTrue(all(len(texts) <= meaning.WARM_CHUNK for texts, _ in self.calls))
+        self.assertEqual(self.calls[0][0][-1], question)
+        self.assertEqual(sum(texts.count(question) for texts, _ in self.calls), 1)
+        self.assertEqual(sorted(t for texts, _ in self.calls for t in texts if t != question),
+                         sorted(meaning._self_examples()))
+        self.assertTrue(all(timeout <= awareness.AWARENESS_EMBED_WAIT_S for _, timeout in self.calls))
+        self.assertTrue(meaning.self_ready())
+        self.assertEqual(self_judge.asks_about_self(question, vector).value, "self")
+
+    def test_slow_sidecar_keeps_the_budget_and_what_arrived(self):
+        meaning = awareness.meaning
+        per_text = 0.02   # one 16-text request = 0.32 s of a 1.5 s budget
+        embed = self.clock(per_text=per_text)
+        question = "Q: are your voice and memory working?"
+        with patch.object(meaning, "_embed", side_effect=embed):
+            start = self.now
+            vector = QUESTION_VECTOR(question)
+            self.assertLessEqual(self.now - start, awareness.AWARENESS_EMBED_WAIT_S + 1e-9)
+        self.assertIsNotNone(meaning.cached_vector(question))
+        self.assertIsNotNone(vector)
+        self.assertFalse(meaning.self_ready())
+        cached = [t for t in meaning._self_examples() if t in meaning._examples]
+        self.assertGreaterEqual(len(cached), 2 * meaning.WARM_CHUNK)
+        self.assertEqual(cached, meaning._self_examples()[:len(cached)])
+        # The last request ran out of time: no new attempt for WARM_RETRY_S.
+        self.calls.clear()
+        with patch.object(meaning, "_embed", side_effect=embed):
+            self.assertFalse(meaning.warm_self_examples(awareness.AWARENESS_EMBED_WAIT_S))
+        self.assertEqual(self.calls, [])
+        self.now += meaning.WARM_RETRY_S
+        self.per_text = 0.001
+        with patch.object(meaning, "_embed", side_effect=embed):
+            self.assertTrue(meaning.warm_self_examples(awareness.AWARENESS_EMBED_WAIT_S))
+        fetched = [t for texts, _ in self.calls for t in texts]
+        self.assertTrue(set(cached).isdisjoint(fetched))
+
+    def test_dead_sidecar_never_waits_beyond_the_budget(self):
+        meaning = awareness.meaning
+
+        def dead(texts, timeout, **_kwargs):
+            self.calls.append((list(texts), timeout))
+            return None
+
+        with patch.object(meaning, "_embed", side_effect=dead):
+            self.assertIsNone(QUESTION_VECTOR("Q: are you running?"))
+            self.assertIsNone(QUESTION_VECTOR("Q: are you running now?"))
+        self.assertEqual(len(self.calls), 1)
+        self.assertLessEqual(len(self.calls[0][0]), meaning.WARM_CHUNK)
+        self.assertLessEqual(self.calls[0][1], awareness.AWARENESS_EMBED_WAIT_S)
+        self.assertFalse(meaning.self_ready())
+
+    def test_no_on_demand_fetch_while_a_warm_up_request_is_in_flight(self):
+        meaning = awareness.meaning
+        meaning._fetch_slot.acquire()
+        self.addCleanup(meaning._fetch_slot.release)
+        with patch.object(meaning, "_embed", side_effect=self.embed):
+            started = time.monotonic()
+            self.assertIsNone(QUESTION_VECTOR("Q: what can you do?"))
+            self.assertFalse(meaning.warm_self_examples(awareness.AWARENESS_EMBED_WAIT_S))
+            self.assertLess(time.monotonic() - started, 0.5)
+        self.assertEqual(self.calls, [])
+
+    def test_background_warm_up_and_a_reply_never_fetch_the_same_texts_at_once(self):
+        meaning = awareness.meaning
+        inside = threading.Event()
+        release = threading.Event()
+        active = []
+
+        def embed(texts, timeout, **_kwargs):
+            active.append(1)
+            self.assertEqual(len(active), 1)
+            self.calls.append((list(texts), timeout))
+            if len(self.calls) == 1:
+                inside.set()
+                release.wait(5)
+            active.pop()
+            return [self.vector(text) for text in texts]
+
+        with patch.object(meaning, "_embed", side_effect=embed):
+            worker = threading.Thread(target=meaning._warm)
+            worker.start()
+            self.assertTrue(inside.wait(5))
+            self.assertIsNone(QUESTION_VECTOR("Q: what changed in you?"))
+            release.set()
+            worker.join(5)
+        self.assertTrue(meaning.available())
+        fetched = [t for texts, _ in self.calls for t in texts]
+        self.assertEqual(len(fetched), len(set(fetched)))
+        self.assertNotIn("Q: what changed in you?", fetched)
+
+    def test_failed_warm_attempts_back_off(self):
+        meaning = awareness.meaning
+        delays = []
+        outcomes = iter([False] * 7 + [True])
+        with patch.object(meaning, "_warm", side_effect=lambda: next(outcomes)):
+            meaning._warm_loop(sleep=delays.append)
+        self.assertEqual(delays, [5, 10, 20, 40, 60, 60, 60])
+        self.assertEqual(meaning.WARM_RETRY_S, 5)

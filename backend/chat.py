@@ -3023,12 +3023,15 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     encoding = context_window.encoding_for(core)
     schema = options.get("tools") or options.get("response_format")
     while True:
-        history = context_window.plan_history(
-            messages, owner, ceiling, schema=schema, encoding=encoding, builtin=builtin)
         awareness = next((m["_window_awareness"] for m in messages
                           if "_window_awareness" in m), None)
+        recorded = {}
+        history = context_window.plan_history(
+            _with_renderers(messages, _recorder(recorded)) if awareness else messages,
+            owner, ceiling, schema=schema, encoding=encoding, builtin=builtin)
         if awareness:
-            history = _fit_awareness(history, messages, awareness, ceiling, schema, encoding)
+            history = _plan_with_awareness(history, messages, owner, ceiling, schema, encoding,
+                                           builtin, awareness, recorded)
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Reply expired")
         updated = refresh() if refresh else None
@@ -3079,10 +3082,22 @@ def _mark_awareness_delivery(pack, messages, planned, wire, awareness, owner):
         slot = next((m["_window_awareness"] for m in messages if "_window_awareness" in m), None)
         awareness = slot[1].note if slot else None
     if awareness and awareness.token and not getattr(pack, "_static_line", False) and all(
-            any(m.get("role") == "system" and awareness.delivered_text in m["content"]
-                for m in prompt if isinstance(m.get("content"), str))
-            for prompt in (planned, wire)):
+            _prompt_has(prompt, awareness.delivered_text) for prompt in (planned, wire)):
         pack._awareness_token = awareness.token
+
+
+def _prompt_has(prompt, text):
+    """Whether a sent prompt carries `text` (in a system note or, on an order A
+    server, at the end of the newest user message)."""
+    for message in prompt:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str) and text in content:
+            return True
+        if isinstance(content, list) and any(
+                isinstance(part, dict) and isinstance(part.get("text"), str) and text in part["text"]
+                for part in content):
+            return True
+    return False
 
 
 _PLAIN_LABEL = re.compile(r"^\s*(?:JA|JP|Japanese|日本語|Amadeus|アマデウス)\s*[:：]\s*", re.I)
@@ -3526,6 +3541,11 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
                     conversation_id=None, *, label_clients=False, lang_tail=False):
     # Cross-tab catch-up changes only when another tab changes.
     catch_up = cross_tab.catch_up_block(conversation_id)
+    # Self-awareness notes and cards go to the very END of the prompt, never
+    # into the instructions (2026-12-12 live test: in the middle the built-in
+    # model ignored them; the instructions then also stay byte-identical).
+    notes = [block for block in changing if _is_awareness_block(block)]
+    changing = [block for block in changing if not _is_awareness_block(block)]
     fixed = _reply_prompt_start(rules_block, web_block)
     fixed += _optional_context(catch_up)
     trust = stats.load_stat("trust")
@@ -3578,6 +3598,15 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
     if isinstance(context, context_window.HistoryDraft):
         messages[0] = {**_prompt_block(instructions), "_window_owner": context,
                        "_window_steady_content": _prompt_block(steady_blocks)["content"]}
+    if notes:
+        end = _note_end(right_now, reply_lang.tail_line() if lang_tail else "")
+        request = next((block["_window_awareness"] for block in notes if "_window_awareness" in block), None)
+        if request is not None and isinstance(context, context_window.HistoryDraft):
+            # Placed after planning, in room kept free for it (_plan_with_awareness).
+            messages[0]["_window_awareness"] = (end, request)
+        texts = [block["_window_awareness_text"] for block in notes if block.get("_window_awareness_text")]
+        if texts:
+            messages = _place_awareness(messages, "\n\n".join(texts), end)
     return messages
 
 
@@ -3585,8 +3614,77 @@ def _optional_context(block):
     return [{**block, "_window_optional": True}] if block else []
 
 
+# --- TUNABLES: self-awareness notes at the end of the prompt ---
+# Tokens kept free beyond the note's own count: joining the note to its
+# neighbour can re-split a few pieces at the seam.
+_AWARENESS_TOKEN_MARGIN = 8
+
+
 def _awareness_block(note):
-    return [{"role": "system", "content": note.text}] if note.text else []
+    return [{"role": "system", "_window_awareness_text": note.text}] if note.text else []
+
+
+def _is_awareness_block(block):
+    return isinstance(block, dict) and ("_window_awareness" in block or "_window_awareness_text" in block)
+
+
+def _note_end(right_now, tail=""):
+    """Where this brain's notes go - the same way its RIGHT NOW note reaches
+    the end: "right_now" = inside the trailing RIGHT NOW note (order B),
+    "new" = an own RIGHT NOW note after the newest message (a greeting on a
+    brain that takes order B), "user" = appended to the newest user message
+    (order A servers: some chat templates refuse a later system message).
+    `tail` is the language reminder, which stays last."""
+    if right_now:
+        return "right_now", tail
+    return ("new" if _right_now_note() else "user"), tail
+
+
+def _split_tail(content, tail):
+    end = "\n\n" + tail
+    if tail and content.endswith(end):
+        return content[:-len(end)], end
+    return content, ""
+
+
+def _place_awareness(messages, text, end):
+    """A copy of `messages` with `text` at the end of the prompt (_note_end)."""
+    mode, tail = end
+    messages = list(messages)
+    if mode == "right_now":
+        index = next((i for i in range(len(messages) - 1, 0, -1)
+                      if messages[i].get("role") == "system" and isinstance(messages[i].get("content"), str)
+                      and messages[i]["content"].startswith(_RIGHT_NOW_LABEL)), None)
+        if index is not None:
+            body, rest = _split_tail(messages[index]["content"], tail)
+            messages[index] = {**messages[index], "content": body + "\n\n" + text + rest}
+            return messages
+        mode = "new"
+    index = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
+    user = messages[index] if index is not None else None
+    labelled = _RIGHT_NOW_LABEL + text
+    if mode == "user" and user is not None:
+        content = user.get("content")
+        if isinstance(content, str):
+            body, rest = _split_tail(content, tail)
+            messages[index] = {**user, "content": body + "\n\n" + labelled + rest}
+            return messages
+        if isinstance(content, list):
+            messages[index] = {**user, "content": [*content, {"type": "text", "text": labelled}]}
+            return messages
+    rest = ""
+    if user is not None and isinstance(user.get("content"), str):
+        body, rest = _split_tail(user["content"], tail)
+        if rest:
+            messages[index] = {**user, "content": body}
+    messages.append({"role": "system", "content": labelled + rest})
+    return messages
+
+
+def _awareness_cost(text, encoding):
+    """An upper bound for the note in every placement, with the planner's counter."""
+    return (context_window.MESSAGE_FRAMING + _AWARENESS_TOKEN_MARGIN
+            + context_window.count_text(_RIGHT_NOW_LABEL + "\n\n" + text, encoding))
 
 
 class _ReplyAwareness:
@@ -3612,8 +3710,13 @@ class _ReplyAwareness:
                 vector = embedded[1] if embedded else None
             diag = getattr(self.draft, "recall_diag", None)
             sidecar_status = (getattr(diag, "sidecar", None) or {}).get("status")
-            if vector is None and sidecar_status != "down" and meaning.available():
-                vector = self_awareness.question_vector(self.text)
+            # Also during the meaning warm-up: the self-awareness examples are
+            # then fetched on demand, within the same bounded wait.
+            if sidecar_status != "down" and meaning.ENABLED:
+                if vector is None:
+                    vector = self_awareness.question_vector(self.text)
+                elif not meaning.self_ready():
+                    self_awareness.warm_examples()
             user = next((m for m in reversed(self.draft) if m["role"] == "user"), {})
             answering = (user.get("_window_ids") or (None,))[-1]
             self.note = self_awareness.prepare_prompt(
@@ -3630,84 +3733,109 @@ def _reply_awareness_block(draft, conversation, text, web=False):
     return []
 
 
+_RENDER_SLOTS = ("_window_memory", "_window_recall")
+
+
+def _with_renderers(messages, wrap):
+    """A copy of `messages` whose memory / recall renderers are wrapped."""
+    out = []
+    for message in messages:
+        if any(message.get(key) is not None for key in _RENDER_SLOTS):
+            message = dict(message)
+            for key in _RENDER_SLOTS:
+                if message.get(key) is not None:
+                    offset, render = message[key]
+                    message[key] = (offset, wrap(key, render))
+        out.append(message)
+    return out
+
+
+def _recorder(recorded):
+    def wrap(key, render):
+        def run(*args, **kwargs):
+            recorded[key] = block = render(*args, **kwargs)
+            return block
+        return run
+    return wrap
+
+
+def _replayer(recorded, used):
+    """Reuse the first plan's long-term memory and chat recall unchanged (no
+    second fetch or search); `used` lists the ones that still fitted."""
+    def wrap(key, _render):
+        def run(*_args, fits=None, **_kwargs):
+            block = recorded.get(key)
+            if block is None or (fits is not None and not fits(block["content"])):
+                return None
+            used.add(key)
+            return block
+        return run
+    return wrap
+
+
 @self_awareness.fail_soft(lambda history, *_args, **_kwargs: history)
-def _fit_awareness(history, messages, slot, ceiling, schema, encoding):
-    """Plan recall once, then add what fits without sacrificing long-term memory."""
-    request = slot[1]
+def _plan_with_awareness(history, messages, owner, ceiling, schema, encoding, builtin, slot, recorded):
+    """`history` is the usual plan (it fetched memory and recall, whose
+    vectors the note's question check reuses). With a note or card, plan again
+    with the note already counted by the same counter, reusing that memory,
+    recall and summary (context_window.plan_history `base`): the note's room
+    comes from the free margin first, then the oldest chat lines give way.
+    Long-term memory is never dropped; only a card (a direct question about
+    her) may drop chat recall. When nothing fits, the note is held (no lease)
+    and `history` is kept. A failure after a lease releases it."""
+    end, request = slot
+    try:
+        return _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin,
+                              end, request, recorded)
+    except Exception:
+        leased, request.note = request.note, self_awareness.PromptNote()
+        if leased is not None and leased.token:
+            self_awareness.release_note(leased)
+        raise
+
+
+def _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin, end, request, recorded):
     note = request.resolve()
-    if not note.text:
-        return history
-    fitted = _add_awareness_to_history(history, messages, slot, ceiling, schema, encoding, note.text)
-    if fitted is history:  # Optional assembly failed.
-        return history
-    if fitted is not None:
-        if not note.event_ids or note.token:
-            return fitted
-        reserved = self_awareness.reserve_note(note, reply_timeout)
-        if reserved.token:
-            request.note = reserved
-            return fitted
-    if note.card:
-        # A direct question about her system outranks transcript search only.
-        with_card = _add_awareness_to_history(
-            history, messages, slot, ceiling, schema, encoding, note.card)
-        if with_card is None and history.pre_search is not None:
-            without_search = history.without_search()
-            with_card = _add_awareness_to_history(
-                without_search, messages, slot, ceiling, schema, encoding, note.card)
-            if with_card is without_search:
-                return history
-            if with_card is not None and with_card.release_search is not None:
-                self_awareness.safe_call(with_card.release_search)
-        if with_card is not None:
-            return with_card
+    for text in dict.fromkeys(filter(None, (note.text, note.card))):
+        used = set()
+        try:
+            planned = context_window.plan_history(
+                _with_renderers(messages, _replayer(recorded, used)), owner, ceiling,
+                schema=schema, encoding=encoding, builtin=builtin, extra=_awareness_cost(text, encoding),
+                base=history)
+        except context_window.PromptTooLarge:
+            continue
+        lost = {key for key in _RENDER_SLOTS if recorded.get(key) is not None} - used
+        card_only = text != note.text or not note.event_ids
+        if "_window_memory" in lost or (lost and not card_only):
+            continue
+        if text != note.text:
+            request.note = self_awareness.PromptNote(text, card=text)
+        elif note.event_ids and not note.token:
+            reserved = self_awareness.reserve_note(note, reply_timeout)
+            if reserved.token:
+                request.note = reserved
+            elif note.card and not lost:
+                # Another reply holds the news: the (shorter) card still fits.
+                text = note.card
+                request.note = self_awareness.PromptNote(text, card=text)
+            else:
+                break
+        if lost:
+            release = (recorded.get("_window_recall") or {}).get("_window_release_recall")
+            if release is not None:
+                self_awareness.safe_call(release)
+            planned = replace(planned, search_dropped=True)
+        return replace(planned, messages=_place_awareness(planned.messages, text, end))
+    request.note = self_awareness.PromptNote()
     return history
-
-
-@self_awareness.fail_soft(lambda history, *_args, **_kwargs: history)
-def _add_awareness_to_history(history, messages, slot, ceiling, schema, encoding, text):
-    """Use the already rendered recall when the complete required note fits."""
-    index = next(i for i, m in enumerate(messages) if m.get("_window_awareness") is slot)
-    original = messages[index]
-    full = original.get("_window_bases", (original["content"],))[0]
-    suffix = full[slot[0]:]
-    wire = list(history.messages)
-    target = 0 if index == 0 else next(
-        (i for i, m in enumerate(wire) if m["role"] == "system"
-         and isinstance(m.get("content"), str) and m["content"].startswith(_RIGHT_NOW_LABEL)), None)
-    if target is None or not suffix:
-        return None
-    content = wire[target]["content"]
-    offset = content.rfind(suffix)
-    if offset < 0:
-        return None
-    changed, _ = context_window._splice_at(content, offset, text)
-    wire[target] = {**wire[target], "content": changed}
-    if history.token_cost is not None:
-        # The plan retained counts for the baseline even if the shared cache
-        # has since evicted entries. Only the added bytes need an upper bound.
-        cost = history.token_cost + context_window.byte_tokens(changed) - context_window.byte_tokens(content)
-    else:
-        offline = context_window.cached_encoding(encoding)
-        cost = context_window.REQUEST_FRAMING + sum(context_window.message_cost(m, offline) for m in wire)
-        if schema:
-            cost += (context_window.count_text(json.dumps(schema, ensure_ascii=False), offline)
-                     + context_window.MESSAGE_FRAMING)
-    if cost <= ceiling:
-        return replace(history, messages=wire)
-    return None
 
 
 def _prompt_block(blocks, prefix=""):
     kept = []
     mem_slot = None
     recall_slot = None
-    awareness_slot = None
     for block in blocks:
-        if "_window_awareness" in block:
-            before = prefix + "\n\n".join(m.get("content", "") for m in kept)
-            awareness_slot = (len(before), block["_window_awareness"])
-            continue
         if "_window_memory" in block and mem_slot is None:
             before = prefix + "\n\n".join(m.get("content", "") for m in kept)
             req_before = prefix + "\n\n".join(
@@ -3728,8 +3856,6 @@ def _prompt_block(blocks, prefix=""):
         m.get("_window_required_content", m.get("content", "")) for m in kept
         if not m.get("_window_optional"))
     block = {"role": "system", "content": full}
-    if awareness_slot is not None:
-        block["_window_awareness"] = awareness_slot
     if mem_slot is not None:
         block["_window_memory"] = (mem_slot[0], mem_slot[2])
         block["_window_required_memory_offset"] = mem_slot[1]
@@ -6412,6 +6538,8 @@ def generate_greeting(mode: str = "startup",
                                                if switch else None))],
             ctx,
             conversation_id=conversation_id, label_clients=True,
+            # Only tells a note at the end where the arrival line's reminder is.
+            lang_tail=not _is_local(client),
         )
         if _is_local(client):
             # Local model: plain Japanese line + translated English line. An

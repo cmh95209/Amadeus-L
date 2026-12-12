@@ -352,3 +352,82 @@ class MemoryReserveAndOrderTests(unittest.TestCase):
 
     def test_legacy_history_only_migration_adds_old_allowance(self):
         self.assertEqual(window.migrate_total_cap(8192, history_only=True), 18288)
+
+
+class _ShownSummary:
+    """A summary already on screen; records every planner call."""
+    visible = True
+
+    def __init__(self):
+        self.batches = []
+        self.selects = []
+
+    def batch_cutoff(self, targets, cutoff, headroom_cutoff):
+        self.batches.append((cutoff, headroom_cutoff))
+        return headroom_cutoff
+
+    def select(self, omitted, cap, encoding, budget, **planned):
+        self.selects.append((tuple(omitted), cap))
+        return "SUMMARY: they talked about a trip and a new recipe."
+
+
+class NoteTurnTests(unittest.TestCase):
+    """A self-awareness note turn plans twice (plan_history `base`)."""
+
+    def setUp(self):
+        self.summary = _ShownSummary()
+        self.owner = window.HistoryDraft(9, [], self.summary)
+        self.messages = [{"role": "system", "content": "instructions", "_window_owner": self.owner}]
+        for index in range(40):
+            self.messages += [
+                {"role": "user", "content": f"user line {index} " + "u" * 90,
+                 "_window_exchange": index, "_window_ids": (2 * index + 1,)},
+                {"role": "assistant", "content": f"reply line {index} " + "a" * 90,
+                 "_window_exchange": index, "_window_ids": (2 * index + 2,)}]
+        self.messages.append({"role": "user", "content": "And today?", "_window_ids": (99,)})
+        self.ceiling = 2400
+
+    def plan(self, **kwargs):
+        return window.plan_history(self.messages, self.owner, self.ceiling, **kwargs)
+
+    def total(self, history):
+        return window.REQUEST_FRAMING + sum(window.message_cost(m) for m in history.messages)
+
+    def test_small_note_uses_the_headroom_margin_and_keeps_every_line(self):
+        first = self.plan()
+        self.assertIn("SUMMARY:", first.messages[0]["content"])
+        free = self.ceiling - self.total(first)
+        self.assertGreater(free, 40)
+        second = self.plan(extra=free - 5, base=first)
+        self.assertEqual(second.verbatim_message_ids, first.verbatim_message_ids)
+        self.assertEqual(second.messages, first.messages)
+        self.assertEqual((len(self.summary.batches), len(self.summary.selects)), (1, 1))
+
+    def test_large_note_trims_oldest_lines_and_never_touches_the_summary(self):
+        first = self.plan()
+        free = self.ceiling - self.total(first)
+        extra = free + 300
+        second = self.plan(extra=extra, base=first)
+        self.assertEqual(second.messages[0]["content"], first.messages[0]["content"])
+        self.assertEqual(second.messages[0], first.messages[0])
+        self.assertLess(len(second.verbatim_message_ids), len(first.verbatim_message_ids))
+        self.assertEqual(second.verbatim_message_ids,
+                         first.verbatim_message_ids[-len(second.verbatim_message_ids):])
+        self.assertEqual(second.verbatim_message_ids[-1], 99)
+        self.assertLessEqual(self.total(second) + extra, self.ceiling)
+        # No second summary job or selection from the second pass.
+        self.assertEqual((len(self.summary.batches), len(self.summary.selects)), (1, 1))
+
+    def test_note_is_held_when_the_first_plan_dropped_optional_blocks_or_nothing_fits(self):
+        optional = {"role": "system", "content": "o" * 6000, "_window_optional": True}
+        self.messages.insert(1, optional)
+        first = self.plan()
+        self.assertTrue(first.plan[3])
+        with self.assertRaises(window.PromptTooLarge):
+            self.plan(extra=10, base=first)
+        self.messages.remove(optional)
+        first = self.plan()
+        with self.assertRaises(window.PromptTooLarge):
+            self.plan(extra=self.ceiling, base=first)
+        with self.assertRaises(window.PromptTooLarge):
+            self.plan(extra=10)

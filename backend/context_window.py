@@ -8,9 +8,8 @@ import os
 import threading
 import time
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
-from typing import Callable
 from urllib.parse import quote, urlsplit
 
 import requests
@@ -422,25 +421,15 @@ class _LocalTokenizer:
         self.model = model
         self.deadline = time.monotonic() + TOKENIZE_BUDGET_SECONDS
         self.failed = False
-        self.measured = {}
 
-    def cached_count(self, text):
+    def count(self, text):
         if not text:
             return 0
         key = self.url, self.model, hashlib.sha256(text.encode("utf-8", errors="replace")).digest()
-        if key in self.measured:
-            return self.measured[key]
         with _token_counts_lock:
             if key in _token_counts:
                 _token_counts.move_to_end(key)
-                self.measured[key] = _token_counts[key]
-                return self.measured[key]
-        return None
-
-    def count(self, text):
-        cached = self.cached_count(text)
-        if cached is not None:
-            return cached
+                return _token_counts[key]
         remaining = self.deadline - time.monotonic()
         if not self.failed and remaining > 0:
             try:
@@ -454,8 +443,6 @@ class _LocalTokenizer:
             except (requests.RequestException, ValueError, KeyError, TypeError):
                 self.failed = True
             else:
-                key = self.url, self.model, hashlib.sha256(text.encode("utf-8", errors="replace")).digest()
-                self.measured[key] = len(tokens)
                 with _token_counts_lock:
                     _token_counts[key] = len(tokens)
                     _token_counts.move_to_end(key)
@@ -475,15 +462,6 @@ def fresh_encoding(encoding):
     if isinstance(encoding, _LocalTokenizer):
         return _LocalTokenizer(encoding.url.removesuffix("/tokenize"), encoding.model)
     return encoding
-
-
-def cached_encoding(encoding):
-    """Reuse existing token counts without sending another tokenize request."""
-    cached = fresh_encoding(encoding)
-    if isinstance(cached, _LocalTokenizer):
-        cached.failed = True
-        cached.measured = encoding.measured
-    return cached
 
 
 def _part_cost(part, encoding):
@@ -534,20 +512,10 @@ class PromptHistory:
     conversation_id: int
     messages: list
     verbatim_message_ids: tuple[int, ...]
-    pre_search: tuple[int, dict] | None = None
     search_dropped: bool = False
-    release_search: Callable[[], None] | None = None
-    token_cost: int | None = None
-    pre_search_cost: int | None = None
-
-    def without_search(self):
-        if self.pre_search is None:
-            return self
-        index, message = self.pre_search
-        messages = list(self.messages)
-        messages[index] = message
-        return replace(self, messages=messages, pre_search=None, search_dropped=True,
-                       token_cost=self.pre_search_cost)
+    # How this plan was made, for a note turn's second pass (plan_history
+    # `base`): (exchange keys, cutoff, summary as rendered, reduced).
+    plan: tuple | None = field(default=None, repr=False, compare=False)
 
 
 class HistoryDraft(list):
@@ -723,7 +691,6 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
                        count=lambda text: count_text(text, encoding))
         if block:
             wire[index] = with_recall(block["content"])
-            return (index, target), block.get("_window_release_recall")
         return
 
 
@@ -759,8 +726,37 @@ def _picture_note_cost(content, notes, encoding):
     return max(0, count_text(content, encoding) - count_text(steady.rstrip(), encoding))
 
 
-def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builtin=False):
-    """Fit the complete call and return its exact stored-message coverage."""
+def _suffix(targets, budget, exchange_costs):
+    """First index of the newest exchanges that fit in `budget`."""
+    cutoff = len(targets)
+    for exchange in reversed(targets):
+        cost = exchange_costs[exchange]
+        if cost > budget:
+            break
+        budget -= cost
+        cutoff -= 1
+    return cutoff
+
+
+def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builtin=False, extra=0, base=None):
+    """Fit the complete call and return its exact stored-message coverage.
+
+    Note turns (self-awareness) plan twice: first the usual plan, then again
+    with `base` = that first plan and `extra` tokens (counted by the caller
+    with this same `encoding`) kept free for the note added after planning.
+    The second pass keeps the first plan's summary exactly as rendered (never
+    shortened, so messages[0] is unchanged) and never calls the summary
+    planner again (no other summary job is queued). The note's room comes
+    first out of what the first plan left free - mostly the VERBATIM_HEADROOM
+    margin kept below a summary - and only beyond that are the oldest chat
+    lines trimmed. Note turns never drop optional blocks: if the first plan
+    needed _without_optional/_shorten_results, or the fixed part leaves no
+    room for the note, PromptTooLarge is raised and the note is held."""
+    second = base is not None or bool(extra)
+    extra = max(0, int(extra or 0))
+    limit = ceiling - extra
+    if second and (base is None or base.plan is None or base.plan[3]):
+        raise PromptTooLarge()
     costs = {}
     groups = {}
     schema_cost = 0
@@ -786,68 +782,74 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
         # to the newest surviving user message. Reserve its text framing.
         fixed += MESSAGE_FRAMING
 
-    if fixed > ceiling:
+    if fixed > limit:
+        if second:
+            raise PromptTooLarge()
         reduced = [m for message in messages if (m := _without_optional(message)) is not None]
         if reduced == messages:
             reduced = _shorten_results(messages, fixed - ceiling, encoding)
         if reduced != messages:
-            return plan_history(reduced, owner, ceiling, schema=schema, encoding=encoding,
-                                builtin=builtin)
+            planned = plan_history(reduced, owner, ceiling, schema=schema, encoding=encoding,
+                                   builtin=builtin)
+            return replace(planned, plan=planned.plan[:3] + (True,))
         raise PromptTooLarge()
 
-    room = ceiling - fixed
+    room = limit - fixed
     has_memory_slot = any(m.get("_window_memory") is not None for m in messages)
     reserve = memory_reserve(ceiling, builtin) if has_memory_slot else 0
     history_room = max(0, room - reserve)
     targets = list(groups)
-
-    def suffix(budget, exchange_costs):
-        cutoff = len(targets)
-        for exchange in reversed(targets):
-            cost = exchange_costs[exchange]
-            if cost > budget:
-                break
-            budget -= cost
-            cutoff -= 1
-        return cutoff
-
-    # Count the durable plan independently of the media and notes on this turn.
-    steady_encoding = fresh_encoding(encoding)
-    lead = messages[0] if messages else {}
-    steady_fixed = REQUEST_FRAMING + schema_cost + message_cost(
-        {"content": lead.get("_window_steady_content", lead.get("content", ""))}, steady_encoding)
-    steady_room = max(0, ceiling - steady_fixed - reserve)
     wire_costs = {exchange: sum(costs[i] for i in indices) for exchange, indices in groups.items()}
-    steady_costs = {
-        exchange: sum(message_cost({"content": messages[i]["_window_steady_content"]}, steady_encoding)
-                      if "_window_steady_content" in messages[i] else costs[i]
-                      for i in indices)
-        for exchange, indices in groups.items()
-    }
-    summary_cap = min(SUMMARY_MAX_TOKENS, int(ceiling * SUMMARY_SHARE))
-    steady_verbatim = min(max(0, steady_room - summary_cap), int(steady_room * VERBATIM_SHARE))
-    planned = 0
-    wire_total = sum(wire_costs.values())
-    if owner.summary is not None:
-        normal_room = max(0, room - reserve + _turn_only_history_pressure(messages, encoding))
-        steady_overflow = sum(steady_costs.values()) > steady_room
-        if steady_overflow or wire_total > normal_room or getattr(owner.summary, "visible", False):
-            normal_verbatim = max(0, normal_room - summary_cap)
-            required = suffix(normal_verbatim, wire_costs)
-            headroom = suffix(int(normal_verbatim * (1 - VERBATIM_HEADROOM)), wire_costs)
-            if steady_overflow:
-                required = max(required, suffix(steady_verbatim, steady_costs))
-                headroom = max(headroom, suffix(int(steady_verbatim * (1 - VERBATIM_HEADROOM)), steady_costs))
-            planned = owner.summary.batch_cutoff(targets, required, headroom)
-    render_cap = 0
-    cutoff = 0
-    if planned or wire_total > history_room or getattr(owner.summary, "visible", False):
-        render_cap = min(summary_cap, history_room)
-        cutoff = max(planned, suffix(history_room - render_cap, wire_costs))
-    summary = ""
-    if owner.summary is not None:
-        summary = owner.summary.select(targets[:planned], render_cap, encoding, steady_verbatim,
-                                       planned_cap=summary_cap, planned_encoding=steady_encoding)
+
+    if second:
+        first_targets, first_cutoff, summary, _ = base.plan
+        if tuple(targets) != first_targets or not messages:
+            raise PromptTooLarge()
+        if summary:
+            lead = messages[0]
+            if not isinstance(lead.get("content"), str):
+                raise PromptTooLarge()
+            history_room = max(0, history_room - (
+                message_cost({**lead, "content": lead["content"] + "\n\n" + summary}, encoding) - costs[0]))
+        cutoff = max(first_cutoff, _suffix(targets, history_room, wire_costs))
+    else:
+        # Count the durable plan independently of the media and notes on this turn.
+        steady_encoding = fresh_encoding(encoding)
+        lead = messages[0] if messages else {}
+        steady_fixed = REQUEST_FRAMING + schema_cost + message_cost(
+            {"content": lead.get("_window_steady_content", lead.get("content", ""))}, steady_encoding)
+        steady_room = max(0, ceiling - steady_fixed - reserve)
+        steady_costs = {
+            exchange: sum(message_cost({"content": messages[i]["_window_steady_content"]}, steady_encoding)
+                          if "_window_steady_content" in messages[i] else costs[i]
+                          for i in indices)
+            for exchange, indices in groups.items()
+        }
+        summary_cap = min(SUMMARY_MAX_TOKENS, int(ceiling * SUMMARY_SHARE))
+        steady_verbatim = min(max(0, steady_room - summary_cap), int(steady_room * VERBATIM_SHARE))
+        planned = 0
+        wire_total = sum(wire_costs.values())
+        if owner.summary is not None:
+            normal_room = max(0, room - reserve + _turn_only_history_pressure(messages, encoding))
+            steady_overflow = sum(steady_costs.values()) > steady_room
+            if steady_overflow or wire_total > normal_room or getattr(owner.summary, "visible", False):
+                normal_verbatim = max(0, normal_room - summary_cap)
+                required = _suffix(targets, normal_verbatim, wire_costs)
+                headroom = _suffix(targets, int(normal_verbatim * (1 - VERBATIM_HEADROOM)), wire_costs)
+                if steady_overflow:
+                    required = max(required, _suffix(targets, steady_verbatim, steady_costs))
+                    headroom = max(headroom, _suffix(
+                        targets, int(steady_verbatim * (1 - VERBATIM_HEADROOM)), steady_costs))
+                planned = owner.summary.batch_cutoff(targets, required, headroom)
+        render_cap = 0
+        cutoff = 0
+        if planned or wire_total > history_room or getattr(owner.summary, "visible", False):
+            render_cap = min(summary_cap, history_room)
+            cutoff = max(planned, _suffix(targets, history_room - render_cap, wire_costs))
+        summary = ""
+        if owner.summary is not None:
+            summary = owner.summary.select(targets[:planned], render_cap, encoding, steady_verbatim,
+                                           planned_cap=summary_cap, planned_encoding=steady_encoding)
     kept = set(targets[cutoff:])
     selected = [m for m in messages if m.get("_window_exchange") is None
                 or m["_window_exchange"] in kept]
@@ -873,19 +875,10 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             newest_user["content"] = parts + moved
     if summary:
         wire[0]["content"] += "\n\n" + summary
-    search = _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin,
-                         verbatim_since=verbatim_since)
-    pre_search, release_search = search or (None, None)
-    token_cost = pre_search_cost = None
-    if isinstance(encoding, _LocalTokenizer) and any("_window_awareness" in m for m in messages):
-        offline = cached_encoding(encoding)
-        token_cost = REQUEST_FRAMING + schema_cost + sum(message_cost(m, offline) for m in wire)
-        if pre_search:
-            index, before = pre_search
-            pre_search_cost = token_cost - message_cost(wire[index], offline) + message_cost(before, offline)
-    return PromptHistory(owner.conversation_id, wire, ids, pre_search=pre_search,
-                         release_search=release_search, token_cost=token_cost,
-                         pre_search_cost=pre_search_cost)
+    _add_recall(wire, selected, ids, limit, schema, encoding, builtin,
+                verbatim_since=verbatim_since)
+    return PromptHistory(owner.conversation_id, wire, ids,
+                         plan=(tuple(targets), cutoff, summary, False))
 
 
 def encoding_for(client):

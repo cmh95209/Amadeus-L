@@ -100,22 +100,19 @@ class SelfAwarenessFamilyTests(unittest.TestCase):
     def test_chat_and_minimum_confidence_still_reject_asks(self):
         emotional = [0.71, 0.72, 0.75]
         below_minimum = [0.47, 0.46, 0.0]
-        self.assertIsNone(meaning.awareness_kind("Are you upset?", vector=emotional, allow_borderline=True))
+        self.assertIsNone(meaning.awareness_kind("Are you upset?", vector=emotional))
         self.assertIsNone(meaning.awareness_kind("A vague ask", vector=below_minimum))
         with patch.object(meaning, "ENABLED", False):
             self.assertIsNone(meaning.awareness_kind("Are you upset?", vector=emotional))
             self.assertIsNone(meaning.is_self_awareness_ask("What can you do?", vector=[1.0, 0.0, 0.0]))
 
-    def test_borderline_health_is_opt_in_and_requires_vital_to_win(self):
+    def test_no_borderline_health_band(self):
+        # Live 2026-12-12: a planning message in this band fired a System-check
+        # card while voice was down. Below the full margin is never a health ask.
         health_borderline = [0.73, 0.74, 0.67]
-        self_borderline = [0.74, 0.73, 0.67]
         self.assertIsNone(meaning.awareness_kind("Is your voice working?", vector=health_borderline))
-        self.assertTrue(meaning.is_vital_signs_ask("Is your voice working?", vector=health_borderline,
-                                                   borderline=True))
-        self.assertEqual(meaning.awareness_kind("Is your voice working?", vector=health_borderline,
-                                                allow_borderline=True), "vital")
-        self.assertIsNone(meaning.awareness_kind("What are you?", vector=self_borderline,
-                                               allow_borderline=True))
+        self.assertFalse(meaning.is_vital_signs_ask("Is your voice working?", vector=health_borderline))
+        self.assertFalse(hasattr(meaning, "VITAL_BORDERLINE_MARGIN"))
 
 
 if __name__ == "__main__":

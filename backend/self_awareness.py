@@ -61,7 +61,7 @@ SELF_CARD = (
     "Chondria system. Other systems help with words or reasoning. A separate "
     "system can help with routine memory work. If asked what you are or what "
     "you can do, speak from your own experience. Only say you performed an "
-    "action if a tool result or your notes in this reply show it."
+    "action if a tool result or your RIGHT NOW notes show it."
 )
 
 
@@ -118,6 +118,7 @@ _LOG_LOCK = threading.Lock()
 _CACHE = {}
 _UNSAVED_ACKS = set()
 _CORRUPT = object()
+_SET_ASIDE = {}     # path -> the .json.bad file the latest load set aside (recovered once)
 _SIGNALS = {}
 _FAILED_PATHS = set()
 
@@ -215,8 +216,20 @@ def safe_call(hook, *args, fallback=None, **kwargs):
 
 @fail_soft()
 def question_vector(text):
+    """The user's message vector, within AWARENESS_EMBED_WAIT_S in total. Right
+    after a start the self-awareness examples may not be warm yet: they are
+    then fetched on demand in the same request as the message."""
+    deadline = time.monotonic() + AWARENESS_EMBED_WAIT_S
+    if not meaning.self_ready():
+        meaning.warm_self_examples(AWARENESS_EMBED_WAIT_S, extra=(text,))
+        cached = meaning.cached_vector(text)
+        if cached is not None or not meaning.self_ready():
+            return cached
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return meaning.cached_vector(text)
     try:
-        return meaning.reply_vector(text, timeout=AWARENESS_EMBED_WAIT_S)
+        return meaning.reply_vector(text, timeout=remaining)
     except TimeoutError:
         log_failure("Self-awareness meaning query timed out")
         return None
@@ -224,6 +237,19 @@ def question_vector(text):
 
 def can_judge():
     return self_judge.available()
+
+
+@fail_soft(False)
+def warm_examples():
+    """Reply path: fetch the meaning examples within AWARENESS_EMBED_WAIT_S."""
+    return meaning.warm_self_examples(AWARENESS_EMBED_WAIT_S)
+
+
+def warm_for_judge(timeout=None):
+    """Background judge only: fetch the meaning examples within `timeout`
+    (default JUDGE_WAIT_S); may wait for a warm-up in flight (no reply does)."""
+    timeout = self_judge.JUDGE_WAIT_S if timeout is None else timeout
+    return meaning.warm_self_examples(timeout, wait=True)
 
 
 def read_head(root: Path = _ROOT) -> str | None:
@@ -524,6 +550,7 @@ def _load(path, *, repair=False):
         log_failure()
         try:
             os.replace(path, path.with_suffix(".json.bad"))
+            _SET_ASIDE[path] = path.with_suffix(".json.bad")
             stamp = None
         except OSError:
             pass
@@ -766,6 +793,39 @@ def _finish_abandoned_offers(state, signals, now):
     state["pending_deltas"] = kept
 
 
+def _recover_untold(path, state, now):
+    """After a corrupt file was set aside (.json.bad), keep the release news she
+    has not told yet when that file still reads as JSON. Only the file THIS
+    load set aside is read (once): an older .json.bad left from an earlier
+    repair could bring back news that was told since. Ids already in either
+    journal are skipped. An unreadable file cannot be recovered: its untold
+    news is dropped (the re-seed is silent)."""
+    bad = _SET_ASIDE.pop(path, None)
+    if bad is None:
+        return
+    try:
+        data = json.loads(bad.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    items = data.get("pending_deltas") if isinstance(data, dict) else None
+    if not isinstance(items, list):
+        return
+    known = {item["id"] for item in state["pending_deltas"]}
+    for journal in (state.get("journal"), data.get("journal")):
+        if isinstance(journal, list):
+            known.update(entry.get("id") for entry in journal if isinstance(entry, dict))
+    for item in items:
+        try:
+            keep = (_valid_event(item) and item["kind"] == "upgrade" and item["id"] not in known
+                    and (not item["expires"] or now < _stamp(item["expires"])))
+        except (TypeError, ValueError, OverflowError):
+            keep = False
+        if keep:
+            state["pending_deltas"].append(deepcopy(item))
+            known.add(item["id"])
+    _cap_pending(state, ())
+
+
 def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_seed=False):
     version, commit = _version_snapshot()
     if not _valid_version(version):
@@ -877,19 +937,26 @@ def _vital_text(vitals):
     return " ".join(lines)
 
 
-def _card(state, text, vector, now):
+def _card_questions(text, vector):
+    """(capability key, ask kind) for the card. Asked BEFORE _LOCK is taken:
+    a decision engine may take a moment, and replies share that lock."""
     if not text:
+        return None, None
+    return (self_judge.value_of(self_judge.capability_request(text, vector=vector)),
+            self_judge.value_of(self_judge.asks_about_self(text, vector=vector)))
+
+
+def _card(state, questions, now):
+    key, kind = questions
+    if key is None and kind is None:
         return ""
     vitals = state["snapshot"]
     lines = []
-    key = self_judge.capability_request(text, vector=vector)
     cap = _CAPABILITY_BY_ID.get(key)
     if cap:
         value = vitals.get(cap.status_check)
         if cap.status_check == "planned" or value in (False, "off", "offline"):
             lines.append(cap.unavailable)
-    unhealthy = any(vitals[part] in ("off", "offline") for part in ("voice", "memory"))
-    kind = self_judge.asks_about_self(text, vector=vector, allow_borderline=unhealthy)
     if kind == "vital":
         lines.append(f"System check around {now:%d %b at %H:%M}. " + _vital_text(vitals))
     if kind == "self":
@@ -997,6 +1064,21 @@ def reserve_note(note, timeout):
         return _reserve(turn, signals, note, timeout)
 
 
+@fail_soft()
+def release_note(note):
+    """Give back a lease whose note did not reach the prompt (planning failed
+    after reserve_note), so the news stays pending for the next reply."""
+    turn = _TURN.get()
+    if turn is None or not note.token:
+        return
+    with _LOCK:
+        signals = _signals(turn.path)
+        if signals.lease and signals.lease.token == note.token:
+            signals.lease = None
+        if turn.token == note.token:
+            turn.token = None
+
+
 @fail_soft(PromptNote())
 def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=None,
                    greeting=None, reserve=True) -> PromptNote:
@@ -1008,7 +1090,9 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
     now = _now()
     if vector is None and user_text:
         vector = meaning.cached_vector(user_text)
-    sensitive = bool(user_text and self_judge.is_sensitive(user_text, vector=vector) is True)
+    sensitive = bool(user_text and self_judge.value_of(
+        self_judge.is_sensitive(user_text, vector=vector)) is True)
+    questions = _card_questions(user_text, vector)
     with _LOCK:
         old = _load(path, repair=True)
         signals = _signals(path)
@@ -1017,12 +1101,14 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
                          greeting, web, silent_seed=corrupt)
         if state is None:
             return PromptNote()
+        if corrupt:
+            _recover_untold(path, state, now)
         if old != state or path in _UNSAVED_ACKS:
             _write(path, state)
         signals.reboot_checked = True
         if signals.strain and (now - signals.strain[0]).total_seconds() >= STRAIN_TTL_S:
             signals.strain = None
-        card = _card(state, user_text, vector, now)
+        card = _card(state, questions, now)
         lease = _live_lease(signals)
         active = _active_events(state, now)
         prior = [item for item in state["journal"] if group and (
@@ -1069,7 +1155,6 @@ def acknowledge(token, group, japanese="", translation="", *, defer=False):
     if not token or turn is None or turn.token != token:
         return
     path = turn.path
-    judge = can_judge()
     work = []
     with _LOCK:
         signals = _signals(path)
@@ -1087,14 +1172,15 @@ def acknowledge(token, group, japanese="", translation="", *, defer=False):
                 if item is None:
                     continue
                 if not item["urgent"]:
+                    # Told only when the reply said it. The judge runs after
+                    # the reply; when it cannot answer, this stays one offer.
                     offers = item.setdefault("offers", [])
                     if group not in offers:
                         if len(offers) >= MAX_OFFERS:
                             continue
                         offers.append(dict(group))
-                    if judge:
-                        work.append((event_id, item["text"]))
-                        continue
+                    work.append((event_id, item["text"]))
+                    continue
                 del pending[event_id]
                 _record_result(state, signals, item, group, _now(), said=True)
             state["pending_deltas"] = list(pending.values())
@@ -1133,16 +1219,26 @@ def _start_judgment(path, group, work, japanese, translation):
                          args=(_judge_offers, path, group, work, japanese, translation)).start()
     except Exception:
         log_failure()
-        _apply_verdicts(path, group, work, [True] * len(work))
+        _apply_verdicts(path, group, work, [None] * len(work))
 
 
 def _judge_offers(path, group, work, japanese, translation):
-    said = [True] * len(work)
+    # True = said, False = not said, None = could not judge (one offer, not told).
+    # One JUDGE_WAIT_S budget for the warm-up and the mention check together;
+    # no lock is held while waiting for the sidecar.
+    said = [None] * len(work)
+    deadline = time.monotonic() + self_judge.JUDGE_WAIT_S
     try:
-        if can_judge():
-            verdicts = self_judge.reply_mentions_many([text for _, text in work], japanese, translation)
+        if not can_judge():
+            # Right after a start (when upgrade news goes out): fetch the
+            # examples within the judge's own budget; this never blocks a reply.
+            warm_for_judge(max(0.0, deadline - time.monotonic()))
+        remaining = deadline - time.monotonic()
+        if can_judge() and remaining > 0:
+            verdicts = self_judge.reply_mentions_many([text for _, text in work], japanese, translation,
+                                                      timeout=remaining)
             if len(verdicts) == len(work):
-                said = [verdict is not False for verdict in verdicts]
+                said = [self_judge.value_of(verdict) for verdict in verdicts]
     except Exception:
         log_failure()
     finally:
@@ -1168,9 +1264,9 @@ def _apply_verdicts(path, group, work, said):
             item = pending.get(event_id)
             if item is None or group not in item.get("offers", ()):
                 continue
-            if mentioned or (len(item["offers"]) >= MAX_OFFERS and event_id not in signals.judging):
+            if mentioned is True or (len(item["offers"]) >= MAX_OFFERS and event_id not in signals.judging):
                 del pending[event_id]
-                _record_result(state, signals, item, group, _now(), said=mentioned)
+                _record_result(state, signals, item, group, _now(), said=mentioned is True)
         state["pending_deltas"] = list(pending.values())
         if state != current:
             _save_delivery(path, state)

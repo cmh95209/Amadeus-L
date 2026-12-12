@@ -36,6 +36,8 @@ def _isolate_self_awareness(monkeypatch, tmp_path):
     # Tests that exercise the embedder hooks opt in with local doubles.
     monkeypatch.setattr(self_awareness, "question_vector", lambda _text: None)
     monkeypatch.setattr(self_awareness, "can_judge", lambda: False)
+    monkeypatch.setattr(self_awareness, "warm_for_judge", lambda *_args: False)
+    monkeypatch.setattr(self_awareness, "warm_examples", lambda: False)
 
 
 @pytest.fixture(autouse=True)

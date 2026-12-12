@@ -36,7 +36,10 @@ SEARCH_EMBED_TIMEOUT = 1.5 # seconds the search reader may wait for ranking
 EMBED_WAIT_MARGIN = 0.1    # headroom below HTTP timeout so sidecar replies before urllib aborts
 WARM_TIMEOUT = 30.0        # the one-off example fetch (in the background)
 WARM_CHUNK = 16            # bound CPU time per request, including the recall examples
-WARM_RETRY_SECONDS = 60    # sidecar not ready yet -> try again after this
+# Sidecar not ready yet -> try again after WARM_RETRY_S, doubling up to
+# WARM_RETRY_MAX_S (5, 10, 20, 40, 60, 60 ...) so a dead sidecar is not hammered.
+WARM_RETRY_S = 5
+WARM_RETRY_MAX_S = 60
 
 # Recall by meaning (attachments.py): ADD brings back the latest file the
 # user seems to mean ("the vid i sent"); BLOCK drops a file that matched on
@@ -86,7 +89,8 @@ ASK_TIME_MARGIN = 0.10
 # 27/78), held-out 26/34; false fires 1/72 + 0/40, emotional "are you ok" 0.
 # MIN 0.40-0.48 made no difference; margin 0.06 = 74/78 but 2/72 false.
 SELF_AWARENESS_MIN, SELF_AWARENESS_MARGIN = 0.48, 0.08
-VITAL_BORDERLINE_MARGIN = 0.06
+# (2026-12-12: the old 0.06-0.08 "borderline health" band was removed - live it
+# fired a System-check card on ordinary planning talk while voice was down.)
 FIT_MIN = 0.30             # message vs a file's description, below = blocked
                            # (only clear mismatches: talk that merely shares a
                            # topic scores 0.6 - other_media() handles that)
@@ -376,6 +380,9 @@ _lock = threading.Lock()
 _search_embed_lock = threading.Lock()
 _examples = {}          # text -> vector (filled once by _warm)
 _ready = False
+_self_ready = False     # the self-awareness groups (_self_examples) are in _examples
+_fetch_slot = threading.Lock()  # one example fetch at a time; a reply only tries it
+_fetch_failed_at = None # monotonic time of the last failed on-demand fetch
 _started = False
 _last_try = 0.0
 _recent_vecs = {}       # text -> vector: one reply checks the same texts several times
@@ -395,6 +402,18 @@ def _all_examples() -> list:
     for group in SHARED_FILE.values():
         out += group
     return list(dict.fromkeys(out))
+
+
+def _self_examples() -> list:
+    """The groups self-awareness decides with, fetched FIRST (2026-12-12 live
+    test: nothing matched for 15-90 s after a start), in this order: self,
+    vital signs, not-self and CHAT (the "ordinary talk" side every family
+    check compares against), capability requests, then SENSITIVE_MOMENT
+    (whether announcements wait)."""
+    out = SELF_AWARENESS_ASK + VITAL_SIGNS_ASK + NOT_SELF_AWARENESS + CHAT
+    for group in CAPABILITY_REQUESTS.values():
+        out += group
+    return list(dict.fromkeys(out + SENSITIVE_MOMENT))
 
 
 def _http_embed(texts, timeout, *, with_fingerprint=False, background=False):
@@ -438,23 +457,96 @@ def _embed(texts, timeout, *, with_fingerprint=False, background=False):
         return None
 
 
+def _store(texts, vecs) -> bool:
+    """Cache example vectors as they arrive (a partial fetch is kept)."""
+    global _self_ready
+    if not vecs or len(vecs) != len(texts):
+        return False
+    with _lock:
+        _examples.update(zip(texts, vecs))
+        _self_ready = all(text in _examples for text in _self_examples())
+    return True
+
+
+def _missing(texts):
+    with _lock:
+        return [text for text in texts if text not in _examples]
+
+
+def _fetch_self(deadline, extra=()) -> bool:
+    """The missing self-awareness examples in WARM_CHUNK-sized requests until
+    they are in or `deadline` passes (False only when a request failed). The
+    first request also carries `extra` (the user's message, cached as a query)."""
+    missing = _missing(_self_examples())
+    extra = list(extra)
+    while missing or extra:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        chunk = missing[:max(1, WARM_CHUNK - len(extra))]
+        texts = chunk + extra
+        vecs = _embed(texts, remaining)
+        if not vecs or len(vecs) != len(texts):
+            return False
+        for text, vec in zip(extra, vecs[len(chunk):]):
+            _remember(text, vec)
+        if chunk:
+            _store(chunk, vecs[:len(chunk)])
+        missing, extra = missing[len(chunk):], []
+    return True
+
+
+def warm_self_examples(timeout, extra=(), *, wait=False) -> bool:
+    """Fetch the self-awareness groups (plus `extra` texts, whose vectors are
+    cached like a query) within `timeout` seconds in total, in WARM_CHUNK-sized
+    requests; what arrives is kept even when the time runs out. Skipped while
+    another example fetch (the background warm-up) is in flight, unless `wait`
+    (background callers only - a reply never waits for it), and for
+    WARM_RETRY_S after a failed attempt. No lock is held while waiting for a
+    reply from the sidecar except the fetch slot, which replies only try."""
+    global _fetch_failed_at
+    if not ENABLED:
+        return False
+    if _self_ready:
+        return True
+    start = time.monotonic()
+    deadline = start + max(0.0, timeout)
+    if _fetch_failed_at is not None and start - _fetch_failed_at < WARM_RETRY_S:
+        return False
+    if not (_fetch_slot.acquire(timeout=max(0.0, timeout)) if wait else _fetch_slot.acquire(blocking=False)):
+        return _self_ready
+    try:
+        if _self_ready:
+            return True
+        extra = [text.strip() for text in extra if isinstance(text, str) and text.strip()]
+        ok = _fetch_self(deadline, extra)
+    finally:
+        _fetch_slot.release()
+    _fetch_failed_at = None if ok else time.monotonic()
+    return _self_ready
+
+
 def _warm() -> bool:
-    """Fetch the example vectors once in bounded chunks."""
+    """Fetch the example vectors in WARM_CHUNK-sized requests, the
+    self-awareness groups first; each chunk is kept as it arrives, so the self
+    groups work before the rest (and survive a later failure)."""
     global _ready, _last_try
     _last_try = time.monotonic()
-    texts = _all_examples()
-    got = {}
-    for i in range(0, len(texts), WARM_CHUNK):
-        chunk = texts[i:i + WARM_CHUNK]
-        vecs = _embed(chunk, WARM_TIMEOUT)
-        if not vecs or len(vecs) != len(chunk):
+    order = list(dict.fromkeys(_self_examples() + _all_examples()))
+    while True:
+        missing = _missing(order)
+        if not missing:
+            break
+        with _fetch_slot:
+            # An on-demand fetch may have brought some in meanwhile.
+            chunk = _missing(missing[:WARM_CHUNK])
+            vecs = _embed(chunk, WARM_TIMEOUT) if chunk else []
+        if chunk and not _store(chunk, vecs):
             return False
-        got.update(zip(chunk, vecs))
     with _lock:
-        _examples.clear()
-        _examples.update(got)
         _ready = True
-    print(f"[Amadeus] Meaning checks ready ({len(got)} examples).")
+        count = len(_examples)
+    print(f"[Amadeus] Meaning checks ready ({count} examples).")
     if _embed_fn is None:
         _warm_recent_file_descriptions()
     return True
@@ -487,16 +579,21 @@ def start() -> None:
         return
     _started = True
 
-    def loop():
-        while not _warm():
-            time.sleep(WARM_RETRY_SECONDS)
-    threading.Thread(target=loop, daemon=True, name="meaning-warm").start()
+    threading.Thread(target=_warm_loop, daemon=True, name="meaning-warm").start()
+
+
+def _warm_loop(sleep=time.sleep) -> None:
+    delay = WARM_RETRY_S
+    while not _warm():
+        sleep(delay)
+        delay = min(delay * 2, WARM_RETRY_MAX_S)
 
 
 def use_embedder(fn) -> None:
     """Tests / measuring: embed with fn(list of texts) -> vectors, now."""
-    global _embed_fn, _started, _desc_gen
-    _embed_fn, _started = fn, True
+    global _embed_fn, _started, _desc_gen, _ready, _self_ready, _fetch_failed_at
+    _embed_fn, _started, _ready, _self_ready, _fetch_failed_at = fn, True, False, False, None
+    _examples.clear()
     _recent_vecs.clear()
     with _desc_lock:
         _desc_gen += 1
@@ -506,8 +603,8 @@ def use_embedder(fn) -> None:
 
 
 def reset() -> None:
-    global _embed_fn, _started, _ready, _desc_gen
-    _embed_fn, _started, _ready = None, False, False
+    global _embed_fn, _started, _ready, _self_ready, _desc_gen, _fetch_failed_at
+    _embed_fn, _started, _ready, _self_ready, _fetch_failed_at = None, False, False, False, None
     _examples.clear()
     _recent_vecs.clear()
     with _desc_lock:
@@ -518,6 +615,18 @@ def reset() -> None:
 
 def available() -> bool:
     return ENABLED and _ready
+
+
+def self_ready() -> bool:
+    """The self-awareness groups are warm (may be before every group is)."""
+    return available() or (ENABLED and _self_ready)
+
+
+def _remember(text, vec) -> None:
+    with _lock:
+        _recent_vecs[text] = vec
+        while len(_recent_vecs) > RECENT_KEEP:
+            _recent_vecs.pop(next(iter(_recent_vecs)))
 
 
 def _vec(text: str):
@@ -616,8 +725,9 @@ def scores(text: str, yes, no):
 
 
 def example_scores(vector, yes, no):
-    """Classify an already embedded text without another model request."""
-    if vector is None or not available():
+    """Classify an already embedded text without another model request.
+    None until both sides have warm examples (self groups can be warm first)."""
+    if vector is None or not self_ready():
         return None
     with _lock:
         positive = [_dot(vector, _examples[t]) for t in yes
@@ -633,7 +743,7 @@ def cached_vector(text):
 
 def request_vectors(texts, *, timeout, background=False):
     """One bounded embedder request, with a reason when no vectors arrive."""
-    if not available():
+    if not self_ready():
         return None, "off"
     if timeout <= 0:
         return None, "timeout"
@@ -652,7 +762,7 @@ def request_vectors(texts, *, timeout, background=False):
 
 def reply_vector(text, *, timeout):
     """Like the normal query cache, with a caller-supplied blocking timeout."""
-    if not isinstance(text, str) or not (text := text.strip()) or not available():
+    if not isinstance(text, str) or not (text := text.strip()) or not self_ready():
         return None
     vector = cached_vector(text)
     if vector is not None:
@@ -661,10 +771,7 @@ def reply_vector(text, *, timeout):
     if reason in ("timeout", "busy"):
         raise TimeoutError("Meaning query timed out")
     if vectors:
-        with _lock:
-            _recent_vecs[text] = vectors[0]
-            while len(_recent_vecs) > RECENT_KEEP:
-                _recent_vecs.pop(next(iter(_recent_vecs)))
+        _remember(text, vectors[0])
         return vectors[0]
     return None
 
@@ -715,21 +822,18 @@ def _self_ask(own, vital, other):
     return own >= vital and own >= SELF_AWARENESS_MIN and own - other >= SELF_AWARENESS_MARGIN
 
 
-def _vital_ask(own, vital, other, *, borderline=False):
-    margin = vital - other
-    return vital > own and vital >= SELF_AWARENESS_MIN and (
-        VITAL_BORDERLINE_MARGIN <= margin < SELF_AWARENESS_MARGIN
-        if borderline else margin >= SELF_AWARENESS_MARGIN)
+def _vital_ask(own, vital, other):
+    return vital > own and vital >= SELF_AWARENESS_MIN and vital - other >= SELF_AWARENESS_MARGIN
 
 
-def awareness_kind(text, *, vector=_UNFETCHED, allow_borderline=False):
-    """Return the nearer qualifying kind, including borderline health if requested."""
+def awareness_kind(text, *, vector=_UNFETCHED):
+    """Return the nearer qualifying kind ('self' or 'vital'), else None."""
     match = _family(text, vector)
     if match is None:
         return None
     if _self_ask(*match):
         return "self"
-    if _vital_ask(*match) or allow_borderline and _vital_ask(*match, borderline=True):
+    if _vital_ask(*match):
         return "vital"
     return None
 
@@ -740,23 +844,39 @@ def is_self_awareness_ask(text, *, vector=_UNFETCHED):
     return None if match is None else _self_ask(*match)
 
 
-def is_vital_signs_ask(text, *, vector=_UNFETCHED, borderline=False):
-    """Classify system health questions. Callers can also check the borderline band."""
+def is_vital_signs_ask(text, *, vector=_UNFETCHED):
+    """Classify system health questions."""
     match = _family(text, vector)
-    return None if match is None else _vital_ask(*match, borderline=borderline)
+    return None if match is None else _vital_ask(*match)
 
 
-def capability_request(text, *, vector=_UNFETCHED):
-    """Return the capability requested by meaning, or None without a clear match."""
+def awareness_scores(text, *, vector=_UNFETCHED):
+    """(best self ask, best health ask, best ordinary talk) cosines, or None."""
+    return _family(text, vector)
+
+
+def capability_match(text, *, vector=_UNFETCHED):
+    """(capability key or None, deciding cosine) or None when it cannot judge.
+    For no match the cosine is the best capability example's."""
     if vector is _UNFETCHED:
         vector = _vec(text)
+    best = None
     for key, group in CAPABILITY_REQUESTS.items():
         other = [line for name, examples in CAPABILITY_REQUESTS.items() if name != key
                  for line in examples]
         match = _awareness_scores(text, vector, group, SELF_AWARENESS_ASK + VITAL_SIGNS_ASK + other)
-        if match and match[0] >= SELF_AWARENESS_MIN and match[0] - match[1] >= SELF_AWARENESS_MARGIN:
-            return key
-    return None
+        if match is None:
+            return None
+        if match[0] >= SELF_AWARENESS_MIN and match[0] - match[1] >= SELF_AWARENESS_MARGIN:
+            return key, match[0]
+        best = match[0] if best is None else max(best, match[0])
+    return None, best
+
+
+def capability_request(text, *, vector=_UNFETCHED):
+    """Return the capability requested by meaning, or None without a clear match."""
+    match = capability_match(text, vector=vector)
+    return None if match is None else match[0]
 
 
 def is_weather_question(text: str):

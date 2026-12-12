@@ -1,5 +1,15 @@
 # Changelog
 
+## v3.5.1 — Chat groups and Avatar Director — December 2026
+
+**NEW:**
+- Organize your chats into groups, and archive chats you want out of the way. Archived chats stay available in Search and the Gallery, and you can restore them anytime.
+- Avatar Director: a livelier Live2D avatar with natural blinking, glances and breathing, a thinking face while she works on a reply, and expressions that follow her mood. Adjust it with the new Avatar liveliness setting.
+- Happy moods show a stronger smile.
+
+**Fixes:**
+- Older versions (v3.4.x) of the launcher can see new updates again.
+
 ## v3.5.0b — Installer and faster editing fixes — December 2026
 
 **Fixes:**

@@ -1,9 +1,13 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.5.0b  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.5.1  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
 #  This is the official installer for Amadeus-L. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.5.1 (December 2026):
+#   - App update: chat groups and archive; Avatar Director (livelier Live2D,
+#     mood levels, stronger smile); older launchers can see updates again.
 #
 #  WHAT'S NEW IN v3.5.0b (December 2026):
 #   - Installer: STEP 3 names files that block an update and repairs leftovers
@@ -328,7 +332,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.5.0b"
+$InstallerVersion = "v3.5.1"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{

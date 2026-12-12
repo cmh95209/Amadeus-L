@@ -14,6 +14,7 @@ from contextlib import closing, contextmanager
 
 import client_context
 import action_lines
+import dot_lines
 import context_window as window
 import summary_policy
 import reply_jobs
@@ -5075,6 +5076,10 @@ def _prompt_snapshot(conversation_id, exclude_ids, now, *, answering_id=None,
     incidental = set()
     for mid, role, content, japanese, created_at, _greeting, ids, client, touch in rows:
         base = (japanese if role == "assistant" and japanese else content) or ""
+        if role == "assistant":
+            # Her old "……" runs, one "…" each in the prompt (and the summary
+            # text) - a small model copies them until it writes only dots.
+            base = dot_lines.prompt_line(base)
         exchange = exchange_of[mid]
         durable = base
         if role == "user" and not touch:

@@ -111,6 +111,49 @@ class MentionTests(unittest.TestCase):
     def test_japanese_sentence_boundaries_are_independent_note_lines(self):
         with patch.object(judge.meaning, "response_similarities", return_value=([0.2, 0.58, 0.3], None)) as score:
             self.assertTrue(judge.reply_mentions("声が戻った。新機能だよ！\n検索できます。", "新機能だね。", "A feature.").value)
-        score.assert_called_once_with(["新機能だね。", "A feature."],
-                                      ["声が戻った。", "新機能だよ！", "検索できます。"],
-                                      timeout=judge.JUDGE_WAIT_S)
+        score.assert_called_once()
+        self.assertEqual(score.call_args.args, (["新機能だね。", "A feature."],
+                                                ["声が戻った。", "新機能だよ！", "検索できます。"]))
+        self.assertTrue(0 < score.call_args.kwargs["timeout"] <= judge.JUDGE_WAIT_S)
+
+    def _busy_then(self, busy_times, final):
+        answers = [(None, "busy")] * busy_times + [final]
+        sleeps = []
+        clock = [0.0]
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            clock[0] += seconds
+
+        score = Mock(side_effect=answers)
+        with patch.object(judge.meaning, "response_similarities", score), \
+                patch.object(judge.time, "sleep", side_effect=sleep), \
+                patch.object(judge.time, "monotonic", side_effect=lambda: clock[0]):
+            result = judge.reply_mentions(["Your Gallery opened."], "開いたよ。", "It opened.")
+        return result, score, sleeps
+
+    def test_busy_embedder_is_retried_with_growing_pauses_inside_the_budget(self):
+        result, score, sleeps = self._busy_then(4, ([0.7], None))
+        self.assertTrue(result.value)
+        self.assertEqual(score.call_count, 5)
+        pauses = judge.JUDGE_BUSY_PAUSE_S
+        self.assertEqual(sleeps, [pauses[0], pauses[1], pauses[2], pauses[2]])
+        timeouts = [call.kwargs["timeout"] for call in score.call_args_list]
+        self.assertEqual(timeouts[0], judge.JUDGE_WAIT_S)
+        self.assertEqual(timeouts, sorted(timeouts, reverse=True))  # one shared budget
+
+    def test_always_busy_gives_up_unknown_before_the_budget_runs_out(self):
+        result, score, sleeps = self._busy_then(100, ([0.7], None))
+        self.assertIsNone(result)
+        self.assertLessEqual(sum(sleeps), judge.JUDGE_WAIT_S)
+        self.assertLess(score.call_count, 100)
+
+    def test_off_or_down_is_not_retried(self):
+        for reason in ("off", "down", "timeout"):
+            with self.subTest(reason=reason):
+                result, score, sleeps = self._busy_then(0, (None, reason))
+                self.assertIsNone(result)
+                self.assertEqual((score.call_count, sleeps), (1, []))
+        result, score, sleeps = self._busy_then(1, (None, "down"))
+        self.assertIsNone(result)
+        self.assertEqual((score.call_count, sleeps), (2, [judge.JUDGE_BUSY_PAUSE_S[0]]))

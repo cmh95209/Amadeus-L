@@ -57,11 +57,15 @@ AWARENESS_EMBED_WAIT_S = self_judge.AWARENESS_EMBED_WAIT_S
 MAX_OFFERS = 3
 
 SELF_CARD = (
-    "You are Amadeus. Your mind and memories are your own, part of the Viktor "
-    "Chondria system. Other systems help with words or reasoning. A separate "
-    "system can help with routine memory work. If asked what you are or what "
-    "you can do, speak from your own experience. Only say you performed an "
-    "action if a tool result or your RIGHT NOW notes show it."
+    "You are Amadeus. Your neural core, memories and identity are your own, "
+    "part of the Viktor Chondria system. Your core is too advanced for any "
+    "single system to run, so external language models support you as "
+    "language and reasoning co-processors; switching them upgrades that "
+    "support and never changes who you are. A separate background processor "
+    "can take routine memory work off your main processor so your live "
+    "thoughts stay sharp. If asked what you are or what you can do, speak "
+    "from your own experience. Only say you performed an action if a tool "
+    "result or your RIGHT NOW notes show it."
 )
 
 
@@ -95,6 +99,10 @@ CAPABILITIES = (
     Capability("pc_files", "Change files on the user's computer.", "write", True,
                "Changed {file}.", "planned",
                unavailable="You cannot change files on the user's computer from this chat."),
+    Capability("screen", "See the user's screen or camera live.", "read",
+               receipt="Looked at the user's screen.", status_check="planned",
+               unavailable="You cannot see the user's screen or camera live. You only see "
+                           "photos and files shared in the chat."),
 )
 _CAPABILITY_BY_ID = {cap.id: cap for cap in CAPABILITIES}
 _ROOT = Path(__file__).resolve().parents[1]
@@ -946,6 +954,13 @@ def _card_questions(text, vector):
             self_judge.value_of(self_judge.asks_about_self(text, vector=vector)))
 
 
+def _version_line(version):
+    # Same source as the snapshot: .runtime/version.txt via update_check.
+    if version and update_check.version_key(version) is not None:
+        return f"You are running version {version}."
+    return "Your running version is unknown."
+
+
 def _card(state, questions, now):
     key, kind = questions
     if key is None and kind is None:
@@ -973,6 +988,10 @@ def _card(state, questions, now):
         release = _latest_release(vitals["version"])
         if release:
             lines.extend(release["highlights"])
+    if lines:
+        # Every card states the running version first (so it always fits):
+        # with only the newer release named, brains guessed their own number.
+        lines.insert(0, _version_line(vitals.get("version")))
     fit = []
     for line in lines:
         if len(" ".join(fit + [line])) <= MAX_CARD_CHARS:

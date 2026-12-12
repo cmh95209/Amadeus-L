@@ -114,6 +114,27 @@ class SelfAwarenessFamilyTests(unittest.TestCase):
         self.assertFalse(meaning.is_vital_signs_ask("Is your voice working?", vector=health_borderline))
         self.assertFalse(hasattr(meaning, "VITAL_BORDERLINE_MARGIN"))
 
+    def test_health_asks_need_the_stricter_vital_minimum(self):
+        # Fix round 7: a weak health match (live "can you see my screen?" 0.611)
+        # is no System check; a close one still is.
+        weak = [0.0, meaning.VITAL_MIN - 0.01, 0.0]
+        close = [0.0, meaning.VITAL_MIN + 0.01, 0.0]
+        self.assertGreater(meaning.VITAL_MIN, meaning.SELF_AWARENESS_MIN)
+        self.assertIsNone(meaning.awareness_kind("Is your voice working?", vector=weak))
+        self.assertEqual(meaning.awareness_kind("Is your voice working?", vector=close), "vital")
+        # The self kind keeps its own minimum.
+        self.assertEqual(meaning.awareness_kind("What can you do?",
+                                                vector=[meaning.SELF_AWARENESS_MIN + 0.01, 0.0, 0.0]), "self")
+
+    def test_screen_questions_are_a_capability_not_a_self_question(self):
+        screen = meaning.CAPABILITY_REQUESTS["screen"][0]
+        self.assertNotIn(screen, meaning.SELF_AWARENESS_ASK)
+        examples = dict(meaning._examples)
+        examples[screen] = [0.6, 0.6, 0.6]  # unit-ish direction of its own
+        vector = [0.6, 0.6, 0.6]
+        with patch.object(meaning, "_examples", examples):
+            self.assertEqual(meaning.capability_request("can you see my screen?", vector=vector), "screen")
+
 
 if __name__ == "__main__":
     unittest.main()

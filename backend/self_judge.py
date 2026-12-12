@@ -31,6 +31,7 @@ fallback; do not add a second engine registry.
 from dataclasses import dataclass
 from itertools import islice
 import re
+import time
 
 import meaning
 import moment_recall
@@ -39,6 +40,10 @@ import moment_recall
 ENGINE = "meaning"
 AWARENESS_EMBED_WAIT_S = 1.5   # in-reply waits (never longer than this per reply)
 JUDGE_WAIT_S = 10.0            # the after-reply mention judge (never blocks a reply)
+# The judge embeds as background work, so the sidecar answers "busy" at once
+# while anything else embeds (live 2026-12-12: 7/8 judge requests). Retry after
+# these pauses (the last one repeats), all inside the same JUDGE_WAIT_S budget.
+JUDGE_BUSY_PAUSE_S = (0.5, 1.0, 2.0)
 # Measured 2026-12-12: best line by mean Japanese/translation cosine.
 # 66/70 correct, with one false "told".
 SAID_MIN = 0.58
@@ -178,8 +183,19 @@ def _note_lines(note):
 def _meaning_mentions(notes, reply_jp, reply_translation, timeout=JUDGE_WAIT_S):
     lines = [line.strip() for line in (reply_jp, reply_translation)
              if isinstance(line, str) and line.strip()]
-    scores, _ = meaning.response_similarities(
-        lines, [line for note in notes for line in note], timeout=timeout)
+    flat = [line for note in notes for line in note]
+    deadline = time.monotonic() + timeout
+    attempt = 0
+    while True:
+        scores, reason = meaning.response_similarities(
+            lines, flat, timeout=max(0.0, deadline - time.monotonic()))
+        if reason != "busy":
+            break  # an answer, or "off"/"down"/"timeout"/"invalid": no retry
+        pause = JUDGE_BUSY_PAUSE_S[min(attempt, len(JUDGE_BUSY_PAUSE_S) - 1)]
+        attempt += 1
+        if deadline - time.monotonic() <= pause:
+            return None  # the shared budget would run out: unknown (one offer)
+        time.sleep(pause)
     if scores is None or len(scores) != sum(map(len, notes)):
         return None
     scores = iter(scores)

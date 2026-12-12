@@ -89,6 +89,17 @@ ASK_TIME_MARGIN = 0.10
 # 27/78), held-out 26/34; false fires 1/72 + 0/40, emotional "are you ok" 0.
 # MIN 0.40-0.48 made no difference; margin 0.06 = 74/78 but 2/72 false.
 SELF_AWARENESS_MIN, SELF_AWARENESS_MARGIN = 0.48, 0.08
+# Re-measured 2026-12-12 (fix round 7, real embedder, sa-livetest\measure\RESULTS-F1.md):
+# the two live false cards ("remote desktop first ... low hanging fruit", "to test
+# the touch functionality ...") and 16 more tech/app/"system"/"touch" chat lines
+# in EN/JA/ZH fired 3/18 with the old lists; the ordinary planning / user-device
+# lines added to NOT_SELF_AWARENESS bring that to 0/18 (10 fresh held-out lines
+# 0/10). Raising MIN/MARGIN instead cost recall (margin 0.10: part-1 86%,
+# held-out 68%) and still let the "remote desktop" line through (vital 0.664).
+# VITAL_MIN: health asks need a closer match (0.62) so "can you see my screen?"
+# (vital 0.611) gives the screen capability line, not a System check.
+# Result: part-1 EN/JA/ZH 71/78 (91%), false 1/72; held-out 26/34 (76%), 0/40.
+VITAL_MIN = 0.62
 # (2026-12-12: the old 0.06-0.08 "borderline health" band was removed - live it
 # fired a System-check card on ordinary planning talk while voice was down.)
 FIT_MIN = 0.30             # message vs a file's description, below = blocked
@@ -303,7 +314,6 @@ SELF_AWARENESS_ASK = [
     "Who created you?",
     "What AI model are you running on?",
     "Are you an AI or a real person?",
-    "Can you see my screen or my camera?",
     "What are you able to do?",
     "Do you have any new features now?",
 ]
@@ -346,6 +356,11 @@ CAPABILITY_REQUESTS = {
         "Can you create and save a file on my computer?",
         "Are you able to change files on my PC?",
     ],
+    "screen": [
+        "Can you see my screen or my camera?",
+        "Can you look at what's on my monitor right now?",
+        "Are you able to watch my screen while I work?",
+    ],
 }
 NOT_SELF_AWARENESS = [
     "What's new with you lately?",
@@ -372,6 +387,11 @@ NOT_SELF_AWARENESS = [
     "Did you change your profile picture?",
     "Did you post something new on social media?",
     "How long have I lived in this city?",
+    "Let's fix the remote connection first, it's the easiest part.",
+    "Do you have any suggestions for setting up the remote system?",
+    "To test that feature, you have to tap the character a few times.",
+    "The video call kept cutting out yesterday.",
+    "Our office servers went down again today.",
 ]
 
 # =============================================================================
@@ -823,7 +843,7 @@ def _self_ask(own, vital, other):
 
 
 def _vital_ask(own, vital, other):
-    return vital > own and vital >= SELF_AWARENESS_MIN and vital - other >= SELF_AWARENESS_MARGIN
+    return vital > own and vital >= VITAL_MIN and vital - other >= SELF_AWARENESS_MARGIN
 
 
 def awareness_kind(text, *, vector=_UNFETCHED):

@@ -62,7 +62,7 @@ class DefinitionTests(unittest.TestCase):
 
     def test_self_card_is_a_fixed_identity_anchor(self):
         self.assertEqual(hashlib.sha256(awareness.SELF_CARD.encode()).hexdigest(),
-                         "aee5ca5dd0959be18ebe904e8209ee9b727ff4976c60ccf3064e699606fc1a0e")
+                         "6317e5057769122ecadae46112f66e51a65981bf7b69108fe6316d6744d32e1a")
         self.assertIsNone(re.search(r"\d|Gemini|Gemma|Claude|GPT|Qwen|Llama|offline|"
                                     r"January|February|December", awareness.SELF_CARD, re.I))
         # The notes now sit under the RIGHT NOW label at the end of the prompt.
@@ -681,6 +681,46 @@ class StateTests(unittest.TestCase):
         self.assertNotIn("maintenance", note.text)
         self.assertIsNone(note.token)
         self.assertEqual([e["kind"] for e in self.state()["pending_deltas"]], ["upgrade"])
+
+    def _card_with(self, version, kind, *, key=None, cached_tag=None, installed=None):
+        state = {"snapshot": {**self.vitals, "version": version}, "first_met": None}
+        checker = Mock()
+        checker._read.return_value = {"release": {"tag": cached_tag}} if cached_tag else {}
+        checker.installed_version.return_value = installed
+        with patch.object(awareness.update_check, "UpdateCheck", return_value=checker):
+            return awareness._card(state, (key, kind), self.now)
+
+    def test_card_always_states_the_running_version_first(self):
+        for kind in ("self", "vital"):
+            with self.subTest(kind=kind):
+                card = self._card_with("3.5.0", kind)
+                self.assertTrue(card.startswith("You are running version 3.5.0."))
+                self.assertLessEqual(len(card), awareness.MAX_CARD_CHARS)
+        card = self._card_with("3.5.0", None, key="pc_files")
+        self.assertTrue(card.startswith("You are running version 3.5.0."))
+        # A capability that is available adds no card at all (no version-only card).
+        self.assertEqual(self._card_with("3.5.0", None, key="chat"), "")
+        self.assertNotRegex(awareness.SELF_CARD, r"\d")
+
+    def test_screen_capability_card_says_she_cannot_see_the_screen(self):
+        card = self._card_with("3.5.0", None, key="screen")
+        self.assertIn("You cannot see the user's screen or camera live.", card)
+        self.assertNotIn("Talk with the user", card)  # not the self card
+        self.assertNotIn("See the user's screen", self._card_with("3.5.0", "self"))  # planned: not listed
+
+    def test_card_says_the_version_is_unknown_instead_of_guessing(self):
+        for version in (None, "", "not a version"):
+            with self.subTest(version=version):
+                card = self._card_with(version, "self")
+                self.assertTrue(card.startswith("Your running version is unknown."))
+                self.assertNotIn("running version 3", card)
+
+    def test_card_names_running_version_and_newer_release_waiting(self):
+        card = self._card_with("3.5.0", "self", cached_tag="3.6.0", installed="3.5.0")
+        self.assertIn("You are running version 3.5.0.", card)
+        self.assertIn("A release check had found version 3.6.0 available.", card)
+        self.assertLess(card.index("3.5.0"), card.index("3.6.0"))
+        self.assertLessEqual(len(card), awareness.MAX_CARD_CHARS)
 
     def test_b15_corrupt_file_at_start_and_while_cached_reseeds_silently(self):
         self.version = "3.5.0b"

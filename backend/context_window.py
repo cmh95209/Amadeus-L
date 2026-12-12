@@ -26,6 +26,8 @@ SUMMARY_MAX_TOKENS = 4096
 STEADY_USER_TEXT_TOKENS = 512   # current user text above this size only pressures this turn
 SUMMARY_RENDER_STEP = 128       # a summary squeezed below its cap is cut in steps of this size,
                                 # so small changes in room keep the same text (prompt reuse)
+HISTORY_START_STEP = 3          # a full window drops old exchanges this many at a time, so the
+                                # oldest kept line stays put for several replies (prompt reuse)
 DEFAULT_TOTAL_CAP_CLOUD = 65536
 DEFAULT_TOTAL_CAP_LOCAL = 16384
 LOCAL_WINDOW_FALLBACK = 8192
@@ -873,7 +875,8 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
                 raise PromptTooLarge()
             history_room = max(0, history_room - (
                 message_cost({**lead, "content": lead["content"] + "\n\n" + summary}, encoding) - costs[0]))
-        cutoff = max(first_cutoff, _suffix(targets, history_room, wire_costs))
+        cutoff = max(first_cutoff, _stepped_start(_suffix(targets, history_room, wire_costs),
+                                                  len(targets)))
     else:
         # Count the durable plan independently of the media and notes on this turn.
         steady_encoding = fresh_encoding(encoding)
@@ -903,7 +906,9 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
                     required = max(required, _suffix(targets, steady_verbatim, steady_costs))
                     headroom = max(headroom, _suffix(
                         targets, int(steady_verbatim * (1 - VERBATIM_HEADROOM)), steady_costs))
-                planned = owner.summary.batch_cutoff(targets, required, headroom)
+                end = len(targets)
+                planned = owner.summary.batch_cutoff(targets, _stepped_start(required, end),
+                                                     _stepped_start(headroom, end))
         render_cap = 0
         cutoff = 0
         if (planned or _newest_total(targets, wire_costs, history_room) > history_room
@@ -911,7 +916,8 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             render_cap = min(summary_cap, history_room)
             if render_cap < summary_cap and render_cap > SUMMARY_RENDER_STEP:
                 render_cap -= render_cap % SUMMARY_RENDER_STEP
-            cutoff = max(planned, _suffix(targets, history_room - render_cap, wire_costs))
+            cutoff = max(planned, _stepped_start(_suffix(targets, history_room - render_cap, wire_costs),
+                                                 len(targets)))
         summary = ""
         if owner.summary is not None:
             summary = owner.summary.select(targets[:planned], render_cap, encoding, steady_verbatim,
@@ -945,6 +951,21 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
                 verbatim_since=verbatim_since)
     return PromptHistory(owner.conversation_id, wire, ids,
                          plan=(tuple(targets), cutoff, summary, False))
+
+
+def _stepped_start(need, end):
+    """The first kept exchange (an index into the chat's exchanges, oldest
+    first), moved forward only on multiples of HISTORY_START_STEP. Dropping
+    one old exchange per reply changed the line right after the instructions
+    on most replies, so her built-in model re-read everything after them
+    (live run 5: ~6k of ~12k tokens on half the replies). Old exchanges are
+    only appended to, so the multiples stay put from reply to reply."""
+    if need <= 0 or HISTORY_START_STEP <= 1:
+        return need
+    stepped = math.ceil(need / HISTORY_START_STEP) * HISTORY_START_STEP
+    # Near the newest lines the exact start wins: a step never leaves fewer
+    # than one step's worth of exchanges.
+    return stepped if end - stepped >= HISTORY_START_STEP else need
 
 
 def encoding_for(client):

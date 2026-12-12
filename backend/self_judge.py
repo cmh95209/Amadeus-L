@@ -54,6 +54,23 @@ SAID_MIN = 0.58
 # re-measured on a live sidecar in fix round 8 (the measured values are used).
 SAID_MIN_SINGLE = 0.46
 SAID_MIN_TRANSLATION_ONLY = 0.69
+# Both lines present: the note also counts as said when the Japanese line
+# ALONE reaches this bar (fix round 9; run 5 missed 「新しいバックエンドプロセッサ
+# の導入…」 for the background-processor note: pair mean 0.526, Japanese 0.563).
+# Measured 2026-12-13 on the same 70-judgement set (real embedder, own sidecar),
+# said-recall / false "said" out of 35 / 35, run-5 line caught (its live note
+# wording, "Around 12 Dec at 23:58, you gained ...")?
+#   pair mean only            32 / 1   no
+#   + Japanese >= 0.46        34 / 7   yes   (SAID_MIN_SINGLE: too many false)
+#   + Japanese >= 0.50        32 / 5   yes
+#   + Japanese >= 0.54        32 / 2   yes
+#   + Japanese >= 0.56        32 / 2   yes   <- chosen
+#   + Japanese >= 0.58        32 / 2   no
+#   + Japanese >= 0.60        32 / 1   no
+# The one added false "said" is a Japanese line about an update of the user's
+# app (0.592) against the maintenance note; above 0.59 the rule never fires
+# on this set, so 0.56 is the highest bar that still catches the run-5 line.
+SAID_MIN_JA_IN_PAIR = 0.56
 
 SOURCE = "meaning"
 NONE = "none"
@@ -195,26 +212,39 @@ def _note_lines(note):
 
 
 def _reply_lines(reply_jp, reply_translation):
-    """(lines, threshold): both lines with SAID_MIN, or the one distinct line
-    with its single-language threshold (Japanese display: the two are the
-    same text; a missing translation; a missing Japanese line)."""
+    """(lines, threshold, Japanese bar): both lines with SAID_MIN on their
+    mean plus SAID_MIN_JA_IN_PAIR on the Japanese line alone, or the one
+    distinct line with its single-language threshold and no second bar
+    (Japanese display: the two are the same text; a missing translation; a
+    missing Japanese line)."""
     jp, tr = (line.strip() if isinstance(line, str) else "" for line in (reply_jp, reply_translation))
     if jp and tr and jp != tr:
-        return [jp, tr], SAID_MIN
+        return [jp, tr], SAID_MIN, SAID_MIN_JA_IN_PAIR
     if jp:
-        return [jp], SAID_MIN_SINGLE
-    return ([tr], SAID_MIN_TRANSLATION_ONLY) if tr else ([], SAID_MIN)
+        return [jp], SAID_MIN_SINGLE, None
+    return ([tr], SAID_MIN_TRANSLATION_ONLY, None) if tr else ([], SAID_MIN, None)
+
+
+def _line_verdict(matches, least, japanese_bar):
+    """(said, score) for one note line: `matches` are its cosines with the
+    reply lines (Japanese first)."""
+    mean = sum(matches) / len(matches)
+    if mean >= least:
+        return True, mean
+    if japanese_bar is not None and matches[0] >= japanese_bar:
+        return True, matches[0]
+    return False, mean
 
 
 def _meaning_mentions(notes, reply_jp, reply_translation, timeout=JUDGE_WAIT_S):
     """One Judgement per note, or (None, reason) when the embedder could not
     answer within `timeout`."""
-    lines, least = _reply_lines(reply_jp, reply_translation)
+    lines, least, japanese_bar = _reply_lines(reply_jp, reply_translation)
     flat = [line for note in notes for line in note]
     deadline = time.monotonic() + timeout
     attempt = 0
     while True:
-        scores, reason = meaning.response_similarities(
+        scores, reason = meaning.response_line_similarities(
             lines, flat, timeout=max(0.0, deadline - time.monotonic()))
         if reason not in ("busy", "loading"):
             break  # an answer, or "off"/"down"/"timeout"/"invalid": no retry
@@ -225,9 +255,12 @@ def _meaning_mentions(notes, reply_jp, reply_translation, timeout=JUDGE_WAIT_S):
         time.sleep(pause)
     if scores is None or len(scores) != sum(map(len, notes)):
         return None, reason or "invalid"
-    scores = iter(scores)
-    best = [max(islice(scores, len(note))) for note in notes]
-    return [Judgement(score >= least, _confidence(score)) for score in best], None
+    try:
+        verdicts = iter([_line_verdict(tuple(matches), least, japanese_bar) for matches in scores])
+    except (TypeError, ValueError, ZeroDivisionError, IndexError):
+        return None, "invalid"
+    best = [max(islice(verdicts, len(note))) for note in notes]
+    return [Judgement(said, _confidence(score)) for said, score in best], None
 
 
 def reply_mentions_many(notes, reply_jp, reply_translation, *, timeout=JUDGE_WAIT_S):

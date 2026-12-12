@@ -62,7 +62,7 @@ class DefinitionTests(unittest.TestCase):
 
     def test_self_card_is_a_fixed_identity_anchor(self):
         self.assertEqual(hashlib.sha256(awareness.SELF_CARD.encode()).hexdigest(),
-                         "dd17d380ff056295412efeae1e2a058e8a83789da82fa6a591dc674ee10a17e9")
+                         "d30a37e75b2dc61e2f6e13f57b4bcf23cbb74e914dc91e9573391c81ae923aee")
         self.assertIsNone(re.search(r"\d|Gemini|Gemma|Claude|GPT|Qwen|Llama|offline|"
                                     r"January|February|December", awareness.SELF_CARD, re.I))
         # The notes now sit under the RIGHT NOW label at the end of the prompt.
@@ -181,6 +181,9 @@ class StateTests(unittest.TestCase):
         self.override(awareness.update_check, "_on_main_or_packaged", return_value=True)
         self.override(awareness.meaning, "cached_vector", return_value=None)
         self.override(self_judge.moment_recall, "sensitive_vector", return_value=None)
+        # No embedder here, so every turn is "unjudged": the lone version line
+        # (UnjudgedVersionLineTests) would sit in every note these tests compare.
+        self.override(awareness, "UNJUDGED_VERSION_LINE", new=False)
         self.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY, role TEXT, created_at TEXT, "
                      "touch TEXT, conversation_id INTEGER, reply_outcome TEXT)")
 
@@ -731,6 +734,45 @@ class StateTests(unittest.TestCase):
                 card = self._card_with(version, "self")
                 self.assertTrue(card.startswith("Your running version is unknown."))
                 self.assertNotIn("running version 3", card)
+
+    def test_unjudged_turn_carries_the_lone_version_line(self):
+        # Fix round 9 (run 5): right after a start the matcher cannot judge, no
+        # card can be sent, and cloud brains guessed "3.4.x" from the history.
+        self.override(awareness, "UNJUDGED_VERSION_LINE", new=True)
+        line = "You are running version 3.4.0."
+        note = self.turn(text="What version are you on now?")  # no vector: cannot judge
+        self.assertEqual(note.card, line)
+        self.assertEqual(note.text.count(line), 1)
+        with patch.object(self_judge, "available", return_value=False):
+            self.assertEqual(self.turn(mode="fresh").card, line)  # greeting, matcher not ready
+
+    def test_judged_turn_has_no_lone_version_line(self):
+        self.override(awareness, "UNJUDGED_VERSION_LINE", new=True)
+        no = self_judge.Judgement(self_judge.NONE, 0.9)
+        with patch.object(self_judge, "asks_about_self", return_value=no), \
+                patch.object(self_judge, "capability_request", return_value=no):
+            note = self.turn(text="Nice weather today.")
+        self.assertEqual(note.card, "")
+        self.assertNotIn("version", note.text)
+        with patch.object(self_judge, "available", return_value=True):
+            self.assertEqual(self.turn(mode="fresh").card, "")  # greeting, matcher ready
+        # A card already states the version: never a second line.
+        with patch.object(self_judge, "asks_about_self", return_value=self_judge.Judgement("self", 0.9)), \
+                patch.object(self_judge, "capability_request", return_value=no):
+            note = self.turn(text="What are you?")
+        self.assertTrue(note.card.startswith("You are running version 3.4.0."))
+        self.assertIn("Talk with the user across separate chats.", note.card)
+        self.assertEqual(note.text.count("running version"), 1)
+        # Switched off: the old behaviour.
+        self.override(awareness, "UNJUDGED_VERSION_LINE", new=False)
+        self.assertEqual(self.turn(text="What version are you on now?").card, "")
+
+    def test_unjudged_line_says_unknown_without_a_version_file(self):
+        self.override(awareness, "UNJUDGED_VERSION_LINE", new=True)
+        self.version = None
+        note = self.turn(text="Which version is this?")
+        self.assertEqual(note.card, "Your running version is unknown.")
+        self.assertNotIn("version 3", note.text)
 
     def test_card_names_running_version_and_newer_release_waiting(self):
         card = self._card_with("3.5.0", "self", cached_tag="3.6.0", installed="3.5.0")
@@ -1340,7 +1382,10 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.override(awareness, "_start_judgment", new=lambda *args: queued.append(args))
         self.override(self_judge, "reply_mentions_many", new=REPLY_MENTIONS_MANY)
         if scores is not None:
-            self.override(awareness.meaning, "response_similarities", side_effect=scores)
+            # Each note line scores the same against both reply lines.
+            self.override(awareness.meaning, "response_line_similarities", side_effect=[
+                (values if values is None else [(v, v) for v in values], reason)
+                for values, reason in scores])
         return queued
 
     def test_note_fits_a_long_japanese_history_with_every_counter(self):
@@ -1481,8 +1526,8 @@ class DeliveryOverlapTests(_AwarenessAppTests):
 
     def test_typed_note_is_told_only_after_a_background_mention(self):
         self.pend_update()
-        checked = self.override(awareness.meaning, "response_similarities",
-                                return_value=([self_judge.SAID_MIN], None))
+        checked = self.override(awareness.meaning, "response_line_similarities",
+                                return_value=([(self_judge.SAID_MIN, self_judge.SAID_MIN)], None))
         queued = self.queue_judges()
         _, user_id, _, _ = self.say("A typed reply")
         event, = self.state()["pending_deltas"]
@@ -1706,7 +1751,7 @@ class DeliveryOverlapTests(_AwarenessAppTests):
             return SimpleNamespace(start=lambda: captured.update(started=True))
 
         with patch.object(awareness.threading, "Thread", side_effect=fake_thread), \
-                patch.object(awareness.meaning, "response_similarities", return_value=([1.0], None)):
+                patch.object(awareness.meaning, "response_line_similarities", return_value=([(1.0, 1.0)], None)):
             self.say("A reply with a background judgment")
             self.assertTrue(captured["daemon"] and captured["started"])
             self.assertEqual(self.state()["journal"], [])

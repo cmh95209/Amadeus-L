@@ -13,7 +13,7 @@ class FallbackTests(unittest.TestCase):
                 patch.object(judge.meaning, "awareness_kind", return_value="vital") as family, \
                 patch.object(judge.meaning, "capability_request", return_value="web"), \
                 patch.object(judge.moment_recall, "sensitive_vector", return_value=True) as sensitive, \
-                patch.object(judge.meaning, "response_similarities", return_value=([0.7], None)):
+                patch.object(judge.meaning, "response_line_similarities", return_value=([(0.7, 0.7)], None)):
             self.assertEqual(judge.asks_about_self("Your system?", vector).value, "vital")
             self.assertEqual(judge.capability_request("Can you look it up?", vector).value, "web")
             self.assertTrue(judge.is_sensitive("I had a difficult day.", vector=vector).value)
@@ -112,23 +112,52 @@ class MentionTests(unittest.TestCase):
         # scored against SAID_MIN_SINGLE (measured Japanese-only), not SAID_MIN.
         jp = "写真を見返せるよ。"
         between = (judge.SAID_MIN_SINGLE + judge.SAID_MIN) / 2
-        with patch.object(judge.meaning, "response_similarities", return_value=([between], None)) as score:
+        with patch.object(judge.meaning, "response_line_similarities", return_value=([(between,)], None)) as score:
             self.assertTrue(judge.reply_mentions(["You can revisit photos."], jp, jp).value)
         self.assertEqual(score.call_args.args[0], [jp])
-        with patch.object(judge.meaning, "response_similarities", return_value=([between], None)):
+        with patch.object(judge.meaning, "response_line_similarities", return_value=([(between,)], None)):
             self.assertTrue(judge.reply_mentions(["You can revisit photos."], jp, "").value)
+        with patch.object(judge.meaning, "response_line_similarities", return_value=([(between, between)], None)):
             self.assertFalse(judge.reply_mentions(["You can revisit photos."], jp, "It opened.").value)
         below = judge.SAID_MIN_TRANSLATION_ONLY - 0.01
-        with patch.object(judge.meaning, "response_similarities", return_value=([below], None)):
+        with patch.object(judge.meaning, "response_line_similarities", return_value=([(below,)], None)):
             self.assertFalse(judge.reply_mentions(["You can revisit photos."], "", "Photos.").value)
+
+    def test_japanese_line_alone_can_count_when_both_lines_exist(self):
+        # Fix round 9 (run 5): pair mean below SAID_MIN, Japanese line alone at
+        # or above SAID_MIN_JA_IN_PAIR -> said. Judged per note line.
+        bar, least = judge.SAID_MIN_JA_IN_PAIR, judge.SAID_MIN
+        note = ["You gained a background processor."]
+        cases = (((bar, 0.40), True),            # Japanese alone reaches its bar
+                 ((bar - 0.01, 0.40), False),    # neither bar
+                 ((0.50, least * 2 - 0.50), True),  # the pair mean still counts
+                 ((0.40, 0.90), True))           # the translation lifts the mean
+        for matches, said in cases:
+            with self.subTest(matches=matches), patch.object(
+                    judge.meaning, "response_line_similarities", return_value=([matches], None)):
+                self.assertIs(judge.reply_mentions(note, "新しい処理装置よ。", "A new processor.").value, said)
+        # One reply line only: no second bar, only its own threshold.
+        with patch.object(judge.meaning, "response_line_similarities",
+                          return_value=([(judge.SAID_MIN_SINGLE - 0.01,)], None)):
+            self.assertFalse(judge.reply_mentions(note, "新しい処理装置よ。", "").value)
+        # The bar sits between the single-line and pair thresholds (measured).
+        self.assertTrue(judge.SAID_MIN_SINGLE < bar < judge.SAID_MIN + 0.01)
+
+    def test_japanese_bar_is_per_note_line_and_pairs_with_the_same_line(self):
+        bar = judge.SAID_MIN_JA_IN_PAIR
+        with patch.object(judge.meaning, "response_line_similarities", return_value=(
+                [(0.3, 0.3), (bar, 0.1)], None)):
+            answer = judge.reply_mentions("Line one. Line two.", "二行目の話。", "About line two.")
+        self.assertTrue(answer.value)
+        self.assertAlmostEqual(answer.confidence, bar)
 
     def test_unanswered_baseline_reports_why(self):
         for reason in ("off", "down", "invalid"):
             with self.subTest(reason=reason), \
-                    patch.object(judge.meaning, "response_similarities", return_value=(None, reason)):
+                    patch.object(judge.meaning, "response_line_similarities", return_value=(None, reason)):
                 verdicts = judge.reply_mentions_many(["A note."], "言ったよ。", "I said it.")
                 self.assertEqual((list(verdicts), verdicts.reason), ([None], reason))
-        with patch.object(judge.meaning, "response_similarities", return_value=([0.9], None)):
+        with patch.object(judge.meaning, "response_line_similarities", return_value=([(0.9, 0.9)], None)):
             self.assertIsNone(judge.reply_mentions_many(["A note."], "言ったよ。", "I said it.").reason)
 
     def test_missing_reply_or_unavailable_embedder_returns_unknown(self):
@@ -138,7 +167,8 @@ class MentionTests(unittest.TestCase):
             self.assertIsNone(judge.reply_mentions(["A note."], "何かあったよ。", "Something happened."))
 
     def test_japanese_sentence_boundaries_are_independent_note_lines(self):
-        with patch.object(judge.meaning, "response_similarities", return_value=([0.2, 0.58, 0.3], None)) as score:
+        with patch.object(judge.meaning, "response_line_similarities", return_value=(
+                [(0.2, 0.2), (0.58, 0.58), (0.3, 0.3)], None)) as score:
             self.assertTrue(judge.reply_mentions("声が戻った。新機能だよ！\n検索できます。", "新機能だね。", "A feature.").value)
         score.assert_called_once()
         self.assertEqual(score.call_args.args, (["新機能だね。", "A feature."],
@@ -155,14 +185,14 @@ class MentionTests(unittest.TestCase):
             clock[0] += seconds
 
         score = Mock(side_effect=answers)
-        with patch.object(judge.meaning, "response_similarities", score), \
+        with patch.object(judge.meaning, "response_line_similarities", score), \
                 patch.object(judge.time, "sleep", side_effect=sleep), \
                 patch.object(judge.time, "monotonic", side_effect=lambda: clock[0]):
             result = judge.reply_mentions(["Your Gallery opened."], "開いたよ。", "It opened.")
         return result, score, sleeps
 
     def test_busy_embedder_is_retried_with_growing_pauses_inside_the_budget(self):
-        result, score, sleeps = self._busy_then(4, ([0.7], None))
+        result, score, sleeps = self._busy_then(4, ([(0.7, 0.7)], None))
         self.assertTrue(result.value)
         self.assertEqual(score.call_count, 5)
         pauses = judge.JUDGE_BUSY_PAUSE_S
@@ -172,7 +202,7 @@ class MentionTests(unittest.TestCase):
         self.assertEqual(timeouts, sorted(timeouts, reverse=True))  # one shared budget
 
     def test_always_busy_gives_up_unknown_before_the_budget_runs_out(self):
-        result, score, sleeps = self._busy_then(100, ([0.7], None))
+        result, score, sleeps = self._busy_then(100, ([(0.7, 0.7)], None))
         self.assertIsNone(result)
         self.assertLessEqual(sum(sleeps), judge.JUDGE_WAIT_S)
         self.assertLess(score.call_count, 100)

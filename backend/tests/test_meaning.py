@@ -659,6 +659,17 @@ class JudgeVectorTests(unittest.TestCase):
         self.assertEqual(len(scores), 7)
         self.assertTrue(all(len(texts) <= meaning.JUDGE_CHUNK for texts in self.calls))
 
+    def test_line_similarities_keep_each_reply_line_and_mean_matches(self):
+        notes = ["note one", "note two"]
+        with patch.object(meaning, "_started", True), self.sidecar():
+            lines, reason = meaning.response_line_similarities(["jp", "tr"], notes, timeout=5)
+            means, _ = meaning.response_similarities(["jp", "tr"], notes, timeout=5)
+        self.assertIsNone(reason)
+        self.assertEqual([len(matches) for matches in lines], [2, 2])  # (Japanese, translation)
+        for matches, mean in zip(lines, means):
+            self.assertAlmostEqual(sum(matches) / 2, mean)
+        self.assertEqual(meaning.response_line_similarities([], notes, timeout=5), (None, "invalid"))
+
     def test_self_examples_are_saved_and_reused_after_a_restart(self):
         own = meaning._self_examples()
         with patch.object(meaning, "_started", True), self.sidecar():

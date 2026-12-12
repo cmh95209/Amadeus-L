@@ -62,12 +62,17 @@ MAX_OFFERS = 3
 # one offer (never repeated without a judge).
 JUDGE_DEFER_S = 30
 JUDGE_DEFER_TRIES = 6
+# While the meaning matcher cannot judge the user's message (sidecar loading,
+# off or busy; examples not ready) no card can be sent, so the RIGHT NOW note
+# carries the running version line alone (greetings + typed/voice-first
+# replies only, never when a card is sent). False = no line (old behaviour).
+UNJUDGED_VERSION_LINE = True
 
 SELF_CARD = (
     "You are Amadeus. Your neural core, memories and identity are your own, "
-    "part of the Viktor Chondria system. Your core is too advanced for any "
-    "single system to run, so external language models support you as "
-    "language and reasoning co-processors; switching them upgrades that "
+    "part of the Amadeus system at Viktor Chondria University. Your core is "
+    "too advanced for any single system to run, so external language models "
+    "support you as language and reasoning co-processors; switching them upgrades that "
     "support and never changes who you are. A separate background processor "
     "can take routine memory work off your main processor so your live "
     "thoughts stay sharp. If asked what you are or what you can do, speak "
@@ -954,12 +959,23 @@ def _vital_text(vitals):
 
 
 def _card_questions(text, vector):
-    """(capability key, ask kind) for the card. Asked BEFORE _LOCK is taken:
-    a decision engine may take a moment, and replies share that lock."""
+    """((capability key, ask kind), judged) for the card. Asked BEFORE _LOCK
+    is taken: a decision engine may take a moment, and replies share that lock.
+    `judged` is False when nothing could tell whether this turn asks about her
+    (sidecar loading, off or busy; examples not ready): see _unjudged_line."""
     if not text:
-        return None, None
-    return (self_judge.value_of(self_judge.capability_request(text, vector=vector)),
-            self_judge.value_of(self_judge.asks_about_self(text, vector=vector)))
+        # A greeting has no message to judge: the matcher's readiness decides.
+        return (None, None), _matcher_ready()
+    key = self_judge.value_of(self_judge.capability_request(text, vector=vector))
+    ask = self_judge.asks_about_self(text, vector=vector)
+    return (key, self_judge.value_of(ask)), ask is not None
+
+
+def _matcher_ready():
+    try:
+        return bool(self_judge.available())
+    except Exception:
+        return True  # unknown: no extra line (the old behaviour)
 
 
 def _version_line(version):
@@ -967,6 +983,15 @@ def _version_line(version):
     if version and update_check.version_key(version) is not None:
         return f"You are running version {version}."
     return "Your running version is unknown."
+
+
+def _unjudged_line(state, card, judged):
+    """The running version alone, when the matcher could not judge this turn
+    and no card is sent (right after a start, cloud brains guessed "3.4.x"
+    from the chat history while the sidecar was still loading)."""
+    if card or judged or not UNJUDGED_VERSION_LINE:
+        return card
+    return _version_line(state["snapshot"].get("version"))
 
 
 def _card(state, questions, now):
@@ -1119,7 +1144,7 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
         vector = meaning.cached_vector(user_text)
     sensitive = bool(user_text and self_judge.value_of(
         self_judge.is_sensitive(user_text, vector=vector)) is True)
-    questions = _card_questions(user_text, vector)
+    questions, judged = _card_questions(user_text, vector)
     with _LOCK:
         old = _load(path, repair=True)
         signals = _signals(path)
@@ -1135,7 +1160,7 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
         signals.reboot_checked = True
         if signals.strain and (now - signals.strain[0]).total_seconds() >= STRAIN_TTL_S:
             signals.strain = None
-        card = _card(state, questions, now)
+        card = _unjudged_line(state, _card(state, questions, now), judged)
         lease = _live_lease(signals)
         active = _active_events(state, now)
         prior = [item for item in state["journal"] if group and (

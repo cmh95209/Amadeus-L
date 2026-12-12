@@ -996,8 +996,9 @@ def _judge_vectors(lines, notes, deadline):
     return None, "invalid"
 
 
-def response_similarities(lines, notes, *, timeout):
-    """Return each note line's mean cosine across the available reply lines."""
+def response_line_similarities(lines, notes, *, timeout):
+    """Return, per note line, its cosine with each reply line (a tuple in the
+    order of `lines`)."""
     if not lines:
         return None, "invalid"
     vectors, reason = _judge_vectors(lines, notes, time.monotonic() + timeout)
@@ -1008,7 +1009,15 @@ def response_similarities(lines, notes, *, timeout):
               for line in lines]
     if any(score is None for score in scores):
         return None, "invalid"
-    return [sum(matches) / len(matches) for matches in zip(*scores)], None
+    return [tuple(matches) for matches in zip(*scores)], None
+
+
+def response_similarities(lines, notes, *, timeout):
+    """Return each note line's mean cosine across the available reply lines."""
+    scores, reason = response_line_similarities(lines, notes, timeout=timeout)
+    if scores is None:
+        return None, reason
+    return [sum(matches) / len(matches) for matches in scores], None
 
 
 def _decide(text, yes, no, least, margin):

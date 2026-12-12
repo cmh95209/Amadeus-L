@@ -4,7 +4,7 @@ Her voice engine and her model share one PC. When the voice runs on the
 processor (the launcher sets AMADEUS_VOICE_ON_CPU=1: built-in tiers under
 12 GB, or no NVIDIA card) it is barely faster than real time (0.77-0.82x on
 a Ryzen 7 5800X3D, 2026-10-21). Any model call running beside it - the
-English line, the rolling summary, the trust re-check - pushes it past real
+display line, the rolling summary, the trust re-check - pushes it past real
 time, and her voice stutters (tester report 2026-11-08, 6 GB card: 1-2 s of
 speech, then 1.5-6 s of silence, over and over).
 

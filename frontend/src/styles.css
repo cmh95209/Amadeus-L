@@ -710,7 +710,7 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   line-height: 1.55;
 }
 
-/* "Start her voice early": the English line is still being written. */
+/* "Start her voice early": the display line is still being written. */
 .bubble-translating {
   display: inline-flex;
   gap: 5px;
@@ -733,7 +733,7 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   animation-delay: 0.4s;
 }
 
-/* No English line yet (rate-limit retry) or none at all: said in the
+/* No display line yet (rate-limit retry) or none at all: said in the
    English place; her Japanese line shows below it. */
 .bubble-translation-note {
   display: block;

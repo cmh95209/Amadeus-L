@@ -512,24 +512,12 @@ def _silent_speech():
     return Response(output.getvalue(), mimetype="audio/wav", headers={"Cache-Control": "no-store"})
 
 
-# pre:
-# - JSON body contains "user_input" as a string
-#
-# post (web access ON):
-# - generates an assistant response (the search loop's single final call
-#   writes both lines) and voice output
-# - returns the original single JSON: English UI text + speech id
-#
-# post (web access OFF, voice-first):
-# - call 1 (the Japanese line) is complete before this route returns, so her
-#   voice can start at once; call 2 (the English display line) runs in the
-#   background while she is talking
-# - the response is a two-event stream (text/event-stream):
-#     data: {"phase": "voice", "speech_id", "user_id", "assistant_id", "conversation_id"}
-#     data: {"phase": "text", "assistant_id", "response": "<English line>"}
-#   the second event follows the reply deadline. On timeout the Japanese line itself
-#   is the response, so the UI never shows an empty box
-# --- The web-ON reply as a live stream (2026-10-25) -----------------------------
+# POST / streams events. Live clients also receive progress and can cancel.
+# Packed replies send both lines in "reply" (web on, or cloud with web off,
+# no early voice and a non-Japanese display language). Voice-first replies
+# send "voice" after saving the Japanese line, then "text" for display.
+# The legacy English field names also carry other display languages.
+# Web searches can emit status and an aside before the final reply.
 # A web-ON reply can take several seconds (search, reading the pages), so it
 # streams what is really happening: status steps (searching / found / reading
 # / picking out what matters / thinking - only when the step happens), her
@@ -1425,10 +1413,10 @@ def _voice_first_events(turn, content, started):
     speech_id = uuid.uuid4().hex
     _register_speech(speech_id, turn.pack.assistant_reply_JPS, turn.assistant_id,
                      expect_voice=want_voice)
-    # The page says whether it starts her voice before the English line
+    # The page says whether it starts her voice before the display line
     # ("Voice playback: Early / Right away"); then, with her voice on the
-    # processor, the English line waits until she has finished speaking.
-    # Skip holding English when muted or when the voice engine is off so
+    # processor, the display line waits until she has finished speaking.
+    # Skip holding translation when muted or when the voice engine is off so
     # silent replies never stall for EXPECT_GRACE_S (30 s).
     voice_ready = getattr(turn, "voice_ready", None)
     if voice_ready is not None:
@@ -1439,7 +1427,7 @@ def _voice_first_events(turn, content, started):
              "assistant_id": turn.assistant_id, "conversation_id": turn.conv_id,
              "japanese": turn.pack.assistant_reply_JPS,
              **memory.load_message_read_details(turn.assistant_id)}
-    # In early-voice mode on a processor, English waits until speech finishes.
+    # In early-voice mode on a processor, translation waits until speech finishes.
     # A rate limit can also put translation into its own background retry.
     pending = getattr(turn, "en_pending", None)
     deadline = getattr(getattr(turn, "job", None), "deadline", None)
@@ -1460,7 +1448,7 @@ def _voice_first_events(turn, content, started):
     incomplete = pending is not None and not turn._en_event.is_set()
     error = getattr(turn, "en_error", "")
     yield {"phase": "text", "assistant_id": turn.assistant_id, "response": english,
-             # True: no English line - "response" is her Japanese line (old
+             # True: no display line - "response" is her Japanese line (old
              # clients show it); the page shows "Translate again" instead.
              "translation_failed": failed, "incomplete": incomplete,
              **({"message": error} if error else {})}
@@ -2175,8 +2163,7 @@ def undo_last_reply():
 # post: her last reply is replaced with a fresh one (same flow as /)
 @application.route("/messages/<int:message_id>/translate", methods=["POST"])
 def translate_message(message_id):
-    """"Translate again" for a reply whose English line failed (2026-11-19):
-    one English call for its stored Japanese line; her reply is unchanged."""
+    """Rebuild the display text from the saved Japanese line without changing it."""
     if not has_api_key():
         return jsonify({"message": "No API key. Add one in Settings."}), 400
     try:

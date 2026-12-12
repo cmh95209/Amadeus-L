@@ -24,7 +24,7 @@ file updates this map in the same commit.
 
 The launcher (`scripts/launcher.py`) starts the parts, waits for each, writes
 one log per part to `logs/`, and stops everything on exit. The sidecar is
-**soft-fail**: when it is down, chat works exactly as without memory.
+**soft-fail**: when it is down, chat can continue with local history and summaries.
 
 ## 2. One message, end to end
 
@@ -33,21 +33,16 @@ page  POST /  (frontend/src/api.ts -> backend/api.py request_message)
   pin the conversation; atomically admit one foreground reply per conversation
   a persisted request ID resolves to the saved reply without a new model call
   the page opts into live progress and cancellation with live_reply
-  web access OFF (default): chat.getOutputPackedVoiceFirst()
-    1. store the user turn (memory.py), including its request ID and device
-    2. build the prompt (section 3) and make ONE model call -> her spoken line
-       (plain Japanese on local servers, AmadeusReply format on cloud)
-    3. after saving the spoken line, stream event "voice": speech id -> page opens GET /speech/<id>
-       -> tts.streamVoiceChunks -> GPT-SoVITS :9880 -> audio streams to the page
-    4. background: a second call translates the line into the user's display
-       language (chat._backfill_english / _translate_reply_en)
-       -> stream event "text"
-    5. mirror both turns to the sidecar after the spoken reply is saved
-       background trust check (run_trust_rescore), rolling-summary fold
-  web access ON: chat.getOutputPacked() inside api._web_stream
-    triage (weather / explicit search / neither) -> action tool loop
-    -> pages read (webreader.py) -> plain Japanese and a translation on local
-    servers, or an AmadeusPack answer on cloud
+  web ON -> chat.getOutputPacked(): triage, tools and page reading as needed
+  web OFF -> choose the reply path in api._request_turn:
+    cloud + no early voice + non-Japanese display -> chat.getOutputPacked()
+      request Japanese and display text together, without web tools
+    otherwise -> chat.getOutputPackedVoiceFirst()
+      save Japanese first (plain text locally, AmadeusReply on cloud)
+      "voice" event -> GET /speech/<id> when speech is requested
+      background display text -> "text" event (reuse Japanese for Japanese display)
+  packed replies deliver both lines in the "reply" event
+  live requests use api._live_reply_stream; older web clients use api._web_stream
 ```
 
 On reload, reconnect, or a cut stream, the page polls
@@ -148,7 +143,7 @@ receiving a gesture or retry.
 
 ## 3. Her prompt
 
-`chat._ordered_prompt` builds every prompt. Things that stay the same go first,
+`chat._ordered_prompt` orders conversation prompts. Things that stay the same go first,
 so providers can reuse (and discount) the start of the prompt:
 
 1. **Fixed part**, merged into ONE system message
@@ -173,10 +168,9 @@ so providers can reuse (and discount) the start of the prompt:
    - Built-in model or any cloud provider: placed after the newest user message
      as one "RIGHT NOW" note (`chat._right_now_note`; sent as a **user** message
      to cloud providers by `llm._right_now_note_as_user`).
-   - A local NInfer server (found by its `/props`): the same note, kept in the
-     chat after the message it answered (`prompt_reuse.py`; NInfer reuses only
-     a whole earlier request); closeness stays in the fixed part there.
-   - The user's other local or LAN servers: inside the fixed system message.
+   - Custom local and LAN servers, including NInfer, normally keep changing
+     context in the leading system message. The optional NInfer append-only
+     path is disabled (`prompt_reuse.ENABLED`).
 
 Pictures are added after building (`attachments.with_pictures`). Stored history uses
 text labels. With consent, ChatGPT attachment reactions can also use media previews.
@@ -261,7 +255,7 @@ memory data in an issue, log paste or test fixture.
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
 | `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels, background usage limits and bounded cloud triage |
 | `origin_guard.py` | browser origin, host and route checks |
-| `prompt_reuse.py` | append-only prompts for NInfer: each reply's RIGHT NOW note stays where it was sent, so the server reuses the earlier request |
+| `prompt_reuse.py` | optional NInfer reuse of earlier requests by preserving prior notes (disabled) |
 | `providers.py` | the provider list in Settings, per-provider keys and connection tests using each provider's reply format |
 | `vertex_auth.py` | Google Vertex AI sign-in (service-account JSON -> short-lived token) |
 | `vertex_priority.py` | the legacy Vertex "Priority" switch (request headers, kept synced with `google_tier.py`) |

@@ -35,9 +35,10 @@ else works and she simply doesn't remember across sessions.
   `logs/launcher.log`).
 - On a manual install, make sure the `amadeus-cm` conda environment
   (Python 3.13) exists — the launcher builds the sidecar from it.
-- The sidecar needs the same model server as the app to *learn* (it
-  re-uses your Settings → Connection values); memory recall itself works
-  even while the engine is still warming up.
+- If chat works but she is not learning, check which model handles background
+  work in Settings → Connection. It can be a separate helper. Learning may
+  wait for that model to be available. Retrieval also needs the local memory
+  service to finish loading.
 
 ---
 

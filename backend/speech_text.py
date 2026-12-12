@@ -310,7 +310,7 @@ def keeps_latin_run(text: str, start: int, run: str) -> bool:
 
 
 # ---------- the shared name list (option C, 2026-10-22) ----------
-# The same list also keeps her written line and the English line consistent:
+# The same list also keeps her written line and the display line consistent:
 # Settings -> "Names she knows" edits the user's entries; her prompt asks for
 # them in katakana (ja_voice), a listed word still in Latin letters in her
 # Japanese line is swapped (swap_listed_words), and the translator is told

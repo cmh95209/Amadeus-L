@@ -184,7 +184,7 @@ def save_deep_thinking(enabled: bool) -> None:
 #   replies_builtin  her replies on her built-in model     (default "off")
 #   replies_custom   her replies on the user's own/cloud model
 #                    (default "low" on a cloud host, "off" on a local server)
-#   translations     the English line + repair passes, and the memory
+#   translations     the display line + repair passes, and the memory
 #                    helper's learning (default "off")
 # Built-in and custom are kept apart so switching brains never carries a
 # cloud level over to a small graphics card.

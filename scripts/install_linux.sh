@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # ============================================================================
 #  AMADEUS - ONE-SHOT INSTALLER FOR LINUX   v3.5.0b  (resumable / safe to re-run)
-#  This is the official Linux installer, served from the fork to new Linux
+#  This is the official Linux installer, served from Amadeus-L to new Linux
 #  installs. It follows the macOS installer (install_macos.sh) step for step,
 #  with the Windows installer's graphics-card rules for her built-in model.
 #
 #  Installs everything Amadeus needs to run on a Linux PC:
-#    - the app itself (a copy of the project, straight from the fork)
+#    - the app itself (a copy of the project, straight from Amadeus-L)
 #    - her three Python toolboxes (the app, her long-term memory, her voice)
 #    - the voice engine and its voice models
 #    - the web page (Node.js)
@@ -24,7 +24,7 @@
 #  Other Linux versions should work, but are not tested.
 #
 #  HOW TO RUN (in a terminal):
-#     wget -O install_linux.sh "<installer URL from the fork>"
+#     wget -O install_linux.sh "<installer URL from Amadeus-L>"
 #     bash install_linux.sh                 # lands in ~/Amadeus
 #     bash install_linux.sh ~/Some/Folder   # or anywhere you like
 #  (curl -fsSL "<URL>" -o install_linux.sh works too.)
@@ -32,7 +32,7 @@
 #
 #  TEST OPTIONS (for the project's own test installs; nobody else needs
 #  them - they change only where the code comes from, never the steps):
-#     --branch NAME             install that branch of the fork (default: main)
+#     --branch NAME             install that branch of Amadeus-L (default: main)
 #     --source DIR              get the project files from a local Git checkout
 #     --simulate-gpu nvidia|nvidia-nodriver|amd|intel|none   pretend the card
 #     --simulate-vram-gb N      pretend the card has N GB of graphics memory
@@ -3863,7 +3863,7 @@ setup_git_tools checkout
 [ "${BG_TRIED:-0}" = 1 ] || start_background_downloads
 
 # ----------------------------------------------------------------------------
-#  STEP 3: the app itself (from the fork, main branch)
+#  STEP 3: the app itself (from Amadeus-L, main branch)
 # ----------------------------------------------------------------------------
 step 3 "Getting Amadeus (the project files)"
 

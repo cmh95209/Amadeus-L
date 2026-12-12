@@ -1,6 +1,6 @@
 """Stopwatch lines for the speed work: one "[Timing]" line per stage of a
 reply (her Japanese line, the browser asking for her voice, the voice, the
-English line) and one when her built-in model loads (with graphics memory).
+display line) and one when her built-in model loads (with graphics memory).
 
 Measure-only: nothing here changes what she says or how she sounds. Every
 public function swallows its own errors - a timing bug may cost a log line,

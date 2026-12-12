@@ -65,9 +65,9 @@ export type MemoryMessage = {
   translation_failed?: boolean;
   /** Your message's pictures (user rows). */
   attachments?: PictureInfo[];
-  /** Screen-only: her voice started before the English line arrived. */
+  /** Screen-only: her voice started before the display line arrived. */
   translating?: boolean;
-  /** Screen-only (2026-11-19): the English line is waiting for a retry
+  /** Screen-only (2026-11-19): the display line is waiting for a retry
    *  after a rate limit ("pending"), or never came ("failed" - the page
    *  offers "Translate again"). Her Japanese line is shown meanwhile. */
   translation?: "pending" | "failed";
@@ -171,18 +171,15 @@ async function parseResponse(response: Response) {
 }
 
 export type MessageTurn = {
-  /** The turn as soon as her voice can start (web-ON: as soon as the single
-   * JSON reply lands). */
+  /** Resolves at the voice event or when a combined reply arrives. */
   reply: MessageReply;
-  /** The English display line. Resolves when the backend's fast translation
-   * call lands (voice-first, web OFF - her voice is already playing by then;
-   * falls back to her Japanese line if the call fails or times out).
-   * Resolves immediately for web-ON replies, which carry it in one JSON. */
+  /** Display text arrives with a combined reply or after the voice event.
+   * Japanese display can reuse the source, which also serves as fallback. */
   text: Promise<string>;
-  /** Resolves when the backend says the English line is waiting for a
+  /** Resolves when the backend says the display line is waiting for a
    *  retry after a rate limit (voice-first only; otherwise never). */
   pending: Promise<void>;
-  /** Resolves with the text: true when no English line came (the text is
+  /** Resolves with the text: true when no display line came (the text is
    *  then her Japanese line). */
   translationFailed: Promise<boolean>;
   /** True when a final reply or translation frame arrived. */
@@ -217,9 +214,9 @@ export async function sendMessage(
       client: currentDevice(),
       // The pictures sent with this message (uploaded when attached).
       ...(attachmentIds.length ? { attachment_ids: attachmentIds } : {}),
-      // Her voice starts before the English line (Voice playback: Early /
+      // Her voice starts before the display line (Voice playback: Early /
       // Right away): on a processor voice the backend then writes the
-      // English line after she has spoken, so the two never share the PC.
+      // display line after she has spoken, so the two never share the PC.
       ...(voiceEarly ? { voice_early: true } : {}),
       ...(options?.voiceMuted ? { voice_muted: true } : {}),
     }),
@@ -247,9 +244,8 @@ export async function askAgain(
 }
 
 async function readMessageTurn(response: Response, hooks: StreamHooks): Promise<MessageTurn> {
-  // Voice-first (web OFF) streams two events: "voice" (start audio at once)
-  // then "text" (the display line, filled by the backend's fast call 2).
-  // Web ON streams status steps, maybe her hold-on line, then "reply".
+  // Voice-first sends "voice" before "text". A combined turn sends "reply".
+  // Live streams can include progress. A replay can return saved JSON.
   const contentType = (response.headers.get("content-type") || "").toLowerCase();
   if (contentType.includes("text/event-stream")) {
     return await readVoiceFirstStream(response, hooks);
@@ -357,15 +353,9 @@ async function* readSseEvents<T>(reader: ReadableStreamDefaultReader<Uint8Array>
   }
 }
 
-// Hands the turn back as soon as the "voice" event arrives, so her voice can
-// start while the backend is still writing the English line; the rest of the
-// stream is read in the background and settles `text`. (Until 2026-10-20 this
-// waited for the WHOLE stream, so the voice always waited for the English line
-// - 2 s on the built-in model, 9-20 s on cloud.)
-//
-// The same reader handles the web-ON stream (2026-10-25): "status" steps and
-// her "aside" (hold-on line) go to the hooks; "reply" carries the whole reply
-// (both lines + sources) and settles both promises; "error" fails the turn.
+// A voice event releases the turn while the reader waits for display text.
+// A combined reply settles both promises together. Web lookups can also
+// report status and an aside before the reply.
 export async function readVoiceFirstStream(
   response: Response, hooks: StreamHooks = {},
 ): Promise<MessageTurn> {
@@ -457,7 +447,7 @@ export async function readVoiceFirstStream(
     }
     // The server always sends both events (the text event is bounded by a
     // server-side timeout and then carries her Japanese line). If the stream
-    // ends early, the English box falls back to her Japanese line, and a
+    // ends early, the display text falls back to her Japanese line, and a
     // missing voice phase surfaces as an error.
     settleReply();
     settleText(text || reply?.japanese || "");
@@ -474,8 +464,7 @@ export async function readVoiceFirstStream(
            translationFailed: failedPromise, complete };
 }
 
-/** "Translate again" for a reply whose English line failed: one English
- *  call for her stored Japanese line; returns the English line. */
+/** Rebuild display text from the stored Japanese reply. */
 export async function translateMessage(messageId: number): Promise<string> {
   const data = await parseResponse(await fetch(`${API_BASE}/messages/${messageId}/translate`, {
     method: "POST",
@@ -484,7 +473,7 @@ export async function translateMessage(messageId: number): Promise<string> {
   return data.response;
 }
 
-/** A reply shown without its English line: still waiting for a retry, or
+/** A reply shown without its display line: still waiting for a retry, or
  *  failed (also an older reply saved with her Japanese line as its text). */
 export function untranslatedState(m: MemoryMessage): "pending" | "failed" | null {
   if (m.role === "user" || !m.japanese || m.translating) return m.translation === "pending" ? "pending" : null;
@@ -2269,7 +2258,7 @@ export async function setUserProfile(profile: UserProfile): Promise<UserProfile>
 }
 
 /** Settings -> Preferences -> Names she knows: how a name is written in her
- *  Japanese line (and said by her voice, and spelled in the English line). */
+ *  Japanese line (and said by her voice, and spelled in the display line). */
 export type NameEntry = { word: string; reading: string };
 
 function nameEntries(data: Record<string, unknown>): NameEntry[] {

@@ -2725,12 +2725,12 @@ export default function App() {
       }
       characterRef.current?.setLooking(false);
       let reply = turn.reply;
-      // The English line is waiting for a retry after a rate limit: the
+      // The display line is waiting for a retry after a rate limit: the
       // bubble shows her Japanese line + "Translation loading..." (2026-11-19).
       let englishPending = false;
       let englishFailed = false;
       if (!voiceEarly && !reply.response) {
-        // Default: wait for the English line, so the bubble and her voice
+        // Default: wait for the display line, so the bubble and her voice
         // arrive together (the typing dots stay up meanwhile) - but not
         // through a rate-limit retry (up to a minute): then her voice goes
         // ahead with her Japanese line shown.
@@ -2820,11 +2820,8 @@ export default function App() {
         rememberVoiceLine(reply.assistantId);
       }
 
-      // The English display line. For web-ON replies it already landed with
-      // the reply (setting it again is a no-op); for voice-first replies it
-      // arrives a moment after she starts speaking. If it never arrives the
-      // stream was cut - the backend still stores it, so pick the turn up
-      // from the server's copy instead of showing an empty bubble.
+      // Combined replies already carry display text. Voice-first replies
+      // deliver it separately. Recover a cut stream from the saved turn.
       // Voice playback Early: the bubble is already up; a rate-limit retry
       // switches its dots to "Translation loading..." with her Japanese line.
       void turn.pending.then(() => setMessages((current) => current.map((m) =>
@@ -4085,8 +4082,8 @@ export default function App() {
     }
   }
 
-  // "Translate again" on a reply whose English line failed: her reply and
-  // voice stay as they are; only the English line is written (2026-11-19).
+  // "Translate again" on a reply whose display line failed: her reply and
+  // voice stay as they are; only the display line is written (2026-11-19).
   async function handleTranslateAgain(messageId: number) {
     setRetranslatingId(messageId);
     try {
@@ -4764,7 +4761,7 @@ export default function App() {
                     <PictureStrip pictures={message.attachments} onOpen={openBubblePicture} />
                   )}
                   {(() => {
-                    // No English line yet (rate-limit retry) or none at all:
+                    // No display line yet (rate-limit retry) or none at all:
                     // her Japanese line goes in its own place, shown for this
                     // message even with "show her Japanese line" off; the
                     // English place says what is happening (2026-11-19).

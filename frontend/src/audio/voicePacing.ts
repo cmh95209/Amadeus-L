@@ -8,11 +8,11 @@
  * ready before she needs it - like a video player buffering.
  *
  * Settings -> Preferences -> Voice playback (saved in this browser):
- *   smooth  - voice and English line together, gap-free start (default)
+ *   smooth  - voice and display line together, gap-free start (default)
  *   early   - voice as soon as her Japanese line is written, gap-free start
  *   instant - voice as soon as her Japanese line is written, first sound at
  *             once (gaps on a slow PC; the old "Start her voice early")
- *   whole   - voice and English line together, the whole line made first
+ *   whole   - voice and display line together, the whole line made first
  */
 
 // --- TUNABLES: what a fresh voice language starts with -----------------------
@@ -124,7 +124,7 @@ export function saveVoicePlayback(value: VoicePlayback, storage: Pick<Storage, "
   }
 }
 
-/** Her voice starts before the English line is there (the old "early" switch). */
+/** Her voice starts before the display line is there (the old "early" switch). */
 export function voiceStartsEarly(mode: VoicePlayback): boolean {
   return mode === "early" || mode === "instant";
 }

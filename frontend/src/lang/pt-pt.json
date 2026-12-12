@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "Espera que ela termine de responder antes de arquivar.",
   "Could not organize the chat.": "Não foi possível organizar a conversa.",
   "Could not save the group.": "Não foi possível guardar o grupo.",
-  "You": "Tu"
+  "You": "Tu",
+  "Avatar liveliness": "Vivacidade do avatar",
+  "Subtle": "Discreta",
+  "Lively": "Animada",
+  "Mature content (18+ only)": "Conteúdo maduro (apenas +18)",
+  "Enables more intimate touch interactions and expressions.": "Ativa interações de toque e expressões mais íntimas.",
+  "Enable mature content?": "Ativar conteúdo maduro?",
+  "I am 18 or older": "Tenho 18 anos ou mais"
  },
  "her": {
   "Mm—hey, that tickles.": "Hum… Ei, isso faz cócegas.",

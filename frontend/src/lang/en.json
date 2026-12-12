@@ -1473,7 +1473,14 @@
   "Wait until she finishes replying before archiving.": "Wait until she finishes replying before archiving.",
   "Could not organize the chat.": "Could not organize the chat.",
   "Could not save the group.": "Could not save the group.",
-  "You": "You"
+  "You": "You",
+  "Avatar liveliness": "Avatar liveliness",
+  "Subtle": "Subtle",
+  "Lively": "Lively",
+  "Mature content (18+ only)": "Mature content (18+ only)",
+  "Enables more intimate touch interactions and expressions.": "Enables more intimate touch interactions and expressions.",
+  "Enable mature content?": "Enable mature content?",
+  "I am 18 or older": "I am 18 or older"
  },
  "her": {
   "Mm—hey, that tickles.": "Mm—hey, that tickles.",

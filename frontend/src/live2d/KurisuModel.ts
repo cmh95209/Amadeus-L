@@ -2,9 +2,25 @@ import { CubismModelSettingJson } from "@framework/cubismmodelsettingjson";
 import { CubismFramework } from "@framework/live2dcubismframework";
 import { CubismMatrix44 } from "@framework/math/cubismmatrix44";
 import { CubismUserModel } from "@framework/model/cubismusermodel";
+import type { CubismIdHandle } from "@framework/id/cubismid";
+import type { CubismModel } from "@framework/model/cubismmodel";
 import { MotionPlayer } from "./MotionPlayer";
 import type { PlayMotionResult } from "./MotionPlayer";
 import { loadTexture } from "./textureLoader";
+
+export type ParameterOverlay = (model: CubismModel, motionPriority: number, dt: number) => void;
+
+export function findRealParameterIndex(model: CubismModel, id: CubismIdHandle): number {
+  const count = model.getParameterCount();
+  for (let index = 0; index < count; index++) {
+    if (model.getParameterId(index) === id) return index;
+  }
+  return -1;
+}
+
+export function realParameterIds(model: CubismModel): readonly string[] {
+  return Array.from({ length: model.getParameterCount() }, (_, index) => model.getParameterId(index).getString());
+}
 
 /** Loads the character and delegates animation and texture work. */
 export class KurisuModel extends CubismUserModel {
@@ -12,24 +28,12 @@ export class KurisuModel extends CubismUserModel {
   private readonly motions = new MotionPlayer();
   private readonly loading = new AbortController();
   private readonly textures: WebGLTexture[] = [];
+  private readonly finalMatrix = new CubismMatrix44();
   private released = false;
   private ready = false;
   private speaking = false;
   private lipSyncValue = 0;
-  private readonly mouthOpenId = CubismFramework.getIdManager().getId("ParamMouthOpenY");
-  // "Looking" at a picture you sent (D7, 2026-10-26): made from parameters
-  // the model already has (it has no head or body angle): eyes glance down,
-  // irises a little wider, the thinking arms + face. Eased in and out.
-  private looking = false;
-  private lookWeight = 0;
-  private static readonly LOOK_POSE: [string, number][] = [
-    ["ParamEyeBallY", -0.55],     // share of the way to the lowest value
-    ["Param3", 0.35],             // IrisScale R, toward its highest value
-    ["Param6", 0.8],              // Arms Thinking Movement
-    ["Param8", 0.8],              // Thinking FaceExpression
-  ];
-  private readonly lookIds = KurisuModel.LOOK_POSE.map(([name, share]) =>
-    [CubismFramework.getIdManager().getId(name), share] as const);
+  private mouthOpenIndex = -1;
 
   constructor(private readonly gl: WebGLRenderingContext) {
     super();
@@ -48,6 +52,7 @@ export class KurisuModel extends CubismUserModel {
     signal.throwIfAborted();
     this.loadModel(moc);
     if (!this.getModel()) throw new Error("Cubism could not create the model");
+    this.mouthOpenIndex = findRealParameterIndex(this.getModel(), CubismFramework.getIdManager().getId("ParamMouthOpenY"));
     // Seed the pose restored by the first animation frame.
     this.getModel().saveParameters();
 
@@ -83,12 +88,13 @@ export class KurisuModel extends CubismUserModel {
   }
 
   setSpeaking(speaking: boolean): void {
+    if (this.speaking === speaking) return;
     this.speaking = speaking;
     this.motions.setSpeaking(speaking);
 
     if (!speaking) {
       this.lipSyncValue = 0;
-      if (this.ready) this.getModel().setParameterValueById(this.mouthOpenId, 0);
+      if (this.ready && this.mouthOpenIndex >= 0) this.getModel().setParameterValueByIndex(this.mouthOpenIndex, 0);
     }
   }
 
@@ -96,48 +102,42 @@ export class KurisuModel extends CubismUserModel {
     this.lipSyncValue = Number.isFinite(value) ? Math.max(0, Math.min(1, value)) : 0;
   }
 
-  setLooking(looking: boolean): void {
-    this.looking = looking;
+  get motionPriority(): number {
+    return this.motions.priority;
   }
 
-  /** Blend the looking pose over the motion pose (not saved into it, like lip-sync). */
-  private applyLook(deltaSeconds: number): void {
-    const target = this.looking ? 1 : 0;
-    const step = deltaSeconds / 0.35;            // ~0.35 s to ease in / out
-    this.lookWeight = target > this.lookWeight
-      ? Math.min(target, this.lookWeight + step)
-      : Math.max(target, this.lookWeight - step);
-    if (this.lookWeight <= 0) return;
+  resetMotion(): void {
+    if (!this.ready) return;
     const model = this.getModel();
-    for (const [id, share] of this.lookIds) {
-      const index = model.getParameterIndex(id);
-      if (index < 0) continue;
-      const now = model.getParameterValueByIndex(index);
-      const goal = share < 0
-        ? now + (model.getParameterMinimumValue(index) - now) * -share
-        : now + (model.getParameterMaximumValue(index) - now) * share;
-      model.setParameterValueByIndex(index, now + (goal - now) * this.lookWeight);
+    const count = model.getParameterCount();
+    for (let index = 0; index < count; index++) {
+      model.setParameterValueByIndex(index, model.getParameterDefaultValue(index));
     }
+    model.saveParameters();
+    this.motions.reset();
   }
 
-  update(deltaSeconds: number): void {
+  parameterIds(): readonly string[] {
+    return this.ready ? realParameterIds(this.getModel()) : [];
+  }
+
+  update(deltaSeconds: number, overlay?: ParameterOverlay): void {
     if (!this.ready) return;
     const model = this.getModel();
     model.loadParameters();
-    this.motions.update(model, deltaSeconds);
-    // Carry the blended motion pose into the next frame. Saving before
-    // lip-sync keeps audio-driven mouth values out of the motion baseline.
+    const priority = this.motions.update(model, deltaSeconds);
+    // Keep overlays and lip-sync out of the next motion frame.
     model.saveParameters();
-    this.applyLook(deltaSeconds);
-    if (this.speaking) {
-      model.setParameterValueById(this.mouthOpenId, this.lipSyncValue);
+    overlay?.(model, priority, deltaSeconds);
+    if (this.speaking && this.mouthOpenIndex >= 0 && this.mouthOpenIndex < model.getParameterCount()) {
+      model.setParameterValueByIndex(this.mouthOpenIndex, this.lipSyncValue);
     }
     model.update();
   }
 
   draw(matrix: CubismMatrix44, viewport: number[]): void {
     if (!this.ready) return;
-    const finalMatrix = new CubismMatrix44();
+    const finalMatrix = this.finalMatrix;
     finalMatrix.setMatrix(matrix.getArray());
     finalMatrix.multiplyByMatrix(this.getModelMatrix());
     const renderer = this.getRenderer();

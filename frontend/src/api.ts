@@ -2434,15 +2434,19 @@ export type Concern = {
   done: string | null;
 };
 
-export type Mood = { feelings: string[]; concerns: Concern[] };
+export type MoodLevels = { mood: number; irritation: number; worry: number; playfulness: number };
+export type Mood = { feelings: string[]; concerns: Concern[]; levels?: MoodLevels };
 
 // Settings -> Personality & mood: her mood right now (plain words) and the
 // things on her mind about you.
-export async function getMood(): Promise<Mood> {
-  const data = await parseResponse(await fetch(`${API_BASE}/mood`, { cache: "no-store" }));
+export async function getMood(signal?: AbortSignal): Promise<Mood> {
+  const data = await parseResponse(await fetch(`${API_BASE}/mood`, { cache: "no-store", signal }));
+  const { mood, irritation, worry, playfulness } = data.levels ?? {};
   return {
     feelings: Array.isArray(data.feelings) ? data.feelings : [],
     concerns: Array.isArray(data.concerns) ? data.concerns : [],
+    levels: [mood, irritation, worry, playfulness].every(Number.isFinite)
+      ? { mood, irritation, worry, playfulness } : undefined,
   };
 }
 

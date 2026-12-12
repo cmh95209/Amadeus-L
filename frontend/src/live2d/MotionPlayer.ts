@@ -87,10 +87,22 @@ export class MotionPlayer {
     if (this.manager.getCurrentPriority() <= 1) this.startBaseline();
   }
 
-  update(model: CubismModel, deltaSeconds: number): void {
+  get priority(): number {
+    return this.manager.getCurrentPriority();
+  }
+
+  reset(): void {
     if (!this.ready || this.released) return;
+    this.manager.stopAllMotions();
+    this.startBaseline();
+  }
+
+  update(model: CubismModel, deltaSeconds: number): number {
+    if (!this.ready || this.released) return 0;
     if (this.manager.isFinished()) this.startBaseline();
+    const priority = this.priority;
     this.manager.updateMotion(model, deltaSeconds);
+    return priority;
   }
 
   private startBaseline(): void {

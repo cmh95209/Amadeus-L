@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "Tunggu sehingga dia selesai membalas sebelum mengarkibkan.",
   "Could not organize the chat.": "Sembang tidak dapat disusun.",
   "Could not save the group.": "Kumpulan tidak dapat disimpan.",
-  "You": "Anda"
+  "You": "Anda",
+  "Avatar liveliness": "Keaktifan avatar",
+  "Subtle": "Lembut",
+  "Lively": "Rancak",
+  "Mature content (18+ only)": "Kandungan matang (18+ sahaja)",
+  "Enables more intimate touch interactions and expressions.": "Membolehkan interaksi sentuhan dan ekspresi yang lebih intim.",
+  "Enable mature content?": "Aktifkan kandungan matang?",
+  "I am 18 or older": "Saya berumur 18 tahun atau lebih"
  },
  "her": {
   "Mm—hey, that tickles.": "Hmm... Hei, geli lah.",

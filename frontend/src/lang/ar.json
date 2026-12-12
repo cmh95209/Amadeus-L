@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "انتظر حتى تنتهي من الرد قبل الأرشفة.",
   "Could not organize the chat.": "تعذّر تنظيم المحادثة.",
   "Could not save the group.": "تعذّر حفظ المجموعة.",
-  "You": "أنت"
+  "You": "أنت",
+  "Avatar liveliness": "حيوية الشخصية",
+  "Subtle": "خفيفة",
+  "Lively": "نشيطة",
+  "Mature content (18+ only)": "محتوى ناضج (+18 فقط)",
+  "Enables more intimate touch interactions and expressions.": "يتيح تفاعلات لمس وتعابير أكثر حميمية.",
+  "Enable mature content?": "هل تريد تفعيل المحتوى الناضج؟",
+  "I am 18 or older": "عمري 18 عامًا أو أكثر"
  },
  "her": {
   "Mm—hey, that tickles.": "همم... مهلاً، هذا يدغدغني.",

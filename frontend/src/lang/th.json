@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "รอให้เธอตอบเสร็จก่อนเก็บถาวร",
   "Could not organize the chat.": "จัดการแชตไม่ได้",
   "Could not save the group.": "บันทึกกลุ่มไม่ได้",
-  "You": "คุณ"
+  "You": "คุณ",
+  "Avatar liveliness": "ความมีชีวิตชีวาของอวตาร",
+  "Subtle": "เล็กน้อย",
+  "Lively": "มีชีวิตชีวา",
+  "Mature content (18+ only)": "เนื้อหาสำหรับผู้ใหญ่ (18+ เท่านั้น)",
+  "Enables more intimate touch interactions and expressions.": "เปิดการสัมผัสและสีหน้าที่ใกล้ชิดมากขึ้น",
+  "Enable mature content?": "เปิดเนื้อหาสำหรับผู้ใหญ่ไหม",
+  "I am 18 or older": "ฉันอายุ 18 ปีขึ้นไป"
  },
  "her": {
   "Mm—hey, that tickles.": "อืม… นี่ จั๊กจี้นะ",

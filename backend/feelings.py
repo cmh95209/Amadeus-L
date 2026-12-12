@@ -429,7 +429,10 @@ def _level(value) -> str:
 def describe(now: datetime | None = None, trust=None, path=None) -> list:
     """The feelings away from normal, as short plain phrases (strongest
     first), each with its reason when the code knows one. [] = all normal."""
-    f = current(now, trust, path)
+    return _describe_current(current(now, trust, path), trust)
+
+
+def _describe_current(f, trust) -> list:
     absence_reason = _ABSENCE_REASONS.get(f["stage"], "")
     parts = []
     if f["irritation"] >= SHOW_FROM:
@@ -500,9 +503,19 @@ _FOR_USER = [
 
 def describe_for_user(now: datetime | None = None, trust=None, path=None) -> list:
     """describe(), worded for the user (Settings: her mood right now)."""
+    return _for_user(describe(now, trust, path))
+
+
+def _for_user(parts) -> list:
     out = []
-    for text in describe(now, trust, path):
+    for text in parts:
         for old, new in _FOR_USER:
             text = text.replace(old, new)
         out.append(text[0].upper() + text[1:])
     return out
+
+
+def for_settings(trust=None, path=None) -> tuple[list, dict]:
+    """Return the Settings prose and numeric levels from one read."""
+    snapshot = current(trust=trust, path=path)
+    return _for_user(_describe_current(snapshot, trust)), {name: snapshot[name] for name in FEELINGS}

@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "காப்பகப்படுத்தும் முன் அவள் பதிலளித்து முடிக்கும் வரை காத்திருக்கவும்.",
   "Could not organize the chat.": "அரட்டையை ஒழுங்கமைக்க முடியவில்லை.",
   "Could not save the group.": "குழுவைச் சேமிக்க முடியவில்லை.",
-  "You": "நீங்கள்"
+  "You": "நீங்கள்",
+  "Avatar liveliness": "அவதாரத்தின் உயிரோட்டம்",
+  "Subtle": "மென்மையாக",
+  "Lively": "சுறுசுறுப்பாக",
+  "Mature content (18+ only)": "முதிர்ந்தோருக்கான உள்ளடக்கம் (18+ மட்டும்)",
+  "Enables more intimate touch interactions and expressions.": "மேலும் நெருக்கமான தொடுதல் தொடர்புகளையும் முகபாவனைகளையும் இயக்குகிறது.",
+  "Enable mature content?": "முதிர்ந்தோருக்கான உள்ளடக்கத்தை இயக்கவா?",
+  "I am 18 or older": "எனக்கு 18 வயது அல்லது அதற்கு மேல்"
  },
  "her": {
   "Mm—hey, that tickles.": "ம்… ஏய், கூச்சமாக இருக்கிறது.",

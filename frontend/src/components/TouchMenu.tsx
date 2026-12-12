@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { getTouchMenuStats } from "../api";
 import type { TouchMode, TouchSpot } from "../touchBursts";
 import {
-  readMoreTouchOptions, readTouchGesture, saveTouchGesture, touchMenuAvailability, touchMenuRows, TOUCH_MENU_TUNABLES,
+  readTouchGesture, saveTouchGesture, touchMenuAvailability, touchMenuRows, TOUCH_MENU_TUNABLES,
 } from "../touchMenu";
 import type { TouchGesture, TouchMenuMetadata } from "../touchMenu";
 
@@ -18,10 +18,11 @@ const TOUCH_MENU_COMPONENT_TUNABLES = {
 type Props = {
   disabled: boolean;
   mode: TouchMode | null;
-  onPick: (spot: TouchSpot, holdMs?: number) => void;
+  moreTouchOptions: boolean;
+  onPick: (spot: TouchSpot, holdMs: number | undefined, metadata: TouchMenuMetadata | undefined) => void;
 };
 
-export function TouchMenu({ disabled, mode, onPick }: Props) {
+export function TouchMenu({ disabled, mode, moreTouchOptions, onPick }: Props) {
   const [open, setOpen] = useState(false);
   const [gesture, setGesture] = useState(readTouchGesture);
   const [group, setGroup] = useState<keyof typeof TOUCH_MENU_TUNABLES.groups | null>(
@@ -79,7 +80,7 @@ export function TouchMenu({ disabled, mode, onPick }: Props) {
 
   function pick(spot: TouchSpot) {
     close();
-    onPick(spot, gesture === "hold" ? TOUCH_MENU_TUNABLES.MENU_HOLD_MS : undefined);
+    onPick(spot, gesture === "hold" ? TOUCH_MENU_TUNABLES.MENU_HOLD_MS : undefined, settings?.metadata);
   }
 
   return (
@@ -129,7 +130,7 @@ export function TouchMenu({ disabled, mode, onPick }: Props) {
                     {selected && touchMenuRows.filter((row) => row.group === key).map((row) => {
                       const [first, second] = row.spots;
                       const { visible, lockedTier, naturalOnly } = touchMenuAvailability(
-                        first, gesture, settings?.trust ?? 0, mode, settings?.metadata, readMoreTouchOptions(),
+                        first, gesture, settings?.trust ?? 0, mode, settings?.metadata, moreTouchOptions,
                       );
                       if (!visible) return null;
                       const inactive = !!lockedTier || naturalOnly;

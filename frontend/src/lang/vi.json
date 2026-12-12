@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "Hãy đợi cô ấy trả lời xong rồi lưu trữ.",
   "Could not organize the chat.": "Không thể sắp xếp cuộc trò chuyện.",
   "Could not save the group.": "Không thể lưu nhóm.",
-  "You": "Bạn"
+  "You": "Bạn",
+  "Avatar liveliness": "Độ sinh động của avatar",
+  "Subtle": "Nhẹ nhàng",
+  "Lively": "Sinh động",
+  "Mature content (18+ only)": "Nội dung trưởng thành (chỉ 18+)",
+  "Enables more intimate touch interactions and expressions.": "Bật các tương tác chạm và biểu cảm thân mật hơn.",
+  "Enable mature content?": "Bật nội dung trưởng thành?",
+  "I am 18 or older": "Tôi từ đủ 18 tuổi"
  },
  "her": {
   "Mm—hey, that tickles.": "Ừm… Này, nhột đấy.",

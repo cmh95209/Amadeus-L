@@ -363,6 +363,11 @@ memory data in an issue, log paste or test fixture.
 | `scripts/build_emoji_data.mjs` (under `frontend/`) | builds the picker's Unicode emoji data and localized search names |
 | `i18n.ts`, `lang/*.json` | page text in every display language |
 | `live2d/`, `components/Live2DCharacter.tsx` | her Live2D model |
+| `avatar/contract.ts`, `avatar/ratings.ts`, `avatar/fallbacks.ts`, `avatar/emotionDims.ts` | versioned cue vocabulary, content ratings and fallbacks |
+| `avatar/director.ts`, `avatar/backend.ts`, `avatar/microLife.ts` | scoped cue ownership, backend interface, and procedural eyes and breathing |
+| `avatar/preferences.ts`, `components/AdultContentDialog.tsx` | browser-local liveliness and the adult content switch with age confirmation |
+| `avatar/touchCues.ts`, `avatar/moodSource.ts` | existing touch gesture mapping and numeric mood updates |
+| `live2d/Live2DBackend.ts` | Live2D parameter capabilities and post-motion pose overlays |
 | `components/` | the other panels (mood, system, mobile access, quit, ...) |
 
 ## 7. Memory sidecar (`memory_sidecar/`)

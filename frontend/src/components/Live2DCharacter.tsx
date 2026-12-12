@@ -14,12 +14,18 @@ import {
 } from "../audio/SpeechPlayer";
 import type { AudioStateLabel, VoiceStopReason } from "../audio/voiceDiagnostics";
 import type { VoicePlayback } from "../audio/voicePacing";
-import { KurisuController } from "../live2d/KurisuController";
+import { AvatarDirector, type AvatarSource, type SceneScope } from "../avatar/director";
+import { MoodSource } from "../avatar/moodSource";
+import { readAvatarPreferences } from "../avatar/preferences";
+import { Live2DBackend } from "../live2d/Live2DBackend";
 
-import type { PlayMotionResult } from "../live2d/MotionPlayer";
+import type { PulseResult } from "../avatar/backend";
 
 export type Live2DCharacterHandle = {
-  playMotion: (group: string) => PlayMotionResult;
+  director: AvatarDirector;
+  playMotion: (group: string) => PulseResult;
+  setScene: (scope: SceneScope) => void;
+  refreshMood: () => void;
   prepareSpeech: () => Promise<boolean>;
   wakeSpeech: (trigger: "visibility" | "gesture") => void;
   playSpeech: (url: string, meta?: PlayMeta) => Promise<PlayResult>;
@@ -55,6 +61,12 @@ type Live2DCharacterProps = {
   onPendingSpeech?: (pending: PendingSpeech | null) => void;
 };
 
+function openSpeechSource(director: AvatarDirector): AvatarSource {
+  const source = director.openSource("speech", director.scene);
+  source.replace(0, [{ group: "speech", speaking: true, level: 0 }]);
+  return source;
+}
+
 const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
   function Live2DCharacter(
     {
@@ -83,18 +95,36 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     const voiceEnabledRef = useRef(voiceEnabled);
     voiceEnabledRef.current = voiceEnabled;
     const canvasRef = useRef<HTMLCanvasElement>(null);
-    const controllerRef = useRef<KurisuController | null>(null);
+    const [{ backend, director, mood }] = useState(() => {
+      const backend = new Live2DBackend();
+      const director = new AvatarDirector(backend);
+      director.setPreferences(readAvatarPreferences());
+      return { backend, director, mood: new MoodSource(director) };
+    });
     const speechPlayerRef = useRef<SpeechPlayer | null>(null);
-    const lookingRef = useRef(false);
+    const speechSource = useRef<AvatarSource | undefined>(undefined);
+    const pictureSource = useRef<AvatarSource | null>(null);
     const redraws = useRef<number[]>([]);
     // Each drawing gets a fresh canvas: a lost one never comes back reliably.
     const [drawing, setDrawing] = useState(0);
     const [broken, setBroken] = useState(false);
 
     useImperativeHandle(ref, () => ({
+      director,
       playMotion(group: string) {
-        return controllerRef.current?.playMotion(group) ?? "not-ready";
+        const source = director.openSource("greeting", director.scene);
+        const result = source.pulse(0, { group: "reaction", id: "legacy motion", motionGroup: group });
+        source.close();
+        return result;
       },
+      setScene(scope) {
+        if (director.scene === scope) return;
+        pictureSource.current = null;
+        director.setScene(scope);
+        if (speechSource.current) speechSource.current = openSpeechSource(director);
+        mood.setScene();
+      },
+      refreshMood() { mood.refresh(); },
       async prepareSpeech() {
         return (await speechPlayerRef.current?.prepare()) ?? false;
       },
@@ -123,16 +153,25 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         return speechPlayerRef.current?.speechRevision() ?? 0;
       },
       setLooking(looking: boolean) {
-        lookingRef.current = looking;
-        controllerRef.current?.setLooking(looking);
+        pictureSource.current?.close();
+        pictureSource.current = null;
+        if (looking) {
+          const source = director.openSource("chat", director.scene);
+          source.replace(0, [{ group: "activity", id: "looking at your picture" }]);
+          pictureSource.current = source;
+        }
       },
-    }), []);
+    }), [director, mood]);
 
     // Her voice outlives a redraw of her picture.
     useEffect(() => {
       const speechPlayer = new SpeechPlayer({
-        onSpeakingChange: (speaking) => controllerRef.current?.setSpeaking(speaking),
-        onAmplitude: (value) => controllerRef.current?.setLipSyncValue(value),
+        onSpeakingChange: (speaking) => {
+          speechSource.current?.close();
+          speechSource.current = speaking ? openSpeechSource(director) : undefined;
+          backend.setSpeechLevel(speaking ? 0 : undefined);
+        },
+        onAmplitude: (level) => { if (speechSource.current) backend.setSpeechLevel(level); },
         onError: (message) => onErrorRef.current?.(message),
         onPreparing: (progress) => onPreparingRef.current?.(progress),
         onPendingChange: (pending) => onPendingRef.current?.(pending),
@@ -145,8 +184,12 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       return () => {
         speechPlayerRef.current = null;
         speechPlayer.destroy();
+        speechSource.current?.close();
+        speechSource.current = undefined;
+        pictureSource.current?.close();
+        mood.close();
       };
-    }, []);
+    }, [backend, director, mood]);
 
     useEffect(() => {
       speechPlayerRef.current?.setPlayback(voicePlayback);
@@ -170,12 +213,6 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         return;
       }
 
-      const controller = new KurisuController(
-        canvas,
-        "/live2d/kurisu/kurisu.model3.json"
-      );
-
-      controllerRef.current = controller;
       let gone = false;
       let lost = false;
       let asked = false;
@@ -199,7 +236,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         redraw();
       };
       const onBack = () => {
-        if (lost || controller.isContextLost()) {
+        if (lost || backend.isContextLost()) {
           lost = true;
           redraw();
         }
@@ -208,10 +245,9 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       document.addEventListener("visibilitychange", onBack);
       window.addEventListener("pageshow", onBack);
 
-      void controller.initialize().then(() => {
+      void backend.init({ canvas, frame: (dt) => director.frame(dt) }).then(() => {
         if (gone) return;
         setBroken(false);
-        if (lookingRef.current) controller.setLooking(true);
       }).catch((error) => {
         console.error("Character initialization failed:", error);
         if (!gone) setBroken(true);
@@ -222,10 +258,9 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         canvas.removeEventListener("webglcontextlost", onLost);
         document.removeEventListener("visibilitychange", onBack);
         window.removeEventListener("pageshow", onBack);
-        if (controllerRef.current === controller) controllerRef.current = null;
-        controller.destroy();
+        backend.destroy();
       };
-    }, [drawing]);
+    }, [backend, director, drawing]);
 
     return (
       <>

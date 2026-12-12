@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "Attendez la fin de sa réponse pour archiver.",
   "Could not organize the chat.": "Impossible d’organiser la conversation.",
   "Could not save the group.": "Impossible d’enregistrer le groupe.",
-  "You": "Vous"
+  "You": "Vous",
+  "Avatar liveliness": "Vivacité de l’avatar",
+  "Subtle": "Subtile",
+  "Lively": "Animée",
+  "Mature content (18+ only)": "Contenu mature (18+ uniquement)",
+  "Enables more intimate touch interactions and expressions.": "Active des interactions tactiles et des expressions plus intimes.",
+  "Enable mature content?": "Activer le contenu mature ?",
+  "I am 18 or older": "J’ai 18 ans ou plus"
  },
  "her": {
   "Mm—hey, that tickles.": "Mmh… Hé, ça chatouille.",

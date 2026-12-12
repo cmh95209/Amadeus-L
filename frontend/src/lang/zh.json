@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "请等她回复完再归档。",
   "Could not organize the chat.": "无法整理聊天。",
   "Could not save the group.": "无法保存分组。",
-  "You": "你"
+  "You": "你",
+  "Avatar liveliness": "角色灵动度",
+  "Subtle": "轻微",
+  "Lively": "活泼",
+  "Mature content (18+ only)": "成熟内容（仅限 18 岁以上）",
+  "Enables more intimate touch interactions and expressions.": "启用更亲密的触碰互动和表情。",
+  "Enable mature content?": "启用成熟内容？",
+  "I am 18 or older": "我已年满 18 岁"
  },
  "her": {
   "Mm—hey, that tickles.": "唔……喂，有点痒。",

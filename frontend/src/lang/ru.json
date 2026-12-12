@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "Дождитесь окончания её ответа, прежде чем архивировать чат.",
   "Could not organize the chat.": "Не удалось изменить размещение чата.",
   "Could not save the group.": "Не удалось сохранить группу.",
-  "You": "Вы"
+  "You": "Вы",
+  "Avatar liveliness": "Живость аватара",
+  "Subtle": "Сдержанно",
+  "Lively": "Живо",
+  "Mature content (18+ only)": "Контент 18+ (только для взрослых)",
+  "Enables more intimate touch interactions and expressions.": "Включает более интимные прикосновения и выражения лица.",
+  "Enable mature content?": "Включить контент 18+?",
+  "I am 18 or older": "Мне 18 лет или больше"
  },
  "her": {
   "Mm—hey, that tickles.": "М-м… Эй, щекотно же.",

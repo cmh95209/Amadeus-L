@@ -1468,7 +1468,14 @@
   "Wait until she finishes replying before archiving.": "संग्रहित करने से पहले उसका जवाब पूरा होने दें।",
   "Could not organize the chat.": "चैट व्यवस्थित नहीं की जा सकी।",
   "Could not save the group.": "समूह सहेजा नहीं जा सका।",
-  "You": "आप"
+  "You": "आप",
+  "Avatar liveliness": "अवतार की जीवंतता",
+  "Subtle": "हल्की",
+  "Lively": "जीवंत",
+  "Mature content (18+ only)": "परिपक्व सामग्री (केवल 18+)",
+  "Enables more intimate touch interactions and expressions.": "अधिक अंतरंग स्पर्श और भाव-भंगिमाएँ चालू करता है।",
+  "Enable mature content?": "परिपक्व सामग्री चालू करें?",
+  "I am 18 or older": "मेरी उम्र 18 साल या उससे अधिक है"
  },
  "her": {
   "Mm—hey, that tickles.": "हूँ... अरे, गुदगुदी हो रही है।",

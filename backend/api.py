@@ -3384,11 +3384,7 @@ def delete_concern(index):
 # post: lists all sessions (newest activity first) and which one is active
 @application.route("/conversations", methods=["GET"])
 def list_conversations():
-    return jsonify({
-        "status": "ok",
-        "conversations": memory.list_conversations(),
-        "active_id": memory.load_active_conversation(),
-    })
+    return jsonify({"status": "ok", **memory.conversation_sidebar()})
 
 
 # pre: optional JSON body {"title": str}
@@ -3413,6 +3409,47 @@ def activate_conversation(conversation_id):
         return jsonify({"message": "Conversation not found"}), 404
     cross_tab.on_tab_left(previous, active)   # memory service learns the tab left
     return jsonify({"status": "ok", "active_id": active})
+
+
+@application.route("/conversation-groups", methods=["POST"])
+@application.route("/conversation-groups/<int:group_id>", methods=["PATCH"])
+def save_conversation_group(group_id=None):
+    data = request.get_json(silent=True)
+    name = data.get("name") if isinstance(data, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        return jsonify({"message": "Enter a group name."}), 400
+    saved_id = memory.save_conversation_group(name, group_id)
+    if saved_id is None:
+        return jsonify({"message": "Group not found."}), 404
+    return list_conversations()
+
+
+@application.route("/conversation-groups/<int:group_id>", methods=["DELETE"])
+def delete_conversation_group(group_id):
+    if not memory.delete_conversation_group(group_id):
+        return jsonify({"message": "Group not found."}), 404
+    return list_conversations()
+
+
+@application.route("/conversations/<int:conversation_id>/organization", methods=["PATCH"])
+def organize_conversation(conversation_id):
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"message": "Invalid chat change."}), 400
+    if data.keys() == {"archived"} and type(data["archived"]) is bool:
+        if data["archived"] and reply_jobs.current(conversation_id) is not None:
+            return jsonify({"message": "Wait until she finishes replying before archiving."}), 409
+        ok = memory.set_conversation_archived(conversation_id, data["archived"])
+    elif data.keys() == {"group_id"} and (data["group_id"] is None or type(data["group_id"]) is int):
+        try:
+            ok = memory.move_conversation(conversation_id, data["group_id"])
+        except ValueError as exc:
+            return jsonify({"message": str(exc)}), 404
+    else:
+        return jsonify({"message": "Invalid chat change."}), 400
+    if not ok:
+        return jsonify({"message": "Conversation not found"}), 404
+    return list_conversations()
 
 
 # pre: JSON body {"title": str}

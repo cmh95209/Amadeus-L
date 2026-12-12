@@ -16,7 +16,17 @@ export type Conversation = {
   title: string;
   created_at?: string;
   updated_at?: string;
+  group_id?: number | null;
+  archived?: boolean;
 };
+
+export type ConversationGroup = { id: number; name: string };
+export type ConversationList = {
+  conversations: Conversation[];
+  groups: ConversationGroup[];
+  active_id: number;
+};
+export type ConversationOrganization = { group_id: number | null } | { archived: boolean };
 
 export type MemoryMessage = {
   id?: number;
@@ -2329,12 +2339,41 @@ export async function testConnection(): Promise<ConnectionStatus> {
   };
 }
 
-export async function listConversations(): Promise<{ conversations: Conversation[]; active_id: number }> {
-  const data = await parseResponse(await fetch(`${API_BASE}/conversations`, { cache: "no-store" }));
+function conversationList(data: Awaited<ReturnType<typeof parseResponse>>): ConversationList {
   return {
     conversations: Array.isArray(data.conversations) ? data.conversations : [],
+    groups: Array.isArray(data.groups) ? data.groups : [],
     active_id: typeof data.active_id === "number" ? data.active_id : -1,
   };
+}
+
+export async function listConversations(): Promise<ConversationList> {
+  return conversationList(await parseResponse(await fetch(`${API_BASE}/conversations`, { cache: "no-store" })));
+}
+
+export async function organizeConversation(id: number, change: ConversationOrganization): Promise<ConversationList> {
+  const data = await parseResponse(await fetch(`${API_BASE}/conversations/${id}/organization`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
+  }));
+  return conversationList(data);
+}
+
+export async function saveConversationGroup(name: string, id?: number): Promise<ConversationList> {
+  const url = id == null ? "conversation-groups" : `conversation-groups/${id}`;
+  const data = await parseResponse(await fetch(`${API_BASE}/${url}`, {
+    method: id == null ? "POST" : "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  }));
+  return conversationList(data);
+}
+
+export async function deleteConversationGroup(id: number): Promise<ConversationList> {
+  return conversationList(await parseResponse(await fetch(`${API_BASE}/conversation-groups/${id}`, {
+    method: "DELETE",
+  })));
 }
 
 export async function createConversation(title?: string): Promise<number> {

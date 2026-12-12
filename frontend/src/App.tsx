@@ -1,5 +1,6 @@
 import { FormEvent, Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
+import { ArchivedConversation, ConversationActions, ConversationSection, GroupEditor } from "./components/ChatOrganization";
 import { currentDevice, loadDevicePreference, parseDevice, saveDevicePreference } from "./clientContext";
 import type { DevicePreference } from "./clientContext";
 import {
@@ -199,6 +200,12 @@ import {
   BrainMode,
   BuiltinModel,
   Conversation,
+  type ConversationGroup,
+  type ConversationList,
+  type ConversationOrganization,
+  organizeConversation,
+  saveConversationGroup,
+  deleteConversationGroup,
   listConversations,
   createConversation,
   activateConversation,
@@ -370,6 +377,10 @@ export default function App() {
   });
   const [editDraft, setEditDraft] = useState("");
   const [conversations, setConversations] = useState<Conversation[]>([]);
+  const [conversationGroups, setConversationGroups] = useState<ConversationGroup[]>([]);
+  const [groupEditor, setGroupEditor] = useState<{ group?: ConversationGroup } | null>(null);
+  const [archivedPreview, setArchivedPreview] = useState<{ id: number; messageId?: number } | null>(null);
+  const conversationListVersion = useRef(0);
   const [activeConvId, setActiveConvId] = useState<number | null>(null);
   // Each page keeps the conversation it is showing across a reconnect.
   const [displayedConvId, setDisplayedConvId] = useState<number | null>(null);
@@ -377,9 +388,13 @@ export default function App() {
   displayedConvIdRef.current = displayedConvId;
   const [renamingConvId, setRenamingConvId] = useState<number | null>(null);
   const [convDraft, setConvDraft] = useState("");
-  const [sessionsBusy, setSessionsBusy] = useState(false);
+  const [sessionsBusy, setSessionsBusyState] = useState(false);
   const sessionsBusyRef = useRef(false);
-  sessionsBusyRef.current = sessionsBusy;
+
+  function setSessionsBusy(busy: boolean) {
+    sessionsBusyRef.current = busy;
+    setSessionsBusyState(busy);
+  }
   // What is typed lives in ComposerBox (a keystroke redraws only the box);
   // App only knows whether the box is empty (the Send button).
   const [hasText, setHasText] = useState(() => readDraft().trim().length > 0);
@@ -2274,7 +2289,8 @@ export default function App() {
     try {
       const convs = await listConversations();
       const savedConv = readDisplayedConversation();
-      const conv = convs.conversations.some(({ id }) => id === savedConv) ? savedConv! : convs.active_id;
+      const conv = convs.conversations.some(({ id, archived }) => id === savedConv && !archived)
+        ? savedConv! : convs.active_id;
       const [memory, currentModel, configured, webOn, reasoningInfo, voiceCap, budgetInfo, serverAddr, savedName, profile, brainInfo, names] =
         await Promise.all([
           getMemory(conv),
@@ -2319,7 +2335,7 @@ export default function App() {
       } else {
         setAddressChoice(profile.address || "auto");
       }
-      setConversations(convs.conversations);
+      applyConversationList(convs);
       showConversation(conv);
       setStatus("Online");
       const wasDown = backendDownRef.current;
@@ -2489,6 +2505,7 @@ export default function App() {
     const draft = (composerRef.current?.text() ?? "").trim();
     const text = savedUser?.content ?? retry?.text ?? picked?.text ?? draft;
     const conv = displayedConvIdRef.current;
+    if (sessionsBusyRef.current || conversations.some((chat) => chat.id === conv && chat.archived)) return;
 
     // Words OR a ready picture (never while a picture is still being prepared).
     if (conv == null || loading || sendInFlight.current ||
@@ -3366,25 +3383,76 @@ export default function App() {
     })();
   }
 
+  function applyConversationList(list: ConversationList) {
+    setConversations(list.conversations);
+    setConversationGroups(list.groups);
+  }
+
+  async function syncDisplayedConversation(list: ConversationList) {
+    const version = conversationListVersion.current;
+    const shown = displayedConvIdRef.current;
+    if (shown == null || sendInFlight.current || list.active_id < 0 ||
+        list.conversations.some(({ id, archived }) => id === shown && !archived)) return;
+    const fresh = await getMemory(list.active_id);
+    if (version !== conversationListVersion.current ||
+        displayedConvIdRef.current !== shown || sendInFlight.current) return;
+    resetTouchScope();
+    characterRef.current?.stopSpeech("chat_switch");
+    showConversation(list.active_id);
+    setMessages(fresh);
+    void resumeConversation(list.active_id);
+  }
+
   async function refreshConversations() {
+    const version = ++conversationListVersion.current;
     try {
-      const convs = await listConversations();
-      setConversations(convs.conversations);
-      const shown = displayedConvIdRef.current;
-      if (shown != null && !sendInFlight.current && !convs.conversations.some(({ id }) => id === shown)) {
-        const fresh = await getMemory(convs.active_id);
-        if (displayedConvIdRef.current !== shown) return;
-        showConversation(convs.active_id);
-        setMessages(fresh);
-        void resumeConversation(convs.active_id);
-      }
+      const list = await listConversations();
+      if (version !== conversationListVersion.current) return;
+      applyConversationList(list);
+      await syncDisplayedConversation(list);
     } catch {
       // The rail simply keeps showing the previous list.
     }
   }
 
+  async function changeConversationOrganization(conv: Conversation, change: ConversationOrganization) {
+    if (sessionsBusyRef.current) return "Could not organize the chat.";
+    if (loadingRef.current || sendInFlight.current) return "Wait until she finishes replying before archiving.";
+    setSessionsBusy(true);
+    try {
+      const list = await organizeConversation(conv.id, change);
+      conversationListVersion.current += 1;
+      applyConversationList(list);
+      if (conv.id === renamingConvId) cancelConvRename();
+      if ("archived" in change && !change.archived) setArchivedPreview(null);
+      await syncDisplayedConversation(list);
+      setStatus("Online");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Could not organize the chat.";
+      setStatus(message);
+      return message;
+    } finally {
+      setSessionsBusy(false);
+    }
+  }
+
+  async function changeConversationGroup(action: () => Promise<ConversationList>) {
+    if (sessionsBusyRef.current) return;
+    setSessionsBusy(true);
+    try {
+      const list = await action();
+      conversationListVersion.current += 1;
+      applyConversationList(list);
+      setGroupEditor(null);
+    } catch (error) {
+      throw new Error(error instanceof Error ? error.message : "Could not save the group.");
+    } finally {
+      setSessionsBusy(false);
+    }
+  }
+
   async function newChat() {
-    if (sessionsBusy || loading) return;
+    if (sessionsBusyRef.current || loadingRef.current) return;
     resetTouchScope();
     characterRef.current?.stopSpeech("chat_switch");
     setSessionsBusy(true);
@@ -3403,7 +3471,7 @@ export default function App() {
 
   async function switchConversation(id: number, options?: { quiet?: boolean }) {
     if (id === displayedConvIdRef.current) return true;
-    if (sessionsBusy || loading || loadingRef.current) return false;
+    if (sessionsBusyRef.current || loading || loadingRef.current) return false;
     // Captured BEFORE the switch: once the target is activated the backend
     // can no longer tell which tab the user came from.
     const previousId = activeConvId;
@@ -3460,7 +3528,7 @@ export default function App() {
   }
 
   async function deleteConvSession(conv: Conversation) {
-    if (sessionsBusy || loading) return;
+    if (sessionsBusyRef.current || loadingRef.current) return;
     if (!window.confirm(`Delete “${conv.title}” and all of its messages?`)) return;
     if (conv.id === displayedConvIdRef.current) resetTouchScope();
     characterRef.current?.stopSpeech("chat_switch");
@@ -3835,6 +3903,12 @@ export default function App() {
     if (messageId == null) return false;
     const targetConv = conversationId ?? displayedConvIdRef.current ?? activeConvId;
     if (targetConv == null) return false;
+    if (conversations.find(({ id }) => id === targetConv)?.archived) {
+      closeViewer();
+      setGalleryOpen(false);
+      setArchivedPreview({ id: targetConv, messageId });
+      return true;
+    }
     const crossChat = targetConv !== displayedConvIdRef.current;
     if (crossChat && (loading || loadingRef.current || sessionsBusy)) {
       setJumpNotice(sessionsBusy ? "Wait until the current chat finishes switching"
@@ -4069,6 +4143,58 @@ export default function App() {
       : [],
   );
 
+  const openChats = conversations.filter((chat) => !chat.archived);
+  const archivedChats = conversations.filter((chat) => chat.archived);
+  const ungroupedChats = openChats.filter((chat) => !conversationGroups.some(({ id }) => chat.group_id === id));
+  const previewChat = archivedChats.find(({ id }) => id === archivedPreview?.id);
+
+  function renderConversationRow(conv: Conversation) {
+    return (
+      <div
+        key={conv.id}
+        className={`session-item${conv.id === activeConvId ? " active" : ""}`}
+      >
+        {renamingConvId === conv.id ? (
+          <input
+            className="session-rename"
+            value={convDraft}
+            onChange={(event) => setConvDraft(event.target.value)}
+            onBlur={() => void saveConvRename(conv.id)}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") void saveConvRename(conv.id);
+              if (event.key === "Escape") cancelConvRename();
+            }}
+            autoFocus
+          />
+        ) : (
+          <button
+            type="button"
+            className="session-title"
+            title={conv.title}
+            translate="no"
+            aria-current={conv.id === activeConvId ? "true" : undefined}
+            onClick={() => {
+              setRailOpen(false);
+              if (conv.archived) setArchivedPreview({ id: conv.id });
+              else void switchConversation(conv.id);
+            }}
+          >
+            {conv.title}
+          </button>
+        )}
+
+        <ConversationActions
+          conversation={conv}
+          groups={conversationGroups}
+          busy={sessionsBusy || loading}
+          onOrganize={(change) => void changeConversationOrganization(conv, change)}
+          onRename={() => startConvRename(conv)}
+          onDelete={() => void deleteConvSession(conv)}
+        />
+      </div>
+    );
+  }
+
   return (
     <main className={`shell${railOpen ? " rail-open" : ""}`}>
       {/* Character Panel */}
@@ -4188,55 +4314,24 @@ export default function App() {
         </div>
 
         <div className="sessions-list">
-          {conversations.map((conv) => (
-            <div
-              key={conv.id}
-              className={`session-item${conv.id === activeConvId ? " active" : ""}`}
-            >
-              {renamingConvId === conv.id ? (
-                <input
-                  className="session-rename"
-                  value={convDraft}
-                  onChange={(event) => setConvDraft(event.target.value)}
-                  onBlur={() => void saveConvRename(conv.id)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void saveConvRename(conv.id);
-                    if (event.key === "Escape") cancelConvRename();
-                  }}
-                  autoFocus
-                />
-              ) : (
-                <button
-                  type="button"
-                  className="session-title"
-                  title={conv.title}
-                  onClick={() => {
-                    setRailOpen(false);
-                    void switchConversation(conv.id);
-                  }}
-                >
-                  {conv.title}
-                </button>
-              )}
-
-              <span className="session-actions">
-                <button
-                  type="button"
-                  title="Rename conversation"
-                  onClick={() => startConvRename(conv)}
-                >
-                  ✎️
-                </button>
-                <button
-                  type="button"
-                  title="Delete conversation"
-                  onClick={() => void deleteConvSession(conv)}
-                >
-                  🗑️
-                </button>
-              </span>
-            </div>
+          <button
+            type="button"
+            className="session-new-group"
+            onClick={() => setGroupEditor({})}
+            disabled={sessionsBusy}
+          >
+            <span aria-hidden="true">+ </span><span>New group</span>
+          </button>
+          <ConversationSection section="ungrouped" title="Ungrouped" chats={ungroupedChats}
+            activeId={activeConvId} renderChat={renderConversationRow} />
+          {conversationGroups.map((group) => (
+            <ConversationSection key={group.id} section={String(group.id)} title={group.name}
+              customTitle chats={openChats.filter((chat) => chat.group_id === group.id)}
+              activeId={activeConvId} renderChat={renderConversationRow}
+              onEdit={() => setGroupEditor({ group })} busy={sessionsBusy} />
           ))}
+          <ConversationSection section="archive" title="Archived chats" chats={archivedChats}
+            renderChat={renderConversationRow} defaultFolded emptyText="No archived chats." />
         </div>
       </nav>
 
@@ -6219,6 +6314,20 @@ export default function App() {
             </section>
           </div>
         </div>
+      )}
+
+      {groupEditor && (
+        <GroupEditor group={groupEditor.group} busy={sessionsBusy}
+          onClose={() => setGroupEditor(null)}
+          onSave={(name) => changeConversationGroup(() => saveConversationGroup(name, groupEditor.group?.id))}
+          onRemove={(id) => changeConversationGroup(() => deleteConversationGroup(id))} />
+      )}
+
+      {previewChat && archivedPreview && (
+        <ArchivedConversation key={previewChat.id} conversation={previewChat}
+          messageId={archivedPreview.messageId} busy={sessionsBusy || loading}
+          onClose={() => setArchivedPreview(null)}
+          onRestore={() => changeConversationOrganization(previewChat, { archived: false })} />
       )}
 
       {/* Gallery Modal (opened from main chat toolbar) */}

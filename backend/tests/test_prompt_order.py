@@ -238,6 +238,23 @@ class RightNowNoteTests(PromptOrderTests):
         self.assertEqual(planned.messages[-1], {"role": "system",
                                                 "content": chat._RIGHT_NOW_LABEL + "AWARENESS\n\nTAIL"})
 
+    def test_awareness_goes_before_the_language_tail_after_a_web_turn_note(self):
+        # Web on + non-English display: the turn note used to land after the
+        # language reminder, and the notes were then placed after it as well.
+        note = chat._RIGHT_NOW_LABEL + "NOW\n\nTAIL"
+        convo = chat.live_lookup.add_turn_note([{"role": "user", "content": "hi"},
+                                                {"role": "system", "content": note}],
+                                               chat._RIGHT_NOW_LABEL, tail="TAIL")
+        self.assertTrue(convo[-1]["content"].endswith("\n\nTAIL"))
+        placed = chat._place_awareness(convo, "AWARENESS", ("right_now", "TAIL"))
+        self.assertEqual(placed[-1]["content"], chat._RIGHT_NOW_LABEL + "NOW\n\n"
+                         + chat.live_lookup.TURN_NOTE + "\n\nAWARENESS\n\nTAIL")
+        # Something else appended after the reminder: the notes still go before it.
+        late = [{"role": "user", "content": "hi"}, {"role": "system", "content": note + "\n\nLATE NOTE"}]
+        placed = chat._place_awareness(late, "AWARENESS", ("right_now", "TAIL"))
+        self.assertEqual(placed[-1]["content"], chat._RIGHT_NOW_LABEL
+                         + "NOW\n\nAWARENESS\n\nTAIL\n\nLATE NOTE")
+
     def test_fixed_prefix_is_byte_identical_across_five_turns_with_and_without_notes(self):
         for right_now in (True, False):
             firsts = []

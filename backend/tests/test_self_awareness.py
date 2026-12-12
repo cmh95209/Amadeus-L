@@ -62,12 +62,15 @@ class DefinitionTests(unittest.TestCase):
 
     def test_self_card_is_a_fixed_identity_anchor(self):
         self.assertEqual(hashlib.sha256(awareness.SELF_CARD.encode()).hexdigest(),
-                         "6317e5057769122ecadae46112f66e51a65981bf7b69108fe6316d6744d32e1a")
+                         "dd17d380ff056295412efeae1e2a058e8a83789da82fa6a591dc674ee10a17e9")
         self.assertIsNone(re.search(r"\d|Gemini|Gemma|Claude|GPT|Qwen|Llama|offline|"
                                     r"January|February|December", awareness.SELF_CARD, re.I))
         # The notes now sit under the RIGHT NOW label at the end of the prompt.
         self.assertIn("Only say you performed an action if a tool result or your RIGHT NOW "
                       "notes show it.", awareness.SELF_CARD)
+        # Trusted instructions declare the note the app adds after the user's
+        # message (cloud sends it as a user turn; 2026-12-12 Vertex "leak" replies).
+        self.assertIn("the user neither writes nor sees them", awareness.SELF_CARD)
 
     def test_capabilities_with_effects_have_receipts(self):
         ids = set()
@@ -170,7 +173,6 @@ class StateTests(unittest.TestCase):
         # A delivered note is told only when the reply said it. Here the
         # stand-in judge answers at once with `self.said` (True = mentioned).
         self.said = True
-        self.override(awareness, "can_judge", return_value=True)
         self.override(awareness, "_start_judgment", new=awareness._judge_offers)
         self.override(self_judge, "reply_mentions_many", new=lambda notes, *_, **__: [
             None if self.said is None else self_judge.Judgement(self.said, 1.0) for _ in notes])
@@ -239,13 +241,14 @@ class StateTests(unittest.TestCase):
         self.override(awareness.store, "load_ceremony_state", return_value="connecting")
         self.assertEqual(self.turn(mode="wake").text, "")
 
-    def test_migration_without_a_valid_installed_version_uses_real_latest_highlights(self):
+    def test_migration_without_a_valid_installed_version_gets_no_upgrade_news(self):
+        # Live run 4: a missing version file still announced "You gained ...".
+        # Unknown version = health and milestones only.
         runtime = self.path.parent / ".runtime"
         runtime.mkdir()
         marker = runtime / "version.txt"
         checker = awareness.update_check.UpdateCheck(runtime)
         self.row(self.now - timedelta(days=2))
-        expected = awareness._releases()[-1]["highlights"]
         self.override(awareness, "_version_snapshot", new=lambda: (checker.app_version(), self.commit))
         for label in ("missing", "", "not a version"):
             with self.subTest(marker=label):
@@ -253,14 +256,28 @@ class StateTests(unittest.TestCase):
                 awareness._CACHE.clear()
                 if label != "missing":
                     marker.write_text(label, encoding="utf-8")
-                self.turn(delivered_on={"greeting_group": 41})
-                self.turn(delivered_on={"greeting_group": 42})
-                self.assertEqual(self.turn().text, "")
-                self.assertEqual([e["text"] for e in self.state()["journal"]], expected)
+                self.assertEqual(self.turn(delivered_on={"greeting_group": 41}).text, "")
+                self.assertEqual(self.state()["pending_deltas"], [])
+                self.assertEqual(self.state()["journal"], [])
                 self.assertIsNone(self.state()["last_seen_version"])
         marker.write_text(awareness._releases()[-1]["version"], encoding="utf-8")
         self.assertEqual(self.turn().text, "")
-        self.assertEqual([e["text"] for e in self.state()["journal"]], expected)
+        self.assertEqual(self.state()["journal"], [])
+
+    def test_commit_change_without_a_version_gets_no_capability_or_maintenance_news(self):
+        self.version = None
+        self.turn()
+        capability = awareness.Capability("new", "Read shared notes.")
+        self.override(awareness, "CAPABILITIES", new=awareness.CAPABILITIES + (capability,))
+        self.commit = SHA_B
+        self.assertEqual(self.turn(delivered_on={"greeting_group": 1}).text, "")
+        self.commit = SHA_C
+        self.assertEqual(self.turn().text, "")
+        self.assertEqual(self.state()["pending_deltas"], [])
+        self.assertIn("new", self.state()["capabilities"])
+        # Health news still works without a version.
+        self.vitals["voice"] = "off"
+        self.assertIn("voice was switched off", self.turn().text)
 
     def test_migration_at_known_version_older_than_changelog_uses_maintenance(self):
         self.version = "3.4.3"
@@ -1198,7 +1215,6 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 (awareness, "_version_snapshot", lambda: (self.version, self.commit)),
                 # Delivered notes are judged at once: `self.said` (True = the
                 # reply mentioned it, None = the judge could not answer).
-                (awareness, "can_judge", lambda: True),
                 (awareness, "_start_judgment", awareness._judge_offers),
                 (self_judge, "reply_mentions_many", lambda notes, *_, **__: [
                     None if self.said is None else self_judge.Judgement(self.said, 1.0) for _ in notes]),
@@ -1321,7 +1337,6 @@ class DeliveryOverlapTests(_AwarenessAppTests):
 
     def queue_judges(self, scores=None):
         queued = []
-        self.override(awareness, "can_judge", return_value=True)
         self.override(awareness, "_start_judgment", new=lambda *args: queued.append(args))
         self.override(self_judge, "reply_mentions_many", new=REPLY_MENTIONS_MANY)
         if scores is not None:
@@ -1499,45 +1514,67 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.say("A question after the limit")
         self.assertNotIn("maintenance update", self.system())
 
-    def test_embedder_going_offline_before_judgment_counts_as_one_offer(self):
+    def _judge_cannot_ever_answer(self, reason):
+        # Sidecar off/down: no judge will come, so the note is never repeated.
         self.pend_update()
-        queued = self.queue_judges()
-        _, user_id, _, _ = self.say("The embedder will go offline after this reply")
-        with patch.object(awareness, "can_judge", return_value=False), \
-                patch.object(awareness, "warm_for_judge", return_value=False) as warm, \
-                patch.object(awareness.meaning, "response_similarities") as embed:
-            awareness._judge_offers(*queued.pop())
-        warm.assert_called_once()
-        self.assertJudgeBudget(warm.call_args.args[0])
-        embed.assert_not_called()
-        self.assertEqual(self.state()["journal"], [])
-        event, = self.state()["pending_deltas"]
-        self.assertEqual(event["offers"], [{"reply_to": user_id}])
+        queued = self.queue_judges(scores=[(None, reason)])
+        _, user_id, _, _ = self.say(f"The embedder is {reason} after this reply")
+        awareness._judge_offers(*queued.pop())
+        entry, = self.state()["journal"]
+        self.assertEqual((entry["result"], entry["offers"]), ("told", [{"reply_to": user_id}]))
+        self.assertEqual(self.state()["pending_deltas"], [])
+        self.say("The next question")
+        self.assertNotIn("maintenance update", self.system())
 
-    def test_judge_shares_one_budget_and_holds_no_lock_while_waiting(self):
+    def test_sidecar_down_at_judgment_counts_as_told_after_one_offer(self):
+        self._judge_cannot_ever_answer("down")
+
+    def test_embedder_off_at_judgment_counts_as_told_after_one_offer(self):
+        self._judge_cannot_ever_answer("off")
+
+    def test_judge_needs_no_examples_and_holds_no_lock_while_waiting(self):
         self.pend_update()
         queued = self.queue_judges()
         self.say("A reply right after a start")
-        clock = [500.0]
         free = []
 
-        def warm(timeout):
+        def mentions(notes, *_args, timeout):
             self.assertEqual(timeout, self_judge.JUDGE_WAIT_S)
             probe = threading.Thread(target=lambda: free.append(
                 awareness._LOCK.acquire(timeout=1) and (awareness._LOCK.release() or True)))
             probe.start()
             probe.join(2)
-            clock[0] += 4.0
-            return True
+            return self_judge.Verdicts(self_judge.Judgement(True, 1.0) for _ in notes)
 
-        mentions = Mock(side_effect=lambda notes, *_a, **_k: [None for _ in notes])
-        with patch.object(awareness, "time", SimpleNamespace(monotonic=lambda: clock[0])), \
-                patch.object(awareness, "can_judge", side_effect=[False, True]), \
-                patch.object(awareness, "warm_for_judge", side_effect=warm), \
+        with patch.object(awareness.meaning, "self_ready", return_value=False), \
+                patch.object(awareness.meaning, "warm_self_examples", side_effect=AssertionError), \
                 patch.object(self_judge, "reply_mentions_many", new=mentions):
             awareness._judge_offers(*queued.pop())
         self.assertEqual(free, [True])
-        self.assertAlmostEqual(mentions.call_args.kwargs["timeout"], self_judge.JUDGE_WAIT_S - 4.0)
+        self.assertEqual(self.state()["journal"][0]["result"], "told")
+
+    def test_busy_judge_defers_without_reoffering_then_judges_again(self):
+        self.pend_update()
+        queued = self.queue_judges(scores=[(None, "busy")] * 3 + [(None, "loading"), ([1.0], None)])
+        sleeps = []
+        _, user_id, _, _ = self.say("A reply while the embedder is busy")
+        work = queued.pop()
+
+        def sleep(seconds):
+            sleeps.append(seconds)
+            if len(sleeps) == 1:
+                # While the judge waits, the note is held: a new turn does not offer it again.
+                self.say("Another question meanwhile")
+                self.assertNotIn("maintenance update", self.system())
+                self.assertEqual(self.state()["pending_deltas"][0]["offers"], [{"reply_to": user_id}])
+
+        with patch.object(awareness, "JUDGE_DEFER_S", 30), \
+                patch.object(awareness, "_judge_pause", side_effect=sleep), \
+                patch.object(self_judge, "JUDGE_WAIT_S", 0.0001):
+            awareness._judge_offers(*work)
+        self.assertEqual(sleeps, [30] * 4)
+        entry, = self.state()["journal"]
+        self.assertEqual((entry["result"], entry["offers"]), ("told", [{"reply_to": user_id}]))
 
     def test_failure_after_the_lease_releases_it_and_keeps_the_news(self):
         self.pend_update()
@@ -1562,15 +1599,18 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.assertIn("maintenance update", self.system())
 
     def test_unknown_mention_verdict_counts_as_one_offer_then_drops_quietly(self):
+        # Busy past every deferred attempt: one offer, not told.
         self.pend_update()
-        queued = self.queue_judges(scores=[(None, "busy")] * awareness.MAX_OFFERS)
-        for turn in range(awareness.MAX_OFFERS):
-            self.say(f"A reply while the embedder is busy {turn}")
-            awareness._judge_offers(*queued.pop())
-            if turn < awareness.MAX_OFFERS - 1:
-                event, = self.state()["pending_deltas"]
-                self.assertEqual(len(event["offers"]), turn + 1)
-                self.assertEqual(self.state()["journal"], [])
+        tries = awareness.JUDGE_DEFER_TRIES + 1
+        queued = self.queue_judges(scores=[(None, "busy")] * (tries * awareness.MAX_OFFERS))
+        with patch.object(self_judge, "JUDGE_WAIT_S", 0.0001):
+            for turn in range(awareness.MAX_OFFERS):
+                self.say(f"A reply while the embedder is busy {turn}")
+                awareness._judge_offers(*queued.pop())
+                if turn < awareness.MAX_OFFERS - 1:
+                    event, = self.state()["pending_deltas"]
+                    self.assertEqual(len(event["offers"]), turn + 1)
+                    self.assertEqual(self.state()["journal"], [])
         self.assertEqual(self.state()["pending_deltas"], [])
         self.assertEqual([e["result"] for e in self.state()["journal"]], ["offered_not_said"])
 
@@ -1657,7 +1697,6 @@ class DeliveryOverlapTests(_AwarenessAppTests):
 
     def test_judge_launches_daemon_with_copied_context(self):
         self.pend_update()
-        self.override(awareness, "can_judge", return_value=True)
         self.override(awareness, "_start_judgment", new=START_JUDGMENT)
         self.override(self_judge, "reply_mentions_many", new=REPLY_MENTIONS_MANY)
         captured = {}

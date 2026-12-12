@@ -314,9 +314,8 @@ def _cloud_patience(messages, effort, *, job=None, provider="", model="", tier="
 # change every reply - time, closeness, memories - sent AFTER the newest user
 # message, so everything before it stays identical between replies).
 # Must equal chat._RIGHT_NOW_LABEL (test_prompt_order checks it); the wording
-# was measured, see there.
-RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely; "
-                   "the user did not write this):\n\n")
+# was measured, see there (SELF_CARD declares the note in the instructions).
+RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely):\n\n")
 
 
 def _right_now_note_as_user(messages):

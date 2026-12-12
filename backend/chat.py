@@ -3516,8 +3516,10 @@ def _merge_leading_system_messages(messages):
 # "use it freely" answered 10/10. llm.py holds the SAME text (RIGHT_NOW_LABEL,
 # to recognise the note on its way out; several tests stand in a fake `llm`
 # module, so it is not imported from there) - test_prompt_order checks both match.
-_RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely; "
-                    "the user did not write this):\n\n")
+# 2026-12-12: "the user did not write this" left the label (inside the user
+# turn Gemini read it as a leaked prompt); SELF_CARD, in the trusted
+# instructions, now says the app adds this note and the user never sees it.
+_RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely):\n\n")
 
 
 def _identity_prompt_blocks():
@@ -3638,9 +3640,12 @@ def _note_end(right_now, tail=""):
 
 
 def _split_tail(content, tail):
+    """(body, rest): `rest` starts at the LAST language reminder, so the note
+    goes before it even when something was added after it (web-on turn note)."""
     end = "\n\n" + tail
-    if tail and content.endswith(end):
-        return content[:-len(end)], end
+    at = content.rfind(end) if tail else -1
+    if at >= 0:
+        return content[:at], content[at:]
     return content, ""
 
 

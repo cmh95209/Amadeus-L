@@ -47,6 +47,13 @@ JUDGE_BUSY_PAUSE_S = (0.5, 1.0, 2.0)
 # Measured 2026-12-12: best line by mean Japanese/translation cosine.
 # 66/70 correct, with one false "told".
 SAID_MIN = 0.58
+# One line only (the translation is missing, or it is the same text because
+# the display language is Japanese): scored alone against its own measured
+# threshold (same 70-pair set, _context/RESULTS.md part 2): Japanese line
+# alone best at 0.46 (60/70), translation alone best at 0.69 (62/70). Not
+# re-measured on a live sidecar in fix round 8 (the measured values are used).
+SAID_MIN_SINGLE = 0.46
+SAID_MIN_TRANSLATION_ONLY = 0.69
 
 SOURCE = "meaning"
 NONE = "none"
@@ -54,6 +61,13 @@ SELF_OPTIONS = ("self", "vital", NONE)
 
 _ENGINES = {}
 _NOTE_LINES = re.compile(r"\s*\n\s*|(?<=[.!?])\s+|(?<=[。！？])\s*")
+
+
+class Verdicts(list):
+    """reply_mentions_many's answers (one per note) plus `reason`, why the
+    baseline could not judge: None, or meaning.request_vectors' reason
+    ("off", "down", "loading", "busy", "timeout", "invalid")."""
+    reason = None
 
 
 @dataclass(frozen=True)
@@ -180,43 +194,60 @@ def _note_lines(note):
                  for line in _NOTE_LINES.split(text) if line.strip())
 
 
+def _reply_lines(reply_jp, reply_translation):
+    """(lines, threshold): both lines with SAID_MIN, or the one distinct line
+    with its single-language threshold (Japanese display: the two are the
+    same text; a missing translation; a missing Japanese line)."""
+    jp, tr = (line.strip() if isinstance(line, str) else "" for line in (reply_jp, reply_translation))
+    if jp and tr and jp != tr:
+        return [jp, tr], SAID_MIN
+    if jp:
+        return [jp], SAID_MIN_SINGLE
+    return ([tr], SAID_MIN_TRANSLATION_ONLY) if tr else ([], SAID_MIN)
+
+
 def _meaning_mentions(notes, reply_jp, reply_translation, timeout=JUDGE_WAIT_S):
-    lines = [line.strip() for line in (reply_jp, reply_translation)
-             if isinstance(line, str) and line.strip()]
+    """One Judgement per note, or (None, reason) when the embedder could not
+    answer within `timeout`."""
+    lines, least = _reply_lines(reply_jp, reply_translation)
     flat = [line for note in notes for line in note]
     deadline = time.monotonic() + timeout
     attempt = 0
     while True:
         scores, reason = meaning.response_similarities(
             lines, flat, timeout=max(0.0, deadline - time.monotonic()))
-        if reason != "busy":
+        if reason not in ("busy", "loading"):
             break  # an answer, or "off"/"down"/"timeout"/"invalid": no retry
         pause = JUDGE_BUSY_PAUSE_S[min(attempt, len(JUDGE_BUSY_PAUSE_S) - 1)]
         attempt += 1
         if deadline - time.monotonic() <= pause:
-            return None  # the shared budget would run out: unknown (one offer)
+            return None, reason  # the shared budget would run out
         time.sleep(pause)
     if scores is None or len(scores) != sum(map(len, notes)):
-        return None
+        return None, reason or "invalid"
     scores = iter(scores)
     best = [max(islice(scores, len(note))) for note in notes]
-    return [Judgement(score >= SAID_MIN, _confidence(score)) for score in best]
+    return [Judgement(score >= least, _confidence(score)) for score in best], None
 
 
 def reply_mentions_many(notes, reply_jp, reply_translation, *, timeout=JUDGE_WAIT_S):
-    """Judge each note separately with one batched baseline embedder request
-    waiting at most `timeout` seconds. Returns one Judgement (value
-    True/False) or None (unknown) per note."""
+    """Judge each note separately with the baseline embedder (note-line
+    vectors are cached), waiting at most `timeout` seconds. Returns Verdicts:
+    one Judgement (value True/False) or None (unknown) per note, and
+    `.reason` when the baseline could not answer."""
     notes = [_note_lines(note) for note in notes]
-    answers = [_preferred("reply_mentions", "bool",
-                          {"note": note, "reply": (reply_jp, reply_translation)})
-               if note else None for note in notes]
+    answers = Verdicts(_preferred("reply_mentions", "bool",
+                                  {"note": note, "reply": (reply_jp, reply_translation)})
+                       if note else None for note in notes)
     missing = [index for index, answer in enumerate(answers) if answer is None and notes[index]]
     if missing:
         fallback = _try_call(_meaning_mentions, [notes[index] for index in missing],
                              reply_jp, reply_translation, timeout)
-        if fallback is not None:
-            for index, answer in zip(missing, fallback):
+        judged, reason = fallback if isinstance(fallback, tuple) else (None, "invalid")
+        if judged is None:
+            answers.reason = reason
+        else:
+            for index, answer in zip(missing, judged):
                 answers[index] = answer
     return answers
 

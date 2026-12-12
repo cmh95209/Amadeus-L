@@ -17,12 +17,16 @@ main.py); tests never call start(), so the app's tests never reach the
 sidecar (they inject a fake embedder instead).
 """
 
+import base64
+import hashlib
 import json
 import math
 import os
 import threading
 import time
 import urllib.request
+from array import array
+from collections import OrderedDict
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 
 # =============================================================================
@@ -40,6 +44,19 @@ WARM_CHUNK = 16            # bound CPU time per request, including the recall ex
 # WARM_RETRY_MAX_S (5, 10, 20, 40, 60, 60 ...) so a dead sidecar is not hammered.
 WARM_RETRY_S = 5
 WARM_RETRY_MAX_S = 60
+# Mention judge (response_similarities): reply and note lines go out in
+# requests of at most JUDGE_CHUNK texts - the sidecar lets a background
+# request this small wait for the gap between transcript batches instead of
+# answering "busy" at once (cm_sidecar EMBED_BACKGROUND_SMALL_TEXTS).
+JUDGE_CHUNK = 4
+NOTE_KEEP = 64             # note-line vectors kept in memory (same notes are judged again)
+# The self-awareness example vectors are saved beside the memory folder, keyed
+# by the sidecar's embedding fingerprint and each text's hash, so a restart
+# fetches them in one small request instead of ~15-30 s of warm-up. A file
+# that is unreadable or made by another embedder is ignored and rebuilt.
+DISK_CACHE = True
+DISK_CACHE_NAME = "meaning_self_vectors.json"
+DISK_CACHE_FORMAT = 1
 
 # Recall by meaning (attachments.py): ADD brings back the latest file the
 # user seems to mean ("the vid i sent"); BLOCK drops a file that matched on
@@ -407,8 +424,15 @@ _started = False
 _last_try = 0.0
 _recent_vecs = {}       # text -> vector: one reply checks the same texts several times
 RECENT_KEEP = 32
+_note_vecs = OrderedDict()  # (fingerprint, note line) -> vector, NOTE_KEEP newest
+_fingerprint = None     # the sidecar's embedding fingerprint, from its latest answer
+_disk_checked = None    # the fingerprint the disk copy was last checked for
 _embed_fn = None        # tests / measuring inject a local embedder here
 EMBED_BUSY = object()
+
+
+class SidecarLoading(ConnectionError):
+    """The sidecar answers but its memory engine is still loading."""
 
 
 def _all_examples() -> list:
@@ -450,6 +474,8 @@ def _http_embed(texts, timeout, *, with_fingerprint=False, background=False):
         if (with_fingerprint or background) and data.get("note") == "embedder busy":
             return EMBED_BUSY
         if data.get("ok") is False:
+            if data.get("note") == "memory engine still loading":
+                raise SidecarLoading("Embedding service still loading")
             raise ConnectionError("Embedding service unavailable")
         return None
     vectors = data.get("vectors")
@@ -461,7 +487,10 @@ def _embed_vectors(texts, timeout, *, background=False, report_busy=False):
         return [list(v) for v in _embed_fn(list(texts))]
     if report_busy:
         result = _http_embed(texts, timeout, with_fingerprint=True, background=background)
-        return result[1] if isinstance(result, tuple) else result
+        if isinstance(result, tuple):
+            _set_fingerprint(result[0])
+            return result[1]
+        return result
     return _http_embed(texts, timeout, background=background)
 
 
@@ -477,14 +506,127 @@ def _embed(texts, timeout, *, with_fingerprint=False, background=False):
         return None
 
 
+def _set_fingerprint(fingerprint) -> None:
+    """Remember the sidecar's embedding fingerprint; another one (a new model)
+    makes the cached note-line vectors useless."""
+    global _fingerprint
+    if not fingerprint:
+        return
+    with _lock:
+        if fingerprint != _fingerprint:
+            _note_vecs.clear()
+            _fingerprint = fingerprint
+
+
+def _disk_enabled() -> bool:
+    # Tests inject an embedder (use_embedder) and never touch the real folder.
+    return DISK_CACHE and ENABLED and _embed_fn is None
+
+
+def _disk_cache_path() -> str:
+    import memory as store
+    return os.path.join(os.path.dirname(store.PATH_TO_MEMORY), DISK_CACHE_NAME)
+
+
+def _text_key(text) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def _load_disk(fingerprint, texts) -> dict:
+    """text -> vector from the disk copy made with `fingerprint`; {} when it
+    is missing, unreadable or from another embedder."""
+    try:
+        with open(_disk_cache_path(), encoding="utf-8") as handle:
+            data = json.load(handle)
+        if data.get("format") != DISK_CACHE_FORMAT or data.get("fingerprint") != fingerprint:
+            return {}
+        stored, dimensions, out = data["vectors"], None, {}
+        for text in texts:
+            packed = stored.get(_text_key(text))
+            if not isinstance(packed, str):
+                continue
+            vector = array("f")
+            vector.frombytes(base64.b64decode(packed, validate=True))
+            values = [float(x) for x in vector]
+            dimensions = dimensions or len(values)
+            if not values or len(values) != dimensions or not all(map(math.isfinite, values)):
+                return {}
+            out[text] = values
+        return out
+    except Exception:
+        return {}
+
+
+def _save_disk(fingerprint) -> None:
+    """Write the self-awareness example vectors (all of them, one embedder)
+    atomically; a failure only costs the next start its warm-up."""
+    if not fingerprint or not _disk_enabled():
+        return
+    with _lock:
+        if fingerprint != _fingerprint:
+            return
+        vectors = {text: _examples.get(text) for text in _self_examples()}
+    if any(vector is None for vector in vectors.values()):
+        return
+    path = _disk_cache_path()
+    temp = f"{path}.{os.getpid()}.tmp"
+    try:
+        payload = {"format": DISK_CACHE_FORMAT, "fingerprint": fingerprint, "vectors": {
+            _text_key(text): base64.b64encode(array("f", vector).tobytes()).decode("ascii")
+            for text, vector in vectors.items()}}
+        with open(temp, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        os.replace(temp, path)
+    except Exception:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+
+
+def _fill_from_disk(fingerprint) -> None:
+    """Once per fingerprint: take the missing self-awareness examples from
+    the disk copy; save a fresh copy when it was missing or stale."""
+    global _disk_checked
+    if not fingerprint or not _disk_enabled() or _disk_checked == fingerprint:
+        return
+    _disk_checked = fingerprint
+    missing = _missing(_self_examples())
+    found = _load_disk(fingerprint, missing) if missing else {}
+    if found:
+        texts = list(found)
+        _store(texts, [found[text] for text in texts])
+
+
+def _fetch_examples(texts, timeout):
+    """Example vectors for `texts`, or None. Notes the sidecar's fingerprint
+    and fills the rest of the self-awareness examples from disk when it can."""
+    got = _embed(texts, timeout, with_fingerprint=True)
+    fingerprint = None
+    if isinstance(got, tuple) and len(got) == 2:
+        fingerprint, got = got
+    if not isinstance(got, list) or len(got) != len(texts):
+        return None
+    if fingerprint and _embed_fn is None:
+        _set_fingerprint(fingerprint)
+        _fill_from_disk(fingerprint)
+    return got
+
+
 def _store(texts, vecs) -> bool:
     """Cache example vectors as they arrive (a partial fetch is kept)."""
     global _self_ready
     if not vecs or len(vecs) != len(texts):
         return False
     with _lock:
+        was_ready = _self_ready
         _examples.update(zip(texts, vecs))
         _self_ready = all(text in _examples for text in _self_examples())
+        fingerprint = _fingerprint if _self_ready and not was_ready else None
+    if fingerprint and _disk_checked == fingerprint:
+        current = _load_disk(fingerprint, _self_examples())
+        if len(current) != len(_self_examples()):
+            _save_disk(fingerprint)
     return True
 
 
@@ -505,14 +647,15 @@ def _fetch_self(deadline, extra=()) -> bool:
             return True
         chunk = missing[:max(1, WARM_CHUNK - len(extra))]
         texts = chunk + extra
-        vecs = _embed(texts, remaining)
-        if not vecs or len(vecs) != len(texts):
+        vecs = _fetch_examples(texts, remaining)
+        if not vecs:
             return False
         for text, vec in zip(extra, vecs[len(chunk):]):
             _remember(text, vec)
         if chunk:
             _store(chunk, vecs[:len(chunk)])
-        missing, extra = missing[len(chunk):], []
+        # The disk copy may have brought the rest in.
+        missing, extra = _missing(missing[len(chunk):]), []
     return True
 
 
@@ -560,7 +703,7 @@ def _warm() -> bool:
         with _fetch_slot:
             # An on-demand fetch may have brought some in meanwhile.
             chunk = _missing(missing[:WARM_CHUNK])
-            vecs = _embed(chunk, WARM_TIMEOUT) if chunk else []
+            vecs = _fetch_examples(chunk, WARM_TIMEOUT) if chunk else []
         if chunk and not _store(chunk, vecs):
             return False
     with _lock:
@@ -615,6 +758,7 @@ def use_embedder(fn) -> None:
     _embed_fn, _started, _ready, _self_ready, _fetch_failed_at = fn, True, False, False, None
     _examples.clear()
     _recent_vecs.clear()
+    _forget_judge_vectors()
     with _desc_lock:
         _desc_gen += 1
         _desc_cache.clear()
@@ -627,10 +771,18 @@ def reset() -> None:
     _embed_fn, _started, _ready, _self_ready, _fetch_failed_at = None, False, False, False, None
     _examples.clear()
     _recent_vecs.clear()
+    _forget_judge_vectors()
     with _desc_lock:
         _desc_gen += 1
         _desc_cache.clear()
         _desc_pending.clear()
+
+
+def _forget_judge_vectors() -> None:
+    global _fingerprint, _disk_checked
+    with _lock:
+        _note_vecs.clear()
+        _fingerprint = _disk_checked = None
 
 
 def available() -> bool:
@@ -653,15 +805,14 @@ def _vec(text: str):
     text = (text or "").strip()
     if not text or not available():
         return None
-    v = _recent_vecs.get(text)
+    with _lock:
+        v = _recent_vecs.get(text)
     if v is not None:
         return v
     vecs = _embed([text], TIMEOUT)
     if not vecs:
         return None
-    _recent_vecs[text] = vecs[0]
-    while len(_recent_vecs) > RECENT_KEEP:
-        _recent_vecs.pop(next(iter(_recent_vecs)))
+    _remember(text, vecs[0])
     return vecs[0]
 
 
@@ -758,17 +909,23 @@ def example_scores(vector, yes, no):
 
 
 def cached_vector(text):
-    return _recent_vecs.get((text or "").strip())
+    with _lock:
+        return _recent_vecs.get((text or "").strip())
 
 
 def request_vectors(texts, *, timeout, background=False):
-    """One bounded embedder request, with a reason when no vectors arrive."""
-    if not self_ready():
+    """One bounded embedder request, with a reason when no vectors arrive:
+    "off" (never started / switched off), "loading" (the sidecar is still
+    starting), "busy", "timeout", "down" or "invalid". Needs no examples:
+    pairwise checks (the mention judge) work before the warm-up."""
+    if not ENABLED or not (_started or _embed_fn is not None or self_ready()):
         return None, "off"
     if timeout <= 0:
         return None, "timeout"
     try:
         vectors = _embed_vectors(texts, timeout, background=background, report_busy=True)
+    except SidecarLoading:
+        return None, "loading"
     except OSError as exc:
         return None, "timeout" if isinstance(getattr(exc, "reason", exc), TimeoutError) else "down"
     except Exception:
@@ -796,16 +953,59 @@ def reply_vector(text, *, timeout):
     return None
 
 
+def _cached_notes(fingerprint, notes) -> dict:
+    if fingerprint is None:
+        return {}
+    with _lock:
+        found = {text: _note_vecs.get((fingerprint, text)) for text in notes}
+    return {text: vector for text, vector in found.items() if vector is not None}
+
+
+def _keep_notes(fingerprint, pairs) -> None:
+    if fingerprint is None or fingerprint != _fingerprint:
+        return
+    with _lock:
+        for text, vector in pairs:
+            _note_vecs[(fingerprint, text)] = vector
+            _note_vecs.move_to_end((fingerprint, text))
+        while len(_note_vecs) > NOTE_KEEP:
+            _note_vecs.popitem(last=False)
+
+
+def _judge_vectors(lines, notes, deadline):
+    """{text: vector} for the reply lines and note lines (cached note lines
+    are reused), fetched as background work in JUDGE_CHUNK-sized requests;
+    (None, reason) when a request brings nothing."""
+    for _ in range(2):
+        fingerprint = _fingerprint
+        known = _cached_notes(fingerprint, notes)
+        wanted = list(dict.fromkeys([*lines, *(text for text in notes if text not in known)]))
+        got = dict(known)
+        for start in range(0, len(wanted), JUDGE_CHUNK):
+            chunk = wanted[start:start + JUDGE_CHUNK]
+            vectors, reason = request_vectors(chunk, timeout=deadline - time.monotonic(),
+                                              background=True)
+            if vectors is None:
+                return None, reason
+            got.update(zip(chunk, vectors))
+            _keep_notes(_fingerprint, [(text, vector) for text, vector in zip(chunk, vectors)
+                                       if text in notes])
+        if not known or _fingerprint == fingerprint:
+            return got, None
+        # The sidecar changed its embedder meanwhile: score with fresh vectors only.
+    return None, "invalid"
+
+
 def response_similarities(lines, notes, *, timeout):
     """Return each note line's mean cosine across the available reply lines."""
     if not lines:
         return None, "invalid"
-    vectors, reason = request_vectors([*lines, *notes], timeout=timeout, background=True)
+    vectors, reason = _judge_vectors(lines, notes, time.monotonic() + timeout)
     if vectors is None:
         return None, reason
-    note_vectors = vectors[len(lines):]
-    scores = [_batch_cosines([vector, *note_vectors], len(notes) + 1)
-              for vector in vectors[:len(lines)]]
+    note_vectors = [vectors[text] for text in notes]
+    scores = [_batch_cosines([vectors[line], *note_vectors], len(notes) + 1)
+              for line in lines]
     if any(score is None for score in scores):
         return None, "invalid"
     return [sum(matches) / len(matches) for matches in zip(*scores)], None

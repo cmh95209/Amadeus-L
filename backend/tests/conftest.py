@@ -35,8 +35,12 @@ def _isolate_self_awareness(monkeypatch, tmp_path):
     monkeypatch.setattr(self_awareness, "setting_path", test_path)
     # Tests that exercise the embedder hooks opt in with local doubles.
     monkeypatch.setattr(self_awareness, "question_vector", lambda _text: None)
-    monkeypatch.setattr(self_awareness, "can_judge", lambda: False)
-    monkeypatch.setattr(self_awareness, "warm_for_judge", lambda *_args: False)
+    # The mention judge needs no examples now; a busy embedder never makes
+    # a test's judge thread wait between attempts.
+    monkeypatch.setattr(self_awareness, "JUDGE_DEFER_S", 0)
+    # The meaning examples' disk copy never touches the real data folder.
+    import meaning
+    monkeypatch.setattr(meaning, "_disk_cache_path", lambda: str(tmp_path / meaning.DISK_CACHE_NAME))
     monkeypatch.setattr(self_awareness, "warm_examples", lambda: False)
 
 

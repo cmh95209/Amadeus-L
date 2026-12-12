@@ -328,6 +328,42 @@ class IndexTests(unittest.TestCase):
                 self.assertTrue(granted)
                 self.assertEqual(slot.submit("batch", None, []), {"status": "busy"})
 
+    def test_small_background_request_waits_for_the_gap_between_batches(self):
+        # Fix round 8: the mention judge waits (bounded) for a transcript batch
+        # to finish instead of answering "busy" at once.
+        admission = jobs.EmbeddingAdmission()
+        self.assertTrue(admission.try_background())   # a transcript batch runs
+        got = []
+        waiter = Thread(target=lambda: got.append(admission.wait_background(5)))
+        waiter.start()
+        waiter.join(0.1)
+        self.assertTrue(waiter.is_alive())
+        admission.release()                          # the batch ends
+        waiter.join(2)
+        self.assertEqual(got, [True])
+        # It holds the embedder now: the next transcript batch waits its turn.
+        self.assertEqual(jobs.EmbedJobSlot(admission).submit("next", None, []), {"status": "busy"})
+        admission.release()
+
+    def test_small_background_wait_is_bounded_and_yields_to_foreground(self):
+        admission = jobs.EmbeddingAdmission()
+        self.assertTrue(admission.try_background())
+        started = time.monotonic()
+        self.assertFalse(admission.wait_background(0.05))
+        self.assertLess(time.monotonic() - started, 1)
+        admission.release()
+        order = []
+        with admission.foreground():
+            waiter = Thread(target=lambda: order.append(("judge", admission.wait_background(5))))
+            waiter.start()
+            waiter.join(0.1)
+            self.assertTrue(waiter.is_alive())         # a reply is waiting: the judge holds back
+            with admission.encode(0) as granted:
+                order.append(("reply", granted))
+        waiter.join(2)
+        self.assertEqual(order, [("reply", True), ("judge", True)])
+        admission.release()
+
     def test_due_batches_progress_even_when_every_ready_slot_has_a_query(self):
         ids = [self._add(f"message {i}") for i in range(vectors.BATCH_SIZE + 1)]
         received = iter((object(), object()))

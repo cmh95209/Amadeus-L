@@ -283,9 +283,9 @@ memory data in an issue, log paste or test fixture.
 | `cm_bridge.py` | backend calls to the memory sidecar: `save_turn`, `learn_now`, `fetch_memory_block` |
 | `recall_diag.py` | privacy-safe per-reply recall diagnostics line (sidecar + chat-search IDs, scores, outcomes) |
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
-| `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule; the self-awareness examples warm first, in one request |
-| `self_awareness.py` | cached self-card, curated release notes, local system and shared-life signals, and delivery tracking for generated replies and greetings |
-| `self_judge.py` | self-awareness question, capability, sensitivity and mention decisions as small results (value, confidence, source); one engine registry where the planned decision engine (Phase 1) plugs in, the local embedder stays the baseline and fallback |
+| `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule; the self-awareness examples warm first and are kept on disk beside the memory folder (`meaning_self_vectors.json`, keyed by the embedder fingerprint); the mention judge's pairwise scores need no examples and cache note lines |
+| `self_awareness.py` | cached self-card (it also tells her that the app adds the RIGHT NOW note), curated release notes (none when the running version is unknown), local system and shared-life signals, and delivery tracking for generated replies and greetings (a busy mention judge defers instead of re-offering) |
+| `self_judge.py` | self-awareness question, capability, sensitivity and mention decisions as small results (value, confidence, source); one engine registry where the planned decision engine (Phase 1) plugs in, the local embedder stays the baseline and fallback; a one-language reply (Japanese display, missing translation) uses its own mention threshold |
 | `cross_tab.py` | what she knows about the user's other tabs (catch-up block, search block) |
 | `recall_policy.py` | tunables for single-rare-term direct recall, follow-up subject carry-over, and multi-scene transcript search |
 | `moment_recall.py` | scene boundaries, recall evidence, cadence and excerpt rendering |
@@ -385,7 +385,7 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `memory_sidecar/cm_sidecar.py` | the service on :9870: `/health`, `/save`, `/context`, `/extract` (learning via the selected provider), `/embed` (Qwen3-Embedding-0.6B), `/memories` |
-| `memory_sidecar/transcript_embed_jobs.py` | the single background job slot for transcript embeddings |
+| `memory_sidecar/transcript_embed_jobs.py` | the single background job slot for transcript embeddings, and embedder admission (replies first; a tiny background request may wait for the gap between transcript batches) |
 
 `lib/` is the vendored CharacterMemory engine (GPL-3.0, kept in its own
 process). `seed_index/` is her lore, seeded on first start and re-seeded when

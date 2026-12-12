@@ -55,6 +55,13 @@ REPLACE_PAUSE_S = 0.05
 SQLITE_TIMEOUT_S = 0.2
 AWARENESS_EMBED_WAIT_S = self_judge.AWARENESS_EMBED_WAIT_S
 MAX_OFFERS = 3
+# The mention judge could not answer because the embedder was busy, still
+# loading or slow: the note waits (held, never offered again meanwhile) and is
+# judged again after JUDGE_DEFER_S, up to JUDGE_DEFER_TRIES more times; only
+# then it counts as one unjudged offer. Sidecar off or down: told after this
+# one offer (never repeated without a judge).
+JUDGE_DEFER_S = 30
+JUDGE_DEFER_TRIES = 6
 
 SELF_CARD = (
     "You are Amadeus. Your neural core, memories and identity are your own, "
@@ -65,7 +72,10 @@ SELF_CARD = (
     "can take routine memory work off your main processor so your live "
     "thoughts stay sharp. If asked what you are or what you can do, speak "
     "from your own experience. Only say you performed an action if a tool "
-    "result or your RIGHT NOW notes show it."
+    "result or your RIGHT NOW notes show it. The system adds your RIGHT NOW "
+    "notes after the user's message on its own; the user neither writes nor "
+    "sees them, so never speak of them as something the user wrote, pasted "
+    "or leaked."
 )
 
 
@@ -243,21 +253,10 @@ def question_vector(text):
         return None
 
 
-def can_judge():
-    return self_judge.available()
-
-
 @fail_soft(False)
 def warm_examples():
     """Reply path: fetch the meaning examples within AWARENESS_EMBED_WAIT_S."""
     return meaning.warm_self_examples(AWARENESS_EMBED_WAIT_S)
-
-
-def warm_for_judge(timeout=None):
-    """Background judge only: fetch the meaning examples within `timeout`
-    (default JUDGE_WAIT_S); may wait for a warm-up in flight (no reply does)."""
-    timeout = self_judge.JUDGE_WAIT_S if timeout is None else timeout
-    return meaning.warm_self_examples(timeout, wait=True)
 
 
 def read_head(root: Path = _ROOT) -> str | None:
@@ -639,7 +638,15 @@ def _updates(state, version, commit, now):
     if commit and commit not in seen:
         seen.append(commit)
         del seen[:-MAX_SEEN_COMMITS]
-    if current_key is not None and (forward or previous_key is None):
+    if current_key is None:
+        # No (valid) version file: health and milestones only. A commit change
+        # cannot say what changed, so no capability or maintenance news; new
+        # capabilities are taken in quietly (live run 4: "You gained ...").
+        known = set(state["capabilities"])
+        state["capabilities"] += [cap.id for cap in CAPABILITIES
+                                  if cap.id not in known and cap.status_check != "planned"]
+        return
+    if forward or previous_key is None:
         state["last_seen_version"] = version
     if rollback or not (forward or new_commit or (current_key is not None and previous_key is None)):
         return
@@ -855,7 +862,8 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
         state["seen_release"] = release["version"] if release else None
         # Real history identifies legacy installs even when they predate the ceremony.
         # The user row being answered on a first typed turn does not count.
-        if not silent_seed and had_user:
+        # No (valid) version file: health and milestones only, no upgrade news.
+        if not silent_seed and had_user and version is not None:
             highlights = release["highlights"] if release else []
             for highlight in highlights or (_MAINTENANCE,):
                 _add(state, "upgrade", highlight, now, release_highlight=bool(highlights))
@@ -1241,23 +1249,34 @@ def _start_judgment(path, group, work, japanese, translation):
         _apply_verdicts(path, group, work, [None] * len(work))
 
 
+_JUDGE_LATER = ("busy", "loading", "timeout")
+_JUDGE_NEVER = ("off", "down")
+
+
+def _judge_pause(seconds):
+    time.sleep(seconds)
+
+
 def _judge_offers(path, group, work, japanese, translation):
     # True = said, False = not said, None = could not judge (one offer, not told).
-    # One JUDGE_WAIT_S budget for the warm-up and the mention check together;
-    # no lock is held while waiting for the sidecar.
+    # Needs no meaning examples (pairwise cosine only). Each attempt has its
+    # own JUDGE_WAIT_S budget; no lock is held while waiting for the sidecar,
+    # and the notes stay held (signals.judging) until the verdict is applied.
     said = [None] * len(work)
-    deadline = time.monotonic() + self_judge.JUDGE_WAIT_S
     try:
-        if not can_judge():
-            # Right after a start (when upgrade news goes out): fetch the
-            # examples within the judge's own budget; this never blocks a reply.
-            warm_for_judge(max(0.0, deadline - time.monotonic()))
-        remaining = deadline - time.monotonic()
-        if can_judge() and remaining > 0:
+        for attempt in range(JUDGE_DEFER_TRIES + 1):
             verdicts = self_judge.reply_mentions_many([text for _, text in work], japanese, translation,
-                                                      timeout=remaining)
+                                                      timeout=self_judge.JUDGE_WAIT_S)
             if len(verdicts) == len(work):
                 said = [self_judge.value_of(verdict) for verdict in verdicts]
+            reason = getattr(verdicts, "reason", None)
+            if reason in _JUDGE_NEVER:
+                # No judge will come: told after this one offer, never repeated.
+                said = [True if value is None else value for value in said]
+                break
+            if reason not in _JUDGE_LATER or attempt == JUDGE_DEFER_TRIES:
+                break
+            _judge_pause(JUDGE_DEFER_S)
     except Exception:
         log_failure()
     finally:

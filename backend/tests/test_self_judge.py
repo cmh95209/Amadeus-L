@@ -86,13 +86,16 @@ class MentionTests(unittest.TestCase):
         jp, translation = "写真を見返せるよ。", "You can revisit your photos."
         first_note = "The gallery changed in 3.5.0. You can revisit photos."
         second_note = "Search was added."
-        with patch.object(judge.meaning, "request_vectors", return_value=(
-                [[1, 0], [0, 1], [-1, 0], [1, 1], [0, 1]], None)) as embed:
+        # Requests of at most JUDGE_CHUNK texts (the sidecar's small background lane).
+        with patch.object(judge.meaning, "request_vectors", side_effect=[
+                ([[1, 0], [0, 1], [-1, 0], [1, 1]], None), ([[0, 1]], None)]) as embed:
             self.assertEqual([answer.value for answer in judge.reply_mentions_many(
                 [first_note, second_note], jp, translation)], [True, False])
-        embed.assert_called_once_with(
-            [jp, translation, "The gallery changed in 3.5.0.", "You can revisit photos.", second_note],
-            timeout=judge.JUDGE_WAIT_S, background=True)
+        self.assertEqual([call.args[0] for call in embed.call_args_list], [
+            [jp, translation, "The gallery changed in 3.5.0.", "You can revisit photos."], [second_note]])
+        for call in embed.call_args_list:
+            self.assertTrue(0 < call.kwargs["timeout"] <= judge.JUDGE_WAIT_S)
+            self.assertTrue(call.kwargs["background"])
 
     def test_uses_one_reply_line_when_the_other_is_missing(self):
         for jp, translation in (("写真を見返せるよ。", ""), (" ", "You can revisit photos.")):
@@ -100,7 +103,33 @@ class MentionTests(unittest.TestCase):
                     patch.object(judge.meaning, "request_vectors", return_value=(
                         [[1, 0], [1, 0]], None)) as embed:
                 self.assertTrue(judge.reply_mentions(["You can revisit photos."], jp, translation).value)
-                self.assertEqual(embed.call_args.args[0], [jp.strip() or translation, "You can revisit photos."])
+                # The same text is embedded once.
+                self.assertEqual(embed.call_args.args[0],
+                                 list(dict.fromkeys([jp.strip() or translation, "You can revisit photos."])))
+
+    def test_single_language_reply_uses_its_own_threshold(self):
+        # Japanese display: the translation line is the same text -> one line,
+        # scored against SAID_MIN_SINGLE (measured Japanese-only), not SAID_MIN.
+        jp = "写真を見返せるよ。"
+        between = (judge.SAID_MIN_SINGLE + judge.SAID_MIN) / 2
+        with patch.object(judge.meaning, "response_similarities", return_value=([between], None)) as score:
+            self.assertTrue(judge.reply_mentions(["You can revisit photos."], jp, jp).value)
+        self.assertEqual(score.call_args.args[0], [jp])
+        with patch.object(judge.meaning, "response_similarities", return_value=([between], None)):
+            self.assertTrue(judge.reply_mentions(["You can revisit photos."], jp, "").value)
+            self.assertFalse(judge.reply_mentions(["You can revisit photos."], jp, "It opened.").value)
+        below = judge.SAID_MIN_TRANSLATION_ONLY - 0.01
+        with patch.object(judge.meaning, "response_similarities", return_value=([below], None)):
+            self.assertFalse(judge.reply_mentions(["You can revisit photos."], "", "Photos.").value)
+
+    def test_unanswered_baseline_reports_why(self):
+        for reason in ("off", "down", "invalid"):
+            with self.subTest(reason=reason), \
+                    patch.object(judge.meaning, "response_similarities", return_value=(None, reason)):
+                verdicts = judge.reply_mentions_many(["A note."], "言ったよ。", "I said it.")
+                self.assertEqual((list(verdicts), verdicts.reason), ([None], reason))
+        with patch.object(judge.meaning, "response_similarities", return_value=([0.9], None)):
+            self.assertIsNone(judge.reply_mentions_many(["A note."], "言ったよ。", "I said it.").reason)
 
     def test_missing_reply_or_unavailable_embedder_returns_unknown(self):
         with patch.object(judge.meaning, "request_vectors", return_value=(None, "off")) as embed:

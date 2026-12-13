@@ -45,6 +45,13 @@ def _isolate_self_awareness(monkeypatch, tmp_path):
     # Test copies never have the matcher: the cold-start version line would
     # ride on every reply. Tests of that line opt in.
     monkeypatch.setattr(self_awareness, "UNJUDGED_VERSION_LINE", False)
+    # The checkout the tests run in may itself be a fresh/ branch (Fresh's
+    # integration worktree): never read its private record. Tests of the
+    # record pass their own root or override load.
+    import dev_highlights
+    real_load = dev_highlights.load
+    monkeypatch.setattr(dev_highlights, "load", lambda root, warn: None
+                        if Path(root) == self_awareness._ROOT else real_load(root, warn))
 
 
 @pytest.fixture(autouse=True)

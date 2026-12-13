@@ -26,6 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import self_awareness as awareness
 import self_judge
+import dev_highlights
 from test_ceremony import _FreshAppTests
 
 QUESTION_VECTOR = awareness.question_vector
@@ -81,6 +82,48 @@ class DefinitionTests(unittest.TestCase):
             self.assertIsInstance(cap.needs_consent, bool)
             if cap.side_effect != "none":
                 self.assertTrue(cap.receipt.strip())
+
+    def test_public_checkout_never_opens_private_record(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            private = root / ".runtime" / "dev_highlights.json"
+            private.parent.mkdir()
+            private.write_text('{"notes":[]}', encoding="utf-8")
+            original = Path.open
+
+            def guard(path, *args, **kwargs):
+                self.assertNotEqual(path, private)
+                return original(path, *args, **kwargs)
+
+            with patch.object(Path, "open", guard):
+                self.assertIsNone(dev_highlights.load(root, self.fail))
+                (root / ".git").mkdir()
+                for head in ("ref: refs/heads/main", "ref: refs/heads/feature/fresh/demo",
+                             "ref: refs/heads/fresh", SHA_A):
+                    (root / ".git" / "HEAD").write_text(head, encoding="utf-8")
+                    self.assertIsNone(dev_highlights.load(root, self.fail))
+
+    def test_linked_fresh_record_validation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".git").write_text("gitdir: linked metadata", encoding="utf-8")
+            metadata = root / "linked metadata"
+            metadata.mkdir()
+            (metadata / "HEAD").write_text("ref: refs/heads/fresh/test", encoding="utf-8")
+            private = root / ".runtime" / "dev_highlights.json"
+            private.parent.mkdir()
+            warnings = []
+            self.assertIsNone(dev_highlights.load(root, warnings.append))
+            self.assertIn("missing", warnings.pop())
+            for raw in ("{", '{"notes":null}', '{"based_on":"bad","notes":[]}',
+                        '{"notes":[{"id":"a","text":"item","from":"author"}]}',
+                        '{"notes":[{"id":"a","text":"item","message":"private content"}]}',
+                        '{"notes":[{"id":"a","text":"item"},{"id":"a","text":"again"}]}'):
+                private.write_text(raw, encoding="utf-8")
+                self.assertIsNone(dev_highlights.load(root, warnings.append))
+                self.assertNotIn("private content", warnings.pop())
+            private.write_text('{"notes":[]}', encoding="utf-8")
+            self.assertEqual(dev_highlights.load(root, self.fail).notes, {})
 
     def test_head_sources(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -224,6 +267,110 @@ class StateTests(unittest.TestCase):
     def state(self):
         return json.loads(self.path.read_text(encoding="utf-8"))
 
+    def fresh_record(self, notes, based_on="4.0.0"):
+        record = dev_highlights.Record(based_on, {note["id"]: note for note in notes})
+        self.override(dev_highlights, "load", return_value=record)
+        return record
+
+    @awareness.delivery_turn
+    def sized(self, ceiling, *, deliver=False):
+        group = {"greeting_group": 123}
+        note = awareness.prepare_prompt(conversation=1, group=group, timeout=400,
+                                        web=False, ceiling=ceiling)
+        if deliver:
+            awareness.acknowledge(note.token, group)
+        return note
+
+    def test_context_shares_unoffered_leftovers_and_restart(self):
+        self.row()
+        self.fresh_record([{"id": str(i), "text": str(i) + "x" * 248} for i in range(12)])
+        self.assertEqual(len(self.sized(16000).event_ids), 1)
+        self.assertEqual(len(self.sized(64000).event_ids), 5)
+        self.assertEqual(len(self.sized(1000000).event_ids), awareness.MAX_NEWS_ITEMS)
+        self.assertEqual(len(self.sized(None).event_ids), 1)
+        self.assertEqual(len(self.state()["dev_pending"]), 12)
+        awareness._CACHE.clear()
+        awareness._SIGNALS.clear()
+        self.override(awareness, "_card_questions", return_value=((None, "self"), True))
+        self.override(awareness.update_check, "UpdateCheck", return_value=Mock(installed_version=lambda: None,
+                                                                               _read=lambda: {}))
+        self.assertEqual(len(self.sized(64000).event_ids), 12)
+        card = self.sized(16000, deliver=True)
+        self.assertEqual(len(card.event_ids), 3)
+        self.assertTrue(card.card.startswith("You are running a development build based on version 4.0.0."))
+        self.assertLessEqual(awareness.context_window.count_text(card.card), 480)
+        self.assertEqual([entry["id"] for entry in self.state()["journal"]], list(card.event_ids))
+        leftover = self.state()["dev_pending"]
+        self.assertEqual(len(leftover), 9)
+        self.assertFalse(any("offers" in item or item["text"] in card.text for item in leftover))
+
+    def test_private_message_floor_version_rollback_and_status(self):
+        self.row()
+        message = "A personal note. " * 100
+        item = {"id": "first", "text": "You gained a feature.", "from": "Author", "message": message}
+        record = self.fresh_record([item], based_on=None)
+        self.version = "3.5.0"
+        self.override(awareness, "UNJUDGED_VERSION_LINE", new=True)
+        self.override(awareness, "_card_questions", return_value=((None, None), False))
+        self.override(awareness, "_releases", side_effect=AssertionError("public news"))
+        note = self.sized(1, deliver=True)
+        self.assertIn('You gained a feature. The developer Author left you a message with it: "'
+                      + message + '"', note.text)
+        line = "You are running a development build based on version 3.5.0."
+        self.assertEqual(note.card, line)
+        self.assertEqual(awareness.status()["version_line"], line)
+        self.assertNotIn(message, json.dumps(awareness.status()))
+        self.assertNotIn(message, self.path.read_text(encoding="utf-8"))
+        self.assertEqual(self.state()["dev_outcomes"], {"first": "told"})
+        record.notes.clear()
+        self.commit = SHA_B
+        self.assertEqual(self.turn().text, line)
+        state = self.state()
+        state["journal"] = []
+        awareness._write(self.path, state)
+        record.notes["first"] = item
+        self.version = "3.6.0"
+        self.assertFalse(self.turn().event_ids)
+        self.assertEqual(self.state()["pending_deltas"], [])
+
+    def test_first_activation_with_history_and_private_state_on_public_checkout(self):
+        self.row()
+        self.turn()
+        self.assertTrue(self.state()["pending_deltas"])
+        self.fresh_record([{"id": "feature", "text": "A private improvement."},
+                           {"id": "another", "text": "Another private improvement."}])
+        self.assertEqual(len(self.sized(64000).event_ids), 2)
+        self.assertEqual(self.state()["pending_deltas"], [])
+        self.assertEqual(len(self.sized(1, deliver=True).event_ids), 1)
+        self.override(dev_highlights, "load", return_value=None)
+        awareness._CACHE.clear()
+        self.assertNotIn("private improvement", self.turn({"greeting_group": 123}).text)
+        self.assertNotIn("private improvement", self.turn().text)
+        self.assertNotIn("private improvement", json.dumps(awareness.status()))
+
+    def test_dev_silent_new_install_and_exhaustion(self):
+        record = self.fresh_record([{"id": "old", "text": "An older addition."}])
+        self.assertFalse(self.turn({"reply_to": self.row()}).event_ids)
+        record.notes["new"] = {"id": "new", "text": "A new addition."}
+        self.said = False
+        for index in range(awareness.MAX_OFFERS):
+            self.assertIn("A new addition.", self.turn(delivered_on={"greeting_group": index}).text)
+        awareness._CACHE.clear()
+        self.assertFalse(self.turn().event_ids)
+        self.assertEqual(self.state()["dev_outcomes"], {"old": "seeded", "new": "exhausted"})
+
+    def test_public_card_leases_pending_highlights_once(self):
+        self.turn()
+        self.version = "3.5.0"
+        self.override(awareness, "_card_questions", return_value=((None, "self"), True))
+        self.override(awareness.update_check, "UpdateCheck", return_value=Mock(installed_version=lambda: None,
+                                                                               _read=lambda: {}))
+        card = self.sized(64000, deliver=True)
+        for line in awareness._releases()[-1]["highlights"]:
+            self.assertEqual(card.card.count(line[1:]), 1)
+        self.assertEqual(len(card.event_ids), 4)
+        self.assertEqual(self.state()["pending_deltas"], [])
+
     def test_seed_fresh_and_migrate_existing_once(self):
         self.version = "3.5.0"
         first = self.row()
@@ -326,7 +473,7 @@ class StateTests(unittest.TestCase):
         first = self.turn(delivered_on={"greeting_group": 1})
         self.assertIn("Gallery", first.text)
         self.assertIn("search", first.text)
-        self.assertLessEqual(len(first.text), awareness.MAX_NOTE_CHARS)
+        self.assertLessEqual(awareness.context_window.count_text(first.text), awareness.LEGACY_NOTE_TOKENS)
         second = self.turn(delivered_on={"greeting_group": 2})
         self.assertIn("background processor", second.text)
         self.version = "3.5.0b"
@@ -681,7 +828,7 @@ class StateTests(unittest.TestCase):
         self.assertFalse(self.turn().text)
         self.assertEqual(len(self.state()["journal"]), 1)
 
-    def test_b12_four_turns_drain_mixed_deltas_in_priority_order_within_limits(self):
+    def test_b12_drain_mixed_deltas_in_priority_order_within_limits(self):
         self.turn()
         state = self.state()
         for kind, title, urgent in (
@@ -690,16 +837,15 @@ class StateTests(unittest.TestCase):
                 ("memory", "Recall went offline.", True), ("processor", "Processor changed.", False),
                 ("strain", "Processing slowed.", False), ("glitch", "A reply failed.", True)):
             awareness._add(state, kind, title, self.now, urgent=urgent)
-        expected = awareness._choose(state["pending_deltas"]) + sorted(
-            (e for e in state["pending_deltas"] if not e["urgent"]), key=lambda e: e["at"])
+        expected = sorted(state["pending_deltas"], key=lambda e: not e["urgent"])
         awareness._write(self.path, state)
-        for group in range(1, 5):
+        for group in range(1, len(expected) + 1):
+            if not self.state()["pending_deltas"]:
+                break
             note = self.turn(delivered_on={"greeting_group": group})
-            sent = [e for e in self.state()["journal"] if e["delivered_on"] == {"greeting_group": group}]
-            self.assertEqual(len(sent), awareness.MAX_NOTES)
-            for event in sent:
-                self.assertLessEqual(len(awareness._note_text([event])), awareness.MAX_NOTE_CHARS)
-            self.assertLessEqual(len(note.text), awareness.MAX_CARD_CHARS)
+            self.assertTrue(note.event_ids)
+            self.assertLessEqual(len(note.event_ids), awareness.MAX_NEWS_ITEMS)
+            self.assertLessEqual(awareness.context_window.count_text(note.text), awareness.LEGACY_NOTE_TOKENS)
         self.assertEqual([e["id"] for e in self.state()["journal"]], [e["id"] for e in expected])
         self.assertEqual(self.state()["pending_deltas"], [])
 
@@ -743,7 +889,7 @@ class StateTests(unittest.TestCase):
         self.assertIn("You had web access.", text)
         self.assertNotIn("System check", text)
         self.assertNotRegex(text, r"(?<!\d):")
-        self.assertLessEqual(len(text), awareness.MAX_CARD_CHARS)
+        self.assertLessEqual(awareness.context_window.count_text(text), awareness._budget(None, awareness.CARD_SHARE))
 
     def test_vitals_distinguish_unknown_off_and_offline(self):
         card = self._card_with("3.5.0", "vital")
@@ -763,7 +909,7 @@ class StateTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 card = self._card_with("3.5.0", kind)
                 self.assertTrue(card.startswith("You are running version 3.5.0."))
-                self.assertLessEqual(len(card), awareness.MAX_CARD_CHARS)
+                self.assertLessEqual(awareness.context_window.count_text(card), awareness._budget(None, awareness.CARD_SHARE))
         card = self._card_with("3.5.0", None, key="pc_files")
         self.assertTrue(card.startswith("You are running version 3.5.0."))
         # A capability that is available adds no card at all (no version-only card).
@@ -826,7 +972,7 @@ class StateTests(unittest.TestCase):
         self.assertIn("You are running version 3.5.0.", card)
         self.assertIn("A release check had found version 3.6.0 available.", card)
         self.assertLess(card.index("3.5.0"), card.index("3.6.0"))
-        self.assertLessEqual(len(card), awareness.MAX_CARD_CHARS)
+        self.assertLessEqual(awareness.context_window.count_text(card), awareness._budget(None, awareness.CARD_SHARE))
 
     def test_b15_corrupt_file_at_start_and_while_cached_reseeds_silently(self):
         self.version = "3.5.0b"
@@ -1434,6 +1580,36 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 (values if values is None else [(v, v) for v in values], reason)
                 for values, reason in scores])
         return queued
+
+    def test_greeting_replans_smaller_before_leasing_and_legacy_uses_default(self):
+        self.say("Seed")
+        state = self.state()
+        for index in range(4):
+            awareness._add(state, "upgrade", str(index) + "x" * 190, self.now)
+        awareness._write(awareness.setting_path(), state)
+        chat, window = self.chat, self.chat.context_window
+        history = window.PromptHistory(self.conv, [{"role": "user", "content": "Arrival"}], ())
+
+        @awareness.delivery_turn
+        def fit():
+            request = chat._ReplyAwareness(None, self.conv, "", False, greeting=("wake", 10))
+            with patch.object(window, "plan_history", side_effect=[window.PromptTooLarge(), history]):
+                result = chat._fit_awareness(history, [], None, 64000, None, None, False,
+                                             ("user", ""), request, {})
+            self.assertEqual(len(request.note.event_ids), 2)
+            self.assertIn(request.note.delivered_text, result.messages[-1]["content"])
+            awareness.acknowledge(request.note.token, {"greeting_group": 10})
+
+        @awareness.delivery_turn
+        def legacy():
+            request = chat._ReplyAwareness(None, self.conv, "", False, greeting=("wake", 11))
+            self.assertEqual(len(request.resolve().event_ids), 1)
+
+        fit()
+        self.assertEqual(len(self.state()["journal"]), 2)
+        self.assertEqual(len(self.state()["pending_deltas"]), 2)
+        self.assertFalse(any("offers" in item for item in self.state()["pending_deltas"]))
+        legacy()
 
     def test_note_fits_a_long_japanese_history_with_every_counter(self):
         # Live 2026-12-12 (built-in, ceiling 13.8k): the sent pieces were never

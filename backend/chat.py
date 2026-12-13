@@ -3763,22 +3763,28 @@ def _place_awareness(messages, text, end):
     return messages
 
 
-def _awareness_cost(text, encoding):
-    """An upper bound for the note in every placement, with the planner's counter."""
+def _awareness_cost(text):
+    """Estimate every placement without sending the note to a tokenizer."""
     return (context_window.MESSAGE_FRAMING + _AWARENESS_TOKEN_MARGIN
-            + context_window.count_text(_RIGHT_NOW_LABEL + "\n\n" + text, encoding))
+            + context_window.count_text(_RIGHT_NOW_LABEL + "\n\n" + text))
 
 
 class _ReplyAwareness:
-    def __init__(self, draft, conversation, text, web, *, note=None):
+    def __init__(self, draft, conversation, text, web, *, note=None, greeting=None):
         self.draft = draft
         self.conversation = conversation
         self.text = text.strip() if isinstance(text, str) else ""
         self.web = web
         self.note = note
+        self.greeting = greeting
 
     @self_awareness.fail_soft(self_awareness.PromptNote())
-    def resolve(self):
+    def resolve(self, ceiling=None):
+        if self.note is None and self.greeting is not None:
+            mode, group = self.greeting
+            self.note = self_awareness.prepare_prompt(
+                conversation=self.conversation, group={"greeting_group": group} if group else {},
+                timeout=reply_timeout, web=None, greeting=mode, reserve=False, ceiling=ceiling)
         if self.note is None:
             if not self.text:
                 return self_awareness.PromptNote()
@@ -3804,7 +3810,7 @@ class _ReplyAwareness:
             self.note = self_awareness.prepare_prompt(
                 conversation=self.conversation, group={"reply_to": answering},
                 timeout=reply_timeout, web=self.web, user_text=self.text, vector=vector,
-                reserve=False)
+                reserve=False, ceiling=ceiling)
         return self.note
 
 
@@ -3859,7 +3865,7 @@ def _replayer(recorded, used):
 def _plan_with_awareness(history, messages, owner, ceiling, schema, encoding, builtin, slot, recorded):
     """`history` is the usual plan (it fetched memory and recall, whose
     vectors the note's question check reuses). With a note or card, plan again
-    with the note already counted by the same counter, reusing that memory,
+    with room for the estimated note cost, reusing that memory,
     recall and summary (context_window.plan_history `base`): the note's room
     comes from the free margin first, then the oldest chat lines give way.
     Long-term memory is never dropped; only a card (a direct question about
@@ -3877,38 +3883,36 @@ def _plan_with_awareness(history, messages, owner, ceiling, schema, encoding, bu
 
 
 def _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin, end, request, recorded):
-    note = request.resolve()
-    for text in dict.fromkeys(filter(None, (note.text, note.card))):
+    original = request.resolve(ceiling)
+    for note in self_awareness.fitting_options(original):
+        if original.token and note is not original:
+            self_awareness.release_note(original)
+        text = note.text
         used = set()
         try:
             planned = context_window.plan_history(
                 _with_renderers(messages, _replayer(recorded, used)), owner, ceiling,
-                schema=schema, encoding=encoding, builtin=builtin, extra=_awareness_cost(text, encoding),
+                schema=schema, encoding=encoding, builtin=builtin, extra=_awareness_cost(text),
                 base=history)
         except context_window.PromptTooLarge:
             continue
         lost = {key for key in _RENDER_SLOTS if recorded.get(key) is not None} - used
-        card_only = text != note.text or not note.event_ids
+        card_only = not note.event_ids
         if "_window_memory" in lost or (lost and not card_only):
             continue
-        if text != note.text:
-            request.note = self_awareness.PromptNote(text, card=text)
-        elif note.event_ids and not note.token:
-            reserved = self_awareness.reserve_note(note, reply_timeout)
-            if reserved.token:
-                request.note = reserved
-            elif note.card and not lost:
-                # Another reply holds the news: the (shorter) card still fits.
-                text = note.card
-                request.note = self_awareness.PromptNote(text, card=text)
-            else:
-                break
+        if note.event_ids and not note.token:
+            note = self_awareness.reserve_note(note, reply_timeout)
+            if not note.token:
+                continue
+        request.note = note
         if lost:
             release = (recorded.get("_window_recall") or {}).get("_window_release_recall")
             if release is not None:
                 self_awareness.safe_call(release)
             planned = replace(planned, search_dropped=True)
         return replace(planned, messages=_place_awareness(planned.messages, text, end))
+    if original.token:
+        self_awareness.release_note(original)
     request.note = self_awareness.PromptNote()
     return history
 
@@ -6567,11 +6571,7 @@ def generate_greeting(mode: str = "startup",
         memory_block = cm_bridge.fetch_memory_block(conversation_id)
     except Exception:
         memory_block = None
-    awareness = self_awareness.safe_call(
-        self_awareness.prepare_prompt, fallback=self_awareness.PromptNote(),
-        conversation=conversation_id, group={"greeting_group": group} if group else {},
-        timeout=reply_timeout, web=None, greeting=mode, reserve=False)
-    awareness_request = _ReplyAwareness(None, conversation_id, "", False, note=awareness)
+    awareness_request = _ReplyAwareness(None, conversation_id, "", False, greeting=(mode, group))
 
     # Servers like NInfer reject tool_choice="auto" when the prompt has NO
     # user turn at all ("no user query found in chat messages") - which is
@@ -6585,12 +6585,12 @@ def generate_greeting(mode: str = "startup",
     def _greeting_call(client, arrival_line):
         ctx = store.build_prompt_messages(
             exclude_ids=exclude_ids, conversation_id=conversation_id, proactive=True)
-        if isinstance(ctx, context_window.HistoryDraft) and awareness.text:
+        if isinstance(ctx, context_window.HistoryDraft):
             awareness_block = [{"role": "system", "_window_awareness": awareness_request}]
             unbudgeted_awareness = None
         else:
             unbudgeted_awareness = self_awareness.safe_call(
-                self_awareness.reserve_note, awareness, reply_timeout,
+                self_awareness.reserve_note, awareness_request.resolve(), reply_timeout,
                 fallback=self_awareness.PromptNote())
             awareness_block = _awareness_block(unbudgeted_awareness)
         # Cloud form, reader of another language: the reminder ends the

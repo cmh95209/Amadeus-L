@@ -177,7 +177,13 @@ so providers can reuse (and discount) the start of the prompt:
    B), as their own RIGHT NOW note after a greeting's arrival line, or appended
    to the newest user message on order A servers (`chat._place_awareness`). Their
    room is kept free while planning (`chat._plan_with_awareness`,
-   `context_window.plan_history(extra=...)`): only the oldest chat lines give way.
+   `context_window.plan_history(extra=...)`). Selection uses the plain token
+   estimate and the effective input ceiling. Ordinary notes get 1% and up to
+   six whole items. An explicit self card gets 3% with the version first and
+   no count cap. One item may exceed its share if the final plan fits. On a
+   tight fit, try fewer items before withholding news. Only the selected
+   pending IDs are leased, including highlights on cards. Greetings without
+   a history plan use the legacy token budget.
 
 Pictures are added after building (`attachments.with_pictures`). Stored history uses
 text labels. With consent, ChatGPT attachment reactions can also use media previews.
@@ -287,6 +293,7 @@ memory data in an issue, log paste or test fixture.
 | `recall_diag.py` | privacy-safe per-reply recall diagnostics line (sidecar + chat-search IDs, scores, outcomes) |
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
 | `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule; the self-awareness examples warm first and are kept on disk beside the memory folder (`meaning_self_vectors.json`, keyed by the embedder fingerprint); the mention judge's pairwise scores need no examples and cache note lines |
+| `dev_highlights.py` | Validates the ignored install file `.runtime/dev_highlights.json` only on a verified `fresh/` branch, including linked worktrees. A valid record replaces public update news. Optional `based_on` overrides the installer version for awareness. Each note has an ID and text, optionally a sender and message that stay together in the prompt. |
 | `self_awareness.py` | cached self-card (it also tells her that the app adds the RIGHT NOW note), curated release notes (none when the running version is unknown), local system and shared-life signals, and delivery tracking for generated replies and greetings (a busy mention judge defers instead of re-offering) |
 | `self_judge.py` | Judges self-awareness questions, capabilities, sensitivity and mentions. One registry lets the planned decision engine use local embeddings as a fallback. Mentions use the whole reply (single language, pair mean or Japanese alone) and a capped set of sentences from both languages scored against each note line. |
 | `cross_tab.py` | what she knows about the user's other tabs (catch-up block, search block) |
@@ -527,7 +534,9 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
   voice-first replies carry the note. Record offers after the answer is saved.
   An embedder check in the background marks ordinary announcements as told
   when the reply mentions them. Use the curated JSON for release highlights
-  and keep the status route read-only and PC-only
+  on public installs. Fresh keeps a separate pending list and durable ID
+  outcomes in `self_awareness.json`. Developer messages stay in the private
+  record and never appear on the read-only, PC-only status route
   (`backend/tests/test_self_awareness.py`).
 - **Label sync.** `llm.RIGHT_NOW_LABEL` must equal `chat._RIGHT_NOW_LABEL`
   (`tests/test_prompt_order.py`).

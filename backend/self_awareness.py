@@ -4,7 +4,7 @@ from __future__ import annotations
 from calendar import monthrange
 from contextvars import ContextVar, copy_context
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time as wall_time, timedelta
 from functools import lru_cache, wraps
 from hashlib import sha256
@@ -22,6 +22,8 @@ from weakref import ref
 
 import builtin_llm
 import chatgpt_llm
+import context_window
+import dev_highlights
 import helper_llm
 import meaning
 import memory as store
@@ -34,9 +36,10 @@ MAX_JOURNAL_ENTRIES = 30
 MAX_SEEN_COMMITS = 10
 MAX_RECENT_FAILURES = 30
 MAX_PENDING = 8
-MAX_NOTES = 2
-MAX_NOTE_CHARS = 250
-MAX_CARD_CHARS = 800
+NOTE_SHARE = 0.01
+CARD_SHARE = 0.03
+MAX_NEWS_ITEMS = 6
+LEGACY_NOTE_TOKENS = 144
 DEV_MAINTENANCE_DAYS = 3
 STARTUP_GRACE_S = 60
 SIDECAR_FAILURES = 2
@@ -178,6 +181,9 @@ class PromptNote:
     card: str = ""
     event_ids: tuple[str, ...] = ()
     replay: bool = False
+    parts: tuple = ()
+    base_card: str = ""
+    explicit: bool = False
 
 
 @dataclass
@@ -266,14 +272,8 @@ def warm_examples():
 
 def read_head(root: Path = _ROOT) -> str | None:
     """Resolve HEAD from worktree, common and packed refs without running Git."""
-    directory = root / ".git"
     try:
-        if directory.is_file():
-            pointer = directory.read_text(encoding="utf-8").strip()
-            if not pointer.startswith("gitdir: "):
-                return None
-            directory = root / pointer.removeprefix("gitdir: ")
-        head = (directory / "HEAD").read_text(encoding="utf-8").strip()
+        directory, head = dev_highlights.checkout_head(root)
         if _SHA.fullmatch(head):
             return head
         ref = head.removeprefix("ref: ")
@@ -496,6 +496,10 @@ def _validate_state(data):
             or not all(_optional_text(value) for value in data.get("processor_ids", {}).values())
             or not all(_valid_transition_value(key, value)
                        for key, value in data.get("reported_health", {}).items())
+            or not isinstance(data.get("dev_pending", []), list)
+            or not isinstance(data.get("dev_outcomes", {}), dict)
+            or not all(_valid_event(item) and isinstance(item.get("dev_id"), str)
+                       for item in data.get("dev_pending", []))
             or not all(_valid_event(item) for item in data["pending_deltas"])
             or not all(_valid_event(item, delivered=True) for item in data["journal"])):
         raise ValueError("invalid awareness state")
@@ -790,7 +794,19 @@ def _cap_pending(state, held):
         state["pending_deltas"] = [e for e in events if e["id"] not in dropped]
 
 
+def _pending(state):
+    return state["pending_deltas"] + state.get("dev_pending", [])
+
+
+def _keep_pending(state, events):
+    state["pending_deltas"] = [item for item in events if "dev_id" not in item]
+    if "dev_pending" in state:
+        state["dev_pending"] = [item for item in events if "dev_id" in item]
+
+
 def _record_result(state, signals, item, group, now, *, said):
+    if "dev_id" in item:
+        dev_highlights.finish(state, item["dev_id"], "told" if said else "exhausted")
     state["journal"].append({**item, "delivered_on": dict(group), "delivered_at": now.isoformat(),
                              "result": "told" if said else "offered_not_said"})
     state["journal"] = state["journal"][-MAX_JOURNAL_ENTRIES:]
@@ -804,13 +820,13 @@ def _record_result(state, signals, item, group, now, *, said):
 def _finish_abandoned_offers(state, signals, now):
     # A restart or interrupted translation can leave recorded offers with no judge.
     kept = []
-    for item in state["pending_deltas"]:
+    for item in _pending(state):
         offers = item.get("offers", ())
         if len(offers) >= MAX_OFFERS and item["id"] not in signals.judging:
             _record_result(state, signals, item, offers[-1], now, said=False)
         else:
             kept.append(item)
-    state["pending_deltas"] = kept
+    _keep_pending(state, kept)
 
 
 def _recover_untold(path, state, now):
@@ -830,7 +846,7 @@ def _recover_untold(path, state, now):
     items = data.get("pending_deltas") if isinstance(data, dict) else None
     if not isinstance(items, list):
         return
-    known = {item["id"] for item in state["pending_deltas"]}
+    known = {item["id"] for item in _pending(state)}
     for journal in (state.get("journal"), data.get("journal")):
         if isinstance(journal, list):
             known.update(entry.get("id") for entry in journal if isinstance(entry, dict))
@@ -846,8 +862,10 @@ def _recover_untold(path, state, now):
     _cap_pending(state, ())
 
 
-def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_seed=False):
+def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_seed=False, record=None):
     version, commit = _version_snapshot()
+    if record and record.based_on:
+        version = record.based_on
     if not _valid_version(version):
         version = None
     vitals = _vitals(signals, web)
@@ -863,6 +881,9 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
         state["first_met"] = first.isoformat() if first else None
         state["processor_ids"] = processor_ids
         _milestones(state, now, seed=True)
+        if record:
+            dev_highlights.sync(state, record, now, silent=silent_seed or not had_user)
+            return state
         release = _latest_release(version, fallback_unknown=True)
         state["seen_release"] = release["version"] if release else None
         # Real history identifies legacy installs even when they predate the ceremony.
@@ -879,7 +900,11 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
     _finish_abandoned_offers(state, signals, now)
     active_ids = {e["id"] for e in _active_events(state, now)} | held_ids
     state["pending_deltas"] = [e for e in state["pending_deltas"] if e["id"] in active_ids]
-    _updates(state, version, commit, now)
+    if record:
+        state["pending_deltas"] = [e for e in state["pending_deltas"] if e["kind"] != "upgrade"]
+        dev_highlights.sync(state, record, now, silent=silent_seed or not (state["first_met"] or had_user))
+    else:
+        _updates(state, version, commit, now)
     # Unknown startup recall is not a recovery or a new outage.
     if vitals["memory"] == "unknown":
         vitals["memory"] = state["snapshot"]["memory"]
@@ -894,7 +919,8 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
     state["snapshot"] = {"version": version, "commit": commit, **vitals}
     state["processor_ids"] = processor_ids
     _milestones(state, now)
-    upgrading = any(event["kind"] == "upgrade" for event in state["pending_deltas"])
+    upgrading = any(event["kind"] == "upgrade"
+                    for event in dev_highlights.visible(_pending(state), record))
     if (not signals.reboot_checked and greeting != "restart" and not upgrading
             and _within(latest, _STARTED, QUICK_REBOOT_S) and _within(_STARTED, now, RECOVERY_TTL_S)):
         # A second quick restart replaces a still-untold one (live run 7: two
@@ -926,6 +952,8 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
 
 def _note_text(events):
     def wording(item):
+        if "wording" in item:
+            return item["wording"]
         stamp = _stamp(item["at"])
         rough_time = f"On {stamp:%d %b}" if item["kind"] == "milestone" else f"Around {stamp:%d %b at %H:%M}"
         return f"{rough_time}, {item['text'][0].lower()}{item['text'][1:]}"
@@ -933,15 +961,21 @@ def _note_text(events):
     return " ".join(wording(item) for item in events)
 
 
-def _choose(events, limit=MAX_NOTE_CHARS):
+def _budget(ceiling, share):
+    if ceiling is None:
+        return int(LEGACY_NOTE_TOKENS * share / NOTE_SHARE)
+    return int(ceiling * share)
+
+
+def _choose(events, limit=LEGACY_NOTE_TOKENS, *, explicit=False):
     chosen = []
     for event in sorted(events, key=lambda item: not item["urgent"]):
-        if len(_note_text([event])) > MAX_NOTE_CHARS:
+        cost = context_window.count_text(_note_text([event]) + (" " if chosen else ""))
+        if chosen and cost > limit:
             continue
-        if len(_note_text(chosen + [event])) > limit:
-            break
         chosen.append(event)
-        if len(chosen) == MAX_NOTES:
+        limit -= cost
+        if limit <= 0 or (not explicit and len(chosen) == MAX_NEWS_ITEMS):
             break
     return chosen
 
@@ -981,23 +1015,25 @@ def _card_questions(text, vector):
     return (key, self_judge.value_of(ask)), ask is not None
 
 
-def _version_line(version):
+def _version_line(version, record=None):
     # Same source as the snapshot: .runtime/version.txt via update_check.
     if version and update_check.version_key(version) is not None:
+        if record:
+            return f"You are running a development build based on version {version}."
         return f"You are running version {version}."
     return "Your running version is unknown."
 
 
-def _unjudged_line(state, card, judged):
+def _unjudged_line(state, card, judged, record=None):
     """The running version alone, when the matcher could not judge this turn
     and no card is sent (right after a start, cloud brains guessed "3.4.x"
     from the chat history while the sidecar was still loading)."""
     if card or judged or not UNJUDGED_VERSION_LINE:
         return card
-    return _version_line(state["snapshot"].get("version"))
+    return _version_line(state["snapshot"].get("version"), record)
 
 
-def _card(state, questions, now):
+def _card(state, questions, now, *, record=None, limit=None, exclude=()):
     key, kind = questions
     if key is None and kind is None:
         return ""
@@ -1022,16 +1058,18 @@ def _card(state, questions, now):
         tag = cached.get("tag") if isinstance(cached, dict) else None
         if checker.installed_version() and update_check.is_newer(tag, vitals["version"]):
             lines.append(f"A release check had found version {tag} available.")
-        release = _latest_release(vitals["version"])
+        release = None if record else _latest_release(vitals["version"])
         if release:
-            lines.extend(release["highlights"])
+            lines.extend(h for h in release["highlights"] if h not in exclude)
     if lines:
         # Every card states the running version first (so it always fits):
         # with only the newer release named, brains guessed their own number.
-        lines.insert(0, _version_line(vitals.get("version")))
+        lines.insert(0, _version_line(vitals.get("version"), record))
+    if limit is None:
+        limit = _budget(None, CARD_SHARE)
     fit = []
     for line in lines:
-        if len(" ".join(fit + [line])) <= MAX_CARD_CHARS:
+        if not fit or context_window.count_text(" ".join(fit + [line])) <= limit:
             fit.append(line)
     return " ".join(fit)
 
@@ -1082,12 +1120,30 @@ def _live_lease(signals):
     return lease if lease and (time.monotonic() < lease.expires or lease.owner() is not None) else None
 
 
-def _bundle(events, card, token=None):
-    note = _note_text(events)
-    if len(note) + len(card) + len("\n\n") > MAX_CARD_CHARS:
-        return PromptNote(card, card=card)
-    return PromptNote("\n\n".join(filter(None, (note, card))), token, note, card,
-                      tuple(item["id"] for item in events))
+def _bundle(parts, card, explicit, replay=False):
+    news = " ".join(text for _, text in parts)
+    ids = tuple(ident for ident, _ in parts if ident)
+    text = "\n\n".join(filter(None, (card, news) if explicit else (news, card)))
+    return PromptNote(text, delivered_text=news, card=text if explicit else card,
+                      event_ids=ids, replay=replay, parts=parts, base_card=card, explicit=explicit)
+
+
+def _without_news(note):
+    card = note.base_card if note.parts else note.card
+    return PromptNote(card, card=card)
+
+
+def fitting_options(note):
+    """Retry whole priority prefixes, bounding re-plans even for a large card."""
+    if note.text:
+        yield note
+    parts = note.parts
+    while len(parts) > 1:
+        parts = parts[:len(parts) // 2]
+        yield _bundle(parts, note.base_card, note.explicit, note.replay)
+    card = _without_news(note)
+    if card.text and card.text != note.text:
+        yield card
 
 
 def _reserve(turn, signals, note, timeout):
@@ -1095,13 +1151,13 @@ def _reserve(turn, signals, note, timeout):
         return note
     lease = _live_lease(signals)
     if lease and (turn.token != lease.token or lease.ids != note.event_ids):
-        return PromptNote(note.card, card=note.card)
+        return _without_news(note)
     if not lease:
         seconds = timeout() if callable(timeout) else timeout
         turn.token = uuid4().hex
         signals.lease = _Lease(turn.token, time.monotonic() + seconds,
                                note.event_ids, note.delivered_text, ref(turn))
-    return PromptNote(note.text, turn.token, note.delivered_text, note.card, note.event_ids, note.replay)
+    return replace(note, token=turn.token)
 
 
 @fail_soft(PromptNote())
@@ -1114,9 +1170,9 @@ def reserve_note(note, timeout):
         state = _load(turn.path, repair=True)
         signals = _signals(turn.path)
         if not isinstance(state, dict) or not set(note.event_ids).issubset(
-                event["id"] for event in _active_events(state, _now())
+                event["id"] for event in _active_events(state, _now()) + state.get("dev_pending", [])
                 if note.replay or event["id"] not in signals.judging):
-            return PromptNote(note.card, card=note.card)
+            return _without_news(note)
         return _reserve(turn, signals, note, timeout)
 
 
@@ -1137,7 +1193,7 @@ def release_note(note):
 
 @fail_soft(PromptNote())
 def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=None,
-                   greeting=None, reserve=True) -> PromptNote:
+                   greeting=None, reserve=True, ceiling=None) -> PromptNote:
     """Refresh observations and preview, or lease, the notes for this prompt."""
     turn = _TURN.get()
     if turn is None:
@@ -1152,44 +1208,52 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
     with _LOCK:
         old = _load(path, repair=True)
         signals = _signals(path)
+        record = dev_highlights.load(_ROOT, log_failure)
         corrupt = old is _CORRUPT
         state = _refresh(None if corrupt else deepcopy(old), signals, now, conversation, group,
-                         greeting, web, silent_seed=corrupt)
+                         greeting, web, silent_seed=corrupt, record=record)
         if state is None:
             return PromptNote()
         if corrupt:
-            _recover_untold(path, state, now)
+            if record:
+                _SET_ASIDE.pop(path, None)
+            else:
+                _recover_untold(path, state, now)
         if old != state or path in _UNSAVED_ACKS:
             _write(path, state)
         signals.reboot_checked = True
         if signals.strain and (now - signals.strain[0]).total_seconds() >= STRAIN_TTL_S:
             signals.strain = None
-        card = _unjudged_line(state, _card(state, questions, now), judged)
         lease = _live_lease(signals)
-        active = _active_events(state, now)
-        prior = [item for item in state["journal"] if group and (
+        active = list(dev_highlights.visible(
+            _active_events(state, now) + state.get("dev_pending", []), record))
+        prior = [item for item in dev_highlights.visible(state["journal"], record) if group and (
                  item["delivered_on"] == group or group in item.get("offers", ()))]
         offered = [item for item in active if group and group in item.get("offers", ())]
-        if prior or offered:
-            remembered = [item for item in prior if item["delivered_on"] == group
-                          and item.get("result") != "offered_not_said"]
-            available = offered if not lease or turn.token == lease.token else []
-            replay = _bundle(remembered + available, card)
-            ids = tuple(item["id"] for item in available) if replay.delivered_text else ()
-            note = PromptNote(replay.text, delivered_text=replay.delivered_text, card=card,
-                              event_ids=ids, replay=True)
-            return _reserve(turn, signals, note, timeout) if reserve else note
-        eligible = [item for item in _options(active, group, sensitive)
-                    if item["id"] not in signals.judging]
+        replay = bool(prior or offered)
+        remembered = [item for item in prior if item["delivered_on"] == group
+                      and item.get("result") != "offered_not_said"]
+        eligible = offered if replay else [item for item in active if item["id"] not in signals.judging]
         if lease:
-            if turn.token != lease.token:
-                return PromptNote(card, card=card)
-            by_id = {item["id"]: item for item in eligible}
-            if set(lease.ids) <= by_id.keys():
-                return _bundle([by_id[key] for key in lease.ids], card, lease.token)
-            return PromptNote(card, card=card)
-        budget = min(MAX_NOTE_CHARS, MAX_CARD_CHARS - len(card) - len("\n\n"))
-        note = _bundle(_choose(eligible, budget), card)
+            eligible = [item for item in eligible if turn.token == lease.token and item["id"] in lease.ids]
+        candidates = _options(remembered + eligible, group, sensitive)
+        explicit = questions[1] == "self"
+        card_limit = _budget(ceiling, CARD_SHARE)
+        budget = _budget(ceiling, NOTE_SHARE)
+        if explicit:
+            version_line = _version_line(state["snapshot"]["version"], record)
+            budget = card_limit - context_window.count_text(version_line + "\n\n")
+        chosen = _choose(candidates, budget, explicit=explicit)
+        if explicit and chosen:
+            card_limit -= context_window.count_text(_note_text(chosen) + "\n\n")
+        # A pending highlight can only enter through selection, even when
+        # another tab owns it or the judge is still checking the last offer.
+        exclude = {item["text"] for item in active + prior if item["kind"] == "upgrade"}
+        card = _card(state, questions, now, record=record, limit=card_limit, exclude=exclude)
+        card = _unjudged_line(state, card, judged, record)
+        parts = tuple((None if "delivered_on" in item else item["id"], _note_text([item]))
+                      for item in chosen)
+        note = _bundle(parts, card, explicit, replay)
         return _reserve(turn, signals, note, timeout) if reserve else note
 
 
@@ -1222,7 +1286,7 @@ def acknowledge(token, group, japanese="", translation="", *, defer=False):
             if not isinstance(current, dict):
                 return
             state = deepcopy(current)
-            pending = {item["id"]: item for item in state["pending_deltas"]}
+            pending = {item["id"]: item for item in _pending(state)}
             for event_id in lease.ids:
                 item = pending.get(event_id)
                 if item is None:
@@ -1239,7 +1303,7 @@ def acknowledge(token, group, japanese="", translation="", *, defer=False):
                     continue
                 del pending[event_id]
                 _record_result(state, signals, item, group, _now(), said=True)
-            state["pending_deltas"] = list(pending.values())
+            _keep_pending(state, pending.values())
             if state != current:
                 try:
                     _save_delivery(path, state)
@@ -1326,7 +1390,7 @@ def _apply_verdicts(path, group, work, said):
         if not isinstance(current, dict):
             return
         state = deepcopy(current)
-        pending = {item["id"]: item for item in state["pending_deltas"]}
+        pending = {item["id"]: item for item in _pending(state)}
         for (event_id, _), mentioned in zip(work, said):
             item = pending.get(event_id)
             if item is None or group not in item.get("offers", ()):
@@ -1334,7 +1398,7 @@ def _apply_verdicts(path, group, work, said):
             if mentioned is True or (len(item["offers"]) >= MAX_OFFERS and event_id not in signals.judging):
                 del pending[event_id]
                 _record_result(state, signals, item, group, _now(), said=mentioned is True)
-        state["pending_deltas"] = list(pending.values())
+        _keep_pending(state, pending.values())
         if state != current:
             _save_delivery(path, state)
 
@@ -1350,6 +1414,9 @@ def status():
     path = setting_path()
     with _LOCK:
         version, commit = _version_snapshot()
+        record = dev_highlights.load(_ROOT, log_failure)
+        if record and record.based_on:
+            version = record.based_on
         state = _load(path)
         signals = _SIGNALS.get(path) or _Signals()
         vitals = _vitals(signals, None)
@@ -1359,15 +1426,25 @@ def status():
             vitals["voice"] = "offline"
         now = _now()
         events = _active_events(state, now) if state else []
-        preview = _choose(_options([event for event in events if event["id"] not in signals.judging], {}, False))
-        journal = state["journal"] if state else []
+        journal = [e for e in state["journal"] if "dev_id" not in e] if state else []
+        if record:
+            events = [e for e in events if e["kind"] != "upgrade"]
+        preview = _choose(_options([e for e in events if e["id"] not in signals.judging], {}, False))
         kinds = {item["kind"] for item in events}
+        development = {}
+        if record:
+            pending = state.get("dev_pending", []) if state else []
+            count = sum(item["dev_id"] in record.notes for item in pending)
+            development = {"version_line": _version_line(version, record), "dev_pending_count": count}
+            if count:
+                kinds.add("upgrade")
         kinds.update(item["kind"] for item in journal
                      if _within(_stamp(item["delivered_at"]), now, RECOVERY_TTL_S))
         if signals.strain and _within(signals.strain[0], now, STRAIN_TTL_S):
             kinds.add("strain")
         snapshot = {key: state["snapshot"][key] for key in _SNAPSHOT_FIELDS} if state else {}
-        return {"version": version, "commit": commit, "snapshot": snapshot,
+        return {"version": version, **development,
+                "commit": commit, "snapshot": snapshot,
                 "pending_deltas": [_public_event(item) for item in events], "vital_signs": vitals,
                 "journal": [_public_event(item) for item in journal], "preview_text": _note_text(preview),
                 "avatar_hint": ("tired" if "strain" in kinds else "perking up"

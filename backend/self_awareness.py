@@ -1395,6 +1395,8 @@ def _apply_verdicts(path, group, work, said):
             item = pending.get(event_id)
             if item is None or group not in item.get("offers", ()):
                 continue
+            if item.get("letter"):
+                mentioned = True  # dev_highlights.sync: a personal message is delivered once
             if mentioned is True or (len(item["offers"]) >= MAX_OFFERS and event_id not in signals.judging):
                 del pending[event_id]
                 _record_result(state, signals, item, group, _now(), said=mentioned is True)

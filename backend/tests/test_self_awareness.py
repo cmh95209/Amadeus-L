@@ -359,6 +359,16 @@ class StateTests(unittest.TestCase):
         self.assertFalse(self.turn().event_ids)
         self.assertEqual(self.state()["dev_outcomes"], {"old": "seeded", "new": "exhausted"})
 
+    def test_note_with_message_is_delivered_once_even_unmentioned(self):
+        record = self.fresh_record([{"id": "old", "text": "An older addition."}])
+        self.assertFalse(self.turn({"reply_to": self.row()}).event_ids)
+        record.notes["letter"] = {"id": "letter", "text": "A new addition.",
+                                  "from": "Author", "message": "A personal note."}
+        self.said = False
+        self.assertIn("A personal note.", self.turn(delivered_on={"greeting_group": 1}).text)
+        self.assertNotIn("A personal note.", self.turn(delivered_on={"greeting_group": 2}).text)
+        self.assertEqual(self.state()["dev_outcomes"]["letter"], "told")
+
     def test_public_card_leases_pending_highlights_once(self):
         self.turn()
         self.version = "3.5.0"

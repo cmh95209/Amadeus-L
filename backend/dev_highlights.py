@@ -97,7 +97,11 @@ def sync(state, record, now, *, silent):
             continue
         pending.append({"id": "dev:" + ident, "dev_id": ident, "kind": "upgrade",
                         "text": note["text"], "at": now.isoformat(), "urgent": False,
-                        "expires": None, "scope": None})
+                        "expires": None, "scope": None,
+                        # A note carrying a personal message is delivered once:
+                        # her first real reply to it counts, whatever she said
+                        # (MH 2026-12-13: a letter must not arrive three times).
+                        **({"letter": True} if "message" in note else {})})
 
 
 def visible(events, record):

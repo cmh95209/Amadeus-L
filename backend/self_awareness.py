@@ -184,6 +184,12 @@ class PromptNote:
     parts: tuple = ()
     base_card: str = ""
     explicit: bool = False
+    letters: frozenset = frozenset()   # event ids that carry a personal message
+
+    @property
+    def letter(self):
+        """True when this prompt carries a developer's personal message."""
+        return any(ident in self.letters for ident in self.event_ids)
 
 
 @dataclass
@@ -1120,12 +1126,13 @@ def _live_lease(signals):
     return lease if lease and (time.monotonic() < lease.expires or lease.owner() is not None) else None
 
 
-def _bundle(parts, card, explicit, replay=False):
+def _bundle(parts, card, explicit, replay=False, letters=frozenset()):
     news = " ".join(text for _, text in parts)
     ids = tuple(ident for ident, _ in parts if ident)
     text = "\n\n".join(filter(None, (card, news) if explicit else (news, card)))
     return PromptNote(text, delivered_text=news, card=text if explicit else card,
-                      event_ids=ids, replay=replay, parts=parts, base_card=card, explicit=explicit)
+                      event_ids=ids, replay=replay, parts=parts, base_card=card, explicit=explicit,
+                      letters=letters)
 
 
 def _without_news(note):
@@ -1140,7 +1147,7 @@ def fitting_options(note):
     parts = note.parts
     while len(parts) > 1:
         parts = parts[:len(parts) // 2]
-        yield _bundle(parts, note.base_card, note.explicit, note.replay)
+        yield _bundle(parts, note.base_card, note.explicit, note.replay, note.letters)
     card = _without_news(note)
     if card.text and card.text != note.text:
         yield card
@@ -1253,7 +1260,8 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
         card = _unjudged_line(state, card, judged, record)
         parts = tuple((None if "delivered_on" in item else item["id"], _note_text([item]))
                       for item in chosen)
-        note = _bundle(parts, card, explicit, replay)
+        letters = frozenset(item["id"] for item in chosen if item.get("letter"))
+        note = _bundle(parts, card, explicit, replay, letters)
         return _reserve(turn, signals, note, timeout) if reserve else note
 
 

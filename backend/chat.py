@@ -6697,7 +6697,13 @@ def generate_greeting(mode: str = "startup",
     # ships. Voice and tone are never touched - only provably false time
     # claims (hard facts, soft voice).
     net_result = "no-situation"
-    if situation is not None:
+    # A greeting answering a developer's personal message (Fresh dev notes) is
+    # exempt: the letter speaks of how long they have known each other ("3
+    # months since we started"), which the net misreads as a claimed absence
+    # (live run 8: Vertex reply bounced twice, stock line served).
+    if situation is not None and getattr(awareness_request.note, "letter", False):
+        net_result = "letter"
+    elif situation is not None:
         net_result = "ok"
         violation = _greeting_time_lie_check(
             situation, pack.assistant_reply_ENG, pack.assistant_reply_JPS)

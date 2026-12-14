@@ -48,6 +48,10 @@ IMAGE_TOKENS = 2048
 VIDEO_FRAME_TOKENS = 384
 OPENAI_VIDEO_FRAME_TOKENS = 1024
 VIDEO_TOKENS_PER_SECOND = 350
+GEMINI_LOW_RES_TOKENS_PER_SECOND = 110
+AGENTIC_TOKENS_PER_SECOND = 35
+AGENTIC_MIN_ESTIMATE_TOKENS = 4096
+AGENTIC_MAX_ESTIMATE_TOKENS = 24576
 UNKNOWN_VIDEO_TOKENS = 32768
 DEFAULT_REPLY_ALLOWANCE = 4096
 RECALL_SHARE = 0.08
@@ -492,12 +496,34 @@ def message_cost(message, encoding=None):
 
 
 class RenderedVideo(dict):
-    """A wire-compatible part carrying the duration of the rendered clip."""
+    """A wire-compatible part carrying the duration and optional native video
+    metadata of the rendered clip."""
 
-    def __init__(self, url, seconds):
+    def __init__(self, url, seconds, *, tokens_per_second=None, context_tokens=None,
+                 video_metadata=None, media_resolution=None, processing_mode=None):
         super().__init__(type="video_url", video_url={"url": url})
-        self.context_tokens = (max(IMAGE_TOKENS, math.ceil(seconds * VIDEO_TOKENS_PER_SECOND))
-                               if seconds > 0 else UNKNOWN_VIDEO_TOKENS)
+        self.video_metadata = dict(video_metadata) if isinstance(video_metadata, dict) else None
+        self.media_resolution = media_resolution
+        self.processing_mode = processing_mode
+        if self.video_metadata:
+            self["video_metadata"] = self.video_metadata
+        if media_resolution is not None:
+            self["media_resolution"] = media_resolution
+        if processing_mode is not None:
+            self["processing_mode"] = processing_mode
+        if context_tokens is not None and _positive(context_tokens) > 0:
+            self.context_tokens = _positive(context_tokens)
+        elif processing_mode == "agentic" and seconds > 0:
+            rate = float(tokens_per_second) if tokens_per_second is not None else AGENTIC_TOKENS_PER_SECOND
+            self.context_tokens = min(
+                AGENTIC_MAX_ESTIMATE_TOKENS,
+                max(AGENTIC_MIN_ESTIMATE_TOKENS, math.ceil(seconds * rate)),
+            )
+        elif seconds > 0:
+            rate = float(tokens_per_second) if tokens_per_second is not None else VIDEO_TOKENS_PER_SECOND
+            self.context_tokens = max(IMAGE_TOKENS, math.ceil(seconds * rate))
+        else:
+            self.context_tokens = UNKNOWN_VIDEO_TOKENS
 
 
 class RenderedVideoFrame(dict):
@@ -552,11 +578,14 @@ def provider_messages(messages):
     return [_wire(m) if isinstance(m, dict) else m for m in messages]
 
 
-def _without_optional(message):
+def _without_optional(message, *, downgrade_results=False):
     if message.get("_window_optional"):
         return None
     if "_window_required_content" in message and not message.get("_window_desk_parts"):
-        return {**message, "content": message["_window_required_content"]}
+        if downgrade_results or not message.get("_window_result"):
+            reduced = {k: v for k, v in message.items() if k != "_window_required_content"}
+            reduced["content"] = message["_window_required_content"]
+            return reduced
     bases = message.get("_window_bases")
     if bases and isinstance(message["content"], str) and message["content"].startswith(bases[0]):
         reduced = {**message, "content": bases[1] + message["content"][len(bases[0]):]}
@@ -570,11 +599,60 @@ def _without_optional(message):
     return message
 
 
+def _truncate_text(text, budget, encoding):
+    result = RESULT_TRUNCATED
+    low, high = 0, len(text)
+    while low < high:
+        cut = (low + high + 1) // 2
+        candidate = text[:cut].rstrip() + RESULT_TRUNCATED
+        if count_text(candidate, encoding) <= budget:
+            low, result = cut, candidate
+        else:
+            high = cut - 1
+    return result
+
+
 def _shorten_results(messages, excess, encoding):
-    results = [m for m in messages if m.get("_window_result") and isinstance(m["content"], str)]
+    # Pass 1: if any multimodal _window_result message carries preview images
+    # (e.g., YouTube storyboard stills), drop those images first before cutting text.
+    has_result_images = any(
+        m.get("_window_result") and isinstance(m.get("content"), list)
+        and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
+        for m in messages
+    )
+    if has_result_images:
+        trimmed = []
+        changed = False
+        for message in messages:
+            content = message.get("content")
+            if message.get("_window_result") and isinstance(content, list):
+                if any(isinstance(p, dict) and p.get("type") == "image_url" for p in content):
+                    changed = True
+                    if "_window_required_content" in message:
+                        updated = {k: v for k, v in message.items() if k != "_window_required_content"}
+                        updated["content"] = message["_window_required_content"]
+                        message = updated
+                    else:
+                        kept = [p for p in content if not (isinstance(p, dict) and p.get("type") == "image_url")]
+                        message = {**message, "content": kept}
+            trimmed.append(message)
+        if changed:
+            return trimmed
+
+    # Pass 2: shorten text across both plain-string and multimodal list _window_result messages.
+    def _result_text_cost(m):
+        c = m.get("content")
+        if isinstance(c, str):
+            return count_text(c, encoding)
+        if isinstance(c, list):
+            return sum(count_text(p.get("text") or "", encoding)
+                       for p in c if isinstance(p, dict) and p.get("type") == "text")
+        return 0
+
+    results = [m for m in messages if m.get("_window_result") and isinstance(m.get("content"), (str, list))]
     if not results:
         return messages
-    available = sum(count_text(m["content"], encoding) for m in results) - excess
+    available = sum(_result_text_cost(m) for m in results) - excess
     notice_cost = count_text(RESULT_TRUNCATED, encoding)
     per_result = available // len(results)
     if per_result < notice_cost:
@@ -582,19 +660,16 @@ def _shorten_results(messages, excess, encoding):
     shortened = []
     for message in messages:
         content = message.get("content")
-        if (message.get("_window_result") and isinstance(content, str)
-                and count_text(content, encoding) > per_result):
-            result = RESULT_TRUNCATED
-            low, high = 0, len(content)
-            while low < high:
-                cut = (low + high + 1) // 2
-                candidate = content[:cut].rstrip() + RESULT_TRUNCATED
-                if count_text(candidate, encoding) <= per_result:
-                    low, result = cut, candidate
-                else:
-                    high = cut - 1
-            message = {**message, "content": result,
+        if message.get("_window_result") and isinstance(content, str) and count_text(content, encoding) > per_result:
+            message = {**message, "content": _truncate_text(content, per_result, encoding),
                        "_window_result": False}
+        elif message.get("_window_result") and isinstance(content, list) and _result_text_cost(message) > per_result:
+            # Join text parts, shorten cleanly, and keep any non-text parts if still needed.
+            text_parts = [p.get("text") or "" for p in content if isinstance(p, dict) and p.get("type") == "text"]
+            non_text = [p for p in content if not (isinstance(p, dict) and p.get("type") == "text")]
+            short_text = _truncate_text("\n\n".join(t for t in text_parts if t), per_result, encoding)
+            new_content = ([{"type": "text", "text": short_text}] + non_text) if non_text else short_text
+            message = {**message, "content": new_content, "_window_result": False}
         shortened.append(message)
     return shortened
 
@@ -691,11 +766,16 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
 
 
 def _turn_only_history_pressure(messages, encoding):
-    """Room used only by unpinned pictures and unusually long incoming text."""
+    """Room used only by unpinned pictures, unusually long incoming text,
+    and one-turn media/link messages (_window_turn_only)."""
+    turn_only_msgs = sum(
+        message_cost(m, encoding) for m in messages
+        if m.get("_window_turn_only") and "_window_exchange" not in m
+    )
     newest = next((m for m in reversed(messages) if m.get("role") == "user"
                    and (m.get("_window_ids") or m.get("_window_incoming"))), None)
     if newest is None or "_window_exchange" in newest:
-        return 0
+        return turn_only_msgs
     content = newest.get("content")
     base = newest.get("_window_steady_content", content)
     text_cost = count_text(base, encoding) if isinstance(base, str) else 0
@@ -707,7 +787,7 @@ def _turn_only_history_pressure(messages, encoding):
             picture_notes = message.get("_window_turn_picture_notes")
             if picture_notes:
                 notes += _picture_note_cost(message["content"], picture_notes, encoding)
-    return pictures + notes + max(0, text_cost - STEADY_USER_TEXT_TOKENS)
+    return turn_only_msgs + pictures + notes + max(0, text_cost - STEADY_USER_TEXT_TOKENS)
 
 
 def _picture_note_cost(content, notes, encoding):
@@ -750,7 +830,13 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
         fixed += MESSAGE_FRAMING
 
     if fixed > ceiling:
-        reduced = [m for message in messages if (m := _without_optional(message)) is not None]
+        # Drop optional desk/context blocks first before downgrading a turn's
+        # active _window_result (e.g. YouTube stills/video) to text-only fallback.
+        reduced = [m for message in messages
+                   if (m := _without_optional(message, downgrade_results=False)) is not None]
+        if reduced == messages:
+            reduced = [m for message in messages
+                       if (m := _without_optional(message, downgrade_results=True)) is not None]
         if reduced == messages:
             reduced = _shorten_results(messages, fixed - ceiling, encoding)
         if reduced != messages:

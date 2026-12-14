@@ -1916,6 +1916,26 @@ def set_web_reading():
     return jsonify({"status": "ok", "mode": mode})
 
 
+@application.route("/webVideoMode", methods=["GET"])
+@application.route("/settings/web-video-mode", methods=["GET"])
+def get_web_video_mode():
+    """Settings -> Preferences -> Web video links behaviour (youtube.py)."""
+    import youtube
+    return jsonify({"mode": youtube.load_mode(), "modes": list(youtube.MODES)})
+
+
+@application.route("/webVideoMode", methods=["POST"])
+@application.route("/settings/web-video-mode", methods=["POST"])
+def set_web_video_mode():
+    import youtube
+    data = request.get_json(silent=True)
+    try:
+        mode = youtube.save_mode((data or {}).get("mode") if isinstance(data, dict) else None)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify({"status": "ok", "mode": mode, "modes": list(youtube.MODES)})
+
+
 @application.route("/language", methods=["GET"])
 def get_language():
     """Settings -> Preferences -> Your language (display_lang.py): the code,

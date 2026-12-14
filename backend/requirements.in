@@ -17,3 +17,5 @@ python-docx
 
 # Voice client
 gradio_client
+# YouTube metadata fallback and optional download mode
+yt-dlp

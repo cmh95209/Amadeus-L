@@ -31,6 +31,7 @@ import weblinks
 import webreader
 import websearch
 import weather
+import youtube
 import action_lines
 import cm_bridge
 import cross_tab
@@ -795,6 +796,7 @@ def _begin_turn_sources(conversation_id=None) -> None:
     # The chat this reply belongs to: lookups are saved / reused only inside
     # a real reply (searches outside one - tests, tools - leave no trace).
     _turn.conversation = conversation_id
+    _turn.pending_watch_memory = []
 
 
 def take_turn_sources() -> list:
@@ -802,6 +804,49 @@ def take_turn_sources() -> list:
     _turn.sources = None
     _turn.conversation = None
     return sources
+
+
+def _queue_youtube_watch_memory(lookup_id, info, *, stills=None, slice_range=None, start_s=None) -> bool:
+    """Queue a post-turn YouTube Watch Memory job on `_turn`; launched ONLY
+    after Turn 1 completes and `store.set_message_sources` / `link_lookups`
+    succeeds."""
+    if not lookup_id or not helper_llm.background_allowed():
+        return False
+    if chatgpt_llm.active() and helper_llm.uses_chatgpt() and not chatgpt_llm.background_allowed():
+        return False
+    queue = getattr(_turn, "pending_watch_memory", None)
+    if queue is None:
+        return False
+    queue.append({
+        "lookup_id": int(lookup_id),
+        "info": info,
+        "stills": stills,
+        "slice_range": slice_range,
+        "start_s": start_s,
+    })
+    return True
+
+
+def _clear_pending_watch_memory() -> None:
+    _turn.pending_watch_memory = []
+
+
+def _flush_youtube_watch_memory() -> int:
+    """Launch any queued YouTube Watch Memory jobs now that Turn 1 succeeded
+    and lookups are linked to the committed assistant row."""
+    pending = list(getattr(_turn, "pending_watch_memory", None) or [])
+    _turn.pending_watch_memory = []
+    started = 0
+    for item in pending:
+        if _schedule_youtube_watch_memory(
+            item["lookup_id"],
+            item["info"],
+            stills=item.get("stills"),
+            slice_range=item.get("slice_range"),
+            start_s=item.get("start_s"),
+        ):
+            started += 1
+    return started
 
 
 def _record_source(entry: dict) -> None:
@@ -1417,8 +1462,16 @@ def _lookup_index_message(last_user: str = ""):
     lines = []
     for lk in lookups:
         sites = _lookup_sites(lk)
+        yt_title = ""
+        if lk.get("engine") == "youtube":
+            for p in lk.get("pages") or []:
+                t = (p.get("title") or (p.get("youtube") or {}).get("title") or "").strip()
+                if t:
+                    yt_title = f" (YouTube: \"{t[:100]}\")"
+                    break
         line = (f"#{lk['id']} (turn {lk.get('turn') or 0}, "
                 f"{_age_text(_lookup_age_seconds(lk))}): \"{lk['query']}\""
+                + yt_title
                 + (f" - {sites}" if sites else ""))
         if with_links:
             links = _lookup_page_links(lk)
@@ -1592,13 +1645,29 @@ def _question_without_links(message) -> str:
     return re.sub(r"\s+", " ", text).strip(" \t-:：、。,.")
 
 
+class _RichLinkResult(str):
+    """A str subclass carrying multimodal link parts (e.g. YouTube video or
+    storyboard stills) alongside a compact text fallback for tiny windows."""
+
+    def __new__(cls, text: str, parts: list, required_text: str = "", *, turn_only: bool = True):
+        obj = super().__new__(cls, text)
+        obj.parts = list(parts)
+        obj.required_text = required_text or text
+        obj.turn_only = turn_only
+        return obj
+
+
 def _link_lookup(url):
     """A lookup of this exact link in this chat from the last
-    LINK_REUSE_SECONDS that kept the page's text, else None."""
+    LINK_REUSE_SECONDS that kept the page's text (or YouTube info), else None."""
+    queries = {LINK_QUERY_PREFIX + url}
+    yt = youtube.parse_youtube_url(url)
+    if yt is not None:
+        queries.add(LINK_QUERY_PREFIX + yt["canonical_url"])
     for lk in _recent_lookups():
-        if lk.get("query") == LINK_QUERY_PREFIX + url and \
-                _lookup_age_seconds(lk) <= LINK_REUSE_SECONDS and \
-                any(p.get("text") for p in lk.get("pages") or []):
+        if lk.get("query") in queries and _lookup_age_seconds(lk) <= LINK_REUSE_SECONDS and \
+                any(p.get("text") or p.get("youtube") or p.get("watch_memory")
+                    for p in lk.get("pages") or []):
             return lk
     return None
 
@@ -1715,9 +1784,181 @@ def _save_link_lookup(u, page, mode):
         return None
 
 
+def _youtube_capability(local: bool) -> tuple[str, str, str]:
+    import gemini_cache
+    model_name = store.load_llm_model(default_model=default_LLM_Model)
+    base_url = _llm_module._configured_server_url()
+    is_chatgpt = chatgpt_llm.active()
+    see = attachments.can_see_pictures()
+    or_video = (not local and not is_chatgpt and "openrouter.ai" in (base_url or "").lower()
+                and attachments.can_watch_videos())
+    ep = gemini_cache.parse_endpoint(base_url, model_name) if (not local and not is_chatgpt) else None
+    endpoint_kind = ep.kind if ep is not None else ""
+    cap = youtube.watch_capability(
+        base_url=base_url,
+        model=model_name,
+        local=local,
+        chatgpt=is_chatgpt,
+        can_see=see,
+        openrouter_video=or_video,
+    )
+    return cap, model_name, endpoint_kind
+
+
+def _youtube_source(u, info, status, *, reason="", watch_mode="",
+                    lookup_id=None, reused=False) -> dict:
+    entry = {
+        "kind": "youtube",
+        "url": u,
+        "final": (info or {}).get("canonical_url") or u,
+        "title": (info or {}).get("title") or "",
+        "channel": (info or {}).get("channel") or "",
+        "duration": (info or {}).get("duration"),
+        "date": (info or {}).get("publish_date") or "",
+        "status": status,
+        "via": "youtube",
+        "watch_mode": watch_mode,
+    }
+    if reason:
+        entry["reason"] = reason
+    if lookup_id:
+        entry["lookup_id"] = lookup_id
+    if reused:
+        entry["reused"] = True
+    return entry
+
+
+def _save_youtube_lookup(u, info, watch_mode, watch_memory=""):
+    conv = _lookup_conversation()
+    if conv is None:
+        return None
+    try:
+        canonical = info.get("canonical_url") or u
+        compact_info = {
+            "video_id": info.get("video_id", ""),
+            "canonical_url": canonical,
+            "title": info.get("title", ""),
+            "channel": info.get("channel", ""),
+            "duration": info.get("duration", 0.0),
+            "publish_date": info.get("publish_date", ""),
+            "description": (info.get("description") or "")[:2000],
+            "is_live": bool(info.get("is_live")),
+            "is_private": bool(info.get("is_private")),
+            "is_unlisted": bool(info.get("is_unlisted")),
+            "playable_public": bool(info.get("playable_public", True)),
+            "chapters": (info.get("chapters") or [])[:40],
+            "transcript": (info.get("transcript") or [])[:youtube.TRANSCRIPT_SAVE_MAX_SEGMENTS],
+            "storyboard_spec": info.get("storyboard_spec") or "",
+        }
+        tr_text = youtube.format_transcript(compact_info["transcript"]) or compact_info["description"]
+        saved = [{
+            "url": canonical,
+            "title": compact_info["title"],
+            "date": compact_info["publish_date"],
+            "rank": 1,
+            "notes": watch_memory or None,
+            "text": tr_text[:LINK_SAVE_CHARS],
+            "youtube": compact_info,
+            "watch_memory": watch_memory,
+        }]
+        return reply_jobs.effect(lambda: store.save_lookup(
+            conv, store.current_turn(conv), LINK_QUERY_PREFIX + canonical, "youtube", watch_mode,
+            [{"title": compact_info["title"], "url": canonical, "date": compact_info["publish_date"]}],
+            saved, watch_memory[:6000]), store.delete_lookup)
+    except reply_jobs.Cancelled:
+        raise
+    except Exception as exc:
+        print(f"[Amadeus] Could not save YouTube lookup for {u}: {exc!r}")
+        return None
+
+
+def _schedule_youtube_watch_memory(
+    lookup_id,
+    info,
+    *,
+    stills=None,
+    slice_range=None,
+    start_s=None,
+) -> bool:
+    """Write Companion Watch Memory for a YouTube lookup in the background after
+    Turn 1 commits, deriving capability/local/model from the actual helper LLM
+    and strictly respecting helper_llm / chatgpt_llm consent gates."""
+    if not lookup_id or not helper_llm.background_allowed():
+        return False
+    if chatgpt_llm.active() and helper_llm.uses_chatgpt() and not chatgpt_llm.background_allowed():
+        return False
+
+    def _worker():
+        import gemini_cache
+        try:
+            mem_llm = _helper_llm("video_watch_memory", need_vision=True)
+            mem_local = _is_local(mem_llm)
+            if mem_local:
+                voice_gate.wait_quiet()
+            mem_base_url = str(getattr(mem_llm, "openai_api_base", "") or "")
+            mem_model = str(getattr(mem_llm, "model_name", "") or "")
+            mem_is_chatgpt = (
+                isinstance(mem_llm, getattr(chatgpt_llm, "ChatGPTClient", ()))
+                or (chatgpt_llm.active() and helper_llm.uses_chatgpt() and not mem_base_url)
+            )
+            ep = (gemini_cache.parse_endpoint(mem_base_url, mem_model)
+                  if (not mem_local and not mem_is_chatgpt) else None)
+            mem_endpoint_kind = ep.kind if ep is not None else ""
+            mem_see = attachments.can_see_pictures() if helper_llm.effective_mode() == "same" else True
+            mem_or_video = (
+                not mem_local and not mem_is_chatgpt
+                and "openrouter.ai" in mem_base_url.lower()
+                and attachments.can_watch_videos()
+            )
+            mem_cap = youtube.watch_capability(
+                base_url=mem_base_url,
+                model=mem_model,
+                local=mem_local,
+                chatgpt=mem_is_chatgpt,
+                can_see=mem_see,
+                openrouter_video=mem_or_video,
+            )
+            if mem_cap in ("gemini_native", "openrouter_native") and not youtube.is_native_playable(info):
+                mem_cap = "lightweight_vision" if mem_see is not False else "lightweight_text"
+            worker_stills = stills
+            if mem_cap == "lightweight_vision" and not worker_stills and info.get("storyboard_spec"):
+                worker_stills = youtube.slice_storyboard_stills(
+                    info["storyboard_spec"],
+                    float(info.get("duration") or 0),
+                    max_stills=youtube.STORYBOARD_MAX_STILLS_LOCAL if mem_local else youtube.STORYBOARD_MAX_STILLS,
+                    window=slice_range,
+                )
+            memory_text = youtube.write_watch_memory(
+                mem_llm,
+                info,
+                capability=mem_cap,
+                stills=worker_stills,
+                ceiling=store.effective_context_budget(),
+                local=mem_local,
+                model=mem_model,
+                slice_range=slice_range,
+                start_s=start_s,
+                endpoint_kind=mem_endpoint_kind,
+            )
+            if not memory_text:
+                return
+            lk = store.load_lookup(int(lookup_id))
+            if not lk or not lk.get("pages"):
+                return
+            pages = [dict(p) for p in lk["pages"]]
+            pages[0]["watch_memory"] = memory_text
+            pages[0]["notes"] = memory_text
+            store.update_lookup_pages(int(lookup_id), pages)
+        except Exception as exc:
+            print(f"[Amadeus] YouTube Watch Memory #{lookup_id} skipped: {type(exc).__name__}")
+
+    threading.Thread(target=_worker, daemon=True, name="amadeus-yt-watch-memory").start()
+    return True
+
+
 def _read_user_links(message) -> str:
-    """Open + read the links in the user's latest message -> the text for
-    her prompt ("" when the message has no link)."""
+    """Open + read the links in the user's latest message -> the text (or
+    _RichLinkResult for multimodal YouTube links) for her prompt."""
     links, skipped = weblinks.find_links(message)
     if not links:
         return ""
@@ -1742,23 +1983,61 @@ def _read_user_links(message) -> str:
     if fresh:
         _progress("reading", "Opening " + ", ".join(webreader._site(u) for u in fresh) + "...")
     opened = {**refused, **_fetch_links(fresh, deadline)}
-    pages, failed = [], []
+    pages, yt_entries, failed = [], [], []
     for i, u in enumerate(links, 1):
         if u in reused:
-            saved = next(p for p in reused[u]["pages"] if p.get("text"))
+            lk = reused[u]
+            saved = next(
+                (p for p in lk["pages"] if p.get("youtube") or p.get("text") or p.get("watch_memory")),
+                None,
+            )
+            if saved and (lk.get("engine") == "youtube" or isinstance(saved.get("youtube"), dict)):
+                yt_parsed = youtube.parse_youtube_url(u)
+                yt_entries.append({
+                    "rank": i,
+                    "pasted": u,
+                    "info": saved.get("youtube") or {
+                        "video_id": (yt_parsed or {}).get("video_id", ""),
+                        "canonical_url": saved.get("url") or u,
+                        "title": saved.get("title", ""),
+                        "channel": "",
+                        "duration": 0.0,
+                        "publish_date": saved.get("date", ""),
+                        "chapters": [],
+                        "transcript": [],
+                        "description": saved.get("text", ""),
+                    },
+                    "start_s": (yt_parsed or {}).get("start_s"),
+                    "watch_memory": saved.get("watch_memory") or "",
+                    "lookup": lk["id"],
+                })
+                continue
             page = {"url": saved.get("url") or u, "final_url": saved.get("url") or u,
                     "title": saved.get("title", ""), "date": saved.get("date", ""),
-                    "text": saved["text"], "via": reused[u].get("engine"),
-                    "lookup": reused[u]["id"]}
+                    "text": saved["text"], "via": lk.get("engine"),
+                    "lookup": lk["id"]}
         else:
             got = opened[u]
             if got.get("status") != "ok":
                 reason = got.get("reason") or "could not be opened"
                 failed.append((i, u, reason, got.get("status")))
-                _record_source(_link_source(i, u, got, "failed", reason))
+                if youtube.is_youtube_video_url(u):
+                    _record_source(_youtube_source(u, {"canonical_url": got.get("final_url") or u}, "failed", reason=reason))
+                else:
+                    _record_source(_link_source(i, u, got, "failed", reason))
                 _progress("skip", (f"Didn't open {webreader._site(u)} - the link {reason}"
                                    if got.get("status") == "refused" else
                                    f"Couldn't open {webreader._site(u)} - it {reason}"))
+                continue
+            if got.get("via") == "youtube" and isinstance(got.get("youtube"), dict):
+                yt_entries.append({
+                    "rank": i,
+                    "pasted": u,
+                    "info": got["youtube"],
+                    "start_s": got.get("start_s"),
+                    "watch_memory": "",
+                    "lookup": None,
+                })
                 continue
             page = {"url": got.get("final_url") or u, "final_url": got.get("final_url") or u,
                     "title": got.get("title", ""),
@@ -1766,6 +2045,7 @@ def _read_user_links(message) -> str:
                     "text": got.get("text", ""), "via": got.get("via")}
         page.update(rank=i, pasted=u)
         pages.append(page)
+
     mode = "-"
     if pages:
         _progress("reading", "Reading " + _site_list(pages) + "...")
@@ -1775,25 +2055,270 @@ def _read_user_links(message) -> str:
         lookup_id = p.get("lookup") or _save_link_lookup(p["pasted"], p, mode)
         _record_source(_link_source(p["rank"], p["pasted"], p, status, lookup_id=lookup_id,
                                     reused=bool(p.get("lookup"))))
+
+    # Handle YouTube entries
+    yt_parts: list = []
+    yt_required_blocks: list[str] = []
+    if yt_entries:
+        video_mode = youtube.load_mode()
+        cap_info = _youtube_capability(local)
+        if len(cap_info) == 3:
+            cap, model_name, endpoint_kind = cap_info
+        else:
+            cap, model_name = cap_info
+            endpoint_kind = ""
+        can_see = attachments.can_see_pictures()
+        conv = _lookup_conversation()
+        current_user_msg_id = None
+        if conv is not None:
+            try:
+                newest_id, _ = attachments._newest_user(conv)
+                current_user_msg_id = newest_id if newest_id else None
+            except Exception:
+                current_user_msg_id = None
+        for entry in yt_entries:
+            info = entry["info"]
+            u = entry["pasted"]
+            start_s = entry["start_s"]
+            existing_mem = entry["watch_memory"]
+            existing_lid = entry["lookup"]
+
+            # Download mode (yt-dlp -> video.py local pipeline)
+            if video_mode == "download" and not existing_lid and conv is not None:
+                try:
+                    row = youtube.download_to_attachment(
+                        info["video_id"],
+                        conv,
+                        start_s=start_s,
+                        info=info,
+                        progress=_progress,
+                        message_id=current_user_msg_id,
+                    )
+                    tr_text, _ = youtube.select_transcript_slices(
+                        info.get("transcript") or [], question,
+                        youtube.TRANSCRIPT_MAX_CHARS_LOCAL if local else youtube.TRANSCRIPT_MAX_CHARS_CLOUD,
+                        chapters=info.get("chapters"), start_s=start_s,
+                    )
+                    vid_no = row.get("chat_no") or row["id"]
+                    dl_text = (
+                        youtube._header_lines(info)
+                        + f"\n(Downloaded into this chat's video attachments as Video {vid_no}; "
+                          "preparing full frames and playable copy locally.)"
+                        + (("\n\nTRANSCRIPT:\n" + tr_text) if tr_text else "")
+                        + "\n\n" + youtube.YOUTUBE_TEXT_RULE
+                    )
+                    yt_parts.append({"type": "text", "text": dl_text})
+                    yt_required_blocks.append(dl_text)
+                    lid = _save_youtube_lookup(u, info, "download")
+                    _record_source(_youtube_source(u, info, "ok", watch_mode="download", lookup_id=lid))
+                    continue
+                except youtube.YouTubeError as exc:
+                    print(f"[Amadeus] YouTube download fallback to lightweight: {exc}")
+                    # Fall through gracefully to lightweight below with an honest note
+                    fallback_note = f"(Download mode could not download this video directly because it {exc}; using lightweight view instead.)"
+                    yt_parts.append({"type": "text", "text": fallback_note})
+                    yt_required_blocks.append(fallback_note)
+
+            # Reused with existing Companion Watch Memory (Turn 2+ -> ~0 video tokens!)
+            if existing_mem and start_s is None and not again:
+                import video as video_mod
+                times = video_mod.moment_times(question, info.get("duration") or 0)
+                if times:
+                    # Cheap 30-second closer look on timestamp question
+                    stills = None
+                    eff_cap = cap
+                    if (video_mode == "lightweight" or not youtube.is_native_playable(info)) and eff_cap in ("gemini_native", "openrouter_native"):
+                        eff_cap = "lightweight_vision" if can_see is not False else "lightweight_text"
+                    if eff_cap == "lightweight_vision" and info.get("storyboard_spec"):
+                        a, b, _ = youtube.select_moment_slice(info, times[0], youtube.CLOSE_LOOK_HALF_S)
+                        stills = youtube.slice_storyboard_stills(
+                            info["storyboard_spec"], float(info.get("duration") or 0),
+                            max_stills=youtube.STORYBOARD_CLOSE_STILLS, window=(a, b),
+                        )
+                    payload = youtube.build_turn_payload(
+                        info, question=question, mode=video_mode, capability=eff_cap,
+                        model=model_name, local=local, stills=stills, close_look_t=times[0],
+                        can_see=can_see, endpoint_kind=endpoint_kind,
+                    )
+                    mem_prefix = f"YOUR WATCH MEMORY ON THIS VIDEO:\n{existing_mem}"
+                    yt_parts.append({"type": "text", "text": mem_prefix})
+                    yt_parts.extend(payload["parts"])
+                    yt_required_blocks.append(mem_prefix + "\n\n" + payload["required_text"])
+                    _record_source(_youtube_source(
+                        u, info, "ok", watch_mode=payload["watch_mode"],
+                        lookup_id=existing_lid, reused=True,
+                    ))
+                    continue
+                mem_block = (
+                    youtube._header_lines(info)
+                    + "\n\nYOUR WATCH MEMORY ON THIS VIDEO:\n" + existing_mem
+                    + "\n\n" + youtube.YOUTUBE_WATCH_MEMORY_RULE
+                )
+                yt_parts.append({"type": "text", "text": mem_block})
+                yt_required_blocks.append(mem_block)
+                _record_source(_youtube_source(
+                    u, info, "ok", watch_mode="watch_memory",
+                    lookup_id=existing_lid, reused=True,
+                ))
+                continue
+
+            # Fresh Turn-1 YouTube watch (Auto native or Lightweight transcript + storyboard stills)
+            eff_cap = cap
+            if (video_mode == "lightweight" or not youtube.is_native_playable(info)) and eff_cap in ("gemini_native", "openrouter_native"):
+                eff_cap = "lightweight_vision" if can_see is not False else "lightweight_text"
+            stills = None
+            if eff_cap == "lightweight_vision" and info.get("storyboard_spec"):
+                sb_window = None
+                if start_s is not None and float(info.get("duration") or 0) > youtube.SHORT_DIRECT_MAX_SECONDS:
+                    sb_window = (
+                        max(0.0, float(start_s) - youtube.TIMESTAMP_SLICE_BEFORE_S),
+                        min(float(info.get("duration") or 0), float(start_s) + youtube.TIMESTAMP_SLICE_AFTER_S),
+                    )
+                stills = youtube.slice_storyboard_stills(
+                    info["storyboard_spec"],
+                    float(info.get("duration") or 0),
+                    max_stills=youtube.STORYBOARD_MAX_STILLS_LOCAL if local else youtube.STORYBOARD_MAX_STILLS,
+                    window=sb_window,
+                )
+            _progress("reading", f"Watching YouTube: {info.get('title') or info.get('video_id')}...")
+            payload = youtube.build_turn_payload(
+                info, question=question, start_s=start_s, mode=video_mode,
+                capability=eff_cap, model=model_name, local=local, stills=stills,
+                can_see=can_see, endpoint_kind=endpoint_kind,
+            )
+            lid = existing_lid or _save_youtube_lookup(u, info, payload["watch_mode"])
+            _record_source(_youtube_source(
+                u, info, "ok", watch_mode=payload["watch_mode"],
+                lookup_id=lid, reused=bool(existing_lid),
+            ))
+            if lid and not existing_mem:
+                _queue_youtube_watch_memory(
+                    lid,
+                    info,
+                    stills=stills,
+                    slice_range=payload.get("slice_range"),
+                    start_s=start_s,
+                )
+            yt_parts.extend(payload["parts"])
+            yt_required_blocks.append(payload["required_text"])
+
     print(f"[Amadeus] Links ({mode}): {len(links)} sent"
           + (f", {skipped} more left out" if skipped else "")
-          + f"; read {len([p for p in pages if p.get('notes') or p.get('excerpt')])}"
-          + (f" ({', '.join(str(p.get('via')) for p in pages)})" if pages else "")
+          + f"; read {len([p for p in pages if p.get('notes') or p.get('excerpt')]) + len(yt_entries)}"
+          + (f" ({', '.join([str(p.get('via')) for p in pages] + ['youtube'] * len(yt_entries))})"
+             if (pages or yt_entries) else "")
           + (f"; failed: {', '.join(f'{webreader._site(u)} ({r})' for _, u, r, _s in failed)}"
              if failed else ""))
     _progress("thinking", "Amadeus is thinking...")
-    return _links_block(pages, failed, skipped)
+
+    if not yt_entries:
+        return _links_block(pages, failed, skipped)
+
+    regular_block = _links_block(pages, failed, skipped) if (pages or failed or skipped) else ""
+    all_parts = list(yt_parts)
+    if regular_block:
+        all_parts.append({"type": "text", "text": regular_block})
+    req_pieces = list(yt_required_blocks)
+    if regular_block:
+        req_pieces.append(regular_block)
+    req_text = "\n\n".join(req_pieces)
+    return _RichLinkResult(req_text, all_parts, req_text, turn_only=True)
 
 
 def _reread_link_lookup(lookup) -> str:
-    """reread_lookup on a page the user sent: its saved text is read again
-    for the current question (no download); without saved text, the notes."""
-    saved = next((p for p in lookup.get("pages") or [] if p.get("text")), None)
+    """reread_lookup on a page (or YouTube video) the user sent: its saved
+    Watch Memory / text is read again for the current question (no full
+    re-download); timestamp questions on YouTube trigger a cheap 30 s closer look."""
+    saved = next(
+        (p for p in lookup.get("pages") or [] if p.get("youtube") or p.get("text") or p.get("watch_memory")),
+        None,
+    )
     if not saved:
         _record_reused(lookup)
         return _lookup_text(lookup, "the page the user sent earlier")
     question = _question_without_links(getattr(_turn, "question", "") or "")
     url = lookup["query"][len(LINK_QUERY_PREFIX):]
+
+    # YouTube follow-up: Watch Memory + embedder-ranked transcript OR 30 s closer look
+    if lookup.get("engine") == "youtube" or isinstance(saved.get("youtube"), dict):
+        import video as video_mod
+        info = saved.get("youtube") or {
+            "video_id": (youtube.parse_youtube_url(url) or {}).get("video_id", ""),
+            "canonical_url": saved.get("url") or url,
+            "title": saved.get("title", ""),
+            "channel": "",
+            "duration": 0.0,
+            "publish_date": saved.get("date", ""),
+            "chapters": [],
+            "transcript": [],
+            "description": saved.get("text", ""),
+        }
+        _, _, _, local = web_reading_plan()
+        watch_mem = saved.get("watch_memory") or saved.get("notes") or ""
+        times = video_mod.moment_times(question, info.get("duration") or 0)
+        if times:
+            _progress("notes", f"Taking a closer look at {youtube.format_timestamp(times[0])}...")
+            video_mode = youtube.load_mode()
+            cap_info = _youtube_capability(local)
+            if len(cap_info) == 3:
+                cap, model_name, endpoint_kind = cap_info
+            else:
+                cap, model_name = cap_info
+                endpoint_kind = ""
+            can_see = attachments.can_see_pictures()
+            if (video_mode == "lightweight" or not youtube.is_native_playable(info)) and cap in ("gemini_native", "openrouter_native"):
+                cap = "lightweight_vision" if can_see is not False else "lightweight_text"
+            stills = None
+            if cap == "lightweight_vision" and info.get("storyboard_spec"):
+                a, b, _ = youtube.select_moment_slice(info, times[0], youtube.CLOSE_LOOK_HALF_S)
+                stills = youtube.slice_storyboard_stills(
+                    info["storyboard_spec"], float(info.get("duration") or 0),
+                    max_stills=youtube.STORYBOARD_CLOSE_STILLS, window=(a, b),
+                )
+            payload = youtube.build_turn_payload(
+                info, question=question, mode=video_mode, capability=cap,
+                model=model_name, local=local, stills=stills, close_look_t=times[0],
+                can_see=can_see, endpoint_kind=endpoint_kind,
+            )
+            _record_source(_youtube_source(
+                url, info, "ok", watch_mode=payload["watch_mode"],
+                lookup_id=lookup["id"], reused=True,
+            ))
+            _progress("thinking", "Amadeus is thinking...")
+            head = (
+                f"Your lookup #{lookup['id']} is a YouTube video the user sent earlier "
+                f"({_age_text(_lookup_age_seconds(lookup))}); here is a 30-second closer look:"
+            )
+            parts = [{"type": "text", "text": head}]
+            if watch_mem:
+                parts.append({"type": "text", "text": "YOUR WATCH MEMORY ON IT:\n" + watch_mem})
+            parts.extend(payload["parts"])
+            req = head + (("\n\nYOUR WATCH MEMORY ON IT:\n" + watch_mem) if watch_mem else "") + "\n\n" + payload["required_text"]
+            return _RichLinkResult(req, parts, req, turn_only=True)
+
+        _progress("notes", "Checking my watch memory for that YouTube video...")
+        tr_budget = youtube.TRANSCRIPT_MAX_CHARS_LOCAL if local else youtube.TRANSCRIPT_MAX_CHARS_CLOUD
+        tr_slice, _ = youtube.select_transcript_slices(
+            info.get("transcript") or [], question, min(tr_budget, 8000),
+            chapters=info.get("chapters"),
+        )
+        _record_source(_youtube_source(
+            url, info, "ok", watch_mode="watch_memory" if watch_mem else "transcript",
+            lookup_id=lookup["id"], reused=True,
+        ))
+        _progress("thinking", "Amadeus is thinking...")
+        blocks = [
+            f"Your lookup #{lookup['id']} is a YouTube video the user sent earlier "
+            f"({_age_text(_lookup_age_seconds(lookup))}):",
+            youtube._header_lines(info),
+        ]
+        if watch_mem:
+            blocks.append("YOUR WATCH MEMORY ON THIS VIDEO:\n" + watch_mem)
+        if tr_slice:
+            blocks.append("RELEVANT TRANSCRIPT EXCERPT:\n" + tr_slice)
+        blocks.append(youtube.YOUTUBE_WATCH_MEMORY_RULE)
+        return "\n\n".join(blocks)
+
     page = {"url": saved.get("url") or url, "final_url": saved.get("url") or url,
             "title": saved.get("title", ""), "date": saved.get("date", ""),
             "text": saved["text"], "via": lookup.get("engine"), "rank": 1, "pasted": url}
@@ -5068,10 +5593,33 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
     links_text = _read_user_links(_turn.question) if weblinks.has_links(_turn.question) else ""
     if links_text:
         links_read = True
-        convo.append({"role": "assistant", "content": "I opened the link(s) you sent."})
-        convo.append({"role": "user", "_window_result": True,
-                      "content": source_tags.tagged(source_tags.LINKS, links_text) + (
-            f"\n\nNow answer the user's message {answer_format}, based on these notes.")})
+        convo.append({"role": "assistant", "content": "I opened the link(s) you sent.",
+                      "_window_turn_only": True})
+        if isinstance(links_text, _RichLinkResult):
+            result_parts = (
+                [{"type": "text", "text": source_tags.LINKS}]
+                + list(links_text.parts)
+                + [{"type": "text", "text": f"Now answer the user's message {answer_format}, based on what you just watched/read."}]
+            )
+            req_text = (
+                source_tags.tagged(source_tags.LINKS, links_text.required_text)
+                + f"\n\nNow answer the user's message {answer_format}, based on these notes."
+            )
+            convo.append({
+                "role": "user",
+                "_window_result": True,
+                "_window_turn_only": True,
+                "_window_required_content": req_text,
+                "content": result_parts,
+            })
+        else:
+            convo.append({
+                "role": "user",
+                "_window_result": True,
+                "_window_turn_only": True,
+                "content": source_tags.tagged(source_tags.LINKS, links_text) + (
+                    f"\n\nNow answer the user's message {answer_format}, based on these notes."),
+            })
     route = None
     triaged = None
     triage_failed = False
@@ -5284,8 +5832,18 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
             elif call.get("name") == "reread_lookup":
                 search_ran = True
                 lid = args.get("lookup", args.get("id"))
-                searches.append((f"your lookup #{lid}", source_tags.tagged(
-                    source_tags.REREAD, _reread_lookup(lid))))
+                reread_out = _reread_lookup(lid)
+                if isinstance(reread_out, _RichLinkResult):
+                    tagged_rich = _RichLinkResult(
+                        source_tags.tagged(source_tags.REREAD, str(reread_out)),
+                        [{"type": "text", "text": source_tags.REREAD}] + list(reread_out.parts),
+                        source_tags.tagged(source_tags.REREAD, reread_out.required_text),
+                        turn_only=True,
+                    )
+                    searches.append((f"your lookup #{lid}", tagged_rich))
+                else:
+                    searches.append((f"your lookup #{lid}", source_tags.tagged(
+                        source_tags.REREAD, reread_out)))
             elif call.get("name") == "get_weather":
                 # The router already found no town in the chat: she asks, she
                 # does not pick one (2026-11-13: the built-in model fetched
@@ -5317,16 +5875,35 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
             convo.append({
                 "role": "assistant",
                 "content": "I searched the web for: " + ", ".join(q for q, _ in searches),
+                "_window_turn_only": True,
             })
             for query, result in searches:
-                convo.append({
-                    "role": "user", "_window_result": True,
-                    "content": (
-                        f"Web search results for '{query}':\n{result}\n\n"
-                        f"Now answer the user's original request {answer_format}, "
-                        "based on these results."
-                    ),
-                })
+                if isinstance(result, _RichLinkResult):
+                    parts = (
+                        [{"type": "text", "text": f"Lookup results for '{query}':"}]
+                        + list(result.parts)
+                        + [{"type": "text", "text": f"Now answer the user's original request {answer_format}, based on these results."}]
+                    )
+                    req = (
+                        f"Lookup results for '{query}':\n{result.required_text}\n\n"
+                        f"Now answer the user's original request {answer_format}, based on these results."
+                    )
+                    convo.append({
+                        "role": "user",
+                        "_window_result": True,
+                        "_window_turn_only": True,
+                        "_window_required_content": req,
+                        "content": parts,
+                    })
+                else:
+                    convo.append({
+                        "role": "user", "_window_result": True,
+                        "content": (
+                            f"Web search results for '{query}':\n{result}\n\n"
+                            f"Now answer the user's original request {answer_format}, "
+                            "based on these results."
+                        ),
+                    })
 
     # ---- Refusal override (structural backstop) -----------------------------
     # Layer (b): even the nudge above is prompt text a stubborn small model can
@@ -7122,9 +7699,11 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
             expected_question=user_message if existing_user_id is not None or _recoverable_reply() else None,
         ))
     except reply_jobs.Cancelled:
+        _clear_pending_watch_memory()
         close_aside()
         raise
     except Exception:
+        _clear_pending_watch_memory()
         _drop_aside()
         if aside_id is not None:
             store.delete_message(aside_id)
@@ -7134,6 +7713,7 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
             store.delete_message(user_id)
         raise
     store.set_message_sources(assistant_id, take_turn_sources())
+    _flush_youtube_watch_memory()
     store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (prompt-history
     # rule: the japanese column when present, else the display text).
@@ -7597,6 +8177,7 @@ def regenerateReply(conversation_id=None):
             lambda: getResponsePacked(context, internal_context=internal_context))
         reply_jobs.remaining()
     except Exception:
+        _clear_pending_watch_memory()
         # The fresh version never got stored - restore the previous versions to
         # viewed state so nothing the user had is lost.
         if excluded:
@@ -7610,6 +8191,7 @@ def regenerateReply(conversation_id=None):
         created_at=stamp, conversation_id=conv, reply_to=answering_id
     )
     store.set_message_sources(new_id, take_turn_sources())
+    _flush_youtube_watch_memory()
     store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
     return pack, new_id
 

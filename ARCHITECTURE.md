@@ -261,7 +261,7 @@ memory data in an issue, log paste or test fixture.
 | `vertex_priority.py` | the legacy Vertex "Priority" switch (request headers, kept synced with `google_tier.py`) |
 | `google_tier.py` | per-job Google Vertex AI & Gemini API service tiers (`standard` / `flex` / `priority` for replies and background tasks, Flex-safe timeouts & 400 fallback) |
 | `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`) |
-| `gemini_cache.py` | explicit context caching for Google Vertex AI and Gemini API (`cachedContents` + native `:generateContent`, TTL refresh, fallback) |
+| `gemini_cache.py` | explicit context caching and native `:generateContent` video/Flex transport for Google Vertex AI and Gemini API (`cachedContents`, `fileData`/`inlineData`, TTL refresh, fallback) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |
 | `reply_errors.py` | plain error messages when a reply cannot be completed |
 | `builtin_llm.py` | talking to the built-in model (mode, file choice, fixed alias) |
@@ -278,7 +278,7 @@ memory data in an issue, log paste or test fixture.
 | `attachments.py` | pictures and documents: upload, shrink, captions, her desk, `with_pictures` |
 | `gallery.py` | chat media & attachments gallery listing, category counts, Amadeus labels, and detached-file deletion |
 | `chat_search.py` | conversation search across active messages (Unicode keyword + optional meaning mode via `transcript_vector_index`) |
-| `video.py` | videos and animated GIF/WebP: resumable upload, watch copy, frames, preparation worker |
+| `video.py` | videos and animated GIF/WebP: resumable upload, downloaded YouTube imports, watch copy, frames, Companion Watch Memory, desk swap, closer looks, preparation worker |
 | `gifs.py` | online GIF and sticker search through KLIPY and GIPHY, media downloads |
 | `picker.py` | picker state and selected media staged as attachment cards |
 | `picker_store.py` | recents, favourites and install ID in `backend/data/picker.json`, offline media copies |
@@ -305,7 +305,8 @@ memory data in an issue, log paste or test fixture.
 | `webfetch.py` | reading a URL into clean text (bounded, private-address guard) |
 | `webreader.py` | reader mode / quick mode: notes from pages for her answer, with synchronous HTTP-bounded model calls on local servers |
 | `webpdf.py` | bounded text extraction from PDF search results |
-| `weblinks.py` | links the user pastes: find and open them |
+| `weblinks.py` | links the user pastes: find and open them (ordinary pages, X posts, YouTube videos) |
+| `youtube.py` | YouTube watching & Companion Watch Memory: URL/timestamp parsing, metadata/chapters/transcript/storyboard extraction, embedder chunk selection, native/lightweight payloads, optional `yt-dlp` download mode |
 | `webdates.py` | dates in web text relative to today |
 | `tts.py` | voice client for GPT-SoVITS: streaming to the page, saved files |
 | `speech_text.py` | rewriting text into speakable form (numbers, names, English words) |
@@ -481,7 +482,7 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
 | voice | `tts.py`, `speech_text.py`, `voice_lang.py`, `voice_engine.py`, `audio/SpeechPlayer.ts`, `audio/voiceVolume.ts` |
 | web search / weather | `chat.py` web sections, `websearch.py`, `webreader.py`, `weather.py` |
 | reading web PDFs | `webfetch.py`, `webpdf.py`, `webreader.py` |
-| attachments / videos | `attachments.py`, `video.py`, `frontend/src/attachments.ts` |
+| attachments / videos / YouTube | `attachments.py`, `video.py`, `youtube.py`, `frontend/src/attachments.ts` |
 | emoji, GIF and sticker picker | `frontend/src/picker/`, `picker.py`, `gifs.py`, `picker_store.py`, `stickers.py` |
 | start-up, ports, logs | `scripts/launcher.py` |
 

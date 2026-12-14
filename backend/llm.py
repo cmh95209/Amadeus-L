@@ -384,7 +384,33 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
     _amadeus_managed: bool = PrivateAttr(default=False)
 
     def _get_request_payload(self, input_, *, stop=None, **kwargs):
+        preserve_video_meta = bool(kwargs.pop("_preserve_video_meta", False))
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if not preserve_video_meta and isinstance(payload.get("messages"), list):
+            clean_msgs = []
+            mutated = False
+            for msg in payload["messages"]:
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(content, list) and any(
+                    isinstance(p, dict) and p.get("type") == "video_url"
+                    and any(k in p for k in ("video_metadata", "media_resolution", "processing_mode"))
+                    for p in content
+                ):
+                    new_content = [
+                        {
+                            k: v for k, v in part.items()
+                            if k not in ("video_metadata", "media_resolution", "processing_mode")
+                        }
+                        if (isinstance(part, dict) and part.get("type") == "video_url")
+                        else part
+                        for part in content
+                    ]
+                    clean_msgs.append({**msg, "content": new_content})
+                    mutated = True
+                else:
+                    clean_msgs.append(msg)
+            if mutated:
+                payload = {**payload, "messages": clean_msgs}
         extra = payload.get("extra_body")
         base_url = str(self.openai_api_base or "")
         if (self._amadeus_builtin or not isinstance(extra, dict)
@@ -785,6 +811,12 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 cached_result = gemini_cache.try_generate(self, messages, stop=stop, **kwargs)
                 if cached_result is not None:
                     return cached_result
+            if gemini_cache.has_video_url(messages) and gemini_cache.is_google_client(self):
+                video_result = gemini_cache.try_generate_native_video(
+                    self, messages, stop=stop, **kwargs
+                )
+                if video_result is not None:
+                    return video_result
             if (self._amadeus_tier == "flex"
                     and google_tier.is_vertex_url(self.openai_api_base)):
                 flex_result = gemini_cache.try_generate_native_flex(

@@ -29,6 +29,7 @@ NON_RESEND_JOBS = frozenset({
     "trust_feelings",
     "caption",
     "doc_summary",
+    "video_watch_memory",
     "voice_backfill",
     "name_reading",
     "concerns_seed",

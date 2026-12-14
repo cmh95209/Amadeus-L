@@ -933,6 +933,29 @@ export async function setWebReading(mode: "thorough" | "quick"): Promise<void> {
   }));
 }
 
+/** Settings -> Preferences -> Web video links behaviour (backend youtube.py). */
+export type WebVideoMode = "auto" | "lightweight" | "download";
+
+export async function getWebVideoMode(): Promise<WebVideoMode> {
+  const data = await parseResponse(await fetch(`${API_BASE}/webVideoMode`, { cache: "no-store" }));
+  if (data.mode !== "auto" && data.mode !== "lightweight" && data.mode !== "download") {
+    return "auto";
+  }
+  return data.mode;
+}
+
+export async function setWebVideoMode(mode: WebVideoMode): Promise<WebVideoMode> {
+  const data = await parseResponse(await fetch(`${API_BASE}/webVideoMode`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode }),
+  }));
+  if (data.mode !== "auto" && data.mode !== "lightweight" && data.mode !== "download") {
+    return mode;
+  }
+  return data.mode;
+}
+
 /** Settings -> Preferences: cross-tab memory (backend cross_tab.py). */
 export type CrossTab = { catch_up: boolean; search: boolean };
 

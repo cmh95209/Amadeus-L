@@ -144,6 +144,9 @@ import {
   setCrossTab,
   getWebReading,
   setWebReading,
+  getWebVideoMode,
+  setWebVideoMode,
+  type WebVideoMode,
   getReasoning,
   setReasoning,
   getTouchMode,
@@ -532,6 +535,8 @@ export default function App() {
   }, [settingsOpen]);
   // Settings -> Preferences -> "Read pages thoroughly" (saved at once).
   const [webReading, setWebReadingState] = useState<{ mode: "thorough" | "quick"; reason: string } | null>(null);
+  // Settings -> Preferences -> "Web video links behaviour" (saved at once).
+  const [webVideoMode, setWebVideoModeState] = useState<WebVideoMode | null>(null);
   // Settings -> Preferences -> cross-tab memory (saved at once).
   const [crossTab, setCrossTabState] = useState<{ catch_up: boolean; search: boolean } | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
@@ -1435,6 +1440,9 @@ export default function App() {
     getWebReading()
       .then((w) => { if (!cancelled) setWebReadingState({ mode: w.mode, reason: w.reason }); })
       .catch(() => { if (!cancelled) setWebReadingState(null); });
+    getWebVideoMode()
+      .then((m) => { if (!cancelled) setWebVideoModeState(m); })
+      .catch(() => { if (!cancelled) setWebVideoModeState(null); });
     return () => { cancelled = true; };
   }, [settingsOpen]);
 
@@ -1465,6 +1473,17 @@ export default function App() {
       setWebReadingState({ mode: w.mode, reason: w.reason });
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Could not save the web reading setting");
+    }
+  }
+
+  async function changeWebVideoMode(mode: WebVideoMode) {
+    const prev = webVideoMode;
+    setWebVideoModeState(mode);
+    try {
+      setWebVideoModeState(await setWebVideoMode(mode));
+    } catch (error) {
+      setWebVideoModeState(prev);
+      setStatus(error instanceof Error ? error.message : "Could not save the web video links setting");
     }
   }
 
@@ -6239,6 +6258,27 @@ export default function App() {
                     <span className="settings-toggle-knob" aria-hidden="true" />
                     <span>{webReading?.mode === "thorough" ? "On" : "Off"}</span>
                   </button>
+                </div>
+
+                <div className="settings-field">
+                  <SettingsLabel htmlFor="web-video-mode" tip="How Amadeus watches pasted YouTube links.">Web video links behaviour</SettingsLabel>
+                  <select
+                    id="web-video-mode"
+                    value={webVideoMode ?? "auto"}
+                    disabled={webVideoMode === null}
+                    onChange={(event) => void changeWebVideoMode(event.target.value as WebVideoMode)}
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="lightweight">Lightweight (transcript & preview stills)</option>
+                    <option value="download">Download video (yt-dlp)</option>
+                  </select>
+                  <span className="settings-help">
+                    {webVideoMode === "lightweight"
+                      ? "Uses metadata, chapters, transcript, and preview stills only - never streams video or downloads MP4 files."
+                      : webVideoMode === "download"
+                        ? "Downloads a bounded copy (up to 720p, 10 min) into her local video pipeline and Gallery."
+                        : "Watches directly on Google Vertex, Gemini, and OpenRouter Gemini; uses transcript and preview stills on ChatGPT, built-in local, and other models."}
+                  </span>
                 </div>
 
                 <div className="settings-field">

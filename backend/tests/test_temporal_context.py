@@ -107,6 +107,8 @@ class TemporalContextTests(unittest.TestCase):
                      'maybe_schedule_trust_rescore': lambda: None,
                      '_note_reply_feelings': lambda: None,
                      'take_turn_sources': lambda: [],   # this reply searched nothing
+                     '_flush_youtube_watch_memory': lambda: 0,
+                     '_clear_pending_watch_memory': lambda: None,
                      'close_aside': lambda: None,       # no hold-on line (web OFF)
                      # no pictures in this turn (attachments, 2026-10-26)
                      '_with_picture_retry': lambda reply, cleanup=None: reply(),

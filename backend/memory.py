@@ -3174,6 +3174,30 @@ def sources_for_ui(sources) -> list:
             if entry.get("reused"):
                 item["reused"] = True
             out.append(item)
+        elif kind == "youtube":
+            url = _safe_link(entry.get("url"))
+            if not url:
+                continue
+            item = {"kind": "youtube", "url": url,
+                    "final": _safe_link(entry.get("final")) or url,
+                    "title": str(entry.get("title") or "")[:_SOURCE_TEXT_MAX],
+                    "opened": entry.get("status") == "ok"}
+            if entry.get("channel"):
+                item["channel"] = str(entry["channel"])[:_SOURCE_TEXT_MAX]
+            if entry.get("duration") is not None:
+                try:
+                    item["duration"] = max(0, int(round(float(entry["duration"]))))
+                except (TypeError, ValueError):
+                    pass
+            if entry.get("watch_mode"):
+                item["watch_mode"] = str(entry["watch_mode"])[:40]
+            if entry.get("date"):
+                item["date"] = str(entry["date"])[:10]
+            if entry.get("reason"):
+                item["reason"] = str(entry["reason"])[:_SOURCE_TEXT_MAX]
+            if entry.get("reused"):
+                item["reused"] = True
+            out.append(item)
     return out
 
 
@@ -4239,6 +4263,19 @@ def recent_lookups(conversation_id: int, limit: int = 5) -> list:
     finally:
         conn.close()
     return [_lookup_row(r) for r in rows]
+
+
+# post: updates the pages JSON of an existing lookup row (e.g. post-turn YouTube Watch Memory)
+def update_lookup_pages(lookup_id: int, pages: list) -> None:
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_lookups_table(c)
+        c.execute("UPDATE web_lookups SET pages = ? WHERE id = ?",
+                  (json.dumps(pages or [], ensure_ascii=False), int(lookup_id)))
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # post: the lookups behind a reply point at it (deleted with it later)

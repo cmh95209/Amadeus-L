@@ -1194,6 +1194,9 @@ _WATCH_CAPS = {}      # (server, model) -> (checked_at, True / False)
 
 
 def _probe_video(url: str, model: str) -> bool:
+    import gemini_cache
+    if gemini_cache.parse_endpoint(url, model) is not None:
+        return True
     if "openrouter.ai" not in url:
         return False
     try:
@@ -1858,6 +1861,11 @@ class _DeskBlock:
     content: str | list
 
 
+@dataclass(frozen=True)
+class _TurnOnlyBlock:
+    content: str | list
+
+
 def _place_documents(out, users, own, desk, again) -> dict:
     """Where the documents' text goes in her prompt: {message index: [blocks]}
     - each block goes into its OWN user message right BEFORE that message
@@ -1894,6 +1902,9 @@ def _place_documents(out, users, own, desk, again) -> dict:
 def _insert_documents(out, plan) -> list:
     """The prompt with each planned document / video message put in place
     (a video brings stills or the video itself: that message is then parts)."""
+    def unwrap(b):
+        return b.content if isinstance(b, (_DeskBlock, _TurnOnlyBlock)) else b
+
     def content_of(blocks):
         if all(isinstance(b, str) for b in blocks):
             return "\n\n".join(blocks)
@@ -1903,14 +1914,16 @@ def _insert_documents(out, plan) -> list:
     planned = bool(out and out[0].get("_window_owner"))
     for i in sorted(plan, reverse=True):
         blocks = plan[i]
-        all_blocks = [b.content if isinstance(b, _DeskBlock) else b for b in blocks]
+        all_blocks = [unwrap(b) for b in blocks]
         message = {"role": "user", "content": content_of(all_blocks)}
         if planned:
             required = [b for b in blocks if not isinstance(b, _DeskBlock)]
             if not required:
                 message["_window_optional"] = True
             elif len(required) < len(blocks):
-                message["_window_required_content"] = content_of(required)
+                message["_window_required_content"] = content_of([unwrap(b) for b in required])
+            if required and all(isinstance(b, _TurnOnlyBlock) for b in required):
+                message["_window_turn_only"] = True
         out.insert(i, message)
     return out
 
@@ -2031,10 +2044,10 @@ def _place_videos(out, users, plan, own, desk, again, see) -> list:
         mode = video.mode_for(a, False, see, False)
         home = next((i for i in users[:-1] if label in _text(out[i].get("content"))), None)
         if home is not None:
-            plan.setdefault(home, []).append(_DeskBlock(video.video_block(a, mode)))
+            plan.setdefault(home, []).append(_DeskBlock(video.video_block(a, mode, fresh=False)))
         else:
             plan.setdefault(users[0], []).append(
-                _DeskBlock(video.video_block(a, mode, source_tags.DESK_NOTE)))
+                _DeskBlock(video.video_block(a, mode, source_tags.DESK_NOTE, fresh=False)))
     fresh = []
     if own:
         labels = [store.video_label({**a, "caption": None}) for a in own]
@@ -2042,11 +2055,12 @@ def _place_videos(out, users, plan, own, desk, again, see) -> list:
             t for t in [_text(out[last].get("content")).strip()] + labels if t)
         for a in own:
             mode = video.mode_for(a, True, see, watch)
-            plan.setdefault(last, []).append(video.video_block(a, mode))
+            plan.setdefault(last, []).append(_TurnOnlyBlock(video.video_block(a, mode, fresh=True)))
             fresh.append((a, mode))
     for a in again:
         mode = video.mode_for(a, True, see, watch)
-        plan.setdefault(last, []).append(video.video_block(a, mode, source_tags.RECALLED_NOTE))
+        plan.setdefault(last, []).append(
+            _TurnOnlyBlock(video.video_block(a, mode, source_tags.RECALLED_NOTE, fresh=True)))
         fresh.append((a, mode))
     return fresh
 
@@ -2325,7 +2339,7 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
                 parts, words, clip = video.close_block(row, t, how, watch)
                 # A message of its own after the words: the video's own
                 # message stays the same next turn (prompt reuse).
-                docs.setdefault(last + 1, []).append(parts)
+                docs.setdefault(last + 1, []).append(_TurnOnlyBlock(parts))
                 looks.append(words)
                 _turn.video = _turn.video or clip
         except Exception as exc:

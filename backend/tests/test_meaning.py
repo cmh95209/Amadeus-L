@@ -590,5 +590,133 @@ class CrossChatFileTests(MeaningOn):
                          "Picture 1 from another chat")
 
 
+class JudgeVectorTests(unittest.TestCase):
+    """Fix round 8: the mention judge needs no examples, caches note lines and
+    names why it got nothing; the self examples survive a restart on disk."""
+
+    def setUp(self):
+        import tempfile
+        meaning.reset()
+        self.addCleanup(meaning.reset)
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name) / meaning.DISK_CACHE_NAME
+        p = patch.object(meaning, "_disk_cache_path", return_value=str(self.file))
+        p.start()
+        self.addCleanup(p.stop)
+        self.calls = []
+
+    def sidecar(self, fingerprint="model-a"):
+        def http(texts, timeout, *, with_fingerprint=False, background=False):
+            self.calls.append(list(texts))
+            vectors = [[1.0, float(len(text))] for text in texts]
+            return (fingerprint, vectors) if with_fingerprint else vectors
+        return patch.object(meaning, "_http_embed", side_effect=http)
+
+    def test_request_vectors_needs_no_examples_only_a_started_module(self):
+        self.assertEqual(meaning.request_vectors(["a"], timeout=1), (None, "off"))
+        with patch.object(meaning, "_started", True), self.sidecar():
+            vectors, reason = meaning.request_vectors(["a"], timeout=1, background=True)
+        self.assertFalse(meaning.self_ready())
+        self.assertEqual((vectors, reason), ([[1.0, 1.0]], None))
+
+    def test_a_loading_sidecar_is_not_reported_as_down(self):
+        import io
+        import json as _json
+
+        def answer(note):
+            body = io.BytesIO(_json.dumps({"ok": False, "note": note}).encode())
+            body.__enter__ = lambda *_: body
+            body.__exit__ = lambda *_: None
+            return body
+
+        with patch.object(meaning, "_started", True), \
+                patch.object(meaning.urllib.request, "urlopen", return_value=answer("memory engine still loading")):
+            self.assertEqual(meaning.request_vectors(["a"], timeout=1), (None, "loading"))
+        with patch.object(meaning, "_started", True), \
+                patch.object(meaning.urllib.request, "urlopen", return_value=answer("embed failed")):
+            self.assertEqual(meaning.request_vectors(["a"], timeout=1), (None, "down"))
+
+    def test_note_line_vectors_are_cached_per_embedder(self):
+        with patch.object(meaning, "_started", True), self.sidecar("model-a"):
+            first, _ = meaning.response_similarities(["jp", "tr"], ["a note"], timeout=5)
+            again, _ = meaning.response_similarities(["jp2", "tr2"], ["a note"], timeout=5)
+        self.assertEqual(self.calls, [["jp", "tr", "a note"], ["jp2", "tr2"]])
+        self.assertEqual(len(first), 1)
+        self.calls.clear()
+        with patch.object(meaning, "_started", True), self.sidecar("model-b"):
+            meaning.response_similarities(["jp", "tr"], ["a note"], timeout=5)
+            meaning.response_similarities(["jp", "tr"], ["a note"], timeout=5)
+        # Another embedder: its answer shows the change, the scores are made
+        # again with fresh vectors only, then the new note vector is cached.
+        self.assertEqual(self.calls, [["jp", "tr"], ["jp", "tr", "a note"], ["jp", "tr"]])
+
+    def test_judge_requests_stay_small(self):
+        notes = [f"note line {i}" for i in range(7)]
+        with patch.object(meaning, "_started", True), self.sidecar():
+            scores, reason = meaning.response_similarities(["jp", "tr"], notes, timeout=5)
+        self.assertIsNone(reason)
+        self.assertEqual(len(scores), 7)
+        self.assertTrue(all(len(texts) <= meaning.JUDGE_CHUNK for texts in self.calls))
+
+    def test_line_similarities_keep_each_reply_line_and_mean_matches(self):
+        notes = ["note one", "note two"]
+        with patch.object(meaning, "_started", True), self.sidecar():
+            lines, reason = meaning.response_line_similarities(["jp", "tr"], notes, timeout=5)
+            means, _ = meaning.response_similarities(["jp", "tr"], notes, timeout=5)
+        self.assertIsNone(reason)
+        self.assertEqual([len(matches) for matches in lines], [2, 2])  # (Japanese, translation)
+        for matches, mean in zip(lines, means):
+            self.assertAlmostEqual(sum(matches) / 2, mean)
+        self.assertEqual(meaning.response_line_similarities([], notes, timeout=5), (None, "invalid"))
+
+    def test_self_examples_are_saved_and_reused_after_a_restart(self):
+        own = meaning._self_examples()
+        with patch.object(meaning, "_started", True), self.sidecar():
+            self.assertTrue(meaning.warm_self_examples(30))
+        self.assertTrue(self.file.exists())
+        self.assertGreater(len(self.calls), 1)
+        meaning.reset()
+        self.calls.clear()
+        with patch.object(meaning, "_started", True), self.sidecar():
+            self.assertTrue(meaning.warm_self_examples(30))
+        self.assertEqual(len(self.calls), 1)   # one small request learns the embedder
+        self.assertEqual(meaning._examples[own[-1]], [1.0, float(len(own[-1]))])
+
+    def test_a_disk_copy_from_another_embedder_or_corrupt_is_rebuilt(self):
+        with patch.object(meaning, "_started", True), self.sidecar("model-a"):
+            meaning.warm_self_examples(30)
+        for damage in ("other embedder", "corrupt"):
+            with self.subTest(damage=damage):
+                meaning.reset()
+                self.calls.clear()
+                if damage == "corrupt":
+                    self.file.write_text("{not json", encoding="utf-8")
+                with patch.object(meaning, "_started", True), self.sidecar("model-b"):
+                    self.assertTrue(meaning.warm_self_examples(30))
+                self.assertGreater(len(self.calls), 1)
+                self.assertIn('"model-b"', self.file.read_text(encoding="utf-8"))
+
+    def test_injected_embedder_never_writes_the_disk_copy(self):
+        meaning.use_embedder(lambda texts: [[1.0, 0.0] for _ in texts])
+        self.assertTrue(meaning.self_ready())
+        self.assertFalse(self.file.exists())
+
+    def test_recent_vectors_are_read_under_the_lock(self):
+        import threading
+        meaning._remember("hello", [1.0])
+        got = []
+        meaning._lock.acquire()
+        try:
+            reader = threading.Thread(target=lambda: got.append(meaning.cached_vector("hello")))
+            reader.start()
+            reader.join(0.2)
+            self.assertTrue(reader.is_alive())
+        finally:
+            meaning._lock.release()
+        reader.join(2)
+        self.assertEqual(got, [[1.0]])
+
+
 if __name__ == "__main__":
     unittest.main()

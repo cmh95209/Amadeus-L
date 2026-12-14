@@ -1,0 +1,13 @@
+{
+  "releases": [
+    {
+      "version": "3.5.0",
+      "highlights": [
+        "You gained a shared Gallery for photos, videos, and files sent in chats.",
+        "You gained search across past conversations by exact words or meaning.",
+        "You gained voice volume, mute, and voice on and off controls.",
+        "You gained support for a background processor to help with routine memory work."
+      ]
+    }
+  ]
+}

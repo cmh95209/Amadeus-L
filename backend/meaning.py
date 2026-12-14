@@ -17,12 +17,16 @@ main.py); tests never call start(), so the app's tests never reach the
 sidecar (they inject a fake embedder instead).
 """
 
+import base64
+import hashlib
 import json
 import math
 import os
 import threading
 import time
 import urllib.request
+from array import array
+from collections import OrderedDict
 from concurrent.futures import Future, TimeoutError as FutureTimeout
 
 # =============================================================================
@@ -36,7 +40,23 @@ SEARCH_EMBED_TIMEOUT = 1.5 # seconds the search reader may wait for ranking
 EMBED_WAIT_MARGIN = 0.1    # headroom below HTTP timeout so sidecar replies before urllib aborts
 WARM_TIMEOUT = 30.0        # the one-off example fetch (in the background)
 WARM_CHUNK = 16            # bound CPU time per request, including the recall examples
-WARM_RETRY_SECONDS = 60    # sidecar not ready yet -> try again after this
+# Sidecar not ready yet -> try again after WARM_RETRY_S, doubling up to
+# WARM_RETRY_MAX_S (5, 10, 20, 40, 60, 60 ...) so a dead sidecar is not hammered.
+WARM_RETRY_S = 5
+WARM_RETRY_MAX_S = 60
+# Mention judge (response_similarities): reply and note lines go out in
+# requests of at most JUDGE_CHUNK texts - the sidecar lets a background
+# request this small wait for the gap between transcript batches instead of
+# answering "busy" at once (cm_sidecar EMBED_BACKGROUND_SMALL_TEXTS).
+JUDGE_CHUNK = 4
+NOTE_KEEP = 64             # note-line vectors kept in memory (same notes are judged again)
+# The self-awareness example vectors are saved beside the memory folder, keyed
+# by the sidecar's embedding fingerprint and each text's hash, so a restart
+# fetches them in one small request instead of ~15-30 s of warm-up. A file
+# that is unreadable or made by another embedder is ignored and rebuilt.
+DISK_CACHE = True
+DISK_CACHE_NAME = "meaning_self_vectors.json"
+DISK_CACHE_FORMAT = 1
 
 # Recall by meaning (attachments.py): ADD brings back the latest file the
 # user seems to mean ("the vid i sent"); BLOCK drops a file that matched on
@@ -80,6 +100,25 @@ PICK_MIN, PICK_MARGIN, PICK_MARGIN_TALK = 0.45, 0.12, 0.05
 ASK_SEARCH_MIN = ASK_TIME_MIN = ASK_LINK_MIN = ASK_AGAIN_MIN = 0.50
 ASK_MARGIN = 0.05
 ASK_TIME_MARGIN = 0.10
+# Self-awareness + vital-signs asks are one family vs NOT_SELF_AWARENESS + CHAT
+# (the nearer of the two names the kind). Measured 2026-12-12, real embedder,
+# 177 lines EN/JA/ZH/ms/ta/hi/mixed: EN/JA/ZH asks 72/78 (old lists + split
+# 27/78), held-out 26/34; false fires 1/72 + 0/40, emotional "are you ok" 0.
+# MIN 0.40-0.48 made no difference; margin 0.06 = 74/78 but 2/72 false.
+SELF_AWARENESS_MIN, SELF_AWARENESS_MARGIN = 0.48, 0.08
+# Re-measured 2026-12-12 (fix round 7, real embedder, sa-livetest\measure\RESULTS-F1.md):
+# the two live false cards ("remote desktop first ... low hanging fruit", "to test
+# the touch functionality ...") and 16 more tech/app/"system"/"touch" chat lines
+# in EN/JA/ZH fired 3/18 with the old lists; the ordinary planning / user-device
+# lines added to NOT_SELF_AWARENESS bring that to 0/18 (10 fresh held-out lines
+# 0/10). Raising MIN/MARGIN instead cost recall (margin 0.10: part-1 86%,
+# held-out 68%) and still let the "remote desktop" line through (vital 0.664).
+# VITAL_MIN: health asks need a closer match (0.62) so "can you see my screen?"
+# (vital 0.611) gives the screen capability line, not a System check.
+# Result: part-1 EN/JA/ZH 71/78 (91%), false 1/72; held-out 26/34 (76%), 0/40.
+VITAL_MIN = 0.62
+# (2026-12-12: the old 0.06-0.08 "borderline health" band was removed - live it
+# fired a System-check card on ordinary planning talk while voice was down.)
 FIT_MIN = 0.30             # message vs a file's description, below = blocked
                            # (only clear mismatches: talk that merely shares a
                            # topic scores 0.6 - other_media() handles that)
@@ -274,28 +313,158 @@ OTHER_MEDIA = [
     "There was a documentary about space on TV.",
 ]
 
+SELF_AWARENESS_ASK = [
+    "Amadeus, what can you do in this app?",
+    "What abilities does your system have?",
+    "What new features did your system update give you?",
+    "What has changed in your capabilities since the last release?",
+    "When did you and I first talk here?",
+    "How long have we been talking in Amadeus?",
+    "Is there a new release of the Amadeus app available?",
+    "Which version are you running right now?",
+    "Were you updated recently?",
+    "What's new in your latest update?",
+    "What changed in you since the previous version?",
+    "When did we first meet each other?",
+    "How long have you and I known each other?",
+    "What are you, exactly?",
+    "Who created you?",
+    "What AI model are you running on?",
+    "Are you an AI or a real person?",
+    "What are you able to do?",
+    "Do you have any new features now?",
+]
+VITAL_SIGNS_ASK = [
+    "Why is your voice system not speaking?",
+    "Is your long-term memory service working?",
+    "Can you check the status of your voice and memory subsystems?",
+    "What model is helping you process language right now?",
+    "Which background processor helps with your memory work?",
+    "Is web access enabled in your app right now?",
+    "Is something wrong with your systems?",
+    "Are all your systems running normally?",
+    "Is your memory system okay?",
+    "Did your voice stop working?",
+    "Is your speech engine offline?",
+    "Can you hear my voice through the microphone?",
+]
+CAPABILITY_REQUESTS = {
+    "voice": [
+        "Please read your reply aloud to me.",
+        "Say that out loud so I can hear you.",
+        "Can you speak the whole answer out loud?",
+        "Can you read this out loud for me?",
+    ],
+    "memory": [
+        "Use your long-term memory to recall what I told you in an earlier chat.",
+        "Can you recall our first conversation from your saved memories?",
+        "Look this up in your long-term memories for me.",
+    ],
+    "web": [
+        "Search the internet and check the latest news for me.",
+        "Can you open that web page and tell me what it says?",
+        "Look this up online and find a source.",
+        "Can you search the web for that?",
+    ],
+    "pc_files": [
+        "Edit the file on my computer and save the changes.",
+        "Rename the documents on my desktop for me.",
+        "Delete that folder from my hard drive.",
+        "Can you create and save a file on my computer?",
+        "Are you able to change files on my PC?",
+    ],
+    "screen": [
+        "Can you see my screen or my camera?",
+        "Can you look at what's on my monitor right now?",
+        "Are you able to watch my screen while I work?",
+    ],
+}
+NOT_SELF_AWARENESS = [
+    "Amadeus-chan, is that tight hug your way of saying I'm yours?",
+    "You're so innocent when I tease you, Amadeus.",
+    "アマデウスちゃん、そんなにぎゅっと抱きしめて、僕を独り占めしたいの？",
+    "アマデウス、ちょっとからかっただけで照れちゃうのがかわいいね。",
+    "阿玛迪斯，抱得这么紧，是想让我只属于你吗？",
+    "阿玛迪斯，我才逗你一下你就脸红了，真可爱。",
+    "What's new with you lately?",
+    "Are you okay? You sound upset today.",
+    "How have you been feeling?",
+    "What's new in the latest update for that video game?",
+    "What can I do to help my friend?",
+    "When did my partner and I first meet?",
+    "I remember what you said in this chat just now.",
+    "Show me how I can edit a file on my computer myself.",
+    "I changed some files on my computer yesterday.",
+    "Can you explain how web search works?",
+    "Tell me about your favorite voice actor.",
+    "How are you doing today?",
+    "You seem sad, is everything alright?",
+    "Should I install the new update on my phone?",
+    "My laptop got slow after the update.",
+    "Which version of the software should I install?",
+    "Do you remember the trip we took together?",
+    "My throat hurts and I lost my voice.",
+    "I keep forgetting things lately.",
+    "Can you hear the waves where you are?",
+    "Who wrote this song?",
+    "Did you change your profile picture?",
+    "Have you updated your status on the chat server?",
+    "Did you post something new on social media?",
+    "How long have I lived in this city?",
+    "Let's fix the remote connection first, it's the easiest part.",
+    "Do you have any suggestions for setting up the remote system?",
+    "To test that feature, you have to tap the character a few times.",
+    "The video call kept cutting out yesterday.",
+    "Our office servers went down again today.",
+]
+
 # =============================================================================
 
 _lock = threading.Lock()
 _search_embed_lock = threading.Lock()
 _examples = {}          # text -> vector (filled once by _warm)
 _ready = False
+_self_ready = False     # the self-awareness groups (_self_examples) are in _examples
+_fetch_slot = threading.Lock()  # one example fetch at a time; a reply only tries it
+_fetch_failed_at = None # monotonic time of the last failed on-demand fetch
 _started = False
 _last_try = 0.0
 _recent_vecs = {}       # text -> vector: one reply checks the same texts several times
 RECENT_KEEP = 32
+_note_vecs = OrderedDict()  # (fingerprint, note line) -> vector, NOTE_KEEP newest
+_fingerprint = None     # the sidecar's embedding fingerprint, from its latest answer
+_disk_checked = None    # the fingerprint the disk copy was last checked for
 _embed_fn = None        # tests / measuring inject a local embedder here
 EMBED_BUSY = object()
+
+
+class SidecarLoading(ConnectionError):
+    """The sidecar answers but its memory engine is still loading."""
 
 
 def _all_examples() -> list:
     out = (WEATHER_ASK + CHAT + FORECAST + NOT_FORECAST + OTHER_MEDIA
            + LOOKUP_CLAIM + NOT_LOOKUP_CLAIM + LOOK_AGAIN + NOT_LOOK_AGAIN
            + SEARCH_ASK + TIME_ASK + LINK_ASK + AGAIN_ASK + NOT_ASK
-           + RECALL_ASK + SENSITIVE_MOMENT + SALIENT_MOMENT)
+           + RECALL_ASK + SENSITIVE_MOMENT + SALIENT_MOMENT
+           + SELF_AWARENESS_ASK + VITAL_SIGNS_ASK + NOT_SELF_AWARENESS)
+    for group in CAPABILITY_REQUESTS.values():
+        out += group
     for group in SHARED_FILE.values():
         out += group
     return list(dict.fromkeys(out))
+
+
+def _self_examples() -> list:
+    """The groups self-awareness decides with, fetched FIRST (2026-12-12 live
+    test: nothing matched for 15-90 s after a start), in this order: self,
+    vital signs, not-self and CHAT (the "ordinary talk" side every family
+    check compares against), capability requests, then SENSITIVE_MOMENT
+    (whether announcements wait)."""
+    out = SELF_AWARENESS_ASK + VITAL_SIGNS_ASK + NOT_SELF_AWARENESS + CHAT
+    for group in CAPABILITY_REQUESTS.values():
+        out += group
+    return list(dict.fromkeys(out + SENSITIVE_MOMENT))
 
 
 def _http_embed(texts, timeout, *, with_fingerprint=False, background=False):
@@ -312,15 +481,23 @@ def _http_embed(texts, timeout, *, with_fingerprint=False, background=False):
         if (with_fingerprint or background) and data.get("note") == "embedder busy":
             return EMBED_BUSY
         if data.get("ok") is False:
+            if data.get("note") == "memory engine still loading":
+                raise SidecarLoading("Embedding service still loading")
             raise ConnectionError("Embedding service unavailable")
         return None
     vectors = data.get("vectors")
     return (data.get("embedding_fingerprint"), vectors) if with_fingerprint else vectors
 
 
-def _embed_vectors(texts, timeout, *, background=False):
+def _embed_vectors(texts, timeout, *, background=False, report_busy=False):
     if _embed_fn is not None:
         return [list(v) for v in _embed_fn(list(texts))]
+    if report_busy:
+        result = _http_embed(texts, timeout, with_fingerprint=True, background=background)
+        if isinstance(result, tuple):
+            _set_fingerprint(result[0])
+            return result[1]
+        return result
     return _http_embed(texts, timeout, background=background)
 
 
@@ -336,23 +513,210 @@ def _embed(texts, timeout, *, with_fingerprint=False, background=False):
         return None
 
 
+def _set_fingerprint(fingerprint) -> None:
+    """Remember the sidecar's embedding fingerprint; another one (a new model)
+    makes the cached note-line vectors useless."""
+    global _fingerprint
+    if not fingerprint:
+        return
+    with _lock:
+        if fingerprint != _fingerprint:
+            _note_vecs.clear()
+            _fingerprint = fingerprint
+
+
+def _disk_enabled() -> bool:
+    # Tests inject an embedder (use_embedder) and never touch the real folder.
+    return DISK_CACHE and ENABLED and _embed_fn is None
+
+
+def _disk_cache_path() -> str:
+    import memory as store
+    return os.path.join(os.path.dirname(store.PATH_TO_MEMORY), DISK_CACHE_NAME)
+
+
+def _text_key(text) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def _load_disk(fingerprint, texts) -> dict:
+    """text -> vector from the disk copy made with `fingerprint`; {} when it
+    is missing, unreadable or from another embedder."""
+    try:
+        with open(_disk_cache_path(), encoding="utf-8") as handle:
+            data = json.load(handle)
+        if data.get("format") != DISK_CACHE_FORMAT or data.get("fingerprint") != fingerprint:
+            return {}
+        stored, dimensions, out = data["vectors"], None, {}
+        for text in texts:
+            packed = stored.get(_text_key(text))
+            if not isinstance(packed, str):
+                continue
+            vector = array("f")
+            vector.frombytes(base64.b64decode(packed, validate=True))
+            values = [float(x) for x in vector]
+            dimensions = dimensions or len(values)
+            if not values or len(values) != dimensions or not all(map(math.isfinite, values)):
+                return {}
+            out[text] = values
+        return out
+    except Exception:
+        return {}
+
+
+def _save_disk(fingerprint) -> None:
+    """Write the self-awareness example vectors (all of them, one embedder)
+    atomically; a failure only costs the next start its warm-up."""
+    if not fingerprint or not _disk_enabled():
+        return
+    with _lock:
+        if fingerprint != _fingerprint:
+            return
+        vectors = {text: _examples.get(text) for text in _self_examples()}
+    if any(vector is None for vector in vectors.values()):
+        return
+    path = _disk_cache_path()
+    temp = f"{path}.{os.getpid()}.tmp"
+    try:
+        payload = {"format": DISK_CACHE_FORMAT, "fingerprint": fingerprint, "vectors": {
+            _text_key(text): base64.b64encode(array("f", vector).tobytes()).decode("ascii")
+            for text, vector in vectors.items()}}
+        with open(temp, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle)
+        os.replace(temp, path)
+    except Exception:
+        try:
+            os.remove(temp)
+        except OSError:
+            pass
+
+
+def _fill_from_disk(fingerprint) -> None:
+    """Once per fingerprint: take the missing self-awareness examples from
+    the disk copy; save a fresh copy when it was missing or stale."""
+    global _disk_checked
+    if not fingerprint or not _disk_enabled() or _disk_checked == fingerprint:
+        return
+    _disk_checked = fingerprint
+    missing = _missing(_self_examples())
+    found = _load_disk(fingerprint, missing) if missing else {}
+    if found:
+        texts = list(found)
+        _store(texts, [found[text] for text in texts])
+
+
+def _fetch_examples(texts, timeout):
+    """Example vectors for `texts`, or None. Notes the sidecar's fingerprint
+    and fills the rest of the self-awareness examples from disk when it can."""
+    got = _embed(texts, timeout, with_fingerprint=True)
+    fingerprint = None
+    if isinstance(got, tuple) and len(got) == 2:
+        fingerprint, got = got
+    if not isinstance(got, list) or len(got) != len(texts):
+        return None
+    if fingerprint and _embed_fn is None:
+        _set_fingerprint(fingerprint)
+        _fill_from_disk(fingerprint)
+    return got
+
+
+def _store(texts, vecs) -> bool:
+    """Cache example vectors as they arrive (a partial fetch is kept)."""
+    global _self_ready
+    if not vecs or len(vecs) != len(texts):
+        return False
+    with _lock:
+        was_ready = _self_ready
+        _examples.update(zip(texts, vecs))
+        _self_ready = all(text in _examples for text in _self_examples())
+        fingerprint = _fingerprint if _self_ready and not was_ready else None
+    if fingerprint and _disk_checked == fingerprint:
+        current = _load_disk(fingerprint, _self_examples())
+        if len(current) != len(_self_examples()):
+            _save_disk(fingerprint)
+    return True
+
+
+def _missing(texts):
+    with _lock:
+        return [text for text in texts if text not in _examples]
+
+
+def _fetch_self(deadline, extra=()) -> bool:
+    """The missing self-awareness examples in WARM_CHUNK-sized requests until
+    they are in or `deadline` passes (False only when a request failed). The
+    first request also carries `extra` (the user's message, cached as a query)."""
+    missing = _missing(_self_examples())
+    extra = list(extra)
+    while missing or extra:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return True
+        chunk = missing[:max(1, WARM_CHUNK - len(extra))]
+        texts = chunk + extra
+        vecs = _fetch_examples(texts, remaining)
+        if not vecs:
+            return False
+        for text, vec in zip(extra, vecs[len(chunk):]):
+            _remember(text, vec)
+        if chunk:
+            _store(chunk, vecs[:len(chunk)])
+        # The disk copy may have brought the rest in.
+        missing, extra = _missing(missing[len(chunk):]), []
+    return True
+
+
+def warm_self_examples(timeout, extra=(), *, wait=False) -> bool:
+    """Fetch the self-awareness groups (plus `extra` texts, whose vectors are
+    cached like a query) within `timeout` seconds in total, in WARM_CHUNK-sized
+    requests; what arrives is kept even when the time runs out. Skipped while
+    another example fetch (the background warm-up) is in flight, unless `wait`
+    (background callers only - a reply never waits for it), and for
+    WARM_RETRY_S after a failed attempt. No lock is held while waiting for a
+    reply from the sidecar except the fetch slot, which replies only try."""
+    global _fetch_failed_at
+    if not ENABLED:
+        return False
+    if _self_ready:
+        return True
+    start = time.monotonic()
+    deadline = start + max(0.0, timeout)
+    if _fetch_failed_at is not None and start - _fetch_failed_at < WARM_RETRY_S:
+        return False
+    if not (_fetch_slot.acquire(timeout=max(0.0, timeout)) if wait else _fetch_slot.acquire(blocking=False)):
+        return _self_ready
+    try:
+        if _self_ready:
+            return True
+        extra = [text.strip() for text in extra if isinstance(text, str) and text.strip()]
+        ok = _fetch_self(deadline, extra)
+    finally:
+        _fetch_slot.release()
+    _fetch_failed_at = None if ok else time.monotonic()
+    return _self_ready
+
+
 def _warm() -> bool:
-    """Fetch the example vectors once in bounded chunks."""
+    """Fetch the example vectors in WARM_CHUNK-sized requests, the
+    self-awareness groups first; each chunk is kept as it arrives, so the self
+    groups work before the rest (and survive a later failure)."""
     global _ready, _last_try
     _last_try = time.monotonic()
-    texts = _all_examples()
-    got = {}
-    for i in range(0, len(texts), WARM_CHUNK):
-        chunk = texts[i:i + WARM_CHUNK]
-        vecs = _embed(chunk, WARM_TIMEOUT)
-        if not vecs or len(vecs) != len(chunk):
+    order = list(dict.fromkeys(_self_examples() + _all_examples()))
+    while True:
+        missing = _missing(order)
+        if not missing:
+            break
+        with _fetch_slot:
+            # An on-demand fetch may have brought some in meanwhile.
+            chunk = _missing(missing[:WARM_CHUNK])
+            vecs = _fetch_examples(chunk, WARM_TIMEOUT) if chunk else []
+        if chunk and not _store(chunk, vecs):
             return False
-        got.update(zip(chunk, vecs))
     with _lock:
-        _examples.clear()
-        _examples.update(got)
         _ready = True
-    print(f"[Amadeus] Meaning checks ready ({len(got)} examples).")
+        count = len(_examples)
+    print(f"[Amadeus] Meaning checks ready ({count} examples).")
     if _embed_fn is None:
         _warm_recent_file_descriptions()
     return True
@@ -385,17 +749,23 @@ def start() -> None:
         return
     _started = True
 
-    def loop():
-        while not _warm():
-            time.sleep(WARM_RETRY_SECONDS)
-    threading.Thread(target=loop, daemon=True, name="meaning-warm").start()
+    threading.Thread(target=_warm_loop, daemon=True, name="meaning-warm").start()
+
+
+def _warm_loop(sleep=time.sleep) -> None:
+    delay = WARM_RETRY_S
+    while not _warm():
+        sleep(delay)
+        delay = min(delay * 2, WARM_RETRY_MAX_S)
 
 
 def use_embedder(fn) -> None:
     """Tests / measuring: embed with fn(list of texts) -> vectors, now."""
-    global _embed_fn, _started, _desc_gen
-    _embed_fn, _started = fn, True
+    global _embed_fn, _started, _desc_gen, _ready, _self_ready, _fetch_failed_at
+    _embed_fn, _started, _ready, _self_ready, _fetch_failed_at = fn, True, False, False, None
+    _examples.clear()
     _recent_vecs.clear()
+    _forget_judge_vectors()
     with _desc_lock:
         _desc_gen += 1
         _desc_cache.clear()
@@ -404,33 +774,52 @@ def use_embedder(fn) -> None:
 
 
 def reset() -> None:
-    global _embed_fn, _started, _ready, _desc_gen
-    _embed_fn, _started, _ready = None, False, False
+    global _embed_fn, _started, _ready, _self_ready, _desc_gen, _fetch_failed_at
+    _embed_fn, _started, _ready, _self_ready, _fetch_failed_at = None, False, False, False, None
     _examples.clear()
     _recent_vecs.clear()
+    _forget_judge_vectors()
     with _desc_lock:
         _desc_gen += 1
         _desc_cache.clear()
         _desc_pending.clear()
 
 
+def _forget_judge_vectors() -> None:
+    global _fingerprint, _disk_checked
+    with _lock:
+        _note_vecs.clear()
+        _fingerprint = _disk_checked = None
+
+
 def available() -> bool:
     return ENABLED and _ready
+
+
+def self_ready() -> bool:
+    """The self-awareness groups are warm (may be before every group is)."""
+    return available() or (ENABLED and _self_ready)
+
+
+def _remember(text, vec) -> None:
+    with _lock:
+        _recent_vecs[text] = vec
+        while len(_recent_vecs) > RECENT_KEEP:
+            _recent_vecs.pop(next(iter(_recent_vecs)))
 
 
 def _vec(text: str):
     text = (text or "").strip()
     if not text or not available():
         return None
-    v = _recent_vecs.get(text)
+    with _lock:
+        v = _recent_vecs.get(text)
     if v is not None:
         return v
     vecs = _embed([text], TIMEOUT)
     if not vecs:
         return None
-    _recent_vecs[text] = vecs[0]
-    while len(_recent_vecs) > RECENT_KEEP:
-        _recent_vecs.pop(next(iter(_recent_vecs)))
+    _remember(text, vecs[0])
     return vecs[0]
 
 
@@ -514,8 +903,9 @@ def scores(text: str, yes, no):
 
 
 def example_scores(vector, yes, no):
-    """Classify an already embedded text without another model request."""
-    if vector is None or not available():
+    """Classify an already embedded text without another model request.
+    None until both sides have warm examples (self groups can be warm first)."""
+    if vector is None or not self_ready():
         return None
     with _lock:
         positive = [_dot(vector, _examples[t]) for t in yes
@@ -526,7 +916,115 @@ def example_scores(vector, yes, no):
 
 
 def cached_vector(text):
-    return _recent_vecs.get((text or "").strip())
+    with _lock:
+        return _recent_vecs.get((text or "").strip())
+
+
+def request_vectors(texts, *, timeout, background=False):
+    """One bounded embedder request, with a reason when no vectors arrive:
+    "off" (never started / switched off), "loading" (the sidecar is still
+    starting), "busy", "timeout", "down" or "invalid". Needs no examples:
+    pairwise checks (the mention judge) work before the warm-up."""
+    if not ENABLED or not (_started or _embed_fn is not None or self_ready()):
+        return None, "off"
+    if timeout <= 0:
+        return None, "timeout"
+    try:
+        vectors = _embed_vectors(texts, timeout, background=background, report_busy=True)
+    except SidecarLoading:
+        return None, "loading"
+    except OSError as exc:
+        return None, "timeout" if isinstance(getattr(exc, "reason", exc), TimeoutError) else "down"
+    except Exception:
+        return None, "invalid"
+    if vectors is EMBED_BUSY:
+        return None, "busy"
+    if not isinstance(vectors, (tuple, list)) or len(vectors) != len(texts):
+        return None, "invalid"
+    return vectors, None
+
+
+def reply_vector(text, *, timeout):
+    """Like the normal query cache, with a caller-supplied blocking timeout."""
+    if not isinstance(text, str) or not (text := text.strip()) or not self_ready():
+        return None
+    vector = cached_vector(text)
+    if vector is not None:
+        return vector
+    vectors, reason = request_vectors([text], timeout=timeout)
+    if reason in ("timeout", "busy"):
+        raise TimeoutError("Meaning query timed out")
+    if vectors:
+        _remember(text, vectors[0])
+        return vectors[0]
+    return None
+
+
+def _cached_notes(fingerprint, notes) -> dict:
+    if fingerprint is None:
+        return {}
+    with _lock:
+        found = {text: _note_vecs.get((fingerprint, text)) for text in notes}
+    return {text: vector for text, vector in found.items() if vector is not None}
+
+
+def _keep_notes(fingerprint, pairs) -> None:
+    if fingerprint is None or fingerprint != _fingerprint:
+        return
+    with _lock:
+        for text, vector in pairs:
+            _note_vecs[(fingerprint, text)] = vector
+            _note_vecs.move_to_end((fingerprint, text))
+        while len(_note_vecs) > NOTE_KEEP:
+            _note_vecs.popitem(last=False)
+
+
+def _judge_vectors(lines, notes, deadline):
+    """{text: vector} for the reply lines and note lines (cached note lines
+    are reused), fetched as background work in JUDGE_CHUNK-sized requests;
+    (None, reason) when a request brings nothing."""
+    for _ in range(2):
+        fingerprint = _fingerprint
+        known = _cached_notes(fingerprint, notes)
+        wanted = list(dict.fromkeys([*lines, *(text for text in notes if text not in known)]))
+        got = dict(known)
+        for start in range(0, len(wanted), JUDGE_CHUNK):
+            chunk = wanted[start:start + JUDGE_CHUNK]
+            vectors, reason = request_vectors(chunk, timeout=deadline - time.monotonic(),
+                                              background=True)
+            if vectors is None:
+                return None, reason
+            got.update(zip(chunk, vectors))
+            _keep_notes(_fingerprint, [(text, vector) for text, vector in zip(chunk, vectors)
+                                       if text in notes])
+        if not known or _fingerprint == fingerprint:
+            return got, None
+        # The sidecar changed its embedder meanwhile: score with fresh vectors only.
+    return None, "invalid"
+
+
+def response_line_similarities(lines, notes, *, timeout):
+    """Return, per note line, its cosine with each reply line (a tuple in the
+    order of `lines`)."""
+    if not lines:
+        return None, "invalid"
+    vectors, reason = _judge_vectors(lines, notes, time.monotonic() + timeout)
+    if vectors is None:
+        return None, reason
+    note_vectors = [vectors[text] for text in notes]
+    scores = [_batch_cosines([vectors[line], *note_vectors], len(notes) + 1)
+              for line in lines]
+    if any(score is None for score in scores):
+        return None, "invalid"
+    return [tuple(matches) for matches in zip(*scores)], None
+
+
+def response_similarities(lines, notes, *, timeout):
+    """Return each note line's mean cosine across the available reply lines."""
+    scores, reason = response_line_similarities(lines, notes, timeout=timeout)
+    if scores is None:
+        return None, reason
+    return [sum(matches) / len(matches) for matches in scores], None
 
 
 def _decide(text, yes, no, least, margin):
@@ -534,6 +1032,87 @@ def _decide(text, yes, no, least, margin):
     if s is None:
         return None
     return s[0] >= least and s[0] - s[1] >= margin
+
+
+_UNFETCHED = object()
+
+
+def _awareness_scores(text, vector, yes, no):
+    if vector is _UNFETCHED:
+        vector = _vec(text)
+    return example_scores(vector, yes, NOT_SELF_AWARENESS + CHAT + no)
+
+
+def _family(text, vector):
+    """Score both ask kinds against chat, then let the closer kind win."""
+    if vector is _UNFETCHED:
+        vector = _vec(text)
+    own = _awareness_scores(text, vector, SELF_AWARENESS_ASK, [])
+    vital = _awareness_scores(text, vector, VITAL_SIGNS_ASK, [])
+    if own is None or vital is None:
+        return None
+    return own[0], vital[0], own[1]
+
+
+def _self_ask(own, vital, other):
+    return own >= vital and own >= SELF_AWARENESS_MIN and own - other >= SELF_AWARENESS_MARGIN
+
+
+def _vital_ask(own, vital, other):
+    return vital > own and vital >= VITAL_MIN and vital - other >= SELF_AWARENESS_MARGIN
+
+
+def awareness_kind(text, *, vector=_UNFETCHED):
+    """Return the nearer qualifying kind ('self' or 'vital'), else None."""
+    match = _family(text, vector)
+    if match is None:
+        return None
+    if _self_ask(*match):
+        return "self"
+    if _vital_ask(*match):
+        return "vital"
+    return None
+
+
+def is_self_awareness_ask(text, *, vector=_UNFETCHED):
+    """True for explicit questions about her features, release or shared history."""
+    match = _family(text, vector)
+    return None if match is None else _self_ask(*match)
+
+
+def is_vital_signs_ask(text, *, vector=_UNFETCHED):
+    """Classify system health questions."""
+    match = _family(text, vector)
+    return None if match is None else _vital_ask(*match)
+
+
+def awareness_scores(text, *, vector=_UNFETCHED):
+    """(best self ask, best health ask, best ordinary talk) cosines, or None."""
+    return _family(text, vector)
+
+
+def capability_match(text, *, vector=_UNFETCHED):
+    """(capability key or None, deciding cosine) or None when it cannot judge.
+    For no match the cosine is the best capability example's."""
+    if vector is _UNFETCHED:
+        vector = _vec(text)
+    best = None
+    for key, group in CAPABILITY_REQUESTS.items():
+        other = [line for name, examples in CAPABILITY_REQUESTS.items() if name != key
+                 for line in examples]
+        match = _awareness_scores(text, vector, group, SELF_AWARENESS_ASK + VITAL_SIGNS_ASK + other)
+        if match is None:
+            return None
+        if match[0] >= SELF_AWARENESS_MIN and match[0] - match[1] >= SELF_AWARENESS_MARGIN:
+            return key, match[0]
+        best = match[0] if best is None else max(best, match[0])
+    return None, best
+
+
+def capability_request(text, *, vector=_UNFETCHED):
+    """Return the capability requested by meaning, or None without a clear match."""
+    match = capability_match(text, vector=vector)
+    return None if match is None else match[0]
 
 
 def is_weather_question(text: str):

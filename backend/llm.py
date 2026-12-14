@@ -314,9 +314,8 @@ def _cloud_patience(messages, effort, *, job=None, provider="", model="", tier="
 # change every reply - time, closeness, memories - sent AFTER the newest user
 # message, so everything before it stays identical between replies).
 # Must equal chat._RIGHT_NOW_LABEL (test_prompt_order checks it); the wording
-# was measured, see there.
-RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely; "
-                   "the user did not write this):\n\n")
+# was measured, see there (SELF_CARD declares the note in the instructions).
+RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely):\n\n")
 
 
 def _right_now_note_as_user(messages):
@@ -1633,6 +1632,10 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
         }
     kwargs["max_tokens"] = output_cap
     extra_body = dict(sampling_extra)
+    if builtin and "repetition_penalty" in extra_body:
+        # Her llama-server reads "repeat_penalty"; "repetition_penalty" (the
+        # Settings name, vLLM's field) was silently ignored (b11400, 2026-12-12).
+        extra_body["repeat_penalty"] = extra_body.pop("repetition_penalty")
     if local:
         # llama.cpp / Qwen3-style chat-template flag + a per-request thinking
         # budget (llama-server b11400 honours thinking_budget_tokens; the

@@ -1385,6 +1385,7 @@ class TouchBlockRetryTests(TestCase):
                 patch.object(chat.store, "build_prompt_messages", return_value=Context([{"role": "user", "content": ""}])), \
                 patch.object(chat, "_reply_memory_block", return_value=""), \
                 patch.object(chat, "_reply_llm", return_value=fake_client), \
+                patch.object(chat, "_llm_module", llm), \
                 patch.object(chat, "_conversation_reply_prompt", return_value=[]), \
                 patch.object(chat, "_display_is_japanese", return_value=False), \
                 patch.object(chat, "_invoke_prompt", side_effect=invoke), \

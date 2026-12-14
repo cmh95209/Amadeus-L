@@ -29,6 +29,7 @@ sys.path.insert(0, str(ROOT))
 import memory as store
 import cross_tab
 import context_window as window
+from self_awareness import SELF_CARD
 import transcript_vector_index as vectors
 
 
@@ -512,7 +513,7 @@ class MomentPolicyTests(_Base):
         follow_up = "青いランタンを磨いて、天文台の屋上へ上がる階段のそばにレモンケーキを置いたよ。"
         second = self._user(follow_up, tab)
         self.scores = {anchor: 0.5228755792900182, rival: 0.4800520425416377}
-        with patch.object(self.callbacks, "claim", wraps=self.callbacks.claim) as claim:
+        with patch.object(self.callbacks, "claim_for_prompt", wraps=self.callbacks.claim_for_prompt) as claim:
             self.assertIsNone(self._block(follow_up, second, tab))
         claim.assert_called_once()
 
@@ -697,7 +698,7 @@ class PromptRecallTests(_Base):
 
         with patch.object(cross_tab.moment, "direct_question", return_value=True):
             local = window.plan_history(self._build(chat, draft, query, right_now=False), draft, 6000)
-        self.assertTrue(local.messages[0]["content"].startswith("PERSONALITY\n\nVOICE\n\nRULES"))
+        self.assertTrue(local.messages[0]["content"].startswith(f"PERSONALITY\n\nVOICE\n\n{SELF_CARD}\n\nRULES"))
         self.assertLess(local.messages[0]["content"].index("CLOSENESS"),
                         local.messages[0]["content"].index("November 14"))
         self.assertTrue(local.messages[0]["content"].endswith("TIMING"))

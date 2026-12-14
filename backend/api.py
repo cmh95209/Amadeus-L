@@ -63,6 +63,7 @@ import voice_gate
 import providers
 import reply_errors
 import reply_jobs
+import self_awareness
 import gemini_cache
 import google_tier
 import helper_llm
@@ -224,6 +225,15 @@ _FORWARDED_HEADERS = ("X-Forwarded-For", "Tailscale-User-Login", "Forwarded")
 def _from_this_pc() -> bool:
     return (request.remote_addr in ("127.0.0.1", "::1")
             and not any(request.headers.get(h) for h in _FORWARDED_HEADERS))
+
+
+@application.route("/self-awareness/status", methods=["GET"])
+def self_awareness_status():
+    if not _from_this_pc():
+        abort(403)
+    response = jsonify(self_awareness.safe_call(self_awareness.status, fallback=self_awareness.empty_status))
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @application.route("/remote/access", methods=["GET"])
@@ -1348,6 +1358,10 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
             def finish(result):
                 pack, user_id, assistant_id, conv_id = result
                 timing.line_ready(assistant_id, started, timing_label)
+                self_awareness.safe_call(
+                    self_awareness.note_line_ready,
+                    elapsed=getattr(pack, "_model_elapsed_s", None),
+                    local=lambda: summary_policy.is_main_local_provider())
                 return _reply_payload(conv_id, user_id, assistant_id,
                                       pack.assistant_reply_ENG, pack.assistant_reply_JPS)
 
@@ -1407,6 +1421,10 @@ def _voice_first_response(turn, content, started):
 
 def _voice_first_events(turn, content, started):
     timing.line_ready(turn.assistant_id, started)
+    self_awareness.safe_call(
+        self_awareness.note_line_ready,
+        elapsed=getattr(turn.pack, "_model_elapsed_s", None),
+        local=lambda: summary_policy.is_main_local_provider())
     print("\n[Flask]: JPS (voice-first call 1):", turn.pack.assistant_reply_JPS)
 
     want_voice = voice_engine.is_enabled() and not bool(content.get("voice_muted"))
@@ -1495,7 +1513,9 @@ def speech(speech_id):
         chunks.close()
         watch.finish()
         voice_gate.finished(speech_id)
+        self_awareness.safe_call(self_awareness.note_speech_failure)
         return jsonify({"message": "Speech generation failed"}), 502
+    self_awareness.safe_call(self_awareness.note_speech_success)
 
     def generate():
         try:

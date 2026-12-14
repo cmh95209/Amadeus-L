@@ -148,7 +148,7 @@ so providers can reuse (and discount) the start of the prompt:
 
 1. **Fixed part**, merged into ONE system message
    (`chat._merge_leading_system_messages`; some local chat templates accept only
-   one): personality -> voice rules (`ja_voice.py`) -> reply-format rules -> web
+   one): personality -> voice rules (`ja_voice.py`) -> static self-card -> reply-format rules -> web
    rules (on/off) -> other-tabs catch-up (`cross_tab.py`) -> this tab's running
    summary.
 2. **Chat history**: this tab's recent turns inside the token budget
@@ -164,13 +164,26 @@ so providers can reuse (and discount) the start of the prompt:
    `stats.record_trust_peak`; never a tier she has not reached), feelings,
    concerns, character book (when asked),
    long-term memory (`cm_bridge.fetch_memory_block`), search results from old
-   chats, lookup and picture index, time and situation.
+   chats, lookup and picture index, then time and situation.
    - Built-in model or any cloud provider: placed after the newest user message
      as one "RIGHT NOW" note (`chat._right_now_note`; sent as a **user** message
      to cloud providers by `llm._right_now_note_as_user`).
    - Custom local and LAN servers, including NInfer, normally keep changing
      context in the leading system message. The optional NInfer append-only
      path is disabled (`prompt_reuse.ENABLED`).
+4. **Self-awareness notes and cards** (when there is something to report or the
+   user asks) always come LAST, after the newest user message, and never change
+   the fixed part: inside the RIGHT NOW note before the language reminder (order
+   B), as their own RIGHT NOW note after a greeting's arrival line, or appended
+   to the newest user message on order A servers (`chat._place_awareness`). Their
+   room is kept free while planning (`chat._plan_with_awareness`,
+   `context_window.plan_history(extra=...)`). Selection uses the plain token
+   estimate and the effective input ceiling. Ordinary notes get 1% and up to
+   six whole items. An explicit self card gets 3% with the version first and
+   no count cap. One item may exceed its share if the final plan fits. On a
+   tight fit, try fewer items before withholding news. Only the selected
+   pending IDs are leased, including highlights on cards. Greetings without
+   a history plan use the legacy token budget.
 
 Pictures are added after building (`attachments.with_pictures`). Stored history uses
 text labels. With consent, ChatGPT attachment reactions can also use media previews.
@@ -179,7 +192,15 @@ text labels. With consent, ChatGPT attachment reactions can also use media previ
 
 The history planner sizes summary storage from the connection's input capacity
 and accounts for fixed instructions, closeness, tools and the recall reserve.
-Verbatim history starts after the saved summary's coverage. A larger budget gives
+Verbatim history starts after the saved summary's coverage. The planner counts the
+always-sent parts first, then chat lines lazily from the newest, so a long chat's old
+lines are never counted and each reply's tokenizer budget goes to what is sent. A
+summary squeezed below its cap is cut in `SUMMARY_RENDER_STEP` steps so small changes
+in room keep the same leading message. A full window drops old exchanges
+`HISTORY_START_STEP` at a time, so the oldest kept line stays put for several replies.
+Connections without a token counter scale the
+character guess by a ratio learned from earlier replies (`token_calibration.py`).
+A larger budget gives
 new exchanges more room and preserves the same summary. Unpinned pictures and
 incoming text above `STEADY_USER_TEXT_TOKENS` (512) can displace extra exchanges
 from the current prompt. Those exchanges can return verbatim on a later turn.
@@ -250,8 +271,10 @@ memory data in an issue, log paste or test fixture.
 | `chat.py` | **the core**: reply and greeting pipelines, web-search loop, triage, honesty nets and retries, prompt ordering, translation line, trust re-check, summary merge |
 | `memory.py` | SQLite storage for messages, tabs, chat groups and archive status, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
+| `dot_lines.py` | her old lines' runs of dots collapsed to one "…" in the prompt and summary text (stored lines unchanged), and the "has real words" check that keeps a dots-only reply from being saved |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
+| `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `data/token_ratios.json` |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
 | `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels, background usage limits and bounded cloud triage |
 | `origin_guard.py` | browser origin, host and route checks |
@@ -269,7 +292,10 @@ memory data in an issue, log paste or test fixture.
 | `cm_bridge.py` | backend calls to the memory sidecar: `save_turn`, `learn_now`, `fetch_memory_block` |
 | `recall_diag.py` | privacy-safe per-reply recall diagnostics line (sidecar + chat-search IDs, scores, outcomes) |
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
-| `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule |
+| `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule; the self-awareness examples warm first and are kept on disk beside the memory folder (`meaning_self_vectors.json`, keyed by the embedder fingerprint); the mention judge's pairwise scores need no examples and cache note lines |
+| `dev_highlights.py` | Validates the ignored install file `.runtime/dev_highlights.json` only on a verified `fresh/` branch, including linked worktrees. A valid record replaces public update news. Optional `based_on` overrides the installer version for awareness. Each note has an ID and text, optionally a sender and message that stay together in the prompt. |
+| `self_awareness.py` | cached self-card (it also tells her that the app adds the RIGHT NOW note), curated release notes (none when the running version is unknown), local system and shared-life signals, and delivery tracking for generated replies and greetings (a busy mention judge defers instead of re-offering) |
+| `self_judge.py` | Judges self-awareness questions, capabilities, sensitivity and mentions. One registry lets the planned decision engine use local embeddings as a fallback. Mentions use the whole reply (single language, pair mean or Japanese alone) and a capped set of sentences from both languages scored against each note line. |
 | `cross_tab.py` | what she knows about the user's other tabs (catch-up block, search block) |
 | `recall_policy.py` | tunables for single-rare-term direct recall, follow-up subject carry-over, and multi-scene transcript search |
 | `moment_recall.py` | scene boundaries, recall evidence, cadence and excerpt rendering |
@@ -370,7 +396,7 @@ memory data in an issue, log paste or test fixture.
 | File | Owns |
 |---|---|
 | `memory_sidecar/cm_sidecar.py` | the service on :9870: `/health`, `/save`, `/context`, `/extract` (learning via the selected provider), `/embed` (Qwen3-Embedding-0.6B), `/memories` |
-| `memory_sidecar/transcript_embed_jobs.py` | the single background job slot for transcript embeddings |
+| `memory_sidecar/transcript_embed_jobs.py` | the single background job slot for transcript embeddings, and embedder admission (replies first; a tiny background request may wait for the gap between transcript batches) |
 
 `lib/` is the vendored CharacterMemory engine (GPL-3.0, kept in its own
 process). `seed_index/` is her lore, seeded on first start and re-seeded when
@@ -472,7 +498,7 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
 |---|---|
 | what she says / reply format / a guard or retry | `chat.py` (search the section banners) |
 | what goes into her prompt, and in what order | `chat._ordered_prompt`, `memory.build_prompt_messages` |
-| context window, history budgets and recall | `context_window.py`, `memory.py`, `moment_recall.py`, `transcript_vector_index.py` |
+| context window, history budgets and recall | `context_window.py`, `token_calibration.py`, `memory.py`, `moment_recall.py`, `transcript_vector_index.py` |
 | her personality or speaking rules | `backend/data/personality.default.txt`, `ja_voice.py` |
 | a new setting | reader in `memory.py` (or its own module), route in `api.py`, UI in `App.tsx` + `api.ts`, text in `lang/*.json` |
 | a new model provider | `providers.py`, `llm.py` |
@@ -502,6 +528,17 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
   that provider.
 - **Prompt cache.** Anything that changes every turn belongs in the changing
   part, or it makes every prompt new for the provider.
+- **Self-awareness delivery.** Fit the note immediately before timing in the
+  existing greeting or reply layout. Keep all recall when holding a note for
+  a later turn. A direct self-awareness answer can replace transcript search
+  while keeping long-term memory. Only generated greetings and typed or
+  voice-first replies carry the note. Record offers after the answer is saved.
+  An embedder check in the background marks ordinary announcements as told
+  when the reply mentions them. Use the curated JSON for release highlights
+  on public installs. Fresh keeps a separate pending list and durable ID
+  outcomes in `self_awareness.json`. Developer messages stay in the private
+  record and never appear on the read-only, PC-only status route
+  (`backend/tests/test_self_awareness.py`).
 - **Label sync.** `llm.RIGHT_NOW_LABEL` must equal `chat._RIGHT_NOW_LABEL`
   (`tests/test_prompt_order.py`).
 - **No per-language word lists** for new behaviour: use the model or `meaning.py`.

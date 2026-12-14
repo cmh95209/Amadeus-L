@@ -1142,6 +1142,15 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   color: #596477;
 }
 
+.composer-limit {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  padding-inline: 4px;
+  color: #f5c078;
+  font-size: 13px;
+}
+.composer-limit + .composer-plan { grid-row: 3; }
+
 .composer-plan {
   position: relative;
   grid-column: 1 / -1;
@@ -3401,9 +3410,12 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
     order: -1;
   }
 
+  .composer-limit,
   .composer-plan {
     grid-row: 3;
   }
+
+  .composer-limit + .composer-plan { grid-row: 4; }
 
   .composer .web-toggle {
     justify-self: start;

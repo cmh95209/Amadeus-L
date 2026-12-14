@@ -199,23 +199,36 @@ def chunk_exchanges(items: Iterable[tuple[int, str]], max_tokens: Optional[int] 
     return [(mid, text) for mid, _, text in iter_pieces(items, max_tokens)]
 
 
-def iter_pieces(items: Iterable[tuple[int, str]], max_tokens: Optional[int] = None, *, encoding=None):
-    """Yield (exchange ID, offset within it, text). A zero offset closes it."""
-    limit = max(1, INPUT_CHUNK_TOKENS if max_tokens is None else max_tokens)
-    encoding = window.fresh_encoding(encoding)
+def iter_pieces(items: Iterable[tuple[int, str]], max_tokens: Optional[int] = None, *,
+                encoding=None, piece_budget=None):
+    """Yield (exchange ID, offset within it, text). Rebudget after every saved seed."""
+    max_piece = max(1, INPUT_CHUNK_TOKENS if max_tokens is None else max_tokens)
+
+    def capacity():
+        resolved = piece_budget() if piece_budget else None
+        if resolved is None:
+            return max_piece, window.fresh_encoding(encoding)
+        room, counter = resolved
+        if room <= 0:
+            raise window.PromptTooLarge()
+        return min(max_piece, room), counter
+
     buf = ""
     last_mid = 0
+    limit = None
     for mid, exchange in items:
-        if window.count_text(buf + exchange + "\n", encoding) > limit:
+        if limit is None:
+            limit, counter = capacity()
+        if window.count_text(buf + exchange + "\n", counter) > limit:
             if buf:
                 yield last_mid, 0, buf.rstrip()
-                encoding = window.fresh_encoding(encoding)
+                limit, counter = capacity()
                 buf = ""
             offset = 0
-            while window.count_text(exchange[offset:], encoding) > limit:
-                end = offset + _fitting_prefix(exchange[offset:], limit, encoding)
+            while window.count_text(exchange[offset:], counter) > limit:
+                end = offset + _fitting_prefix(exchange[offset:], limit, counter)
                 yield mid, end, exchange[offset:end]
-                encoding = window.fresh_encoding(encoding)
+                limit, counter = capacity()
                 offset = end
             exchange = exchange[offset:]
         buf += exchange + "\n"

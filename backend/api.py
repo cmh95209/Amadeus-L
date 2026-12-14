@@ -690,7 +690,7 @@ def _web_stream(work, finish, with_aside: bool, job=None):
 # --- Pictures the user attaches (attachments Phase 1, 2026-10-26) --------------
 # POST /attachments uploads on attach (one "card" per file, not sent yet);
 # the send carries their ids ("attachment_ids") on POST /. See attachments.py.
-def _check_attachments_for_send(ids, user_input):
+def _check_attachments_for_send(ids, user_input, conversation_id=None):
     """A reason this send can't go (plain words), or None."""
     if not isinstance(ids, list) or not all(type(i) is int for i in ids):
         return "Bad attachment list."
@@ -708,7 +708,7 @@ def _check_attachments_for_send(ids, user_input):
             return "This video is still being prepared - send it once its card says it is ready."
     if not waiting and not (user_input or "").strip():
         return "Nothing to send."
-    ok, limit = attachments.fits(ids)
+    ok, limit = attachments.fits(ids, conversation_id)
     if not ok:
         if any(r["kind"] == "video" for r in waiting):
             return ("There is no room for this video with what is on her desk. Take something "
@@ -1337,7 +1337,7 @@ def _request_turn(content, conv, *, request_id=None, existing_user_id=None):
             user_input = content.get("user_input", "")
             attachment_ids = content.get("attachment_ids") or None
             if attachment_ids is not None:
-                problem = _check_attachments_for_send(attachment_ids, user_input)
+                problem = _check_attachments_for_send(attachment_ids, user_input, conv)
                 if problem:
                     return jsonify({"message": problem}), 400
             options = {"conversation_id": conv, "client": _request_client(content), "request_id": request_id}
@@ -2393,8 +2393,13 @@ def get_context_budget():
     client = chat._reply_llm()
     configured, default, limits = llm.context_budget_info(client, wait=True)
     builtin = bool(getattr(client, "_amadeus_builtin", False))
+    reserve = context_window.reply_allowance(*context_window.client_options(client))
+    active_cap = llm.usable_prompt_cap(configured, default, limits, reserve)
     return jsonify({"budget": configured, "default": default,
-                    "model_limit": limits.total_or(configured or default),
+                    "reply_reserve": reserve,
+                    "usable_input": context_window.input_ceiling(limits, active_cap, reserve),
+                    "cap_ignored": configured is not None and active_cap != configured,
+                    "model_limit": limits.total_or(active_cap),
                     "model_input_limit": limits.input_limit, "estimated": limits.estimated,
                     "uses_prompt_cap": limits.total is None,
                     "mode": "builtin" if builtin else "custom"})
@@ -2705,10 +2710,15 @@ def set_context_budget():
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or "budget" not in data:
         return jsonify({"message": "Missing 'budget' field"}), 400
-    try:
-        budget = None if data["budget"] is None else int(data["budget"])
-    except (TypeError, ValueError):
-        return jsonify({"message": "'budget' must be a number"}), 400
+    budget = data["budget"]
+    if budget is not None:
+        if type(budget) is not int or not context_window.MIN_TOTAL_CAP <= budget <= context_window.MAX_TOTAL_CAP:
+            return jsonify({"message": "Enter a whole number from 500 to 1,000,000."}), 400
+        client = chat._reply_llm()
+        reserve = context_window.reply_allowance(*context_window.client_options(client))
+        _, _, limits = llm.context_budget_info(client, wait=True)
+        if context_window.input_ceiling(limits, budget, reserve) < llm.MIN_USABLE_INPUT:
+            return jsonify({"message": "Too little input space. Raise the cap or reduce the reply limit."}), 400
     if builtin_llm.active():
         try:
             saved = builtin_llm.save_total_budget(budget)

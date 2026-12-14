@@ -943,10 +943,17 @@ class TestReviewRegressions(VideoStore):
         self.assertEqual(vpart["video_metadata"]["startOffset"], "885s")
         self.assertEqual(vpart["video_metadata"]["endOffset"], "1065s")
 
-        # Non-agentic long video without slice uses fps=0.25 (not 0.5)
+        # A non-agentic 30-minute video costs 99K, beyond the 65K automatic cap.
         seen.clear()
         youtube.write_watch_memory(
             CapLLM(), long_info, capability="gemini_native",
+            model="gemini-2.5-flash", endpoint_kind="vertex",
+        )
+        self.assertFalse(any(p.get("type") == "video_url" for p in seen[0][0]["content"]))
+        # A shorter non-agentic video can still use the low frame rate.
+        seen.clear()
+        youtube.write_watch_memory(
+            CapLLM(), _sample_info(duration=900), capability="gemini_native",
             model="gemini-2.5-flash", endpoint_kind="vertex",
         )
         vpart2 = next(p for p in seen[0][0]["content"] if isinstance(p, dict) and p.get("type") == "video_url")

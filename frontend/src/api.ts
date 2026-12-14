@@ -1289,7 +1289,13 @@ export async function setVoiceRetention(limit: number): Promise<number> {
   return typeof data.limit === "number" ? data.limit : limit;
 }
 
-export const DEFAULT_PROMPT_CAP = 16384;
+// Null draft means untouched. Only an explicitly emptied field selects Automatic.
+export function parsePromptCap(text: string): number | null | undefined {
+  if (text === "") return null;
+  if (!/^[0-9]+$/.test(text)) return undefined;
+  const cap = Number(text);
+  return cap >= 500 && cap <= 1_000_000 ? cap : undefined;
+}
 
 export async function getContextBudget(): Promise<number> {
   const info = await getContextBudgetInfo();
@@ -1299,6 +1305,9 @@ export async function getContextBudget(): Promise<number> {
 export type ContextBudgetInfo = {
   budget: number | null;
   defaultBudget: number;
+  replyReserve: number | null;
+  usableInput: number | null;
+  capIgnored: boolean;
   modelLimit: number | null;
   modelInputLimit: number | null;
   estimated: boolean;
@@ -1307,9 +1316,16 @@ export type ContextBudgetInfo = {
 
 export async function getContextBudgetInfo(): Promise<ContextBudgetInfo> {
   const data = await parseResponse(await fetch(`${API_BASE}/getContextBudget`, { cache: "no-store" }));
+  if (!Number.isSafeInteger(data.default) || data.default <= 0 ||
+      (data.budget !== null && !Number.isSafeInteger(data.budget))) {
+    throw new Error("Could not load the prompt cap.");
+  }
   return {
-    budget: typeof data.budget === "number" ? data.budget : null,
-    defaultBudget: typeof data.default === "number" ? data.default : DEFAULT_PROMPT_CAP,
+    budget: data.budget,
+    defaultBudget: data.default,
+    replyReserve: typeof data.reply_reserve === "number" ? data.reply_reserve : null,
+    usableInput: typeof data.usable_input === "number" ? data.usable_input : null,
+    capIgnored: data.cap_ignored === true,
     modelLimit: typeof data.model_limit === "number" ? data.model_limit : null,
     modelInputLimit: typeof data.model_input_limit === "number" ? data.model_input_limit : null,
     estimated: data.estimated === true,
@@ -1318,6 +1334,9 @@ export async function getContextBudgetInfo(): Promise<ContextBudgetInfo> {
 }
 
 export async function setContextBudget(budget: number | null): Promise<number | null> {
+  if (budget !== null && (!Number.isSafeInteger(budget) || parsePromptCap(String(budget)) !== budget)) {
+    throw new Error("Enter a whole number from 500 to 1,000,000.");
+  }
   const data = await parseResponse(
     await fetch(`${API_BASE}/setContextBudget`, {
       method: "POST",
@@ -1325,7 +1344,8 @@ export async function setContextBudget(budget: number | null): Promise<number | 
       body: JSON.stringify({ budget }),
     })
   );
-  return typeof data.budget === "number" ? data.budget : null;
+  if (data.budget !== budget) throw new Error("Could not save settings");
+  return data.budget;
 }
 
 // ---- Voice language (Settings -> Preferences, 2026-11-21) -------------------

@@ -237,7 +237,12 @@ class RollingSummaryTests(unittest.TestCase):
             for message in (with_picture, with_long_text):
                 enqueue.reset_mock()
                 pressured = window.plan_history([fixed, *draft[:-1], message], draft, 3500)
-                self.assertEqual(pressured.verbatim_message_ids, (current,))
+                # A pending summary uses no wire space. The extra text still fits
+                # beside the second exchange, while the picture displaces it.
+                expected = (current,) if message is with_picture else (*second, current)
+                self.assertEqual(pressured.verbatim_message_ids, expected)
+                self.assertLessEqual(window.REQUEST_FRAMING + sum(
+                    window.message_cost(m) for m in pressured.messages), 3500)
                 displaced = enqueue.call_args.args[1]
                 self.assertEqual((first.cutoff, first.cap), (displaced.cutoff, displaced.cap))
         with patch.dict(store._roll_latest, {draft.summary.key: first}), \

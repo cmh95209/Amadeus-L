@@ -2284,10 +2284,10 @@ def save_context_budget(budget: int | None) -> int | None:
 
 
 def effective_context_budget() -> int:
-    """Rough planning room for attachment previews before a reply is assembled."""
-    import builtin_llm
-    own = builtin_llm.history_budget()
-    return own if own is not None else (load_context_budget() or window.DEFAULT_TOTAL_CAP_LOCAL)
+    """The same usable input as replies, before reserving text for attachments."""
+    import chat
+    import helper_budget
+    return helper_budget.for_client(chat._reply_llm(preview=True)).ceiling
 
 
 # ---------- SAMPLING (per-parameter generation settings) ----------
@@ -2512,6 +2512,13 @@ class _SummarySnapshot:
                         and not any(mid <= self.covers for mid in self.exclude_ids))
         self.checkpoint_target = checkpoint_target
 
+    def read_only(self):
+        """Hold-on lines can read the same snapshot without enqueuing work."""
+        from copy import copy
+        snapshot = copy(self)
+        snapshot.schedule = False
+        return snapshot
+
     def batch_cutoff(self, targets, cutoff, headroom_cutoff):
         # A saved summary establishes the first exchange we still need verbatim.
         covered = bisect_right(targets, self.covers) if self.visible else 0
@@ -2656,14 +2663,18 @@ def _clip_summary(text, cap, *, encoding=None, tail=False, prefix="", complete_o
     if not complete_only and fits(text):
         return text
     boundaries = [match.end() for match in _SENTENCE_END.finditer(text)]
-    if tail:
-        for start in boundaries:
-            candidate = text[start:].strip()
-            if candidate and fits(candidate):
-                return candidate
-    for end in reversed(boundaries):
-        if fits(text[:end]):
-            return text[:end].strip()
+    # Search longest-first by length, checking only whole sentences.
+    lo, hi, best = 0, len(boundaries), ""
+    while lo < hi:
+        mid = (lo + hi) // 2
+        candidate = text[boundaries[~mid]:].strip() if tail else text[:boundaries[mid]]
+        if fits(candidate):
+            best = candidate.strip()
+            lo = mid + 1
+        else:
+            hi = mid
+    if best:
+        return best
     if tail:
         # Raw dialogue fallback also has line boundaries.
         return next((line for line in reversed(text.splitlines()) if fits(line)), "")
@@ -2852,10 +2863,13 @@ def _run_summary_burst(key, job, local, quota, provider_key):
         summary_policy.MIN_CHUNK_TOKENS, int(job.budget * summary_policy.CHUNK_BUDGET_SHARE)))
     if _summary_merger is None or not getattr(_summary_merger, "_amadeus_live_merger", False):
         limit = summary_policy.INPUT_CHUNK_TOKENS  # no provider input constraint for offline folds
-    for index, (mid, offset, chunk) in enumerate(
-            summary_policy.iter_pieces(exchanges, limit, encoding=job.encoding)):
-        if quota is not None and index >= quota:
-            return False
+    # The seed grows after every merge. Ask the active helper for the room
+    # left before cutting the next piece, preserving character offsets on resume.
+    size = getattr(_summary_merger, "__dict__", {}).get("piece_budget")
+    pieces = summary_policy.iter_pieces(
+        exchanges, limit, encoding=job.encoding,
+        piece_budget=(lambda: size(progress.text, job.cap)) if size else None)
+    for index, (mid, offset, chunk) in enumerate(pieces):
         text = merge(progress.text, chunk)
         done = mid == job.cutoff and not offset
         progress = _SummaryProgress(
@@ -2870,6 +2884,8 @@ def _run_summary_burst(key, job, local, quota, provider_key):
         _save_summary_work(key, job, progress, publish=done or publish, done=done)
         if done:
             return True
+        if quota is not None and index + 1 >= quota:
+            return False
     _save_summary_work(key, job, progress, publish=True, done=True)
     return True
 
@@ -2962,6 +2978,10 @@ def _drain_roll_queue():
             # timeout. Chat mutations can already have removed this job.
             if local:
                 retry = debounce
+        except window.PromptTooLarge:
+            # This exact seed cannot fit. Keep durable progress for replanning
+            # without retrying it on a timer or pausing unrelated conversations.
+            print("[Amadeus] Rolling summary needs more helper input room. Progress kept.")
         except Exception as exc:
             if provider_key is not None:
                 permanent, cooldown = summary_policy.record_error(exc, provider_key)
@@ -3996,9 +4016,8 @@ def attachments_where(where: str, params) -> list:
     return [attachment_row(r) for r in rows]
 
 
-# Pictures cost her model about this many pieces each (Phase 0: ~250-520 on
-# Gemma 4 with -ub 512; cloud models are similar or less).
-PICTURE_TOKENS = 500
+# Keep picture admission and the final prompt on the same accounting.
+PICTURE_TOKENS = window.IMAGE_TOKENS
 
 
 def prompt_attachments(conversation_id=None) -> list:
@@ -4017,11 +4036,14 @@ def picture_reserve_tokens(conversation_id=None) -> int:
     none)."""
     try:
         import attachments   # late import: attachments imports this module
+        docs = attachments.prompt_documents(conversation_id)
+        videos = attachments.prompt_videos(conversation_id)
+        newest = latest_user_message_id(videos[0]["conversation_id"]) if videos else None
+        encoding = attachments.prompt_encoding() if docs or videos else None
         return (PICTURE_TOKENS * len(attachments.prompt_pictures(conversation_id))
-                + sum(int(d.get("read_tokens") or 0)
-                      for d in attachments.prompt_documents(conversation_id))
-                + sum(int(v.get("tokens") or 0)
-                      for v in attachments.prompt_videos(conversation_id))
+                + sum(attachments._cost(d, encoding) for d in docs)
+                + sum(attachments._cost(v, encoding, fresh=v.get("message_id") == newest or
+                                        not v.get("on_desk")) for v in videos)
                 + attachments.prompt_close_tokens(conversation_id))
     except Exception:
         return 0
@@ -5295,6 +5317,16 @@ def get_message_voice(message_id: int) -> tuple[str | None, str | None]:
     if row is None or row[0] != "assistant":
         return None, None
     return (row[1] or "").strip() or None, row[2]
+
+
+def translation_context(message_id: int):
+    """Only dialogue before this particular reply, even after a tab switch."""
+    with closing(_connect_db()) as conn:
+        row = conn.execute("SELECT conversation_id FROM messages WHERE id = ? AND role = 'assistant'",
+                           (message_id,)).fetchone()
+    if not row:
+        return []
+    return build_prompt_messages(conversation_id=row[0], answering_id=message_id - 1, proactive=True)
 
 
 def get_message_japanese(message_id: int) -> str | None:

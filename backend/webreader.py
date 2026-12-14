@@ -48,6 +48,7 @@ FETCH_TIMEOUT = 6        # seconds, one page download
 MIN_FETCH_TIMEOUT = 0.5
 READER_RESERVE_CLOUD = 3  # seconds reserved for notes after opening search pages
 READER_RESERVE_LOCAL = 5
+MIN_READER_CHARS = 200  # minimum useful excerpt after helper budget checks
 MIN_READER_TIMEOUT = 1.0
 LINK_READER_WAIT_FLOOR = 0.5
 SEARCH_PREVIEWS_ENABLED = True
@@ -495,12 +496,27 @@ def read_pages(question, query, pages, reader, deadline, today, page_chars,
         start = time.monotonic()
         if not links and not has_reader_time(deadline):
             return None, "late", 0.0
-        if links and not terms(question):
-            excerpt = spread_chunks(p["text"], page_chars)
-        else:
-            excerpt = best_chunks(p["text"], query, page_chars, question, today_first=today_first)
         system = link_reader_rules(today, question) if links else None
-        msgs = reader_messages(question, query, p, excerpt, today, system=system)
+
+        def request(chars):
+            if links and not terms(question):
+                excerpt = spread_chunks(p["text"], chars)
+            else:
+                excerpt = best_chunks(p["text"], query, chars, question, today_first=today_first)
+            return reader_messages(question, query, p, excerpt, today, system=system)
+
+        msgs = request(page_chars)
+        size = getattr(reader, "input_budget", None)
+        if size:
+            budget = size()
+            chars = page_chars
+            # Reselect the most useful passages at the smaller size, retaining
+            # the data delimiters. Never send a partial instruction or URL.
+            while not budget.fits(msgs):
+                chars //= 2
+                if chars < MIN_READER_CHARS:
+                    return None, "failed", time.monotonic() - start
+                msgs = request(chars)
         remaining = _remaining(deadline)
         if (local or not links) and remaining < MIN_READER_TIMEOUT:
             return None, "late", 0.0

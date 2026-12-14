@@ -199,8 +199,10 @@ class StoreTests(DocStore):
         doc = self.doc(LONG, "thesis.txt")
         attachments.claim([doc["id"]], self.user_msg("read"), 1)
         d = attachments.get(doc["id"])
-        self.assertEqual(attachments.room_tokens(1), before - d["read_tokens"])
-        self.assertEqual(store.picture_reserve_tokens(1), d["read_tokens"])
+        import context_window
+        cost = context_window.message_cost({"role": "user", "content": attachments.document_block(d)})
+        self.assertEqual(attachments.room_tokens(1), before - cost)
+        self.assertEqual(store.picture_reserve_tokens(1), cost)
         self.assertFalse(attachments.fits([self.doc(LONG, "more.txt")["id"]], 1)[0]
                          and attachments.room_tokens(1, waiting=False) < attachments.DOC_MIN_TOKENS)
 

@@ -646,7 +646,10 @@ class TouchReactionTests(_Base):
                 self.assertEqual(response.json["japanese"], spoken)
                 self.assertIn("speech_id", response.json)
                 fake.invoke.assert_called_once()
-                lookup.assert_called_once_with(self.tab_a)
+                lookup.assert_called_once()
+                self.assertEqual(lookup.call_args.args, (self.tab_a,))
+                self.assertEqual(lookup.call_args.kwargs["max_chars"], 3600)
+                self.assertTrue(lookup.call_args.kwargs["visible_message_ids"])
                 prompt = self.prompt_text(fake)
                 for fact in ("ALPHA-USER-LINE", "patted your head (4 taps over 620 ms).",
                              "\nEarlier interruption: 3 taps while you were speaking.",
@@ -735,7 +738,7 @@ class TouchReactionTests(_Base):
         fake.invoke = Mock(wraps=fake.invoke)
         late_context = "Memory that arrived too late."
 
-        def slow_sidecar(conversation_id):
+        def slow_sidecar(conversation_id, **kwargs):
             self.assertEqual(conversation_id, self.tab_a)
             time.sleep(0.4)
             return {"role": "system", "content": late_context}
@@ -743,7 +746,10 @@ class TouchReactionTests(_Base):
         with self.patched(fake), patch.object(self.chat.display_lang, "get", return_value="en"), \
                 patch.object(self.chat.cm_bridge, "fetch_memory_block", side_effect=slow_sidecar) as lookup:
             response = self.post()
-        lookup.assert_called_once_with(self.tab_a)
+        lookup.assert_called_once()
+        self.assertEqual(lookup.call_args.args, (self.tab_a,))
+        self.assertEqual(lookup.call_args.kwargs["max_chars"], 3600)
+        self.assertTrue(lookup.call_args.kwargs["visible_message_ids"])
         self.assertEqual(response.status_code, 200, response.json)
         self.assertEqual(response.json["response"], "That tickles.")
         fake.invoke.assert_called_once()

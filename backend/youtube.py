@@ -1533,6 +1533,54 @@ def _text_of_reply(reply) -> str:
     return str(content or "").strip()
 
 
+def watch_messages(parts, budget):
+    """Keep timing labels paired with frames. Never send an oversized helper request."""
+    def request(items):
+        return [{"role": "user", "content": items}]
+
+    if budget.fits(request(parts)):
+        return request(parts)
+    kept = [parts[0]]  # the instruction is mandatory
+    frames = []
+    optional = []
+    for i, part in enumerate(parts[1:], 1):
+        if part["type"] == "video_url":
+            kept.append(part)
+        elif part["type"] == "image_url":
+            frames.append((parts[i - 1], part))
+        elif i + 1 < len(parts) and parts[i + 1]["type"] == "image_url":
+            continue
+        elif i == 1 and part["text"].startswith("("):
+            kept.append(part)  # modality disclaimer
+        else:
+            optional.append(part)
+
+    # Allow a transcript excerpt before using the balance for evenly spaced stills.
+    room = budget.ceiling - budget.cost(request(kept))
+    if room < 0:
+        raise context_window.PromptTooLarge()
+    reserve = min(room // 3, 512) if optional else 0
+    for n in range(len(frames), 0, -1):
+        selected = [p for k in range(n) for p in frames[round(
+            (len(frames) - 1) * k / max(1, n - 1))]]
+        if budget.cost(request(kept + selected)) <= budget.ceiling - reserve:
+            kept.extend(selected)
+            break
+    else:
+        if frames:
+            kept.append({"type": "text", "text": "(No frames fit. Do not invent visual details.)"})
+
+    # The transcript or speech is more useful than the chapter list.
+    for part in reversed(optional):
+        room = budget.ceiling - budget.cost(request(kept)) - context_window.MESSAGE_FRAMING
+        excerpt = budget.clip(part["text"], room)
+        if excerpt:
+            kept.append({"type": "text", "text": excerpt})
+    if not budget.fits(request(kept)) or len(kept) == 1:
+        raise context_window.PromptTooLarge()
+    return request(kept)
+
+
 def write_watch_memory(
     llm,
     info: dict[str, Any],
@@ -1564,7 +1612,11 @@ def write_watch_memory(
         if b > a:
             slice_range = (round(a, 2), round(b, 2))
 
-    budget_tokens = watch_memory_budget(duration, ceiling, local=local)
+    import helper_budget
+    llm, budget = helper_budget.short_call(llm)
+    if ceiling is not None:
+        budget = helper_budget.Budget(min(ceiling, budget.ceiling), budget.encoding)
+    budget_tokens = watch_memory_budget(duration, budget.ceiling, local=local)
     target_words = max(180, min(1400, int(budget_tokens * 0.55)))
 
     prompt_text = WATCH_MEMORY_PROMPT.format(
@@ -1607,13 +1659,21 @@ def write_watch_memory(
             media_resolution="low",
             processing_mode=processing_mode,
         ))
-    elif capability == "lightweight_vision" and stills:
+    elif (capability == "openrouter_native" and is_native_playable(info)
+          and 0 < duration <= SHORT_DIRECT_MAX_SECONDS):
+        # OpenRouter gets the complete URL, so count the complete duration.
+        parts.append(context_window.RenderedVideo(
+            url, duration, tokens_per_second=context_window.GEMINI_LOW_RES_TOKENS_PER_SECOND,
+        ))
+    if len(parts) > 1 and not budget.fits([{"role": "user", "content": parts}]):
+        parts.pop()  # a native video cannot fit, use the text or previews instead
+    if len(parts) == 1 and stills and capability != "lightweight_text":
         parts.append({"type": "text", "text": "(You only have preview stills and transcript — do NOT invent music or unseen motion.)"})
         for st in stills[: (STORYBOARD_MAX_STILLS_LOCAL if local else STORYBOARD_MAX_STILLS)]:
             if st.get("data_url"):
                 parts.append({"type": "text", "text": f"[{format_timestamp(st.get('t'))}]"})
                 parts.append(context_window.RenderedVideoFrame(st["data_url"]))
-    else:
+    elif len(parts) == 1:
         parts.append({"type": "text", "text": "(You only have metadata and transcript — do NOT invent visuals or audio.)"})
 
     chapters = info.get("chapters") or []
@@ -1632,11 +1692,8 @@ def write_watch_memory(
         parts.append({"type": "text", "text": "Description:\n" + info["description"][:2000]})
 
     with call_log.tag("video_watch_memory"):
-        reply = llm.invoke([{"role": "user", "content": parts}])
-    text = _text_of_reply(reply)
-    # Trim safely to ~4.5 chars/token max if model rambled far past budget
-    max_chars = int(budget_tokens * 4.5)
-    return text[:max_chars].strip()
+        reply = llm.invoke(watch_messages(parts, budget))
+    return budget.clip(_text_of_reply(reply), budget_tokens).strip()
 
 
 # ---------- Optional yt-dlp Video Download Mode -----------------------------

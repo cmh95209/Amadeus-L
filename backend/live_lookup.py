@@ -143,6 +143,18 @@ def _before_tail(content: str, note: str, tail: str) -> str:
     return content + "\n\n" + note
 
 
+def add_note_text(message, note, tail=None):
+    """Keep the final language reminder and optional versions in sync."""
+    if tail is None:
+        import reply_lang
+        tail = reply_lang.tail_line()
+    out = {**message, "content": _before_tail(message["content"], note, tail)}
+    if "_window_bases" in message:
+        out["_window_bases"] = tuple(_before_tail(text, note, tail)
+                                     for text in message["_window_bases"])
+    return out
+
+
 def add_turn_note(convo, right_now_label: str, note: str = None, tail: str = None) -> list:
     """The prompt with a note (TURN_NOTE by default) added for this turn:
     into the RIGHT NOW note when the prompt ends with one, else at the end
@@ -164,7 +176,7 @@ def add_turn_note(convo, right_now_label: str, note: str = None, tail: str = Non
     content = last.get("content")
     if last.get("role") == "system" and isinstance(content, str) \
             and content.startswith(right_now_label):
-        out[-1] = {**last, "content": _before_tail(content, note, tail)}
+        out[-1] = add_note_text(last, note, tail)
         return out
     for i in range(len(out) - 1, -1, -1):
         if out[i].get("role") != "user":

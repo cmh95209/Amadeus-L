@@ -72,10 +72,11 @@ ROLLOVER_TAIL_TOKENS = 8192
 # Maximum simultaneous live caches kept per backend process (oldest evicted).
 MAX_ACTIVE_CACHES = 3
 
-# Only interactive conversation jobs may create or extend explicit caches.
+# Greetings can reuse a matching prefix but may lack the reply's web tools.
+# Only replies may create or extend explicit caches.
 # Background/one-off jobs (summary, trust_feelings, attach_reaction, etc.)
 # must never pay cache-creation cost or evict the active reply cache.
-WARM_JOBS = frozenset({"reply", "greeting"})
+WARM_JOBS = frozenset({"reply"})
 
 # HTTP timeouts for control-plane cache calls (never block foreground chat).
 CREATE_TIMEOUT_S = 30.0
@@ -1204,13 +1205,14 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
     # Top up TTL in the background when nearing expiry (no recreation fee).
     remaining_ttl = entry.expire_at - time.monotonic()
     if remaining_ttl < REFRESH_WINDOW_S:
-        _schedule_refresh_ttl(entry)
+        if call_log.current_job() in WARM_JOBS:
+            _schedule_refresh_ttl(entry)
 
     # If the uncached complete-exchange tail has grown large, roll forward in
     # the background and delete this entry once the new cache is ready.
     # Never roll forward on a turn carrying a one-turn video_url payload.
     split_idx = _cacheable_split_index(prep["merged_contents"])
-    if split_idx > entry.prefix_len and not has_video_url(messages):
+    if call_log.current_job() in WARM_JOBS and split_idx > entry.prefix_len and not has_video_url(messages):
         uncached_history = prep["merged_contents"][entry.prefix_len:split_idx]
         if _estimate_tokens_obj(uncached_history) >= ROLLOVER_TAIL_TOKENS:
             _schedule_create_cache(

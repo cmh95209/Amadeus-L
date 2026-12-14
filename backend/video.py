@@ -43,7 +43,7 @@ from pathlib import Path
 
 import attachments
 import chatgpt_llm
-from context_window import RenderedVideo, RenderedVideoFrame
+from context_window import RenderedVideo, RenderedVideoFrame, VIDEO_FRAME_TOKENS
 import memory as store
 import transcribe
 from runtime_paths import recorded_tool
@@ -61,7 +61,7 @@ MAX_SECONDS = 10 * 60                  # V4a
 PIECE_MAX = 8 * 1024 * 1024            # one upload piece
 FRAME_COUNT = 16
 FRAME_SIDE = 768                       # longest side of a frame she sees
-FRAME_TOKENS = 150                     # Phase 0: ~128-152 pieces per 768 px frame
+FRAME_TOKENS = VIDEO_FRAME_TOKENS       # provisional cost until the actual mode is known
 SPEECH_TOKENS_PER_MIN = 300            # Phase 0: ~300 pieces per minute of speech
 CARD_SIDE = 768
 WATCH_SHORT_SIDE = 720
@@ -1195,7 +1195,7 @@ def _rendered_video(url: str, duration: float) -> RenderedVideo:
     return RenderedVideo(url, duration)
 
 
-def video_block(row, mode: str, note: str = "", *, fresh: bool = True) -> list:
+def video_block(row, mode: str, note: str = "", *, fresh: bool = True, estimate=False) -> list:
     """The video as her reply call gets it (message parts).
 
     On desk turns (`fresh=False`), once Companion Watch Memory (`NOTES_DONE`)
@@ -1220,13 +1220,14 @@ def video_block(row, mode: str, note: str = "", *, fresh: bool = True) -> list:
             parts.append({"type": "text", "text": f"[End of video {number}]"})
             return parts
     if mode == WATCH:
-        url = _file_url(meta["cloud"]["file"], "video/mp4", keep=False)
+        # Cost the exact same parts without reading or base64-encoding the video.
+        url = "estimate" if estimate else _file_url(meta["cloud"]["file"], "video/mp4", keep=False)
         if url:
             parts.append(_rendered_video(url, float(meta.get("duration") or 0)))
     elif mode == FRAMES:
         stills = []
         for f in meta.get("frames") or []:
-            url = _file_url(f["file"], "image/jpeg")
+            url = "estimate" if estimate else _file_url(f["file"], "image/jpeg")
             if url:
                 stills += [{"type": "text", "text": f"[{stamp(f['t'], meta.get('gif'))}]"},
                            RenderedVideoFrame(url)]
@@ -1293,7 +1294,7 @@ def write_caption(llm, row, see=True) -> str:
         url = _file_url(f["file"], "image/jpeg")
         if url:
             parts += [{"type": "text", "text": f"[{stamp(f['t'], meta.get('gif'))}]"},
-                      {"type": "image_url", "image_url": {"url": url}}]
+                      RenderedVideoFrame(url)]
     speech = meta.get("speech") or {}
     said = speech_text(speech.get("segments") or []) if speech.get("state") == "done" else ""
     if said:
@@ -1301,7 +1302,10 @@ def write_caption(llm, row, see=True) -> str:
                                               + said[:CAPTION_SPEECH_CHARS]})
     if len(parts) == 1:
         return ""
-    reply = llm.invoke([{"role": "user", "content": parts}])
+    import helper_budget
+    import youtube
+    llm, budget = helper_budget.short_call(llm)
+    reply = llm.invoke(youtube.watch_messages(parts, budget))
     text = reply.content if isinstance(reply.content, str) else attachments._text(reply.content)
     text = re.sub(r"<[^>]*>", " ", text or "")
     text = re.sub(r"\s+", " ", text).strip().strip('"').strip()
@@ -1479,19 +1483,23 @@ def write_watch_notes(llm, row, see=None) -> bool:
         see = attachments.can_see_pictures()
     duration = float(meta.get("duration") or 0.0)
     name = row.get("name") or "video"
-    is_local = bool(getattr(llm, "_amadeus_builtin", False)) or not attachments._cloud_brain()
-    budget_tokens = youtube.watch_memory_budget(duration, store.effective_context_budget(), local=is_local)
+    import helper_budget
+    import llm as llm_module
+    import reply_jobs
+    is_local = bool(getattr(llm, "_amadeus_builtin", False)) or llm_module.is_local_server(llm)
+    google = gemini_cache.is_google_client(llm)
+    llm, budget = helper_budget.short_call(llm)
+    budget_tokens = youtube.watch_memory_budget(duration, budget.ceiling, local=is_local)
     speech_done = (meta.get("speech") or {}).get("state") == "done"
 
     # Single-pass native Watch Memory on Google Vertex / Gemini when _cloud.mp4 exists
     cloud_rel = (meta.get("cloud") or {}).get("file")
     if (see is not False and not meta.get("gif") and cloud_rel
-            and os.path.isfile(_full(cloud_rel)) and gemini_cache.is_google_client(llm)):
+            and os.path.isfile(_full(cloud_rel)) and google):
         if attachments.get(row["id"]) is None:
             return False
         cloud_url = _file_url(cloud_rel, "video/mp4", keep=False)
         if cloud_url:
-            import reply_jobs
             target_words = max(160, min(1400, int(budget_tokens * 0.55)))
             parts = [
                 {"type": "text", "text": NATIVE_WATCH_MEMORY_PROMPT.format(
@@ -1510,20 +1518,21 @@ def write_watch_notes(llm, row, see=None) -> bool:
             mem_text = ""
             try:
                 with call_log.tag("video_watch_memory"):
-                    reply = llm.invoke([{"role": "user", "content": parts}])
+                    reply = llm.invoke(youtube.watch_messages(parts, budget))
                 mem_text = (reply.content if isinstance(reply.content, str)
                             else attachments._text(reply.content)).strip()
-            except reply_jobs.Cancelled:
+            except (reply_jobs.Cancelled, reply_jobs.Deadline):
                 raise
             except Exception as exc:
                 print(f"[Amadeus] Video #{row['id']}: native single-pass watch memory failed "
                       f"({type(exc).__name__}); falling back to stretch notes.")
             if mem_text:
+                mem_text = budget.clip(mem_text, budget_tokens)
                 data = {
                     "total": 1,
-                    "memory": mem_text[:int(budget_tokens * 4.5)],
+                    "memory": mem_text,
                     "stretches": [{"from": 0.0, "to": round(duration, 2),
-                                   "note": mem_text[:int(budget_tokens * 4.5)]}],
+                                   "note": mem_text}],
                 }
                 _save_watch_notes(row, data)
                 if attachments.get(row["id"]) is None:
@@ -1533,11 +1542,13 @@ def write_watch_notes(llm, row, see=None) -> bool:
                 if duration > 60:
                     try:
                         with call_log.tag("video_watch_memory"):
-                            text = attachments._clean_note(llm.invoke([{"role": "user", "content": (
-                                NOTES_CAPTION_PROMPT + f'\n\nWatch notes on the video "{name}":\n'
-                                + notes_lines(data)[:6000])}]))
+                            text = attachments._clean_note(llm.invoke(budget.text_request(
+                                NOTES_CAPTION_PROMPT + f'\n\nWatch notes on the video "{name}":\n',
+                                notes_lines(data))))
                         if text:
                             attachments.save_caption(row["id"], text[:200])
+                    except (reply_jobs.Cancelled, reply_jobs.Deadline):
+                        raise
                     except Exception as exc:
                         print(f"[Amadeus] Video #{row['id']}: caption from notes failed:", repr(exc))
                 return True
@@ -1558,7 +1569,7 @@ def write_watch_notes(llm, row, see=None) -> bool:
                 url = _file_url(f["file"], "image/jpeg", keep=False)
                 if url:
                     parts += [{"type": "text", "text": f"[{stamp(f['t'], meta.get('gif'))}]"},
-                              {"type": "image_url", "image_url": {"url": url}}]
+                              RenderedVideoFrame(url)]
         else:
             parts.append({"type": "text", "text": "(You can't see pictures: only what is said.)"})
         said = speech_text(speech_between(meta, a, b))
@@ -1566,7 +1577,7 @@ def write_watch_notes(llm, row, see=None) -> bool:
             "What is said then (speech recognition - it can mishear):\n" + said if said
             else "(Nobody speaks then.)" if speech_done else "(No speech written down.)")})
         with call_log.tag("video_watch_memory"):
-            note = attachments._clean_note(llm.invoke([{"role": "user", "content": parts}]))
+            note = attachments._clean_note(llm.invoke(youtube.watch_messages(parts, budget)))
         done.append({"from": a, "to": b, "note": note})
         _save_watch_notes(row, data)
     if attachments.get(row["id"]) is None:
@@ -1576,10 +1587,13 @@ def write_watch_notes(llm, row, see=None) -> bool:
     if len(spans) > 2:     # over a minute: four stills said too little
         try:
             with call_log.tag("video_watch_memory"):
-                text = attachments._clean_note(llm.invoke([{"role": "user", "content": (
-                    NOTES_CAPTION_PROMPT + f'\n\nWatch notes on the video "{name}":\n' + notes_lines(data))}]))
+                text = attachments._clean_note(llm.invoke(budget.text_request(
+                    NOTES_CAPTION_PROMPT + f'\n\nWatch notes on the video "{name}":\n',
+                    notes_lines(data))))
             if text:
                 attachments.save_caption(row["id"], text[:200])
+        except (reply_jobs.Cancelled, reply_jobs.Deadline):
+            raise
         except Exception as exc:
             print(f"[Amadeus] Video #{row['id']}: caption from notes failed:", repr(exc))
     return True

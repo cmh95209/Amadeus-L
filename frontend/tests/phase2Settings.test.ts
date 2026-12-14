@@ -6,12 +6,26 @@ import {
   setHelperSettings,
   testHelperServer,
 } from "../src/api";
+import { parsePromptCap, setContextBudget, getContextBudgetInfo } from "../src/api";
 import { pickSuggestedHelperModel } from "../src/components/HelperModelSettings";
 
 const originalFetch = globalThis.fetch;
 
 async function run() {
   try {
+    assert.equal(parsePromptCap(""), null);
+    assert.equal(parsePromptCap("12345"), 12345);
+    for (const text of [" ", "-", "12e", "1e4", "12000.5", "499", "1000001"])
+      assert.equal(parsePromptCap(text), undefined);
+    let writes = 0;
+    globalThis.fetch = (async (_input, opts) => {
+      if (opts?.method === "POST") writes++;
+      return new Response("{}");
+    }) as typeof fetch;
+    await assert.rejects(getContextBudgetInfo());
+    await assert.rejects(setContextBudget(NaN));
+    assert.equal(writes, 0);
+
     // 1. GET /llm/google/tier
     let lastUrl = "";
     globalThis.fetch = (async (input: RequestInfo | URL) => {

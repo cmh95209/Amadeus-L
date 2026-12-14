@@ -3,6 +3,7 @@ import builtin_llm
 import chatgpt_llm
 import providers
 import context_window
+import helper_budget
 from llm import get_llm, reset_llm, maybe_strip_rejected_params
 import llm as _llm_module
 from pydantic import BaseModel, Field, PrivateAttr
@@ -813,7 +814,8 @@ def take_turn_sources() -> list:
     return sources
 
 
-def _queue_youtube_watch_memory(lookup_id, info, *, stills=None, slice_range=None, start_s=None) -> bool:
+def _queue_youtube_watch_memory(lookup_id, info, *, stills=None, slice_range=None, start_s=None,
+                                lightweight=False) -> bool:
     """Queue a post-turn YouTube Watch Memory job on `_turn`; launched ONLY
     after Turn 1 completes and `store.set_message_sources` / `link_lookups`
     succeeds."""
@@ -828,6 +830,7 @@ def _queue_youtube_watch_memory(lookup_id, info, *, stills=None, slice_range=Non
         "lookup_id": int(lookup_id),
         "info": info,
         "stills": stills,
+        "lightweight": lightweight,
         "slice_range": slice_range,
         "start_s": start_s,
     })
@@ -849,6 +852,7 @@ def _flush_youtube_watch_memory() -> int:
             item["lookup_id"],
             item["info"],
             stills=item.get("stills"),
+            lightweight=item.get("lightweight", False),
             slice_range=item.get("slice_range"),
             start_s=item.get("start_s"),
         ):
@@ -1016,6 +1020,8 @@ def _reader_call(pin_slot, max_tokens=READER_MAX_TOKENS):
             reply = _invoke_reply_model(client.bind(**kwargs), messages)
         content = reply.content if isinstance(reply.content, str) else str(reply.content or "")
         return _strip_thinking(re.sub(r"(?is)<think>.*?</think>", "", content))
+    # Each page gets its own tokenizer deadline, including parallel reader calls.
+    call.input_budget = lambda: helper_budget.for_client(client, output_tokens=max_tokens)
     return call
 
 
@@ -1065,7 +1071,7 @@ def _read_results(query: str, results: list, source: dict, *, plan=None, deadlin
     if mode == "quick":
         reserve = 0
     question = getattr(_turn, "question", "") or ""
-    page_chars = webfetch.char_budget(store.text_context_budget())   # minus her pictures
+    page_chars = webfetch.char_budget(store.text_context_budget(_lookup_conversation()))   # minus her pictures
     state = bool(getattr(_turn, "state_question", False))
     prefer = (lambda p: webdates.covers_today(p.get("text", ""))) if state else None
     tries = (webreader.MAX_TRIES - (0 if state else webreader.STATE_TRY_BONUS)
@@ -1128,7 +1134,7 @@ def _read_results(query: str, results: list, source: dict, *, plan=None, deadlin
                         p["status"] = "failed"
                 else:
                     webreader.read_pages(question, query, fetched, reader, deadline, today,
-                                         min(page_chars, SEARCH_READER_CHARS), parallel=parallel,
+                                         SEARCH_READER_CHARS, parallel=parallel,
                                          progress=_progress, today_first=state, local=local)
         reply_jobs.check_cancelled()
         if cards:
@@ -1218,7 +1224,8 @@ def _snapshot_aside_context(context):
     messages = [dict(message) for message in context]
     if isinstance(context, context_window.HistoryDraft):
         return context_window.HistoryDraft(
-            context.conversation_id, messages, summary=None,
+            context.conversation_id, messages,
+            summary=context.summary.read_only() if hasattr(context.summary, "read_only") else None,
             recall_excluded_ids=context.recall_excluded_ids,
             proactive=context.proactive, now=context.now,
         )
@@ -1713,11 +1720,11 @@ def _read_link_pages(question, pages, deadline) -> str:
     """Notes (reader mode) or best paragraphs (quick mode) for the opened
     pages -> the mode used. Fills each page's "notes" / "excerpt"."""
     mode, parallel, pin, local = web_reading_plan()
-    page_chars = min(webfetch.char_budget(store.text_context_budget()), LINK_PAGE_CHARS)
+    page_chars = min(webfetch.char_budget(store.text_context_budget(_lookup_conversation())), LINK_PAGE_CHARS)
     if mode == "reader":
         today = datetime.now().strftime("%Y-%m-%d")
         webreader.read_pages(question, "", pages, _reader_call(pin, LINK_READER_MAX_TOKENS),
-                             deadline, today, page_chars, parallel=parallel,
+                             deadline, today, LINK_PAGE_CHARS, parallel=parallel,
                              progress=_progress, links=True, local=local)
     share = max(1500, page_chars // max(1, len(pages)))
     for p in pages:
@@ -1886,6 +1893,7 @@ def _schedule_youtube_watch_memory(
     stills=None,
     slice_range=None,
     start_s=None,
+    lightweight=False,
 ) -> bool:
     """Write Companion Watch Memory for a YouTube lookup in the background after
     Turn 1 commits, deriving capability/local/model from the actual helper LLM
@@ -1925,7 +1933,10 @@ def _schedule_youtube_watch_memory(
                 can_see=mem_see,
                 openrouter_video=mem_or_video,
             )
-            if mem_cap in ("gemini_native", "openrouter_native") and not youtube.is_native_playable(info):
+            # Respect both the initiating turn and a stricter preference selected since then.
+            if (mem_cap in ("gemini_native", "openrouter_native")
+                    and (lightweight or youtube.load_mode() == "lightweight"
+                         or not youtube.is_native_playable(info))):
                 mem_cap = "lightweight_vision" if mem_see is not False else "lightweight_text"
             worker_stills = stills
             if mem_cap == "lightweight_vision" and not worker_stills and info.get("storyboard_spec"):
@@ -1940,7 +1951,6 @@ def _schedule_youtube_watch_memory(
                 info,
                 capability=mem_cap,
                 stills=worker_stills,
-                ceiling=store.effective_context_budget(),
                 local=mem_local,
                 model=mem_model,
                 slice_range=slice_range,
@@ -2203,6 +2213,7 @@ def _read_user_links(message) -> str:
                     lid,
                     info,
                     stills=stills,
+                    lightweight=video_mode == "lightweight",
                     slice_range=payload.get("slice_range"),
                     start_s=start_s,
                 )
@@ -2914,6 +2925,53 @@ def _unpark_links(text: str, parked) -> str:
     return text
 
 
+def _translate_sections(client, text, render, *, timeout=None, background=False):
+    """Keep a complete source. Split only at the receiving model's limits."""
+    client, budget = helper_budget.short_call(client)
+    core, options = context_window._binding(client)
+    output = context_window.reply_allowance(core, options)
+    room = min(output, budget.ceiling - budget.cost(render("")) - helper_budget.JOIN_MARGIN)
+    chunks = []
+    for part in budget.pieces(text, room):
+        if not part.strip():
+            continue
+        messages = render(part)
+        if not budget.fits(messages):
+            raise context_window.PromptTooLarge()
+        if background:
+            reply = client.invoke(messages)
+        elif timeout is None:
+            reply = _invoke_reply_model(client, messages)
+        else:
+            reply = _invoke_reply_model(client, messages, single_request=timeout)
+        reason = (getattr(reply, "response_metadata", None) or {}).get("finish_reason")
+        if reason in ("length", "max_tokens"):
+            raise ValueError("Translation stopped before the complete source was covered")
+        result = _strip_thinking(str(reply.content or "")).strip()
+        if not result:
+            raise ValueError("Empty translation section")
+        chunks.append(result)
+    return "\n".join(chunks)
+
+
+def _repair_translation(llm, source, *, japanese):
+    if japanese:
+        instructions = (
+            "Translate the following into natural spoken Japanese, in the voice of Amadeus "
+            "(a sharp, confident scientist who speaks casually to close friends). "
+            "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
+        )
+    else:
+        instructions = (
+            f"Translate the following Japanese into natural spoken {_display_name()}{_script_hint()}. "
+            "Copy any web address (https://...) exactly as written. "
+            f"Output ONLY the {_display_name()} text - no quotes, no commentary.\n"
+            + "".join(h + "\n" for h in _user_hint_lines(source)) + "\n"
+        )
+    return _translate_sections(llm, source, lambda part: [
+        {"role": "user", "content": instructions + part}])
+
+
 def _ensure_japanese(pack: "AmadeusPack", llm) -> "AmadeusPack":
     """Guarantee the TTS field is clean, spoken Japanese.
 
@@ -2936,16 +2994,7 @@ def _ensure_japanese(pack: "AmadeusPack", llm) -> "AmadeusPack":
     if not _usable_source(pack.assistant_reply_ENG):
         return pack
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                "Translate the following into natural spoken Japanese, in the voice of Amadeus "
-                "(a sharp, confident scientist who speaks casually to close friends). "
-                "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
-                + (pack.assistant_reply_ENG or "")[:1500]
-            ),
-        }])
-        jps = _clean_tts_text(_strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)))
+        jps = _clean_tts_text(_repair_translation(llm, pack.assistant_reply_ENG or "", japanese=True))
         if _speaks_japanese(jps):
             print("[Amadeus] JPS was not Japanese - repaired with a translation pass")
             return AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=pack.assistant_reply_ENG)
@@ -2983,17 +3032,7 @@ def _ensure_english(pack: "AmadeusPack", llm) -> "AmadeusPack":
         return AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS,
                            assistant_reply_ENG=eng or (pack.assistant_reply_JPS or ""))
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                f"Translate the following Japanese into natural spoken {_display_name()}{_script_hint()}. "
-                "Copy any web address (https://...) exactly as written. "
-                f"Output ONLY the {_display_name()} text - no quotes, no commentary.\n"
-                + "".join(h + "\n" for h in _user_hint_lines(pack.assistant_reply_JPS or eng)) + "\n"
-                + (pack.assistant_reply_JPS or eng)[:1500]
-            ),
-        }])
-        new_eng = _strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)).strip()
+        new_eng = _repair_translation(llm, pack.assistant_reply_JPS or eng, japanese=False)
         if _display_line_ok(new_eng, pack.assistant_reply_JPS or "") and not _META_TRANSLATION.search(new_eng):
             print("[Amadeus] ENG was not English - repaired with a translation pass")
             return AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG=new_eng)
@@ -3128,17 +3167,7 @@ def _salvage_plain_text(raw, llm) -> "AmadeusPack":
         if _display_is_japanese():
             return AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=jps)
         try:
-            trans = _invoke_reply_model(llm, [{
-                "role": "user",
-                "content": (
-                    f"Translate the following Japanese into natural spoken {_display_name()}{_script_hint()}. "
-                    "Copy any web address (https://...) exactly as written. "
-                    f"Output ONLY the {_display_name()} text - no quotes, no commentary.\n"
-                    + "".join(h + "\n" for h in _user_hint_lines(text)) + "\n"
-                    + text[:1500]
-                ),
-            }])
-            eng = _strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)).strip()
+            eng = _repair_translation(llm, text, japanese=False)
         except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
             raise
         except Exception as e:
@@ -3149,16 +3178,7 @@ def _salvage_plain_text(raw, llm) -> "AmadeusPack":
     eng = text
     jps = ""
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                "Translate the following into natural spoken Japanese, in the voice of Amadeus "
-                "(a sharp, confident scientist who speaks casually to close friends). "
-                "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
-                + text[:1500]
-            ),
-        }])
-        jps = _strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)).strip()
+        jps = _repair_translation(llm, text, japanese=True)
     except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
         raise
     except Exception as e:
@@ -3190,16 +3210,7 @@ def _translate_to_japanese(llm, text: str) -> str:
     """Her line written in English (or mostly English) -> the same line in her
     spoken Japanese, cleaned; "" when the pass fails or brings no Japanese."""
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                "Translate the following into natural spoken Japanese, in the voice of Amadeus "
-                "(a sharp, confident scientist who speaks casually to close friends). "
-                "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
-                + (text or "")[:1500]
-            ),
-        }])
-        jps = _clean_tts_text(_strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)))
+        jps = _clean_tts_text(_repair_translation(llm, text or "", japanese=True))
         return jps if _speaks_japanese(jps) else ""
     except (reply_jobs.Cancelled, TimeoutError, chatgpt_llm.ChatGPTError):
         raise
@@ -3233,16 +3244,7 @@ def _salvage_jps_plain_text(raw: str, llm) -> str:
         # She already spoke Japanese - use it as the TTS line.
         return _ensure_japanese_jps(text, llm)
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                "Translate the following into natural spoken Japanese, in the voice of Amadeus "
-                "(a sharp, confident scientist who speaks casually to close friends). "
-                "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
-                + text[:1500]
-            ),
-        }])
-        jps = _clean_tts_text(_strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)))
+        jps = _clean_tts_text(_repair_translation(llm, text, japanese=True))
         if _has_japanese_script(jps):
             return jps
     except reply_jobs.Cancelled:
@@ -3537,8 +3539,10 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
         configured = store.load_context_budget()
         default = (context_window.DEFAULT_TOTAL_CAP_LOCAL if _is_local(core)
                    else context_window.DEFAULT_TOTAL_CAP_CLOUD)
+    allowance = context_window.reply_allowance(core, options)
+    choose_cap = getattr(_llm_module, "usable_prompt_cap", lambda value, default, *_: value or default)
     ceiling = context_window.input_ceiling(
-        limits, configured or default, context_window.reply_allowance(core, options))
+        limits, choose_cap(configured, default, limits, allowance), allowance)
     encoding = context_window.encoding_for(core)
     schema = options.get("tools") or options.get("response_format")
     while True:
@@ -3561,7 +3565,9 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     wire = history.messages
     if not builtin and prompt_reuse.needs_append_only(
             str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
-        wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
+        schema_cost = (context_window.count_text(json.dumps(schema, ensure_ascii=False), encoding)
+                       + context_window.MESSAGE_FRAMING if schema else 0)
+        wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling - schema_cost, encoding=encoding)
     reports_before = context_window.reply_reports_mark()
     started = time.monotonic()
     reply = _invoke_reply_model(client, wire, abort_check=abort_check)
@@ -3572,6 +3578,7 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     reply_jobs.remaining()
     owner.last_history = history
     owner.last_wire = wire
+    owner.last_results = tuple(m for m in messages if m.get("_window_result"))
     return reply
 
 
@@ -3589,13 +3596,13 @@ def _with_prompt_ids(pack, messages, awareness=None):
 
 def _prompt_result(owner):
     if owner is not None:
-        return owner.last_history, getattr(owner, "last_wire", None), getattr(owner, "last_model_elapsed_s", None)
+        return owner.last_history, getattr(owner, "last_wire", None), getattr(owner, "last_model_elapsed_s", None), getattr(owner, "last_results", ())
     return None
 
 
 def _restore_prompt_result(owner, result):
     if owner is not None:
-        owner.last_history, owner.last_wire, owner.last_model_elapsed_s = result or (None, None, None)
+        owner.last_history, owner.last_wire, owner.last_model_elapsed_s, owner.last_results = result or (None, None, None, ())
 
 
 @self_awareness.fail_soft()
@@ -4288,10 +4295,11 @@ def _place_awareness(messages, text, end):
     return messages
 
 
-def _awareness_cost(text):
+def _awareness_cost(text, encoding=None):
     """Estimate every placement without sending the note to a tokenizer."""
     return (context_window.MESSAGE_FRAMING + _AWARENESS_TOKEN_MARGIN
-            + context_window.count_text(_RIGHT_NOW_LABEL + "\n\n" + text))
+            + context_window.count_text(_RIGHT_NOW_LABEL + "\n\n" + text,
+                                        None if isinstance(encoding, context_window._LocalTokenizer) else encoding))
 
 
 class _ReplyAwareness:
@@ -4397,10 +4405,16 @@ def _plan_with_awareness(history, messages, owner, ceiling, schema, encoding, bu
     her) may drop chat recall. When nothing fits, the note is held (no lease)
     and `history` is kept. A failure after a lease releases it."""
     end, request = slot
+    # A corrective call may lose to the original answer. Its reservation
+    # belongs to the turn until the accepted wire is checked at delivery.
+    previous = getattr(request, 'note', None)
     try:
         return _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin,
                               end, request, recorded)
     except Exception:
+        if previous is not None and previous.token:
+            request.note = previous
+            raise
         leased, request.note = request.note, self_awareness.PromptNote()
         if leased is not None and leased.token:
             self_awareness.release_note(leased)
@@ -4411,13 +4425,13 @@ def _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin,
     original = request.resolve(ceiling)
     for note in self_awareness.fitting_options(original):
         if original.token and note is not original:
-            self_awareness.release_note(original)
+            break
         text = note.text
         used = set()
         try:
             planned = context_window.plan_history(
                 _with_renderers(messages, _replayer(recorded, used)), owner, ceiling,
-                schema=schema, encoding=encoding, builtin=builtin, extra=_awareness_cost(text),
+                schema=schema, encoding=encoding, builtin=builtin, extra=_awareness_cost(text, encoding),
                 base=history)
         except context_window.PromptTooLarge:
             continue
@@ -4436,9 +4450,8 @@ def _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin,
                 self_awareness.safe_call(release)
             planned = replace(planned, search_dropped=True)
         return replace(planned, messages=_place_awareness(planned.messages, text, end))
-    if original.token:
-        self_awareness.release_note(original)
-    request.note = self_awareness.PromptNote()
+    if not original.token:
+        request.note = self_awareness.PromptNote()
     return history
 
 
@@ -5442,7 +5455,10 @@ def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
     for guard in (_web_on_false_refusal_net, _weather_retry, _pretend_lookup_net, _tense_net):
         reply_jobs.check_cancelled()
         previous_prompt = _prompt_result(owner)
-        corrected = guard(pack, llm, messages)
+        source = messages
+        if guard is _tense_net and getattr(owner, "last_results", ()):
+            source = [*messages, *owner.last_results]
+        corrected = guard(pack, llm, source)
         if owner is not None and corrected is pack:
             _restore_prompt_result(owner, previous_prompt)
         pack = corrected
@@ -5725,22 +5741,31 @@ def _web_triage_impl(llm, messages):
     # router, without feeding the whole chat into a call that should stay
     # small. Each message is truncated to keep the call cheap.
     # (Text only: pictures are for her reply calls, never this router.)
-    recent = [{"role": m["role"], "content": _content_text(m.get("content"))}
+    tracked = any(m.get("_window_ids") or m.get("_window_incoming") for m in messages)
+    recent = [{"role": m["role"], "content": _content_text(m.get("content"))[:600]}
               for m in messages
               if m.get("role") in ("user", "assistant")
+              and (not tracked or m.get("_window_ids") or m.get("_window_incoming"))
+              and not (m.get("_window_result") or m.get("_window_turn_only"))
               and isinstance(m.get("content"), (str, list))][-12:]
-    for m in recent:
-        convo.append({"role": m["role"], "content": m["content"][:600]})
-    if not local:
-        convo.append({
-            "role": "user",
-            "content": "Classify the user's latest message. Call the web_triage tool.",
-        })
+    end = [] if local else [{
+        "role": "user", "content": "Classify the user's latest message. Call the web_triage tool.",
+    }]
+    budget = helper_budget.for_client(
+        llm, output_tokens=helper_budget.SHORT_OUTPUT if local else None,
+        schema=None if local else [WEB_TRIAGE_TOOL])
+    while len(recent) > 1 and not budget.fits(convo + recent + end):
+        recent.pop(0)
+    # Leave the question for the regular reply when triage cannot fit it.
+    if not recent or not budget.fits(convo + recent + end):
+        return None
+    convo += recent + end
     try:
         triage_name = WEB_TRIAGE_TOOL["function"]["name"]  # "WebTriagePack"
         if local:
             for attempt in (1, 2):
-                client = llm.bind(timeout=reply_jobs.remaining(reply_timeout()))
+                client = llm.bind(timeout=reply_jobs.remaining(reply_timeout()),
+                                  max_tokens=helper_budget.SHORT_OUTPUT)
                 reply = _invoke_prompt(client, convo)
                 text = _strip_thinking(_content_text(reply.content))
                 # Gemma may quote every value, including "no" and "none".
@@ -6075,7 +6100,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 "content": "I checked the live weather service for: " + ", ".join(places),
             })
             convo.append({
-                "role": "user", "_window_result": True,
+                "role": "user", "_window_result": True, "_window_turn_only": True,
                 "content": (
                     source_tags.WEATHER + "\n"
                     "(Fetched from the Open-Meteo service just now, times in "
@@ -6110,7 +6135,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         print("[Amadeus] Web check: test search %s." % ("worked" if worked else "FAILED"))
         convo.append({"role": "assistant",
                       "content": "I ran a test web search for: " + WEB_CHECK_QUERY})
-        convo.append({"role": "user", "_window_result": True, "content": (
+        convo.append({"role": "user", "_window_result": True, "_window_turn_only": True, "content": (
             source_tags.WEB_CHECK + "\n"
             f"Test search results for '{WEB_CHECK_QUERY}':\n{found}\n\n"
             + ("The user asked you to check your web access, and this test search "
@@ -6151,7 +6176,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 "content": "I searched the web for: " + query,
             })
             convo.append({
-                "role": "user", "_window_result": True,
+                "role": "user", "_window_result": True, "_window_turn_only": True,
                 "content": (
                     source_tags.WEB_AUTO + "\n"
                     f"Web search results for '{query}':\n{_web_search_with_content(query)}\n\n"
@@ -6263,7 +6288,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 convo.append({"role": "assistant",
                               "content": "I checked the live weather service for: "
                                          + ", ".join(places)})
-            convo.append({"role": "user", "_window_result": True, "content": (
+            convo.append({"role": "user", "_window_result": True, "_window_turn_only": True, "content": (
                 source_tags.tagged(source_tags.WEATHER_OWN, text) + "\n\n"
                 f"Now answer the user's original request {answer_format}. Use ONLY "
                 "these live numbers for any weather fact - do not invent figures.")})
@@ -6294,7 +6319,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                     })
                 else:
                     convo.append({
-                        "role": "user", "_window_result": True,
+                        "role": "user", "_window_result": True, "_window_turn_only": True,
                         "content": (
                             f"Web search results for '{query}':\n{result}\n\n"
                             f"Now answer the user's original request {answer_format}, "
@@ -6322,7 +6347,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 "content": "I searched the web for: " + query,
             })
             convo.append({
-                "role": "user", "_window_result": True,
+                "role": "user", "_window_result": True, "_window_turn_only": True,
                 "content": (
                     source_tags.WEB_AUTO + "\n"
                     f"Web search results for '{query}':\n{_web_search_with_content(query)}\n\n"
@@ -7145,7 +7170,10 @@ def generate_greeting(mode: str = "startup",
     # Greetings are still NEVER mirrored back into the sidecar (the
     # extraction-pollution guard lives in _store_greeting_line, not here).
     try:
-        memory_block = cm_bridge.fetch_memory_block(conversation_id)
+        cap = (getattr(cm_bridge, "CM_MAX_CHARS_BUILTIN", 2000)
+               if builtin_llm.active() else getattr(cm_bridge, "CM_MAX_CHARS", 3600))
+        memory_block = _call_with_supported_kwargs(
+            cm_bridge.fetch_memory_block, conversation_id, max_chars=cap)
     except Exception:
         memory_block = None
     awareness_request = _ReplyAwareness(None, conversation_id, "", False, greeting=(mode, group))
@@ -7170,9 +7198,9 @@ def generate_greeting(mode: str = "startup",
                 self_awareness.reserve_note, awareness_request.resolve(), reply_timeout,
                 fallback=self_awareness.PromptNote())
             awareness_block = _awareness_block(unbudgeted_awareness)
-        # Cloud form, reader of another language: the reminder ends the
-        # arrival line (the end of the prompt; reply_lang).
-        if not _is_local(client):
+        # Put the reminder in the trailing note when the model uses one.
+        use_note = _right_now_note()
+        if not _is_local(client) and not use_note:
             arrival_line = reply_lang.with_tail(arrival_line)
         ctx.append({"role": "user", "content": arrival_line, "_window_client": device})
         # The private timing block (2026-10-05: the locked SITUATION truth
@@ -7192,7 +7220,7 @@ def generate_greeting(mode: str = "startup",
                                            previous_conversation_id=(
                                                previous_conversation_id
                                                if switch else None))],
-            ctx,
+            ctx, right_now=use_note,
             conversation_id=conversation_id, label_clients=True,
             # Only tells a note at the end where the arrival line's reminder is.
             lang_tail=not _is_local(client),
@@ -8349,11 +8377,9 @@ def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> s
         if line and line.strip():
             lines.append(line.strip()[:300])
     lines.append("Japanese line she spoke:")
-    lines.append((jps or "").strip()[:1500])
-    lines.append(f"{name} line:")
     with call_log.tag("translation"):
-        reply = _invoke_reply_model(llm, [{"role": "user", "content": "\n".join(lines)}])
-    content = reply.content if isinstance(reply.content, str) else str(reply.content)
+        content = _translate_sections(llm, (jps or "").strip(), lambda part: [
+            {"role": "user", "content": "\n".join([*lines, part, f"{name} line:"])}])
     en = _strip_thinking(content).strip().strip(chr(34)).strip()
     if not en:
         print(f"[Amadeus] Voice-first: English backfill unusable (empty) - raw: {content[:120]!r}")
@@ -8475,7 +8501,7 @@ def retranslate_message(message_id: int) -> str:
     jps = (store.get_message_japanese(message_id) or "").strip()
     if not jps:
         raise ValueError("This reply has no Japanese line to translate")
-    context_lines = _voice_first_context_lines(store.build_prompt_messages())
+    context_lines = _voice_first_context_lines(store.translation_context(message_id))
     en = _translate_reply_en(_translation_llm(), jps, context_lines)
     if not en:
         raise ValueError("The model returned an unusable translation")
@@ -8681,7 +8707,7 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
     with call_log.tag("touch_reaction"):
         internal_context = store.load_internal_context(conversation_id=conversation_id)
         context = store.build_prompt_messages(conversation_id=conversation_id, unstored_user="")
-        memory_block = _reply_memory_block(conversation_id)
+        memory_block = _reply_memory_block(conversation_id, context=context)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Touch reaction expired")
@@ -8888,10 +8914,10 @@ def run_trust_rescore() -> None:
         if len(recent) < 2:
             return
         old = int(stats.load_stat("trust"))
-        transcript = chr(10).join(
+        transcript = [
             ("USER" if m["role"] == "user" else "AMADEUS") + ": " + m["content"][:400]
             for m in recent
-        )
+        ]
         llm = _helper_llm("trust_feelings")
         prompt = chr(10).join([
             "You are judging how the CLOSURE between a user and an AI assistant "
@@ -8930,10 +8956,19 @@ def run_trust_rescore() -> None:
             concerns.check_list(path=_concerns_path()),
             "",
             "CONVERSATION:",
-            transcript,
+            "",
         ])
+        llm, budget = helper_budget.short_call(llm)
+        # Keep role labels intact and never judge a single isolated message.
+        while len(transcript) >= 2:
+            messages = [{"role": "user", "content": prompt + "\n".join(transcript)}]
+            if budget.fits(messages):
+                break
+            transcript.pop(0)
+        else:
+            return
         with call_log.tag("trust_feelings"):
-            reply = llm.invoke([{"role": "user", "content": prompt}])
+            reply = llm.invoke(messages)
         content = reply.content if isinstance(reply.content, str) else str(reply.content)
         delta, changes = _parse_check(content)
         if delta is None:
@@ -9012,17 +9047,16 @@ def _voice_rewrite_prompt(english_reply: str, previous_user) -> str:
     ]
     if previous_user:
         lines.append("The user's message right before this reply was: " + previous_user[:300])
-    lines.append("English reply:")
-    lines.append(english_reply[:1500])
+    lines.append("Displayed reply:")
+    lines.append(english_reply)
     lines.append("Output ONLY the Japanese line.")
     return chr(10).join(lines)
 
 
 def _voice_line_for_reply(llm, english_reply: str, previous_user) -> str:
-    prompt = _voice_rewrite_prompt(english_reply, previous_user)
     with call_log.tag("voice_backfill"):
-        reply = llm.invoke([{"role": "user", "content": prompt}])
-    content = reply.content if isinstance(reply.content, str) else str(reply.content)
+        content = _translate_sections(llm, english_reply, lambda part: [
+            {"role": "user", "content": _voice_rewrite_prompt(part, previous_user)}], background=True)
     return _strip_thinking(content).strip().strip(chr(34)).strip()
 
 
@@ -9037,13 +9071,14 @@ def voice_line_for_edit(english_reply: str, previous_user) -> str:
     with call_log.tag("edit_rewrite"):
         client = _translation_llm("edit_rewrite")
         local = _is_local(client)
-        messages = [{"role": "user", "content": _voice_rewrite_prompt(english_reply, previous_user)}]
-        if local:
-            messages = _merge_leading_system_messages(
-                _reply_prompt_start(_lang_rules(_PLAIN_RULES_JA), NO_WEB_BLOCK) + messages)
+        start = _reply_prompt_start(_lang_rules(_PLAIN_RULES_JA), NO_WEB_BLOCK) if local else []
+
+        def render(part):
+            messages = [{"role": "user", "content": _voice_rewrite_prompt(part, previous_user)}]
+            return _merge_leading_system_messages(start + messages) if local else messages
+
         timeout = reply_timeout() if local else EDIT_REWRITE_TIMEOUT_CLOUD_S
-        reply = _invoke_reply_model(client, messages, single_request=timeout)
-    content = reply.content if isinstance(reply.content, str) else str(reply.content)
+        content = _translate_sections(client, english_reply, render, timeout=timeout)
     jps = _clean_tts_text(_strip_thinking(content).strip().strip(chr(34)).strip())
     if not _has_japanese(jps):
         raise ValueError("model returned no Japanese")
@@ -9119,10 +9154,11 @@ def seed_concerns_once() -> None:
             "<YYYY-MM-DD if a day was given, else none>. If there is nothing, "
             "reply: CONCERN: none",
             "",
-            material,
+            "",
         ])
         with call_log.tag("concerns_seed"):
-            reply = _helper_llm("concerns_seed").invoke([{"role": "user", "content": prompt}])
+            llm, budget = helper_budget.short_call(_helper_llm("concerns_seed"))
+            reply = llm.invoke(budget.text_request(prompt, material))
         content = reply.content if isinstance(reply.content, str) else str(reply.content)
         text = _strip_thinking(content)
         concerns.save([], path=path)
@@ -9200,15 +9236,7 @@ def summary_encoding():
         return None
 
 
-@chatgpt_llm.background_task
-def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
-                       *, shrink: bool = False, clean: bool = False) -> str:
-    if not helper_llm.background_allowed():
-        return ""  # memory.py can fold the exchange without a model
-    # Vertex's default summary client uses low reasoning. The reply setting
-    # does not affect background folds.
-    llm = _helper_llm("summary")
-    out_cap = max(1, token_cap if clean else min(token_cap, summary_policy.OUTPUT_CAP_TOKENS))
+def _summary_messages(current_summary, new_exchange, out_cap, *, shrink=False, clean=False):
     if clean:
         prompt = (
             "Clean this conversation summary. Remove incidental touch events, touch wording, "
@@ -9243,18 +9271,49 @@ def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
     pronouns = store.pronoun_sentence()
     if pronouns:
         prompt += " " + pronouns + " Use them when the summary refers to the user."
-    core, options = context_window.client_options(llm)
-    output_allowance = getattr(_llm_module, "summary_output_allowance", lambda _, cap: cap)(core, out_cap)
+    return [{"role": "user", "content": prompt}]
+
+
+def _summary_request(current_summary, token_cap, *, shrink=False, clean=False):
+    """Resolve a real helper budget. Keep room for the seed and at least one small piece."""
+    client = _helper_llm("summary")
+    core, _ = context_window.client_options(client)
+    cap = token_cap if clean else min(token_cap, summary_policy.OUTPUT_CAP_TOKENS)
+    allowance = getattr(_llm_module, "summary_output_allowance", lambda _, n: n)
+    minimum = 0 if shrink or clean else summary_policy.MIN_CHUNK_TOKENS
+    while cap > 0:
+        output = allowance(core, cap)
+        budget = helper_budget.for_client(client, output_tokens=output)
+        fixed = _summary_messages(current_summary, "", cap, shrink=shrink, clean=clean)
+        room = budget.ceiling - budget.cost(fixed) - helper_budget.JOIN_MARGIN
+        if room >= minimum:
+            return client, core, cap, output, budget, room
+        # Free output space before giving up. Never cut an existing summary to
+        # make the input fit, as that would falsely advance durable coverage.
+        if cap <= summary_policy.MIN_SUMMARY_TEXT_TOKENS:
+            break
+        cap = max(summary_policy.MIN_SUMMARY_TEXT_TOKENS, cap // 2)
+    raise context_window.PromptTooLarge()
+
+
+def _summary_piece_budget(seed, cap):
+    if not helper_llm.background_allowed():
+        return None
+    _, _, _, _, budget, room = _summary_request(seed, cap)
+    return room, budget.encoding
+
+
+@chatgpt_llm.background_task
+def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
+                       *, shrink: bool = False, clean: bool = False) -> str:
+    if not helper_llm.background_allowed():
+        return ""  # memory.py can fold the exchange without a model
+    llm, core, out_cap, output_allowance, budget, _ = _summary_request(
+        current_summary, token_cap, shrink=shrink, clean=clean)
+    messages = _summary_messages(current_summary, new_exchange, out_cap, shrink=shrink, clean=clean)
     local = _is_local(core)
-    messages = [{"role": "user", "content": prompt}]
-    limits_for = getattr(_llm_module, "context_limits", None)
-    limits = limits_for(core, options) if limits_for else context_window.UNKNOWN_LIMITS
-    total = limits.total
-    if total is None:
-        total = store.load_context_budget() or context_window.DEFAULT_TOTAL_CAP_CLOUD
-    encoding = context_window.encoding_for(core)
-    if (sum(context_window.message_cost(message, encoding) for message in messages)
-            + context_window.REQUEST_FRAMING > context_window.input_ceiling(limits, total, output_allowance)):
+    encoding = budget.encoding
+    if not budget.fits(messages):
         raise context_window.PromptTooLarge()
     with call_log.tag("summary"):
         if local:
@@ -9273,4 +9332,5 @@ def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
 
 
 _merge_summary_llm._amadeus_live_merger = True
+_merge_summary_llm.piece_budget = _summary_piece_budget
 store.set_summary_merger(_merge_summary_llm)

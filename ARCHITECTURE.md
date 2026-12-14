@@ -204,6 +204,9 @@ A larger budget gives
 new exchanges more room and preserves the same summary. Unpinned pictures and
 incoming text above `STEADY_USER_TEXT_TOKENS` (512) can displace extra exchanges
 from the current prompt. Those exchanges can return verbatim on a later turn.
+One-turn web results, recalled files and video material have the same protection.
+Optional desk material yields to the latest complete exchange. The worker checks
+each piece against the summary model's window, including the previous summary.
 Pinned pictures stay in the steady accounting because they can recur. Cross-tab
 catch-up reads the same summary.
 
@@ -283,6 +286,7 @@ memory data in an issue, log paste or test fixture.
 | `vertex_auth.py` | Google Vertex AI sign-in (service-account JSON -> short-lived token) |
 | `vertex_priority.py` | the legacy Vertex "Priority" switch (request headers, kept synced with `google_tier.py`) |
 | `google_tier.py` | per-job Google Vertex AI & Gemini API service tiers (`standard` / `flex` / `priority` for replies and background tasks, Flex-safe timeouts & 400 fallback) |
+| `helper_budget.py` | resolves input room on the receiving model and fits helper requests, including tool and reply costs |
 | `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`) |
 | `gemini_cache.py` | explicit context caching and native `:generateContent` video/Flex transport for Google Vertex AI and Gemini API (`cachedContents`, `fileData`/`inlineData`, TTL refresh, fallback) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |

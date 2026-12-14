@@ -349,7 +349,7 @@ def resolve_limits(base_url, model, *, local=False, builtin_window=None,
             model = "openai/" + model
     elif host == "aiplatform.googleapis.com" or host.endswith("-aiplatform.googleapis.com") \
             or host == "generativelanguage.googleapis.com":
-        known = _VERTEX_LIMITS.get(model.removeprefix("google/"))
+        known = _VERTEX_LIMITS.get(model.removeprefix("publishers/google/").removeprefix("models/").removeprefix("google/"))
         if known is not None:
             return known
         if model and "/" not in model:
@@ -687,7 +687,12 @@ def _shorten_results(messages, excess, encoding):
         return messages
     available = sum(_result_text_cost(m) for m in results) - excess
     notice_cost = count_text(RESULT_TRUNCATED, encoding)
-    per_result = available // len(results)
+    # Keep short results whole. Share their unused room among the longer ones.
+    for remaining, size in zip(range(len(results), 0, -1), sorted(map(_result_text_cost, results))):
+        per_result = available // remaining
+        if size > per_result:
+            break
+        available -= size
     if per_result < notice_cost:
         return messages
     shortened = []
@@ -723,13 +728,14 @@ def _splice_at(content, offset, text):
     before, after = content[:offset], content[offset:]
     if not before or before.endswith("\n\n"):
         sep_after = "\n\n" if after and not after.startswith("\n\n") else ""
-        return before + text + sep_after + after, len(text)
+        return before + text + sep_after + after, len(text) + len(sep_after)
     sep_before = "\n" if before.endswith("\n") else "\n\n"
     sep_after = "\n\n" if after and not after.startswith("\n") else ""
-    return before + sep_before + text + sep_after + after, len(sep_before) + len(text)
+    return before + sep_before + text + sep_after + after, len(sep_before) + len(text) + len(sep_after)
 
 
-def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbatim_since=None):
+def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbatim_since=None,
+                search_room=0):
     schema_cost = (
         count_text(json.dumps(schema, ensure_ascii=False), encoding) + MESSAGE_FRAMING
         if schema else 0
@@ -747,6 +753,10 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
         available = ceiling - REQUEST_FRAMING - schema_cost - sum(
             message_cost(m, encoding) for i, m in enumerate(wire) if i != index)
         existing_cost = message_cost(target, encoding)
+
+        # The sidecar renders first so it can seed search. Leave the reserved
+        # share intact when trimming its output against the actual wire.
+        available -= search_room
 
         def with_memory(text, _target=target, _offset=offset):
             content, _ = _splice_at(_target["content"], _offset, text)
@@ -801,10 +811,18 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
 def _turn_only_history_pressure(messages, encoding):
     """Room used only by unpinned pictures, unusually long incoming text,
     and one-turn media/link messages (_window_turn_only)."""
-    turn_only_msgs = sum(
-        message_cost(m, encoding) for m in messages
-        if m.get("_window_turn_only") and "_window_exchange" not in m
-    )
+    turn_only_msgs = 0
+    for m in messages:
+        if "_window_exchange" in m:
+            continue
+        if m.get("_window_turn_only"):
+            turn_only_msgs += message_cost(m, encoding)
+            continue
+        transient = m.get("_window_turn_only_content")
+        if transient:
+            turn_only_msgs += message_cost({"content": transient}, encoding) - MESSAGE_FRAMING
+        if m.get("_window_turn_only_notes"):
+            turn_only_msgs += _picture_note_cost(m["content"], m["_window_turn_only_notes"], encoding)
     newest = next((m for m in reversed(messages) if m.get("role") == "user"
                    and (m.get("_window_ids") or m.get("_window_incoming"))), None)
     if newest is None or "_window_exchange" in newest:
@@ -890,6 +908,8 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     lines trimmed. Note turns never drop optional blocks: if the first plan
     needed _without_optional/_shorten_results, or the fixed part leaves no
     room for the note, PromptTooLarge is raised and the note is held."""
+    # Network waits for recall or for the next touch must not consume this pass.
+    encoding = fresh_encoding(encoding)
     second = base is not None or bool(extra)
     extra = max(0, int(extra or 0))
     limit = ceiling - extra
@@ -921,6 +941,26 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
         # to the newest surviving user message. Reserve its text framing.
         fixed += MESSAGE_FRAMING
 
+    # Keep the newest complete exchange ahead of optional desk material.
+    # Current uploads and required recall blocks survive this step.
+    if groups and not second and any(m.get("_window_has_desk") for m in messages):
+        newest = groups[next(reversed(groups))]
+        recent = sum(message_cost(messages[i], encoding) - desk_costs.get(i, 0) for i in newest)
+        summary_floor = min(SUMMARY_MAX_TOKENS, int(ceiling * SUMMARY_SHARE)) if getattr(owner.summary, 'visible', False) else 0
+        if fixed + recent + summary_floor + (memory_reserve(ceiling, builtin) if any(
+                m.get("_window_memory") for m in messages) else 0) > limit:
+            reduced = []
+            for m in messages:
+                if m.get("_window_has_desk"):
+                    m = _without_optional(m)
+                    if m is None:
+                        continue
+                    m = dict(m)
+                    m.pop("_window_has_desk", None)
+                reduced.append(m)
+            planned = plan_history(reduced, owner, ceiling, schema=schema, encoding=encoding,
+                                   builtin=builtin)
+            return replace(planned, plan=planned.plan[:3] + (True,))
     if fixed > limit:
         if second:
             raise PromptTooLarge()
@@ -942,7 +982,14 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     room = limit - fixed
     has_memory_slot = any(m.get("_window_memory") is not None for m in messages)
     reserve = memory_reserve(ceiling, builtin) if has_memory_slot else 0
-    history_room = max(0, room - reserve)
+    # Search needs a chance to run even when the verbatim window is full.
+    # Spend at most half its cap and never displace the newest whole exchange.
+    search_room = 0
+    if groups and any(m.get("_window_recall") for m in messages):
+        newest = groups[next(reversed(groups))]
+        recent = sum(message_cost(messages[i], encoding) - desk_costs.get(i, 0) for i in newest)
+        search_room = min(recall_budget(ceiling, builtin) // 2, max(0, room - reserve - recent))
+    history_room = max(0, room - reserve - search_room)
     targets = list(groups)
     def wire_cost(i):
         if i not in costs:
@@ -959,8 +1006,9 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             lead = messages[0]
             if not isinstance(lead.get("content"), str):
                 raise PromptTooLarge()
-            history_room = max(0, history_room - (
-                message_cost({**lead, "content": lead["content"] + "\n\n" + summary}, encoding) - costs[0]))
+            # Only the appended summary is new. Never subtract a cached exact
+            # prefix from a fallback estimate of the whole system message.
+            history_room = max(0, history_room - count_text("\n\n" + summary, encoding))
         cutoff = max(first_cutoff, _stepped_start(_suffix(targets, history_room, wire_costs),
                                                   len(targets)))
     else:
@@ -1008,6 +1056,9 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
         if owner.summary is not None:
             summary = owner.summary.select(targets[:planned], render_cap, encoding, steady_verbatim,
                                            planned_cap=summary_cap, planned_encoding=steady_encoding)
+        if render_cap and not summary and cutoff > planned:
+            cutoff = max(planned, _stepped_start(_suffix(targets, history_room, wire_costs),
+                                                 len(targets)))
     kept = set(targets[cutoff:])
     selected = [m for m in messages if m.get("_window_exchange") is None
                 or m["_window_exchange"] in kept]
@@ -1033,8 +1084,29 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             newest_user["content"] = parts + moved
     if summary:
         wire[0]["content"] += "\n\n" + summary
+    # A trimmed exchange no longer explains where its optional file came
+    # from. Keep it beside the oldest surviving turn only if its label fits.
+    displaced = [i for i, m in enumerate(selected) if "_window_desk_home" in m
+                 and m["_window_desk_home"] not in kept]
+    if displaced:
+        import source_tags
+        spare = (limit - REQUEST_FRAMING - schema_cost - reserve - search_room
+                 - sum(message_cost(m, encoding) for m in wire))
+        label = source_tags.DESK_NOTE.strip()
+        for i in reversed(displaced):
+            content = wire[i]["content"]
+            marked = ([{"type": "text", "text": label}, *content] if isinstance(content, list)
+                      else label + "\n" + content)
+            old = message_cost(wire[i], encoding)
+            increase = message_cost({**wire[i], "content": marked}, encoding) - old
+            if increase <= spare:
+                wire[i]["content"] = marked
+                spare -= increase
+            else:
+                spare += old
+                del wire[i], selected[i]
     _add_recall(wire, selected, ids, limit, schema, encoding, builtin,
-                verbatim_since=verbatim_since)
+                verbatim_since=verbatim_since, search_room=search_room)
     return PromptHistory(owner.conversation_id, wire, ids,
                          plan=(tuple(targets), cutoff, summary, False))
 
@@ -1059,8 +1131,10 @@ def encoding_for(client):
     model = str(getattr(client, "model_name", "") or "")
     host = (urlsplit(base).hostname or "").lower()
     if host == "api.openai.com":
-        warm_tokenizer(model)
-        return _encodings.get(model)
+        model = model.strip().lower()
+        name = model.removeprefix("openai/")
+        warm_tokenizer(name)
+        return _encodings.get(name) or _calibrated(base, model)
     if not host:
         return None
     model = model.strip().lower()

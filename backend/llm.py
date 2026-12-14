@@ -1252,6 +1252,17 @@ def context_limits(client, options=None, *, wait=False):
     )
 
 
+MIN_USABLE_INPUT = 500  # after reply reservation and the planner's safety margin
+
+
+def usable_prompt_cap(configured, default, limits, reply_allowance):
+    """Keep an unusable saved cap for the old model, use Automatic on this one."""
+    if configured is not None and context_window.input_ceiling(
+            limits, configured, reply_allowance) >= MIN_USABLE_INPUT:
+        return configured
+    return default
+
+
 def context_budget_info(client, *, wait=False):
     core, options = context_window.client_options(client)
     builtin = bool(getattr(core, "_amadeus_builtin", False))
@@ -1349,7 +1360,7 @@ def _test_vertex(base_url: str, headers: dict, timeout: float) -> dict:
             "error": f"Server responded with HTTP {response.status_code}"}
 
 
-def _effective_sampling(base_url: str, enable_thinking: bool):
+def _effective_sampling(base_url: str):
     """(standard_kwargs, extra_body_kwargs, sent_param_names) for this server,
     from the user's Model Sampling settings.
 
@@ -1359,9 +1370,8 @@ def _effective_sampling(base_url: str, enable_thinking: bool):
       compat layers (notably Gemini's) answer HTTP 400 to unknown fields.
     - Parameters this host has proven it rejects (see
       maybe_strip_rejected_params) are skipped for the rest of the app session.
-    - The thinking client keeps a 4096 max_tokens floor: reasoning tokens count
-      against the output cap, so a smaller user cap would clip every
-      deep-thinking reply mid-reason.
+    - The thinking floor is applied in _build_client once the model and
+      reasoning level are known. A saved max_tokens includes reasoning.
     """
     local = _is_local_host(base_url)
     standard, extra = {}, {}
@@ -1374,8 +1384,6 @@ def _effective_sampling(base_url: str, enable_thinking: bool):
             continue
         value = entry["value"]
         if name == "max_tokens":
-            if enable_thinking and int(value) < 4096:
-                continue  # keep the built-in 4096 floor for reasoning
             standard["max_tokens"] = int(value)
         elif name in memory.SAMPLING_LOCAL_ONLY:
             extra[name] = value
@@ -1508,8 +1516,7 @@ def get_llm_for(base_url: str, api_key: str, model: str, *, reasoning: str = "of
         )
         return client
 
-    thinking = reasoning != "off"
-    sampling_standard, sampling_extra, _ = _effective_sampling(base_url, thinking)
+    sampling_standard, sampling_extra, _ = _effective_sampling(base_url)
     key = (model, base_url, reasoning,
            tuple(sorted(sampling_standard.items())),
            tuple(sorted(sampling_extra.items())),
@@ -1536,7 +1543,7 @@ def get_llm_for(base_url: str, api_key: str, model: str, *, reasoning: str = "of
 
 
 def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: str = None,
-            *, single_call_timeout=None, tier: str = None):
+            *, single_call_timeout=None, tier: str = None, preview=False):
     """Build (once per model + thinking + sampling settings) and return a
     client that talks
     to your local Unsloth model.
@@ -1557,7 +1564,9 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
     # this is a single fast localhost check; it only matters when the port
     # has changed. If the address moved since we built the client, rebuild it
     # so we never keep talking to a dead port.
-    base_url = _server_url()
+    # A tray preview can happen many times per file. Use the configured
+    # endpoint there. Real calls still rediscover a moved local server.
+    base_url = _configured_server_url() if preview else _server_url()
     builtin = builtin_llm.active()
     if builtin:
         model = builtin_llm.model_name()
@@ -1584,7 +1593,7 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
     Returns (client, sent sampling params).
     """
     thinking = reasoning != "off"
-    sampling_standard, sampling_extra, sent_params = _effective_sampling(base_url, thinking)
+    sampling_standard, sampling_extra, sent_params = _effective_sampling(base_url)
 
     thinking_budget = THINKING_BUDGETS[reasoning] if thinking else 0
     output_cap = reply_cap + thinking_budget
@@ -1685,6 +1694,10 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
 
     # User sampling settings (temperature / top_p / presence_penalty, and the
     # user's own output cap when set) override the built-in defaults above.
+    if thinking and sampling_standard.get("max_tokens", output_cap) < output_cap:
+        # Don't report an ignored override as a user parameter on rejection.
+        sampling_standard.pop("max_tokens")
+        sent_params.remove("max_tokens")
     kwargs.update(sampling_standard)
 
     # The Settings test client's short ceilings (timeout, output cap) override

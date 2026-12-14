@@ -277,9 +277,9 @@ memory data in an issue, log paste or test fixture.
 | `dot_lines.py` | her old lines' runs of dots collapsed to one "…" in the prompt and summary text (stored lines unchanged), and the "has real words" check that keeps a dots-only reply from being saved |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
-| `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `data/token_ratios.json` |
+| `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `token_ratios.json` beside the active memory database (normally `data/`) |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
-| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels, background usage limits and bounded cloud triage |
+| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels, background usage limits and bounded cloud triage. Sign-in reserves reply space locally because the provider excludes output limits |
 | `origin_guard.py` | browser origin, host and route checks |
 | `prompt_reuse.py` | optional NInfer reuse of earlier requests by preserving prior notes (disabled) |
 | `providers.py` | the provider list in Settings, per-provider keys and connection tests using each provider's reply format |

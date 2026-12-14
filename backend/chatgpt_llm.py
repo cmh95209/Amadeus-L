@@ -6,6 +6,7 @@ import time
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
+from typing import ClassVar
 
 import httpx
 import requests
@@ -416,6 +417,10 @@ REPLY_TIMEOUT = 120.0
 class ChatGPTClient(ChatOpenAI):
     # Keep LangChain's standard message/tool bindings, and own the wire
     # format so SDK defaults can never add unsupported plan parameters.
+    # Sign in with ChatGPT excludes max_output_tokens. Bound helper limits
+    # cannot free input space here. Keep the reserve local on both transports.
+    # https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
+    supports_output_limit: ClassVar[bool] = False
     use_saved_reasoning: bool = False
     plan_timeout: float = REPLY_TIMEOUT
     plan_model: str | None = None

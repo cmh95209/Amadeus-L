@@ -262,5 +262,35 @@ class CalibrationTests(unittest.TestCase):
         self.assertFalse(window.learns_from_replies(Mock()))  # tiktoken
 
 
+def test_calibration_follows_memory_home_across_launches(tmp_path, monkeypatch):
+    import json
+    import memory
+
+    home = tmp_path / "app"
+    data = home / "data"
+    data.mkdir(parents=True)
+    saved = data / "token_ratios.json"
+    key = "https://example.invalid|model"
+    saved.write_text(json.dumps({key: {"ratio": 0.5, "samples": 4, "applied": 0.6}}))
+    monkeypatch.setattr(token_calibration, "PATH", None)
+    monkeypatch.setattr(token_calibration, "_START_DIR", str(home))
+    monkeypatch.setattr(token_calibration, "SAVE_INTERVAL", 0)
+    monkeypatch.setattr(memory, "PATH_TO_MEMORY", "data/memory.db")
+    monkeypatch.chdir(tmp_path)
+    args = ("https://example.invalid", "model")
+    assert token_calibration.ratio(*args) == 0.6
+    token_calibration.record(*args, 0, 2000, 1000)
+    assert json.loads(saved.read_text())[key]["samples"] == 5
+    assert not (tmp_path / "data").exists()
+
+    other = tmp_path / "other"
+    monkeypatch.setattr(memory, "PATH_TO_MEMORY", other / "memory.db")
+    assert token_calibration.ratio(*args) is None
+    token_calibration.record(*args, 0, 2000, 1400)
+    assert json.loads((other / "token_ratios.json").read_text())[key]["samples"] == 1
+    assert json.loads(saved.read_text())[key]["samples"] == 5
+    assert not (other / "memory.db").exists()
+
+
 if __name__ == "__main__":
     unittest.main()

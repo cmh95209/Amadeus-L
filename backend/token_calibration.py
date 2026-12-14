@@ -35,11 +35,23 @@ MIN_RATIO = 0.25          # a sample is clamped into [MIN_RATIO, MAX_RATIO]
 MAX_RATIO = 1.5
 MIN_PROMPT_TOKENS = 500   # smaller prompts say little about the ratio
 SAVE_INTERVAL = 60.0      # seconds between saves of the ratios file
-PATH = os.path.join("data", "token_ratios.json")
+# The launcher selects the app home before importing the backend. A test
+# copy can share source code with another installation but has its own data.
+_START_DIR = os.getcwd()
+PATH = None  # explicit file override for isolated tests
 
 _lock = threading.Lock()
 _ratios = None            # key -> {"ratio": float, "samples": int}
 _last_save = 0.0
+_loaded_path = None
+
+
+def _path():
+    if PATH is not None:
+        return os.fspath(PATH)
+    import memory  # memory imports context_window, which imports this module
+    database = os.path.join(_START_DIR, memory.PATH_TO_MEMORY)
+    return os.path.join(os.path.dirname(database), "token_ratios.json")
 
 
 def _key(base_url, model):
@@ -47,12 +59,15 @@ def _key(base_url, model):
 
 
 def _load():
-    global _ratios
-    if _ratios is not None:
+    global _ratios, _loaded_path, _last_save
+    path = _path()
+    if _ratios is not None and _loaded_path == path:
         return
+    _loaded_path = path
+    _last_save = 0.0
     _ratios = {}
     try:
-        with open(PATH, encoding="utf-8") as handle:
+        with open(path, encoding="utf-8") as handle:
             data = json.load(handle)
     except (OSError, ValueError):
         return
@@ -74,13 +89,14 @@ def _save(now):
     global _last_save
     _last_save = now
     try:
-        folder = os.path.dirname(PATH)
+        # Use the same home as _load even if a caller changes the path mid-save.
+        folder = os.path.dirname(_loaded_path)
         if folder:
             os.makedirs(folder, exist_ok=True)
-        temp = PATH + ".tmp"
+        temp = _loaded_path + ".tmp"
         with open(temp, "w", encoding="utf-8") as handle:
             json.dump(_ratios, handle, indent=1, sort_keys=True)
-        os.replace(temp, PATH)
+        os.replace(temp, _loaded_path)
     except OSError as exc:
         print("[Amadeus] Could not save learned token ratios:", type(exc).__name__)
 

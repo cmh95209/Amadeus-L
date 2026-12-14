@@ -82,7 +82,7 @@ def for_client(client, *, output_tokens=None, schema=None):
         configured, default, limits = info(client)
     else:
         configured, default, limits = None, window.DEFAULT_TOTAL_CAP_CLOUD, window.UNKNOWN_LIMITS
-    allowance = output_tokens or window.reply_allowance(core, options)
+    allowance = window.reply_allowance(core, options, output_tokens=output_tokens)
     resolve = getattr(llm, "usable_prompt_cap", None)
     cap = resolve(configured, default, limits, allowance) if resolve else configured or default
     room = window.input_ceiling(limits, cap, allowance) - window.REQUEST_FRAMING

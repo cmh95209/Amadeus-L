@@ -380,7 +380,11 @@ def client_options(client, *, base_client=None, extra=None):
     return core, options
 
 
-def reply_allowance(client, options):
+def reply_allowance(client, options, *, output_tokens=None):
+    if getattr(client, "supports_output_limit", True) is False:
+        return DEFAULT_REPLY_ALLOWANCE
+    if output_tokens:
+        return output_tokens
     return (_positive(options.get("max_completion_tokens") or options.get("max_tokens")
                       or getattr(client, "max_tokens", None)) or DEFAULT_REPLY_ALLOWANCE)
 

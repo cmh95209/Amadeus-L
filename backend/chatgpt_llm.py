@@ -328,6 +328,11 @@ def _response_error(error, status=None):
     if not isinstance(error, dict):
         error = {}
     code = error.get("code")
+    if code in ("context_length_exceeded", "context_window_exceeded", "prompt_too_long"):
+        # Preserve a safe signal for the planner without exposing provider data.
+        rejected = ChatGPTError("This request exceeds the context window. Please shorten it.")
+        rejected.code = code
+        return rejected
     mapped = _plan_error(code, status)
     if mapped and str(mapped) != UNSUPPORTED_CAPABILITY:
         return mapped

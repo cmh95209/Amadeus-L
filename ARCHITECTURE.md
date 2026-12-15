@@ -200,6 +200,8 @@ in room keep the same leading message. A full window drops old exchanges
 `HISTORY_START_STEP` at a time, so the oldest kept line stays put for several replies.
 Connections without a token counter scale the
 character guess by a ratio learned from earlier replies (`token_calibration.py`).
+The ratio accounts for prose, dense ASCII and non-ASCII shares. It backs off
+when that mix changes. Dense ASCII keeps at least the original estimate.
 A larger budget gives
 new exchanges more room and preserves the same summary. Unpinned pictures and
 incoming text above `STEADY_USER_TEXT_TOKENS` (512) can displace extra exchanges
@@ -207,6 +209,10 @@ from the current prompt. Those exchanges can return verbatim on a later turn.
 One-turn web results, recalled files and video material have the same protection.
 Optional desk material yields to the latest complete exchange. The worker checks
 each piece against the summary model's window, including the previous summary.
+The latest complete exchange takes priority over optional memory and summary
+text when it fits. Chat search uses the final visible IDs. The `fold_pacing`
+table tracks attempted merges per conversation across timer wakes and restarts.
+The next real user turn renews the allowance. Progress stays in `summary_progress`.
 Pinned pictures stay in the steady accounting because they can recur. Cross-tab
 catch-up reads the same summary.
 

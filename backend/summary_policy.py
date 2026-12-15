@@ -11,7 +11,8 @@ import context_window as window
 # ============================== TUNABLES =====================================
 INPUT_CHUNK_TOKENS = 4000       # maximum tokens of dialogue in one merge
 OUTPUT_CAP_TOKENS = 1200        # max tokens requested for one merged summary
-CHUNK_BUDGET_SHARE = 0.5        # leave the rest of steady verbatim room for instructions and the seed
+LOCAL_FOLD_CALLS = 6           # across wakes until another real user message
+CLOUD_FOLD_CALLS = 8
 MIN_CHUNK_TOKENS = 64          # keep pieces usable on very small prompt budgets
 MIN_SUMMARY_TEXT_TOKENS = 64   # save usable text even when this turn has no room to show it
 CAP_CHANGE_TOLERANCE_TOKENS = 32  # keep the current job through small tokenizer differences

@@ -333,15 +333,15 @@ class MemoryReserveAndOrderTests(unittest.TestCase):
         }
         fixed = {"role": "system", "content": "FIXED", "_window_owner": owner}
         # Without a memory slot, ceiling=1400 fits old_u/old_a (1227 <= ~1318).
-        # With a memory slot, reserving memory room trims old_u/old_a out of verbatim.
+        # The newest exchange must also win over the optional memory reserve.
         no_mem_note = {"role": "system", "content": "RIGHT NOW (use it freely):\n\nTIMING"}
         without_mem = window.plan_history([fixed, old_u, old_a, cur_u, no_mem_note], owner, ceiling=1400, builtin=True)
         self.assertEqual(without_mem.verbatim_message_ids, (10, 11, 20))
 
         history = window.plan_history([fixed, old_u, old_a, cur_u, note], owner, ceiling=1400, builtin=True)
         self.assertEqual(order, ["memory", "search"])
-        self.assertEqual(seen["ids"], (20,))
-        self.assertEqual(seen["verbatim_since"], 1700009000.0)
+        self.assertEqual(seen["ids"], (10, 11, 20))
+        self.assertEqual(seen["verbatim_since"], 1700000100.0)
         self.assertEqual(history.messages[0]["content"], "FIXED")
         note_text = history.messages[-1]["content"]
         self.assertIn("LONG-TERM MEMORY: Summary first", note_text)
@@ -349,6 +349,46 @@ class MemoryReserveAndOrderTests(unittest.TestCase):
         self.assertLess(note_text.index("LONG-TERM MEMORY"), note_text.index("FROM CHAT HISTORY"))
         self.assertLess(note_text.index("FROM CHAT HISTORY"), note_text.index("TIMING"))
         self.assertFalse(any(k.startswith("_window_") for m in history.messages for k in m))
+
+    def test_empty_or_small_memory_returns_space_before_search(self):
+        for block in ("", "small"):
+            seen = []
+            def memory(ids, since, wire, **kwargs):
+                return {"content": block} if block else None
+
+            def search(ids, wire, **kwargs):
+                seen.append(ids)
+
+            owner = window.HistoryDraft(16, [], None)
+            lead = {"role": "system", "content": "a" * 1190}
+            tail = {"role": "system", "content": "tail", "_window_memory": (0, memory),
+                    "_window_recall": (0, search)}
+            messages = [lead, {"role": "user", "content": "z" * 3000,
+                               "_window_exchange": 1, "_window_ids": (1,)},
+                        {"role": "user", "content": "b" * 240,
+                         "_window_exchange": 2, "_window_ids": (2,)},
+                        {"role": "assistant", "content": "c" * 210,
+                         "_window_exchange": 3, "_window_ids": (3,)}, tail]
+            result = window.plan_history(messages, owner, 1000)
+            self.assertEqual(result.verbatim_message_ids, (2, 3))
+            self.assertEqual(seen, [(2, 3)])
+            self.assertLessEqual(window.REQUEST_FRAMING + sum(map(window.message_cost, result.messages)), 1000)
+
+    def test_tight_summary_never_takes_newest_exchange(self):
+        summary = Mock(visible=True, covers=1)
+        summary.batch_cutoff.return_value = 2
+        summary.select.side_effect = lambda omitted, cap, *a, **kw: "s" * cap
+        owner = window.HistoryDraft(16, [], summary)
+        messages = [{"role": "system", "content": "x" * 10100},
+                    {"role": "user", "content": "earlier" * 300, "_window_exchange": 1, "_window_ids": (1,)},
+                    {"role": "user", "content": "n" * 920, "_window_exchange": 2, "_window_ids": (2,)},
+                    {"role": "assistant", "content": "a" * 250, "_window_exchange": 2, "_window_ids": (3,)},
+                    {"role": "system", "content": "tail", "_window_memory": (0, Mock(return_value=None)),
+                     "_window_recall": (0, Mock(return_value=None))}]
+        result = window.plan_history(messages, owner, 5950, builtin=True)
+        self.assertEqual(result.verbatim_message_ids, (2, 3))
+        self.assertEqual(summary.select.call_args.args[0], [1])
+        self.assertLessEqual(window.REQUEST_FRAMING + sum(map(window.message_cost, result.messages)), 5950)
 
     def test_legacy_history_only_migration_adds_old_allowance(self):
         self.assertEqual(window.migrate_total_cap(8192, history_only=True), 18288)

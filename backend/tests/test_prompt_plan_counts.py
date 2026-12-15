@@ -187,15 +187,14 @@ class CalibrationTests(unittest.TestCase):
 
     def test_learns_after_three_replies_and_keeps_it_across_restarts(self):
         self.assertIsNone(window.encoding_for(self.CLOUD))
-        self._learn(2, 1000, 4000, 2400)    # (2400 - 0.4 * 1000) / 4000 = 0.5
+        self._learn(2, 1000, 4000, 2400)    # 2400 / 5000 = 0.48
         self.assertIsNone(window.encoding_for(self.CLOUD))
         self._learn(1, 1000, 4000, 2400)
         encoding = window.encoding_for(self.CLOUD)
-        self.assertAlmostEqual(encoding.ratio, 0.6)   # 0.5 * 1.15 = 0.575, stepped up to 0.60
-        # Only the non-ASCII part is scaled; English keeps the plain guess.
-        self.assertEqual(window.count_text("誕生日", encoding), math.ceil(6 * 0.6))
+        self.assertAlmostEqual(encoding.ratio, 0.6)   # 0.48 * 1.15 stepped up to 0.60
+        # A very different standalone input falls back to the plain count.
         self.assertEqual(window.count_text("birthday!", encoding), window.count_text("birthday!"))
-        self.assertEqual(window.count_text("生日 OK", encoding), 2 + math.ceil(4 * 0.6))
+        self.assertEqual(window.count_text("誕生日", encoding), window.count_text("誕生日"))
         self.assertTrue(window.learns_from_replies(encoding))
         token_calibration.forget()  # a restart reads the saved file
         self.assertAlmostEqual(window.encoding_for(self.CLOUD).ratio, 0.6)
@@ -210,9 +209,8 @@ class CalibrationTests(unittest.TestCase):
         self._learn(20, 1000, 4000, 1400)   # a real fall of two steps or more is taken
         self.assertLess(token_calibration.ratio(self.BASE, "some-model"), 0.5)
 
-    def test_odd_small_and_mostly_ascii_reports_are_clamped_or_ignored(self):
+    def test_small_reports_ignored_and_outliers_clamped(self):
         self._learn(3, 1000, 4000, 100)       # too small a prompt
-        self._learn(3, 9000, 1000, 5000)      # mostly ASCII: nothing to learn
         self.assertIsNone(token_calibration.ratio(self.BASE, "some-model"))
         self._learn(3, 1000, 4000, 50_000)
         self.assertEqual(token_calibration.ratio(self.BASE, "some-model"), token_calibration.MAX_RATIO)
@@ -221,6 +219,25 @@ class CalibrationTests(unittest.TestCase):
         self._learn(3, 1000, 4000, 600)       # below the floor: clamped, never lower
         self.assertGreaterEqual(token_calibration.ratio(self.BASE, "some-model"),
                                 token_calibration.MIN_RATIO)
+
+    def test_english_learns_and_dense_or_changed_input_stays_conservative(self):
+        text = "A simple sentence with ordinary words. " * 120
+        wire = [{"role": "user", "content": text}]
+        for _ in range(3):
+            window.learn_from_reply(self.CLOUD, wire, None, 1050)
+        encoding = window.encoding_for(self.CLOUD)
+        self.assertLess(encoding.count(text), window.count_text(text))
+        for pasted in ("1234567890" * 80, '{"a":[1,2,3]}' * 80, "aB09" * 100,
+                       "日本語" * 600, "测试" * 600):
+            counter = encoding.for_prompt([{"content": pasted}], None, 8000)
+            self.assertGreaterEqual(counter.count(pasted), window.count_text(pasted))
+        window.learn_from_reply(self.CLOUD, wire, None, 1900)
+        self.assertGreaterEqual(window.encoding_for(self.CLOUD).count(text), 1900)
+        window.reset_on_context_error(self.CLOUD, ValueError("rate limit"))
+        self.assertIsNotNone(window.encoding_for(self.CLOUD))
+        window.reset_on_context_error(self.CLOUD, ValueError("context_length_exceeded"))
+        token_calibration.forget()
+        self.assertIsNone(window.encoding_for(self.CLOUD))
 
     def test_learned_count_never_goes_below_the_real_count_it_learned_from(self):
         # Mixed prompt: English instructions + Japanese chat, as the live app sends.
@@ -270,14 +287,16 @@ def test_calibration_follows_memory_home_across_launches(tmp_path, monkeypatch):
     data = home / "data"
     data.mkdir(parents=True)
     saved = data / "token_ratios.json"
-    key = "https://example.invalid|model"
-    saved.write_text(json.dumps({key: {"ratio": 0.5, "samples": 4, "applied": 0.6}}))
+    key = "v2|https://example.invalid|model"
+    saved.write_text(json.dumps({key: {"ratio": 0.5, "samples": 4, "applied": 0.6, "mix": [0, 0, 1]},
+                                "https://example.invalid|old": {"ratio": 0.3, "samples": 9, "applied": 0.4}}))
     monkeypatch.setattr(token_calibration, "PATH", None)
     monkeypatch.setattr(token_calibration, "_START_DIR", str(home))
     monkeypatch.setattr(token_calibration, "SAVE_INTERVAL", 0)
     monkeypatch.setattr(memory, "PATH_TO_MEMORY", "data/memory.db")
     monkeypatch.chdir(tmp_path)
     args = ("https://example.invalid", "model")
+    assert token_calibration.ratio(args[0], "old") is None
     assert token_calibration.ratio(*args) == 0.6
     token_calibration.record(*args, 0, 2000, 1000)
     assert json.loads(saved.read_text())[key]["samples"] == 5

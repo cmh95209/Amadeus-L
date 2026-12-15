@@ -1,26 +1,14 @@
 """Learned token estimates for connections without an exact token counter.
 
-Cloud services offer no quick local token count, so prompt planning guesses
-from characters (context_window._estimate_text): one token per two ASCII
-characters, two per other character. That guess is meant to be too high, and
-for Japanese, Chinese and other non-ASCII text it is about twice the real
-count, so plans keep fewer chat lines than the room allows. After each reply
-the service reports how many tokens it really read; this module learns, per
-connection and model, how much of the NON-ASCII guess is real.
-
-Only the non-ASCII part is scaled. ASCII text (English, code, JSON) keeps the
-plain guess, because dense ASCII can cost far more per character than prose.
-When learning, ASCII is assumed to cost at least ASCII_REAL_SHARE of its
-guess, so the learned ratio errs high (safe), never low. The ratio is used
-only after MIN_SAMPLES replies, moves in RATIO_STEP steps (so the plan, and
-the prompt start providers reuse, does not shift on every reply), and is kept
-in data/token_ratios.json so a restart does not fall back to the old guess.
-Only text prompts teach it (picture and video costs are fixed numbers).
+Learn the ratio of reported to estimated input tokens on text-only calls.
+Keep the prompt composition alongside the ratio so very different inputs
+can fall back to the original estimate. No message text is persisted.
 """
 
 import json
 import math
 import os
+import re
 import threading
 import time
 
@@ -29,8 +17,13 @@ MIN_SAMPLES = 3           # replies before a learned ratio is used
 SMOOTHING = 0.3           # weight of the newest reply in the running ratio
 SAFETY_MARGIN = 0.15      # the learned ratio is raised by this share before use
 RATIO_STEP = 0.05         # the ratio in use moves only in steps of this size
-ASCII_REAL_SHARE = 0.4    # ASCII is assumed to cost at least this share of its guess
-MIN_NONASCII_SHARE = 0.3  # learn only when non-ASCII is at least this share of the guess
+# A change of context cap alone can shift the prose share by ~20 points
+# as history gives way to fixed instructions. Keep a partial guard there.
+FULL_TRUST_SHIFT = 0.18
+NO_TRUST_SHIFT = 0.40
+DENSE_RUN = 40
+DENSE_DIGITS = 8
+DENSE_SYMBOL_SHARE = 0.20
 MIN_RATIO = 0.25          # a sample is clamped into [MIN_RATIO, MAX_RATIO]
 MAX_RATIO = 1.5
 MIN_PROMPT_TOKENS = 500   # smaller prompts say little about the ratio
@@ -55,7 +48,7 @@ def _path():
 
 
 def _key(base_url, model):
-    return f"{(base_url or '').strip().rstrip('/').lower()}|{(model or '').strip().lower()}"
+    return f"v2|{(base_url or '').strip().rstrip('/').lower()}|{(model or '').strip().lower()}"
 
 
 def _load():
@@ -78,11 +71,15 @@ def _load():
             ratio = float(entry["ratio"])
             samples = int(entry["samples"])
             applied = entry.get("applied")
+            mix = tuple(float(x) for x in entry["mix"])
+            if len(mix) != 3 or not all(0 <= x <= 1 for x in mix) or not math.isclose(sum(mix), 1):
+                continue
         except (AttributeError, KeyError, TypeError, ValueError):
             continue
         if MIN_RATIO <= ratio <= MAX_RATIO and samples > 0:
-            _ratios[str(key)] = {"ratio": ratio, "samples": samples,
-                                 "applied": float(applied) if isinstance(applied, (int, float)) else None}
+            _ratios[str(key)] = {"ratio": ratio, "samples": samples, "mix": mix,
+                                 "applied": applied if isinstance(applied, (int, float))
+                                 and MIN_RATIO <= applied <= MAX_RATIO else None}
 
 
 def _save(now):
@@ -101,15 +98,62 @@ def _save(now):
         print("[Amadeus] Could not save learned token ratios:", type(exc).__name__)
 
 
-def ratio(base_url, model):
-    """The multiplier for the NON-ASCII part of the character guess, or None
-    while still learning."""
+def profile(base_url, model):
     with _lock:
         _load()
         entry = _ratios.get(_key(base_url, model))
-        if not entry or entry["samples"] < MIN_SAMPLES:
-            return None
-        return entry.get("applied")
+        if entry and entry["samples"] >= MIN_SAMPLES and entry["applied"]:
+            return entry["applied"], entry["mix"]
+    return None
+
+
+def ratio(base_url, model):
+    saved = profile(base_url, model)
+    return saved[0] if saved else None
+
+
+def invalidate(base_url, model):
+    with _lock:
+        _load()
+        if _ratios.pop(_key(base_url, model), None) is not None:
+            _save(time.monotonic())
+
+
+_DENSE = re.compile(r"[!-~]{%d,}|[0-9]{%d,}" % (DENSE_RUN, DENSE_DIGITS))
+_SYMBOLS = re.compile(r"[^a-zA-Z0-9\s]", re.ASCII)
+
+
+def parts(text):
+    """Character counts. Classify ASCII by line so prose cannot hide pasted data."""
+    prose = dense = 0
+    for line in text.splitlines(keepends=True):
+        ascii_line = line if line.isascii() else line.encode("ascii", "ignore").decode()
+        n = len(ascii_line)
+        if not n:
+            continue
+        if (_DENSE.search(ascii_line) or (n >= 8 and
+                len(_SYMBOLS.findall(ascii_line)) >= n * DENSE_SYMBOL_SHARE)):
+            dense += n
+        else:
+            prose += n
+    return prose, dense, len(text) - prose - dense
+
+
+def composition(texts):
+    counts = [0, 0, 0]
+    for text in texts:
+        for i, value in enumerate(parts(text)):
+            counts[i] += value
+    total = sum(counts)
+    return tuple(n / total for n in counts) if total else (1., 0., 0.)
+
+
+def adjusted(ratio, learned, current):
+    if ratio >= 1 or learned is None:
+        return ratio
+    shift = max(abs(a - b) for a, b in zip(learned, current))
+    trust = min(1., max(0., (NO_TRUST_SHIFT - shift) / (NO_TRUST_SHIFT - FULL_TRUST_SHIFT)))
+    return ratio if trust == 1 else 1 - trust * (1 - ratio)
 
 
 def _stepped(value):
@@ -117,32 +161,38 @@ def _stepped(value):
     return round(math.ceil(round(value / RATIO_STEP, 6)) * RATIO_STEP, 4)
 
 
-def record(base_url, model, ascii_guess, nonascii_guess, real):
-    """Learn from one reply: the plain character guess for the prompt that was
-    sent, split into its ASCII and non-ASCII parts, and the prompt tokens the
-    service reported for it."""
+def record(base_url, model, ascii_guess, nonascii_guess, real, *, mix=None, estimated=None):
     guessed = ascii_guess + nonascii_guess
-    if (not nonascii_guess or not real or real < MIN_PROMPT_TOKENS
-            or nonascii_guess < guessed * MIN_NONASCII_SHARE):
+    if guessed <= 0 or not real or real < MIN_PROMPT_TOKENS:
         return
-    sample = min(MAX_RATIO, max(MIN_RATIO, (real - ascii_guess * ASCII_REAL_SHARE) / nonascii_guess))
+    if mix is None:
+        ascii_chars = ascii_guess * 2
+        share = ascii_chars / (ascii_chars + nonascii_guess / 2)
+        mix = (share, 0., 1 - share)
+    sample = min(MAX_RATIO, max(MIN_RATIO, real / guessed))
     key = _key(base_url, model)
     with _lock:
         _load()
         entry = _ratios.get(key)
         if entry is None:
-            entry = _ratios[key] = {"ratio": sample, "samples": 1, "applied": None}
+            entry = _ratios[key] = {"ratio": sample, "samples": 1, "applied": None, "mix": mix}
         else:
-            entry["ratio"] = round(entry["ratio"] * (1 - SMOOTHING) + sample * SMOOTHING, 4)
+            def blend(a, b):
+                return a * (1 - SMOOTHING) + b * SMOOTHING
+
+            entry["ratio"] = round(blend(entry["ratio"], sample), 4)
+            entry["mix"] = tuple(map(blend, entry["mix"], mix))
             entry["samples"] = min(entry["samples"] + 1, 10_000)
+        now = time.monotonic()
+        applied = entry["applied"]
+        under = real > (estimated if estimated is not None else guessed * (applied or 1))
+        if under:
+            entry["ratio"] = max(entry["ratio"], sample)
         if entry["samples"] >= MIN_SAMPLES:
             target = _stepped(min(MAX_RATIO, entry["ratio"] * (1 + SAFETY_MARGIN)))
-            applied = entry.get("applied")
-            # Move only by whole steps; a small drift keeps the ratio in use.
             if applied is None or target > applied or applied - target >= 2 * RATIO_STEP:
                 entry["applied"] = target
-        now = time.monotonic()
-        if entry["samples"] == MIN_SAMPLES or now - _last_save >= SAVE_INTERVAL:
+        if under or entry["samples"] == MIN_SAMPLES or now - _last_save >= SAVE_INTERVAL:
             _save(now)
 
 

@@ -474,18 +474,46 @@ def _guess_parts(text):
 
 
 class _CalibratedEstimate:
-    """For connections with no counter: the character guess with its non-ASCII
-    part scaled by what this model really reported on earlier replies
-    (token_calibration). ASCII keeps the plain, safe guess."""
+    """Scale prose and non-ASCII together. Leave dense ASCII at least unscaled."""
 
-    def __init__(self, ratio):
+    def __init__(self, ratio, mix=None, *, fitted=False):
         self.ratio = ratio
+        self.mix = mix
+        self.fitted = fitted
+
+    def for_prompt(self, messages, schema, ceiling):
+        # Include fixed instructions and recent history, never the entire archive.
+        def sample():
+            if schema:
+                yield json.dumps(schema, ensure_ascii=False)
+            remaining = ceiling
+            for history in (False, True):
+                for m in reversed(messages):
+                    if ("_window_exchange" in m) != history:
+                        continue
+                    content = m.get("content", "")
+                    parts = content if isinstance(content, list) else [{"text": content}]
+                    for part in parts:
+                        text = part.get("text") if isinstance(part, dict) else None
+                        if isinstance(text, str):
+                            yield text
+                            remaining -= _estimate_text(text)
+                    if history and remaining <= 0:
+                        return
+        current = token_calibration.composition(sample())
+        scale = token_calibration.adjusted(self.ratio, self.mix, current)
+        return _CalibratedEstimate(scale, self.mix, fitted=True)
 
     def count(self, text):
         if not text:
             return 0
-        ascii_part, other = _guess_parts(text)
-        return ascii_part + math.ceil(other * self.ratio)
+        prose, dense, other = token_calibration.parts(text)
+        scale = self.ratio
+        if self.mix and not self.fitted:
+            current = tuple(n / len(text) for n in (prose, dense, other))
+            scale = token_calibration.adjusted(scale, self.mix, current)
+        return math.ceil((prose / ASCII_CHARS_PER_TOKEN + other * NON_ASCII_TOKENS_PER_CHAR)
+                         * scale + dense / ASCII_CHARS_PER_TOKEN * max(1., scale))
 
 
 def count_text(text, encoding=None):
@@ -739,14 +767,14 @@ def _splice_at(content, offset, text):
 
 
 def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbatim_since=None,
-                search_room=0):
+                search_room=0, reclaim=None):
     schema_cost = (
         count_text(json.dumps(schema, ensure_ascii=False), encoding) + MESSAGE_FRAMING
         if schema else 0
     )
     shifts = {}  # index -> (mem_offset, delta)
 
-    # Pass 1: sidecar long-term memory runs FIRST (after verbatim cutoff is fixed
+    # Pass 1: sidecar long-term memory runs FIRST (after the initial cutoff
     # and before chat search so /context's query vector seeds ReplySearch).
     for index, message in enumerate(selected):
         mem_slot = message.get("_window_memory")
@@ -776,6 +804,16 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
             count=lambda text: count_text(text, encoding),
             builtin=builtin,
         )
+        if reclaim is not None:
+            cost = message_cost(with_memory(block["content"]), encoding) - existing_cost if block else 0
+            revised = reclaim(cost, available - existing_cost - cost)
+            if revised is not None:
+                # Refresh exclusions once for a nonempty memory block. Search
+                # runs only on final ids and never sees a displaced exchange twice.
+                ids, verbatim_since = revised
+                if block:
+                    return _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin,
+                                       verbatim_since, search_room)
         if block and available > existing_cost:
             new_content, delta = _splice_at(target["content"], offset, block["content"])
             wire[index] = {**target, "content": new_content}
@@ -913,10 +951,14 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     needed _without_optional/_shorten_results, or the fixed part leaves no
     room for the note, PromptTooLarge is raised and the note is held."""
     # Network waits for recall or for the next touch must not consume this pass.
+    original_encoding = encoding
     encoding = fresh_encoding(encoding)
+    deferred = None
     second = base is not None or bool(extra)
     extra = max(0, int(extra or 0))
     limit = ceiling - extra
+    if isinstance(encoding, _CalibratedEstimate) and encoding.mix and not encoding.fitted:
+        encoding = encoding.for_prompt(messages, schema, ceiling)
     if second and (base is None or base.plan is None or base.plan[3]):
         raise PromptTooLarge()
     costs = {}
@@ -962,7 +1004,7 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
                     m = dict(m)
                     m.pop("_window_has_desk", None)
                 reduced.append(m)
-            planned = plan_history(reduced, owner, ceiling, schema=schema, encoding=encoding,
+            planned = plan_history(reduced, owner, ceiling, schema=schema, encoding=original_encoding,
                                    builtin=builtin)
             return replace(planned, plan=planned.plan[:3] + (True,))
     if fixed > limit:
@@ -978,7 +1020,7 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
         if reduced == messages:
             reduced = _shorten_results(messages, fixed - ceiling, encoding)
         if reduced != messages:
-            planned = plan_history(reduced, owner, ceiling, schema=schema, encoding=encoding,
+            planned = plan_history(reduced, owner, ceiling, schema=schema, encoding=original_encoding,
                                    builtin=builtin)
             return replace(planned, plan=planned.plan[:3] + (True,))
         raise PromptTooLarge()
@@ -986,12 +1028,17 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     room = limit - fixed
     has_memory_slot = any(m.get("_window_memory") is not None for m in messages)
     reserve = memory_reserve(ceiling, builtin) if has_memory_slot else 0
-    # Search needs a chance to run even when the verbatim window is full.
-    # Spend at most half its cap and never displace the newest whole exchange.
-    search_room = 0
-    if groups and any(m.get("_window_recall") for m in messages):
+    # Protect the latest complete exchange before optional reservations.
+    recent = 0
+    if groups:
         newest = groups[next(reversed(groups))]
         recent = sum(message_cost(messages[i], encoding) - desk_costs.get(i, 0) for i in newest)
+    protected = recent if recent <= room else 0
+    if second and groups and base.plan[1] < len(groups) and recent > room:
+        raise PromptTooLarge()  # defer the optional note
+    reserve = min(reserve, max(0, room - protected))
+    search_room = 0
+    if groups and any(m.get("_window_recall") for m in messages):
         search_room = min(recall_budget(ceiling, builtin) // 2, max(0, room - reserve - recent))
     history_room = max(0, room - reserve - search_room)
     targets = list(groups)
@@ -1012,7 +1059,10 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
                 raise PromptTooLarge()
             # Only the appended summary is new. Never subtract a cached exact
             # prefix from a fallback estimate of the whole system message.
-            history_room = max(0, history_room - count_text("\n\n" + summary, encoding))
+            summary_cost = count_text("\n\n" + summary, encoding)
+            if summary_cost + protected > room:
+                raise PromptTooLarge()
+            history_room = max(protected, history_room - summary_cost)
         cutoff = max(first_cutoff, _stepped_start(_suffix(targets, history_room, wire_costs),
                                                   len(targets)))
     else:
@@ -1047,19 +1097,27 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
                 end = len(targets)
                 planned = owner.summary.batch_cutoff(targets, _stepped_start(required, end),
                                                      _stepped_start(headroom, end))
+        if protected:
+            planned = min(planned, len(targets) - 1)
         render_cap = 0
         cutoff = 0
         if (planned or _newest_total(targets, wire_costs, history_room) > history_room
                 or getattr(owner.summary, "visible", False)):
-            render_cap = min(summary_cap, history_room)
+            render_cap = min(summary_cap, history_room - protected)
             if render_cap < summary_cap and render_cap > SUMMARY_RENDER_STEP:
                 render_cap -= render_cap % SUMMARY_RENDER_STEP
             cutoff = max(planned, _stepped_start(_suffix(targets, history_room - render_cap, wire_costs),
                                                  len(targets)))
         summary = ""
         if owner.summary is not None:
-            summary = owner.summary.select(targets[:planned], render_cap, encoding, steady_verbatim,
-                                           planned_cap=summary_cap, planned_encoding=steady_encoding)
+            snapshot = owner.summary
+            # Memory can give space back. Do not queue a fold for exchanges
+            # until the final visible boundary is known.
+            if reserve and planned and getattr(snapshot, "schedule", False) is True:
+                deferred = snapshot
+                snapshot = snapshot.read_only()
+            summary = snapshot.select(targets[:planned], render_cap, encoding, steady_verbatim,
+                                      planned_cap=summary_cap, planned_encoding=steady_encoding)
         if render_cap and not summary and cutoff > planned:
             cutoff = max(planned, _stepped_start(_suffix(targets, history_room, wire_costs),
                                                  len(targets)))
@@ -1109,8 +1167,43 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             else:
                 spare += old
                 del wire[i], selected[i]
+    def restore_recent(used, spare):
+        nonlocal cutoff, ids
+        if used >= reserve or spare <= 0:
+            return None
+        # Restore only whole consecutive exchanges. Never repeat a covered
+        # exchange or move a desk attachment again. Leave normal cache steps alone.
+        start = cutoff
+        covered = getattr(owner.summary, "covers", 0) if summary else 0
+        while start:
+            exchange = targets[start - 1]
+            if exchange <= covered or wire_costs[exchange] > spare:
+                break
+            spare -= wire_costs[exchange]
+            start -= 1
+        if start == cutoff:
+            return None
+        cutoff = start
+        kept.update(targets[start:])
+        selected[:] = [m for m in messages if m.get("_window_exchange") is None
+                       or m["_window_exchange"] in kept]
+        wire[:] = provider_messages(selected)
+        if summary:
+            wire[0]["content"] += "\n\n" + summary
+        ids = tuple(mid for m in selected for mid in m.get("_window_ids", ()))
+        since = min((m["_window_created_at"] for m in selected if "_window_created_at" in m),
+                    default=None)
+        return ids, since
+
+    # A second (awareness) pass can only shrink the first pass. Desk material
+    # already relocated or labelled cannot simply be spliced back into place.
+    can_restore = reserve and cutoff and not (second or moved or displaced)
     _add_recall(wire, selected, ids, limit, schema, encoding, builtin,
-                verbatim_since=verbatim_since, search_room=search_room)
+                verbatim_since=verbatim_since, search_room=search_room,
+                reclaim=restore_recent if can_restore else None)
+    if deferred is not None and deferred._still_current():
+        deferred.schedule_omitted(targets[:min(planned, cutoff)], summary_cap,
+                                  steady_encoding, steady_verbatim)
     return PromptHistory(owner.conversation_id, wire, ids,
                          plan=(tuple(targets), cutoff, summary, False))
 
@@ -1156,8 +1249,21 @@ def encoding_for(client):
 
 
 def _calibrated(base, model):
-    ratio = token_calibration.ratio(base, model)
-    return _CalibratedEstimate(ratio) if ratio else None
+    saved = token_calibration.profile(base, model)
+    return _CalibratedEstimate(*saved) if saved else None
+
+
+def reset_on_context_error(client, error):
+    """Discard only the affected model on a provider context rejection."""
+    code = str(getattr(error, "code", "") or "").lower()
+    reason = str(error).lower()
+    markers = ("context_length_exceeded", "maximum context length", "context window exceeded",
+               "prompt is too long", "prompt too long", "exceeds the context window")
+    if (code in ("context_length_exceeded", "context_window_exceeded", "prompt_too_long")
+            or ("input token count" in reason and "exceeds" in reason)
+            or any(marker in reason for marker in markers)):
+        token_calibration.invalidate(str(getattr(client, "openai_api_base", "") or ""),
+                                     str(getattr(client, "model_name", "") or ""))
 
 
 def learns_from_replies(encoding):
@@ -1212,4 +1318,13 @@ def learn_from_reply(client, wire, schema, real_prompt_tokens):
     other = sum(_guess_parts(text)[1] for text in texts)
     base = str(getattr(client, "openai_api_base", None) or "")
     model = str(getattr(client, "model_name", "") or "").strip().lower()
-    token_calibration.record(base, model, guess - other, other, real_prompt_tokens)
+    mix = token_calibration.composition(texts)
+    saved = token_calibration.profile(base, model)
+    estimated = guess
+    if saved:
+        counter = _CalibratedEstimate(token_calibration.adjusted(*saved, mix), fitted=True)
+        estimated = REQUEST_FRAMING + sum(message_cost(m, counter) for m in wire)
+        if schema:
+            estimated += count_text(texts[0], counter) + MESSAGE_FRAMING
+    token_calibration.record(base, model, guess - other, other, real_prompt_tokens,
+                             mix=mix, estimated=estimated)

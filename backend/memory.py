@@ -1999,6 +1999,18 @@ def _ensure_history_revision(c):
             pieces INTEGER NOT NULL, rebuilding INTEGER NOT NULL
         )
     """)
+    # Keep pacing separate from progress. Replanning, partial publication,
+    # a different fold target or restarting the app must not renew this budget.
+    c.execute("""
+        CREATE TABLE IF NOT EXISTS fold_pacing (
+            conversation_id INTEGER PRIMARY KEY, user_mid INTEGER NOT NULL,
+            attempts INTEGER NOT NULL
+        )
+    """)
+    c.execute("""
+        CREATE TRIGGER IF NOT EXISTS fold_pacing_deleted AFTER DELETE ON conversations
+        BEGIN DELETE FROM fold_pacing WHERE conversation_id = OLD.id; END
+    """)
     c.execute("DROP TRIGGER IF EXISTS history_message_deleted")
     c.execute("DROP TRIGGER IF EXISTS history_message_updated")
     c.execute("DROP TRIGGER IF EXISTS summary_message_deleted")
@@ -2540,13 +2552,17 @@ class _SummarySnapshot:
         if not self._still_current():
             return ""
         if self.schedule:
-            target = max((mid for mid in omitted if self.texts.get(mid)), default=0)
-            self._schedule(max(self.covers, target), cap if planned_cap is None else planned_cap,
-                           encoding if planned_cap is None else planned_encoding, budget)
+            self.schedule_omitted(omitted, cap if planned_cap is None else planned_cap,
+                                  encoding if planned_cap is None else planned_encoding, budget)
         if not self.visible:
             return ""
         text = _clip_summary(self.text, cap, encoding=encoding, prefix="\n\n" + _SUMMARY_HEADER)
         return _SUMMARY_HEADER + text if text else ""
+
+    def schedule_omitted(self, omitted, cap, encoding, budget):
+        """Schedule only after the planner has spent any unused memory space."""
+        target = max((mid for mid in omitted if self.texts.get(mid)), default=0)
+        self._schedule(max(self.covers, target), cap, encoding, budget)
 
     def _still_current(self):
         if self.key[0] != PATH_TO_MEMORY:
@@ -2797,6 +2813,28 @@ def _local_summary_quiet():
     return not (reply_jobs.foreground_busy() or voice_gate.busy() or cm_bridge.learning_requested())
 
 
+class _FoldPaused(Exception):
+    """Wait for a user turn, not a provider cooldown."""
+
+
+def _claim_fold_call(key, local):
+    """Charge before dispatch, including cleanup, shrink and interrupted attempts."""
+    limit = summary_policy.LOCAL_FOLD_CALLS if local else summary_policy.CLOUD_FOLD_CALLS
+    with closing(sqlite3.connect(key[0], timeout=DB_BUSY_TIMEOUT_S)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        mid = _latest_real_user(conn, key[1])
+        row = conn.execute("SELECT user_mid, attempts FROM fold_pacing WHERE conversation_id = ?",
+                           (key[1],)).fetchone()
+        used = row[1] if row and mid <= row[0] else 0
+        if used >= limit:
+            raise _FoldPaused()
+        conn.execute("INSERT OR REPLACE INTO fold_pacing VALUES (?, ?, ?)",
+                     (key[1], max(mid, row[0]) if row else mid, used + 1))
+    if used + 1 == limit:
+        print(f"[Amadeus] Summary fold reached {limit} calls. Further work waits for a user message.")
+    return limit - used - 1
+
+
 def _run_summary_burst(key, job, local, quota, provider_key):
     import voice_gate
 
@@ -2805,7 +2843,10 @@ def _run_summary_burst(key, job, local, quota, provider_key):
         return True
     encoding = window.fresh_encoding(job.encoding)
 
+    remaining_calls = None
+
     def merge(seed, chunk, **options):
+        nonlocal remaining_calls
         if not local and _summary_merger is not None:
             voice_gate.wait_quiet()
         interruption = reply_jobs.BackgroundCancellation()
@@ -2818,6 +2859,8 @@ def _run_summary_burst(key, job, local, quota, provider_key):
             with reply_jobs.background_work(interruption, yield_to_foreground=local):
                 if (local or _summary_merger is not None) and not _local_summary_quiet():
                     raise reply_jobs.Cancelled()
+                if getattr(_summary_merger, "_amadeus_live_merger", False):
+                    remaining_calls = _claim_fold_call(key, local)
                 result = _merge_summary_text(seed, chunk, job.cap, encoding=window.fresh_encoding(job.encoding),
                                              **options)
                 interruption.check()
@@ -2838,6 +2881,8 @@ def _run_summary_burst(key, job, local, quota, provider_key):
             _save_summary_work(key, job, progress, publish=True, done=clean_done, cleaned=True)
             if clean_done:
                 return True
+        if remaining_calls == 0:
+            raise _FoldPaused()
         if quota == 1 and job.cutoff > progress.covered_mid:
             return False
         if quota is not None:
@@ -2850,6 +2895,8 @@ def _run_summary_burst(key, job, local, quota, provider_key):
         _save_summary_work(key, job, progress, publish=shrink_done, done=shrink_done)
         if shrink_done:
             return True
+        if remaining_calls == 0:
+            raise _FoldPaused()
         if quota == 1:
             return False
         if quota is not None:
@@ -2859,10 +2906,9 @@ def _run_summary_burst(key, job, local, quota, provider_key):
     exchanges = ((mid, text[resume_offset:] if mid == resume_mid else text)
                  for mid, text in job.exchanges if mid > progress.covered_mid
                  and (not resume_mid or mid >= resume_mid))
-    limit = min(summary_policy.INPUT_CHUNK_TOKENS, max(
-        summary_policy.MIN_CHUNK_TOKENS, int(job.budget * summary_policy.CHUNK_BUDGET_SHARE)))
-    if _summary_merger is None or not getattr(_summary_merger, "_amadeus_live_merger", False):
-        limit = summary_policy.INPUT_CHUNK_TOKENS  # no provider input constraint for offline folds
+    # The receiving helper sets the actual capacity, independently of how
+    # many verbatim exchanges the foreground prompt could hold.
+    limit = summary_policy.INPUT_CHUNK_TOKENS
     # The seed grows after every merge. Ask the active helper for the room
     # left before cutting the next piece, preserving character offsets on resume.
     size = getattr(_summary_merger, "__dict__", {}).get("piece_budget")
@@ -2884,6 +2930,8 @@ def _run_summary_burst(key, job, local, quota, provider_key):
         _save_summary_work(key, job, progress, publish=done or publish, done=done)
         if done:
             return True
+        if remaining_calls == 0:
+            raise _FoldPaused()
         if quota is not None and index + 1 >= quota:
             return False
     _save_summary_work(key, job, progress, publish=True, done=True)
@@ -2978,6 +3026,9 @@ def _drain_roll_queue():
             # timeout. Chat mutations can already have removed this job.
             if local:
                 retry = debounce
+        except _FoldPaused:
+            # Do not requeue on a timer. A later prompt can resume the checkpoint.
+            pass
         except window.PromptTooLarge:
             # This exact seed cannot fit. Keep durable progress for replanning
             # without retrying it on a timer or pausing unrelated conversations.

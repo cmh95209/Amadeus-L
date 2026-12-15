@@ -361,3 +361,9 @@ def test_plan_ignores_unsendable_output_overrides_in_prompt_budget(plan_mode, mo
         assert helper_budget.for_client(bound).ceiling == expected
         assert helper_budget.for_client(bound, output_tokens=512).ceiling == expected
     plan_mode.assert_not_called()
+
+
+def test_context_rejection_keeps_only_the_safe_reset_signal():
+    error = plan._response_error({"code": "context_length_exceeded", "message": "private text"}, 400)
+    assert error.code == "context_length_exceeded"
+    assert "private text" not in str(error)

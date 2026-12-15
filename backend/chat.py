@@ -3570,7 +3570,12 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
         wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling - schema_cost, encoding=encoding)
     reports_before = context_window.reply_reports_mark()
     started = time.monotonic()
-    reply = _invoke_reply_model(client, wire, abort_check=abort_check)
+    try:
+        reply = _invoke_reply_model(client, wire, abort_check=abort_check)
+    except Exception as exc:
+        if context_window.learns_from_replies(encoding):
+            context_window.reset_on_context_error(core, exc)
+        raise
     owner.last_model_elapsed_s = time.monotonic() - started
     if context_window.learns_from_replies(encoding):
         context_window.learn_from_reports(core, wire, options.get("tools") or options.get("response_format"),

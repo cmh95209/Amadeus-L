@@ -295,18 +295,24 @@ The longer sections of this README live in the [docs/ folder](docs/).
 | [Common Issues](docs/common-issues.md) | Fixes for the problems people actually hit |
 | [Changelog](docs/changelog.md) | Every release since the first build |
 | [Notes](docs/notes.md) | Small project notes |
-| [License](docs/license.md) | MIT app, MIT voice engine, isolated GPL-3.0 memory engine |
+| [License](docs/license.md) | AGPL-3.0 app (with Live2D exception), MIT voice engine, GPL-3.0 memory engine |
 
 ---
 
 # License
 
-The Amadeus project code is MIT-licensed; her voice engine (GPT-SoVITS) is
-MIT; her long-term memory engine (CharacterMemory) is GPL-3.0 and runs only
-inside the sidecar's own process. Full notes and credits:
+Amadeus-L is licensed under [AGPL-3.0-or-later](LICENSE) with a Section 7
+linking exception for the Live2D Cubism SDK (see [NOTICE](NOTICE)).
+GPT-SoVITS is MIT-licensed; CharacterMemory is GPL-3.0-or-later. Full
+licensing notes, fork guidelines, and credits are in
 [docs/license.md](docs/license.md).
 
-Amadeus-L started as a fork of [Amadeus-Project](https://github.com/reflectors02/Amadeus-Project) by reflectors02. Thank you for the original work.
+Amadeus-L is the continuation of
+[Amadeus-Project](https://github.com/reflectors02/Amadeus-Project), originally
+created by reflectors02 (MIT License).
 
-The voice sample and concept of Amadeus is a copyright of the original IP holders (MAGES inc and relevant parties), and is only used for entertainment and personal purposes.
-Do not attempt to sell or commercialize the app and/or voice sample without permission of the original IP holders.
+The character concept, visual likeness, and voice references for Amadeus /
+Makise Kurisu are based on *Steins;Gate* (MAGES Inc. and respective rights
+holders) and are provided strictly for personal, non-commercial use. Do not
+sell or commercialize the character assets or voice materials without
+permission from the rights holders.

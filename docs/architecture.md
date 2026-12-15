@@ -131,6 +131,7 @@ Amadeus-Project/
 ├── check_amadeus.bat          # backend self-test (no model needed)
 ├── README.md
 ├── LICENSE
+├── NOTICE
 └── .gitignore
 ```
 

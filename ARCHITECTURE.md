@@ -177,7 +177,9 @@ so providers can reuse (and discount) the start of the prompt:
    B), as their own RIGHT NOW note after a greeting's arrival line, or appended
    to the newest user message on order A servers (`chat._place_awareness`). Their
    room is kept free while planning (`chat._plan_with_awareness`,
-   `context_window.plan_history(extra=...)`). Selection uses the plain token
+   `context_window.plan_history(extra=...)`). The note pass reuses the actual
+   memory and search costs from the first pass. It trims only whole exchanges
+   needed for the note without repeating the cache step. Selection uses the plain token
    estimate and the effective input ceiling. Ordinary notes get 1% and up to
    six whole items. An explicit self card gets 3% with the version first and
    no count cap. One item may exceed its share if the final plan fits. On a

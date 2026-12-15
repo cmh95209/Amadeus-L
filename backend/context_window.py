@@ -603,6 +603,9 @@ class PromptHistory:
     # How this plan was made, for a note turn's second pass (plan_history
     # `base`): (exchange keys, cutoff, summary as rendered, reduced).
     plan: tuple | None = field(default=None, repr=False, compare=False)
+    # Actual additions to the wire, including separators and token rounding.
+    memory_tokens: int = field(default=0, repr=False, compare=False)
+    search_tokens: int = field(default=0, repr=False, compare=False)
 
 
 class HistoryDraft(list):
@@ -772,6 +775,7 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
         count_text(json.dumps(schema, ensure_ascii=False), encoding) + MESSAGE_FRAMING
         if schema else 0
     )
+    memory_tokens = search_tokens = 0
     shifts = {}  # index -> (mem_offset, delta)
 
     # Pass 1: sidecar long-term memory runs FIRST (after the initial cutoff
@@ -804,9 +808,10 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
             count=lambda text: count_text(text, encoding),
             builtin=builtin,
         )
+        if block and available > existing_cost:
+            memory_tokens = max(0, message_cost(with_memory(block["content"]), encoding) - existing_cost)
         if reclaim is not None:
-            cost = message_cost(with_memory(block["content"]), encoding) - existing_cost if block else 0
-            revised = reclaim(cost, available - existing_cost - cost)
+            revised = reclaim(memory_tokens, available - existing_cost - memory_tokens)
             if revised is not None:
                 # Refresh exclusions once for a nonempty memory block. Search
                 # runs only on final ids and never sees a displaced exchange twice.
@@ -833,7 +838,7 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
             message_cost(m, encoding) for i, m in enumerate(wire) if i != index)
         existing_cost = message_cost(target, encoding)
         if available <= existing_cost:
-            return
+            break
         budget = recall_budget(ceiling, builtin)
 
         def with_recall(text, _target=target, _offset=offset):
@@ -847,7 +852,9 @@ def _add_recall(wire, selected, ids, ceiling, schema, encoding, builtin, verbati
                        count=lambda text: count_text(text, encoding))
         if block:
             wire[index] = with_recall(block["content"])
-        return
+            search_tokens = max(0, message_cost(wire[index], encoding) - existing_cost)
+        break
+    return memory_tokens, search_tokens
 
 
 def _turn_only_history_pressure(messages, encoding):
@@ -1026,8 +1033,7 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
         raise PromptTooLarge()
 
     room = limit - fixed
-    has_memory_slot = any(m.get("_window_memory") is not None for m in messages)
-    reserve = memory_reserve(ceiling, builtin) if has_memory_slot else 0
+    targets = list(groups)
     # Protect the latest complete exchange before optional reservations.
     recent = 0
     if groups:
@@ -1036,19 +1042,8 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     protected = recent if recent <= room else 0
     if second and groups and base.plan[1] < len(groups) and recent > room:
         raise PromptTooLarge()  # defer the optional note
-    reserve = min(reserve, max(0, room - protected))
-    search_room = 0
-    if groups and any(m.get("_window_recall") for m in messages):
-        search_room = min(recall_budget(ceiling, builtin) // 2, max(0, room - reserve - recent))
-    history_room = max(0, room - reserve - search_room)
-    targets = list(groups)
-    def wire_cost(i):
-        if i not in costs:
-            costs[i] = message_cost(messages[i], encoding) - desk_costs.get(i, 0)
-        return costs[i]
-
-    wire_costs = _LazyCosts(lambda exchange: sum(wire_cost(i) for i in groups[exchange]))
-
+    # An awareness pass replays the recorded blocks. Reserving their full
+    # allowances again would undo the history restored on the first pass.
     if second:
         first_targets, first_cutoff, summary, _ = base.plan
         if tuple(targets) != first_targets or not messages:
@@ -1062,9 +1057,29 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             summary_cost = count_text("\n\n" + summary, encoding)
             if summary_cost + protected > room:
                 raise PromptTooLarge()
-            history_room = max(protected, history_room - summary_cost)
-        cutoff = max(first_cutoff, _stepped_start(_suffix(targets, history_room, wire_costs),
-                                                  len(targets)))
+            room -= summary_cost
+        reserve = base.memory_tokens
+        search_room = base.search_tokens
+    else:
+        has_memory_slot = any(m.get("_window_memory") is not None for m in messages)
+        reserve = memory_reserve(ceiling, builtin) if has_memory_slot else 0
+        search_room = (recall_budget(ceiling, builtin) // 2
+                       if groups and any(m.get("_window_recall") for m in messages) else 0)
+    reserve = min(reserve, max(0, room - protected))
+    search_room = min(search_room, max(0, room - reserve - recent))
+    history_room = max(0, room - reserve - search_room)
+
+    def wire_cost(i):
+        if i not in costs:
+            costs[i] = message_cost(messages[i], encoding) - desk_costs.get(i, 0)
+        return costs[i]
+
+    wire_costs = _LazyCosts(lambda exchange: sum(wire_cost(i) for i in groups[exchange]))
+
+    if second:
+        # The cache boundary was already chosen on pass one. Applying the
+        # step again can remove a whole batch even when the note fits.
+        cutoff = first_cutoff + _suffix(targets[first_cutoff:], history_room, wire_costs)
     else:
         # Count the durable plan independently of the media and notes on this turn.
         steady_encoding = fresh_encoding(encoding)
@@ -1198,14 +1213,16 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     # A second (awareness) pass can only shrink the first pass. Desk material
     # already relocated or labelled cannot simply be spliced back into place.
     can_restore = reserve and cutoff and not (second or moved or displaced)
-    _add_recall(wire, selected, ids, limit, schema, encoding, builtin,
-                verbatim_since=verbatim_since, search_room=search_room,
-                reclaim=restore_recent if can_restore else None)
+    memory_tokens, search_tokens = _add_recall(
+        wire, selected, ids, limit, schema, encoding, builtin,
+        verbatim_since=verbatim_since, search_room=search_room,
+        reclaim=restore_recent if can_restore else None)
     if deferred is not None and deferred._still_current():
         deferred.schedule_omitted(targets[:min(planned, cutoff)], summary_cap,
                                   steady_encoding, steady_verbatim)
     return PromptHistory(owner.conversation_id, wire, ids,
-                         plan=(tuple(targets), cutoff, summary, False))
+                         plan=(tuple(targets), cutoff, summary, False),
+                         memory_tokens=memory_tokens, search_tokens=search_tokens)
 
 
 def _stepped_start(need, end):

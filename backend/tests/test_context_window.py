@@ -433,6 +433,46 @@ class NoteTurnTests(unittest.TestCase):
     def total(self, history):
         return window.REQUEST_FRAMING + sum(window.message_cost(m) for m in history.messages)
 
+    def test_awareness_reuses_reclaimed_room_at_tight_builtin_cap(self):
+        # Reproduce the 7,800 total cap with an empty sidecar and a short note.
+        self.owner.summary = None
+        self.ceiling = 5950
+        self.messages[0]["content"] = "x" * 9650
+        self.messages.append({"role": "system", "content": "NOW",
+                              "_window_memory": (0, Mock(return_value=None)),
+                              "_window_recall": (0, Mock(return_value=None))})
+        first = self.plan(builtin=True)
+        self.assertGreaterEqual(self.ceiling - self.total(first), 87)
+        self.assertGreater(len(first.verbatim_message_ids), 7)
+        second = self.plan(builtin=True, base=first, extra=87)
+        self.assertEqual(second.messages, first.messages)
+        self.assertEqual(second.verbatim_message_ids, first.verbatim_message_ids)
+        self.assertLessEqual(self.total(second) + 87, self.ceiling)
+
+    def test_awareness_pays_actual_replay_cost_and_trims_only_one_exchange(self):
+        import chat
+        self.ceiling = 5950
+        memory = Mock(return_value={"content": "memory " * 9})
+        search = Mock(return_value={"content": "result " * 12})
+        self.messages.append({"role": "system", "content": "NOW",
+                              "_window_memory": (0, memory), "_window_recall": (0, search)})
+        recorded, used = {}, set()
+        first = window.plan_history(chat._with_renderers(self.messages, chat._recorder(recorded)),
+                                    self.owner, self.ceiling)
+        before = memory.call_count, search.call_count
+        replay = chat._with_renderers(self.messages, chat._replayer(recorded, used))
+        free = self.ceiling - self.total(first)
+        for extra, skip in ((free, 0), (free + 1, 2)):
+            used.clear()
+            second = window.plan_history(replay, self.owner, self.ceiling, base=first, extra=extra)
+            self.assertEqual(used, {"_window_memory", "_window_recall"})
+            self.assertEqual(second.messages[0], first.messages[0])
+            self.assertEqual(second.messages[-1], first.messages[-1])
+            self.assertEqual(second.verbatim_message_ids, first.verbatim_message_ids[skip:])
+            self.assertLessEqual(self.total(second) + extra, self.ceiling)
+        self.assertEqual((memory.call_count, search.call_count), before)
+        self.assertEqual(len(self.summary.selects), 1)
+
     def test_small_note_uses_the_headroom_margin_and_keeps_every_line(self):
         first = self.plan()
         self.assertIn("SUMMARY:", first.messages[0]["content"])

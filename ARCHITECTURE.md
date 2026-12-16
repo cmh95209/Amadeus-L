@@ -261,7 +261,7 @@ memory data in an issue, log paste or test fixture.
 | `vertex_priority.py` | the legacy Vertex "Priority" switch (request headers, kept synced with `google_tier.py`) |
 | `google_tier.py` | per-job Google Vertex AI & Gemini API service tiers (`standard` / `flex` / `priority` for replies and background tasks, Flex-safe timeouts & 400 fallback) |
 | `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`) |
-| `gemini_cache.py` | explicit context caching for Google Vertex AI and Gemini API (`cachedContents` + native `:generateContent`, TTL refresh, fallback) |
+| `gemini_cache.py` | explicit context caching for Google Vertex AI and Gemini API (`cachedContents` + native `:generateContent`, TTL refresh, fallback); also her reply over native `:generateContent` with Google's thought summary while Show her thinking is on (`try_generate_native_reply`) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |
 | `thoughts.py` | "Her thoughts": the Show her thinking switch (`show_thoughts.json`, off by default) and the per-reply collector of the model's reasoning text / thinking tokens, saved with the reply row (`messages.thoughts`) and shown only - never sent back to a model |
 | `reply_errors.py` | plain error messages when a reply cannot be completed |

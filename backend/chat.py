@@ -2994,10 +2994,11 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Reply expired")
         started = time.monotonic()
-        reply = _invoke_reply_model(client, context_window.provider_messages(messages),
-                                    abort_check=abort_check)
+        with thoughts.catch_raw() as raw:
+            reply = _invoke_reply_model(client, context_window.provider_messages(messages),
+                                        abort_check=abort_check)
         if her_reply:
-            thoughts.add(reply, time.monotonic() - started)
+            thoughts.add(thoughts.answer_of(raw, reply), time.monotonic() - started)
         reply_jobs.remaining()
         return reply
     core, options = context_window.client_options(client, base_client=base_client)
@@ -3032,9 +3033,10 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
             str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
         wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
     started = time.monotonic()
-    reply = _invoke_reply_model(client, wire, abort_check=abort_check)
+    with thoughts.catch_raw() as raw:
+        reply = _invoke_reply_model(client, wire, abort_check=abort_check)
     if her_reply:
-        thoughts.add(reply, time.monotonic() - started)
+        thoughts.add(thoughts.answer_of(raw, reply), time.monotonic() - started)
     reply_jobs.remaining()
     owner.last_history = history
     return reply

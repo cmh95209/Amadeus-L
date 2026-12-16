@@ -48,6 +48,7 @@ import call_log
 import google_tier
 import memory as store
 import reply_jobs
+import thoughts
 import timing
 import vertex_auth
 import vertex_priority
@@ -643,11 +644,16 @@ def _build_generation_config(endpoint: EndpointInfo, payload: dict, client) -> d
     elif isinstance(stop, list) and stop:
         cfg["stopSequences"] = [str(s) for s in stop if s]
     level = _thinking_level_for(endpoint, payload, client)
+    # Thought summaries only for her main reply while "Show her thinking" is
+    # on (thoughts.py); every other call keeps asking for none.
+    include = thoughts.wants_native_thoughts()
     if level is not None:
         cfg["thinkingConfig"] = {
             "thinkingLevel": level,
-            "includeThoughts": False,
+            "includeThoughts": include,
         }
+    elif include:
+        cfg["thinkingConfig"] = {"includeThoughts": True}
     return cfg
 
 
@@ -1007,6 +1013,8 @@ def _parse_generate_response(data: dict, endpoint: EndpointInfo) -> ChatResult:
     additional: dict[str, Any] = {}
     if thought_chunks:
         additional["reasoning"] = "\n".join(thought_chunks)
+        # Google sends a summary of the hidden thinking, never the raw text.
+        additional["reasoning_kind"] = "summary"
     if isinstance(usage, dict) and usage:
         additional["gemini_usage"] = usage
 
@@ -1158,6 +1166,108 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
         )
         if resp.status_code in (400, 404):
             _evict_entry(entry.name, delete_remote=False)
+        return None
+
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return _parse_generate_response(data, endpoint)
+
+
+def _tool_round_in_flight(payload: dict) -> bool:
+    """True when the request continues a tool round of THIS turn: an assistant
+    tool call or a tool result after the last user message. Gemini 3+ wants
+    the thoughtSignature of such a functionCall sent back, which this
+    converter does not carry - so those calls stay on the normal route."""
+    raw = payload.get("messages") or []
+    last_user = max((i for i, m in enumerate(raw) if isinstance(m, dict) and m.get("role") == "user"),
+                    default=-1)
+    for msg in raw[last_user + 1:]:
+        if not isinstance(msg, dict):
+            continue
+        if msg.get("role") == "tool" or (msg.get("role") == "assistant" and msg.get("tool_calls")):
+            return True
+    return False
+
+
+def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResult | None:
+    """Her main reply through native `:generateContent` so Google sends its
+    thought summary (Vertex's OpenAI-style endpoint drops it - live check
+    2026-12-16). Only while "Show her thinking" is on and only for the
+    "reply" job (thoughts.wants_native_thoughts). Returns None - the caller
+    then sends today's OpenAI-style request - on anything it cannot do
+    cleanly: not a Google host, the built-in model, a tool round in flight,
+    a network error, a non-200 answer or unreadable JSON. Raises
+    GeminiHttpError on 429/503 (cloud_retry backs off as for any cloud call)
+    and reply_jobs.Cancelled on cancellation."""
+    if getattr(client, "_amadeus_builtin", False) or not thoughts.wants_native_thoughts():
+        return None
+    prep = _prepare_call(client, messages, stop=stop, ignore_unsupported=True, **kwargs)
+    if prep is None:
+        return None
+    if _tool_round_in_flight(prep["payload"]):
+        return None
+    endpoint: EndpointInfo = prep["endpoint"]
+
+    body: dict[str, Any] = {"contents": prep["merged_contents"]}
+    if prep["system_instruction"]:
+        body["systemInstruction"] = prep["system_instruction"]
+    if prep["tools"]:
+        body["tools"] = prep["tools"]
+    if prep["tool_config"]:
+        body["toolConfig"] = prep["tool_config"]
+    gen_cfg = _build_generation_config(endpoint, prep["payload"], client)
+    if gen_cfg:
+        body["generationConfig"] = gen_cfg
+
+    job_name = call_log.current_job()
+    tier = google_tier.tier_for(endpoint.base_url, endpoint.short_model, job_name)
+    native_tier = google_tier.native_service_tier(endpoint.base_url, endpoint.short_model, job_name)
+    if native_tier:
+        body["serviceTier"] = native_tier
+
+    timeout = kwargs.get("timeout", getattr(client, "request_timeout", 120.0))
+    if tier == "flex":
+        timeout = max(float(timeout or 0.0), google_tier.FLEX_TIMEOUT_S)
+    left = reply_jobs.remaining()
+    if left is not None:
+        timeout = min(timeout, left) if isinstance(timeout, (int, float)) else left
+    if not isinstance(timeout, (int, float)) or timeout <= 0:
+        timeout = 120.0
+
+    reply_jobs.check_cancelled()
+    try:
+        resp = requests.post(
+            endpoint.generate_url,
+            headers=endpoint.headers(include_priority=True, tier=tier),
+            json=body,
+            timeout=timeout,
+        )
+        if (resp.status_code in (400, 422) and tier != "standard"
+                and google_tier.is_tier_rejection(resp.status_code, resp.text)):
+            google_tier.note_rejected(endpoint.base_url, endpoint.short_model, tier)
+            body.pop("serviceTier", None)
+            resp = requests.post(
+                endpoint.generate_url,
+                headers=endpoint.headers(include_priority=False),
+                json=body,
+                timeout=timeout,
+            )
+    except requests.RequestException as exc:
+        reply_jobs.check_cancelled()
+        print(f"[Amadeus] Native reply fallback: {type(exc).__name__}")
+        return None
+
+    reply_jobs.check_cancelled()
+
+    if resp.status_code in (429, 503):
+        raise GeminiHttpError(resp.status_code, (resp.text or "")[:300], response=resp)
+
+    if resp.status_code != 200:
+        print(f"[Amadeus] Native reply fallback (HTTP {resp.status_code}): {(resp.text or '')[:160]}")
         return None
 
     try:

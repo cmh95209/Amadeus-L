@@ -25,6 +25,7 @@ import chatgpt_llm
 import cloud_retry
 import context_window
 import gemini_cache
+import thoughts
 import google_tier
 import memory
 import reply_jobs
@@ -791,6 +792,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             if self._busy_retry and gemini_cache.should_handle(self):
                 cached_result = gemini_cache.try_generate(self, messages, stop=stop, **kwargs)
                 if cached_result is not None:
+                    thoughts.note_raw(cached_result)
                     return cached_result
             if (self._amadeus_tier == "flex"
                     and google_tier.is_vertex_url(self.openai_api_base)):
@@ -798,7 +800,17 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                     self, messages, stop=stop, **kwargs
                 )
                 if flex_result is not None:
+                    thoughts.note_raw(flex_result)
                     return flex_result
+            if self._busy_retry and thoughts.wants_native_thoughts():
+                # "Show her thinking" on: her reply on Google goes the native
+                # way so the thought summary comes back; None = today's route.
+                native_result = gemini_cache.try_generate_native_reply(
+                    self, messages, stop=stop, **kwargs
+                )
+                if native_result is not None:
+                    thoughts.note_raw(native_result)
+                    return native_result
             result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
             if self._busy_retry and gemini_cache.should_handle(self):
                 gemini_cache.maybe_warm(self, messages, stop=stop, **kwargs)
@@ -914,6 +926,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         timing.note_server_report(response)
         result = super()._create_chat_result(response, generation_info)
         _keep_reasoning_text(response, result)
+        thoughts.note_raw(result)   # "Her thoughts": the raw answer (thoughts.catch_raw)
         _log_vertex_tier(self, response, generation_info, result)
         for gen in result.generations:
             message = getattr(gen, "message", None)

@@ -231,7 +231,7 @@ class LocalStreamTests(_Home):
         entry = thoughts.take()
         self.assertEqual(entry["text"], "She sounds tired. Keep it short.")
         self.assertEqual(entry["kind"], "full")
-        self.assertGreater(entry["seconds"], 0)
+        self.assertGreaterEqual(entry["seconds"], 0)   # a fake stream can finish in under 0.05 s
 
     def test_switch_off_same_reply(self):
         self.streams.append(tpr._ReplyEvents([{"reasoning_content": "x"}, "JA: 「", tpr.JA, "」"]))
@@ -319,6 +319,211 @@ class ApiTests(_Home):
             store.set_message_thoughts(her, {"text": None, "kind": None, "seconds": 30.0, "tokens": 1182})
             self.assertEqual(api._reply_payload(conv, user, her, "hi", "")["thoughts"],
                              {"text": None, "kind": None, "seconds": 30.0, "tokens": 1182})
+
+
+# ---------- Phase 2: Google thought summaries via the native route ----------
+
+import gemini_cache  # noqa: E402
+import test_gemini_cache as tgc  # noqa: E402
+from langchain_core.outputs import ChatGeneration, ChatResult  # noqa: E402
+
+VERTEX = "https://aiplatform.googleapis.com/v1/projects/demo/locations/global/endpoints/openapi"
+NATIVE_ANSWER = {
+    "candidates": [{"content": {"role": "model", "parts": [
+        {"text": "**My Assessment**\nHe is hurt. Be on his side.", "thought": True},
+        {"text": "You're not overreacting.", "thoughtSignature": "sig"},
+    ]}}],
+    "usageMetadata": {"promptTokenCount": 186, "candidatesTokenCount": 30, "thoughtsTokenCount": 752,
+                      "trafficType": "ON_DEMAND"},
+}
+FORM_ANSWER = {
+    "candidates": [{"content": {"role": "model", "parts": [
+        {"text": "Plan the answer.", "thought": True},
+        {"functionCall": {"name": "reply_form", "args": {"japanese": "大丈夫。", "english": "It's fine."}},
+         "thoughtSignature": "sig"},
+    ]}}],
+    "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 5, "thoughtsTokenCount": 40},
+}
+USER = [{"role": "system", "content": "You are her."}, {"role": "user", "content": "am I overreacting?"}]
+
+
+class NativeConfigTests(_Home):
+    def cfg(self, job, effort="high"):
+        endpoint = gemini_cache.parse_endpoint(VERTEX, "google/gemini-4-argon", "tok")
+        client = tgc._fake_client(base_url=VERTEX, extra_body={"reasoning_effort": effort})
+        with call_log.tag(job):
+            return gemini_cache._build_generation_config(endpoint, {}, client)
+
+    def test_include_thoughts_only_for_her_reply_while_on(self):
+        self.assertEqual(self.cfg("reply")["thinkingConfig"],
+                         {"thinkingLevel": "HIGH", "includeThoughts": False})
+        self.switch(True)
+        self.assertEqual(self.cfg("reply")["thinkingConfig"],
+                         {"thinkingLevel": "HIGH", "includeThoughts": True})
+        for job in ("translation", "web_triage", "summary", "touch_reaction"):
+            self.assertFalse(self.cfg(job)["thinkingConfig"]["includeThoughts"], job)
+
+    def test_parse_marks_summary(self):
+        endpoint = gemini_cache.parse_endpoint(VERTEX, "google/gemini-4-argon", "tok")
+        with patch.object(gemini_cache.timing, "note_server_report"):
+            msg = gemini_cache._parse_generate_response(NATIVE_ANSWER, endpoint).generations[0].message
+        self.assertEqual(msg.content, "You're not overreacting.")
+        self.assertEqual(msg.additional_kwargs["reasoning_kind"], "summary")
+        self.assertEqual(thoughts.from_message(msg),
+                         {"text": "**My Assessment**\nHe is hurt. Be on his side.", "kind": "summary",
+                          "tokens": 752})
+
+
+class NativeReplyTests(_Home):
+    def setUp(self):
+        super().setUp()
+        self.switch(True)
+        self.posts = []
+        self.answers = []
+        p = patch.object(gemini_cache.requests, "post", side_effect=self.post)
+        p.start()
+        self.addCleanup(p.stop)
+        q = patch.object(gemini_cache.timing, "note_server_report")
+        q.start()
+        self.addCleanup(q.stop)
+
+    def post(self, url, headers=None, json=None, timeout=None):
+        self.posts.append({"url": url, "body": json, "headers": headers})
+        answer = self.answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    def call(self, payload, job="reply", **client_kw):
+        client = tgc._fake_client(base_url=VERTEX, model="google/gemini-4-argon",
+                                  extra_body={"reasoning_effort": "high"}, payload=payload, **client_kw)
+        with call_log.tag(job):
+            return gemini_cache.try_generate_native_reply(client, [], timeout=60)
+
+    def test_reply_with_thought_summary(self):
+        self.answers.append(tgc._fake_response(200, NATIVE_ANSWER))
+        result = self.call({"messages": USER})
+        msg = result.generations[0].message
+        self.assertEqual(msg.content, "You're not overreacting.")
+        self.assertEqual(msg.additional_kwargs["reasoning_kind"], "summary")
+        sent = self.posts[0]
+        self.assertTrue(sent["url"].endswith("/publishers/google/models/gemini-4-argon:generateContent"))
+        self.assertEqual(sent["body"]["generationConfig"]["thinkingConfig"],
+                         {"thinkingLevel": "HIGH", "includeThoughts": True})
+        self.assertEqual(sent["body"]["systemInstruction"], {"parts": [{"text": "You are her."}]})
+        self.assertEqual(sent["headers"]["Authorization"], "Bearer vertex-token-1")
+
+    def test_forced_reply_form(self):
+        self.answers.append(tgc._fake_response(200, FORM_ANSWER))
+        payload = {"messages": USER, "tools": [tgc._amadeus_reply_tool()],
+                   "tool_choice": {"type": "function", "function": {"name": "AmadeusReply"}}}
+        msg = self.call(payload).generations[0].message
+        self.assertEqual(msg.tool_calls[0]["name"], "reply_form")
+        self.assertEqual(msg.tool_calls[0]["args"]["english"], "It's fine.")
+        self.assertEqual(msg.additional_kwargs["reasoning"], "Plan the answer.")
+        cfg = self.posts[0]["body"]["toolConfig"]["functionCallingConfig"]
+        self.assertEqual(cfg["mode"], "ANY")
+
+    def test_falls_back_cleanly(self):
+        for answer in (tgc._fake_response(400, {"error": {"message": "bad"}}),
+                       tgc._fake_response(500, {"error": {"message": "oops"}}),
+                       tgc._fake_response(200, None, text="<html>"),
+                       requests_error()):
+            self.answers.append(answer)
+            self.assertIsNone(self.call({"messages": USER}))
+
+    def test_busy_raises_for_cloud_retry(self):
+        self.answers.append(tgc._fake_response(429, {"error": {"message": "exhausted"}}))
+        with self.assertRaises(gemini_cache.GeminiHttpError):
+            self.call({"messages": USER})
+
+    def test_never_when_it_should_not(self):
+        # switch off / other job / built-in / not Google / tool round in flight: no request at all
+        self.switch(False)
+        self.assertIsNone(self.call({"messages": USER}))
+        self.switch(True)
+        self.assertIsNone(self.call({"messages": USER}, job="translation"))
+        self.assertIsNone(self.call({"messages": USER}, builtin=True))
+        client = tgc._fake_client(base_url="https://openrouter.ai/api/v1", payload={"messages": USER})
+        with call_log.tag("reply"):
+            self.assertIsNone(gemini_cache.try_generate_native_reply(client, []))
+        in_flight = USER + [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "c1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]},
+            {"role": "tool", "tool_call_id": "c1", "content": "results"}]
+        self.assertIsNone(self.call({"messages": in_flight}))
+        self.assertEqual(self.posts, [])
+
+
+def requests_error():
+    return gemini_cache.requests.ConnectionError("down")
+
+
+class NativeRoutingTests(_Home):
+    """llm._timed_generate: the native reply route only while on, for her reply."""
+
+    def setUp(self):
+        super().setUp()
+        self.client = llm._ThoughtFreeChatOpenAI(model="google/gemini-4-argon", base_url=VERTEX,
+                                                 api_key="tok", timeout=60)
+        self.normal = ChatResult(generations=[ChatGeneration(message=AIMessage(content="normal"))])
+        self.native = ChatResult(generations=[ChatGeneration(message=AIMessage(content="native"))])
+
+    def run_call(self, job, native):
+        with patch.object(gemini_cache, "try_generate_native_reply", return_value=native) as route, \
+             patch.object(llm.ChatOpenAI, "_generate", return_value=self.normal) as normal, \
+             call_log.tag(job):
+            out = self.client._timed_generate([], None, None)
+        return out.generations[0].message.content, route.called, normal.called
+
+    def test_off_is_todays_path(self):
+        self.assertEqual(self.run_call("reply", self.native), ("normal", False, True))
+
+    def test_on_uses_native_and_falls_back(self):
+        self.switch(True)
+        self.assertEqual(self.run_call("reply", self.native), ("native", True, False))
+        self.assertEqual(self.run_call("reply", None), ("normal", True, True))
+        self.assertEqual(self.run_call("translation", self.native), ("normal", False, True))
+
+
+class RawAnswerTests(_Home):
+    """The cloud reply form drops the reasoning when it turns the answer into
+    her reply fields; catch_raw keeps the model's own answer (live check
+    2026-12-17: native thoughts came back but were not saved before this)."""
+
+    def test_catch_raw_only_while_armed(self):
+        with thoughts.catch_raw() as raw:
+            thoughts.note_raw(_answer("x"))
+        self.assertEqual(raw, [])
+        self.switch(True)
+        thoughts.begin()
+        with thoughts.catch_raw() as raw:
+            thoughts.note_raw(ChatResult(generations=[ChatGeneration(message=_answer("first"))]))
+            thoughts.note_raw(_answer("second"))
+        thoughts.note_raw(_answer("outside"))          # after the call: ignored
+        self.assertEqual([m.additional_kwargs["reasoning"] for m in raw], ["first", "second"])
+        self.assertEqual(thoughts.answer_of(raw, "parsed").additional_kwargs["reasoning"], "second")
+        self.assertEqual(thoughts.answer_of([], "parsed"), "parsed")
+
+    def test_cloud_reply_form_end_to_end(self):
+        import reply_lang
+        self.switch(True)
+        name = reply_lang.pack_schema(chat.AmadeusPack).__name__
+        answer = json.loads(json.dumps(FORM_ANSWER))
+        answer["candidates"][0]["content"]["parts"][1]["functionCall"] = {
+            "name": name, "args": {"assistant_reply_JPS": "大丈夫よ。", "assistant_reply_ENG": "It's fine."}}
+        client = llm._ThoughtFreeChatOpenAI(model="google/gemini-4-argon", base_url=VERTEX,
+                                            api_key="tok", timeout=60,
+                                            extra_body={"reasoning_effort": "high"})
+        with patch.object(gemini_cache.requests, "post", return_value=tgc._fake_response(200, answer)), \
+             patch.object(gemini_cache.timing, "note_server_report"):
+            thoughts.begin()
+            pack = chat._structured(client, chat.AmadeusPack, USER)
+        self.assertEqual(pack.assistant_reply_JPS, "大丈夫よ。")
+        entry = thoughts.take()
+        self.assertEqual(entry["text"], "Plan the answer.")
+        self.assertEqual(entry["kind"], "summary")
+        self.assertEqual(entry["tokens"], 40)
 
 
 if __name__ == "__main__":

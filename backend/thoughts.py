@@ -25,9 +25,11 @@ thread, the same rule the reply's web sources use (chat._turn).
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import os
 import threading
+from contextlib import contextmanager
 from typing import Any
 
 import call_log
@@ -47,6 +49,9 @@ CUT_MARK = "…"                        # appended when the text was cut
 
 KINDS = ("full", "summary")
 _turn = threading.local()
+# The model's own answer for the call in progress (see catch_raw): a context
+# variable, so it follows the request into the client's worker thread.
+_raw = contextvars.ContextVar("thoughts_raw", default=None)
 
 
 # ---------- the switch ---------------------------------------------------------
@@ -156,6 +161,45 @@ def add(message, seconds: float = 0.0) -> None:
             parts.append(part)
     except Exception:  # noqa: BLE001
         pass
+
+
+@contextmanager
+def catch_raw():
+    """Around one of her reply calls: yields a list that collects the model's
+    own answer(s) (llm.py calls note_raw). Her cloud reply form turns that
+    answer into the reply fields and drops the reasoning on the way, so the
+    raw answer is read here instead. Does nothing while the collector is not
+    armed (switch off): the list stays empty."""
+    sink: list = []
+    if getattr(_turn, "parts", None) is None:
+        yield sink
+        return
+    token = _raw.set(sink)
+    try:
+        yield sink
+    finally:
+        _raw.reset(token)
+
+
+def note_raw(result) -> None:
+    """llm.py: one model answer (a ChatResult or a message) came back.
+    Kept only inside catch_raw; never raises."""
+    sink = _raw.get()
+    if sink is None:
+        return
+    try:
+        generations = getattr(result, "generations", None)
+        message = getattr(generations[0], "message", None) if generations else result
+        if message is not None:
+            sink.append(message)
+    except Exception:
+        pass
+
+
+def answer_of(raw: list, reply):
+    """The message to read thoughts from: the model's last own answer when
+    catch_raw saw one, else the reply itself."""
+    return raw[-1] if raw else reply
 
 
 def take() -> dict | None:

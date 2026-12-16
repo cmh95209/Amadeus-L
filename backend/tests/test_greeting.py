@@ -104,7 +104,7 @@ def _fake_store_messages():
 
 
 class GreetingGenerationTests(unittest.TestCase):
-    def _run(self, script=None):
+    def _run(self, script=None, matcher_ready=True):
         """Run the REAL generate_greeting() against a faked LLM and a temp
         SQLite store. Returns (fake_llm, result_or_exc, rows, reset_calls,
         mem_db)."""
@@ -132,7 +132,8 @@ class GreetingGenerationTests(unittest.TestCase):
                                              "content": PERSONALITY_MARK}]), \
                  patch.object(store, "build_prompt_messages",
                               return_value=_fake_store_messages()), \
-                 patch.object(store, "load_active_conversation", return_value=1):
+                 patch.object(store, "load_active_conversation", return_value=1), \
+                 patch.object(chat.self_awareness.self_judge, "available", return_value=matcher_ready):
                 try:
                     result = chat.generate_greeting()
                     exc = None
@@ -193,6 +194,16 @@ class GreetingGenerationTests(unittest.TestCase):
             {"role": "user", "content": "What did you end up deciding?"},
             {"role": "assistant", "content": "Decided to take the night train."},
             {"role": "user", "content": "[The user just opened the app.]"}])
+
+    def test_greeting_while_matcher_not_ready_has_no_version_line(self):
+        # The cold-start version line answers a question; a greeting asks none,
+        # so it never rides on the greeting right after a start.
+        import self_awareness
+        with patch.object(self_awareness, "UNJUDGED_VERSION_LINE", True):
+            fake, _result, exc, _rows, _reset, _db = self._run(matcher_ready=False)
+        self.assertIsNone(exc)
+        last = fake.last_messages[-1]["content"]
+        self.assertNotIn("running version", last)
 
     def test_forced_call_offers_only_amadeuspack_tool(self):
         # Regression anchor for the 2026-09-21 NInfer fix: the greeting must

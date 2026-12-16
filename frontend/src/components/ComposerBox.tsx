@@ -59,7 +59,20 @@ export type ComposerBoxHandle = {
   insert: (text: string) => void;
 };
 
+// Same conservative text estimate as the backend fallback. Attachments and
+// instructions share this room, so this is a warning, never a send gate.
+export function nearInputLimit(text: string, room?: number | null): boolean {
+  if (!text || room == null || text.length * 2 < room * 0.8) return false;
+  let cost = 0;
+  for (const ch of text) {
+    cost += ch.charCodeAt(0) <= 127 ? 0.5 : 2;
+    if (cost >= room * 0.8) return true;
+  }
+  return false;
+}
+
 type Props = {
+  usableInput?: number | null;
   chatgptMode: boolean;
   chatGPTConnection: ReturnType<typeof useChatGPTConnection>;
   chatGPTModelDisabled: boolean;
@@ -79,7 +92,7 @@ type Props = {
  * this box only; App hears about it only when the box turns empty or not.
  */
 const ComposerBox = memo(forwardRef<ComposerBoxHandle, Props>(function ComposerBox(
-  { chatgptMode, chatGPTConnection, chatGPTModelDisabled, disabled, placeholder, onHasText, onPaste, getList }, ref,
+  { usableInput, chatgptMode, chatGPTConnection, chatGPTModelDisabled, disabled, placeholder, onHasText, onPaste, getList }, ref,
 ) {
   const [input, setInput] = useState(readDraft);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -162,6 +175,9 @@ const ComposerBox = memo(forwardRef<ComposerBoxHandle, Props>(function ComposerB
       rows={1}
       aria-disabled={disabled}
     />
+    {nearInputLimit(input, usableInput) && (
+      <div role="status" className="composer-limit">This message may be too long. Try sending it in parts.</div>
+    )}
     {chatgptMode && (
       <div className="composer-plan">
         <span>Using ChatGPT plan ·</span>

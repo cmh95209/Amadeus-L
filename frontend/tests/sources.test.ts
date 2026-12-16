@@ -178,4 +178,28 @@ const wxPanel = renderToStaticMarkup(createElement(SourcesBar, { sources: wx, de
 assert.match(wxPanel, /lookup failed: place not found/);
 assert.match(wxPanel, /Live weather · 1 failed/);
 
+// --- YouTube source chips (Phase 1 YouTube watching).
+const yt = normalizeSources([
+  {
+    kind: "youtube",
+    url: "https://youtu.be/dQw4w9WgXcQ",
+    final: "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+    title: "Sample Companion Clip",
+    channel: "Future Gadget Lab",
+    duration: 210,
+    watch_mode: "native_direct",
+    opened: true,
+  },
+]);
+assert.equal(yt.length, 1);
+const ytLinks = sourceLinks(yt);
+assert.equal(ytLinks[0].kind, "youtube");
+assert.equal(ytLinks[0].channel, "Future Gadget Lab");
+assert.equal(ytLinks[0].duration, 210);
+assert.equal(chipLabel(ytLinks, yt), "YouTube · watched");
+const ytPanel = renderToStaticMarkup(createElement(SourcesBar, { sources: yt, defaultOpen: true }));
+assert.match(ytPanel, /Future Gadget Lab/);
+assert.match(ytPanel, /3:30/);
+assert.match(ytPanel, /watched/);
+
 console.log("sources.test.ts: ok");

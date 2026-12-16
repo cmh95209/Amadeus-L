@@ -144,6 +144,9 @@ import {
   setCrossTab,
   getWebReading,
   setWebReading,
+  getWebVideoMode,
+  setWebVideoMode,
+  type WebVideoMode,
   getReasoning,
   setReasoning,
   getTouchMode,
@@ -168,7 +171,7 @@ import {
   setVoiceEngineEnabled,
   type VoiceEngineStatus,
   getContextBudgetInfo,
-  DEFAULT_PROMPT_CAP,
+  parsePromptCap,
   type ContextBudgetInfo,
   getBrainMode,
   setBrainMode,
@@ -450,7 +453,9 @@ export default function App() {
   const failedEditDrafts = useRef(new Map<number, PendingReplyEdit>());
   const [editSaving, setEditSaving] = useState(initialEdit !== null);
   const [voiceRetention, setVoiceRetentionState] = useState<number>(100);
-  const [contextBudget, setContextBudgetState] = useState<number | null>(null);
+  const [capDraft, setCapDraft] = useState<string | null>(null);
+  const [budgetRevision, setBudgetRevision] = useState(0);
+  const [budgetUnavailable, setBudgetUnavailable] = useState(false);
   const [serverAddress, setServerAddressState] = useState<string>("");
   const [userName, setUserName] = useState("");
   const [userNameReading, setUserNameReading] = useState("");
@@ -532,6 +537,8 @@ export default function App() {
   }, [settingsOpen]);
   // Settings -> Preferences -> "Read pages thoroughly" (saved at once).
   const [webReading, setWebReadingState] = useState<{ mode: "thorough" | "quick"; reason: string } | null>(null);
+  // Settings -> Preferences -> "Web video links behaviour" (saved at once).
+  const [webVideoMode, setWebVideoModeState] = useState<WebVideoMode | null>(null);
   // Settings -> Preferences -> cross-tab memory (saved at once).
   const [crossTab, setCrossTabState] = useState<{ catch_up: boolean; search: boolean } | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
@@ -624,14 +631,23 @@ export default function App() {
   const chatGPTGreetingRef = useRef(chatGPTGreeting);
   chatGPTGreetingRef.current = chatGPTGreeting;
   const chatGPTGreetingsDisabled = chatgptMode && chatGPTGreeting === "disabled";
+  // Read saved settings only. An old response must not replace the new
+  // connection's limits or an unsaved edit.
   useEffect(() => {
-    if (!chatgptMode || !chatGPTModel) return;
     let current = true;
+    setBudgetUnavailable(false);
     void getContextBudgetInfo().then((info) => {
       if (current) setContextBudgetInfo(info);
-    }).catch(() => {});
+    }).catch(() => {
+      if (current) {
+        setContextBudgetInfo(null);
+        setBudgetUnavailable(true);
+      }
+    });
     return () => { current = false; };
-  }, [chatgptMode, chatGPTModel]);
+  }, [brain?.mode, chatGPTModel, builtinModel?.file, builtinModel?.state, savedModel,
+      providerListing?.active, providerListing?.address, providerListing?.vertex?.region,
+      settingsOpen, budgetRevision]);
   const [statsInfo, setStatsInfo] = useState<StatInfo[]>([]);
   const [personality, setPersonalityText] = useState("");
   const [savedPersonality, setSavedPersonality] = useState("");
@@ -645,7 +661,7 @@ export default function App() {
   const [defaultNoticeBusy, setDefaultNoticeBusy] = useState(false);
   const [defaultNoticeDone, setDefaultNoticeDone] = useState("");
   const personalityDirty = personalityLoaded && personality !== savedPersonality;
-  const settingsBusy = savingSettings || personalitySaving;
+  const settingsBusy = savingSettings || personalitySaving || brainSwitching;
   const modalRef = useRef<HTMLDivElement>(null);
   const missingKey = hasApiKey === false;
   let lastAssistantIndex = -1;
@@ -1435,6 +1451,9 @@ export default function App() {
     getWebReading()
       .then((w) => { if (!cancelled) setWebReadingState({ mode: w.mode, reason: w.reason }); })
       .catch(() => { if (!cancelled) setWebReadingState(null); });
+    getWebVideoMode()
+      .then((m) => { if (!cancelled) setWebVideoModeState(m); })
+      .catch(() => { if (!cancelled) setWebVideoModeState(null); });
     return () => { cancelled = true; };
   }, [settingsOpen]);
 
@@ -1465,6 +1484,17 @@ export default function App() {
       setWebReadingState({ mode: w.mode, reason: w.reason });
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Could not save the web reading setting");
+    }
+  }
+
+  async function changeWebVideoMode(mode: WebVideoMode) {
+    const prev = webVideoMode;
+    setWebVideoModeState(mode);
+    try {
+      setWebVideoModeState(await setWebVideoMode(mode));
+    } catch (error) {
+      setWebVideoModeState(prev);
+      setStatus(error instanceof Error ? error.message : "Could not save the web video links setting");
     }
   }
 
@@ -2354,7 +2384,7 @@ export default function App() {
       const savedConv = readDisplayedConversation();
       const conv = convs.conversations.some(({ id, archived }) => id === savedConv && !archived)
         ? savedConv! : convs.active_id;
-      const [memory, currentModel, configured, webOn, reasoningInfo, voiceCap, budgetInfo, serverAddr, savedName, profile, brainInfo, names] =
+      const [memory, currentModel, configured, webOn, reasoningInfo, voiceCap, serverAddr, savedName, profile, brainInfo, names] =
         await Promise.all([
           getMemory(conv),
           getCurrentModel(),
@@ -2362,7 +2392,6 @@ export default function App() {
           getWebAccess().catch(() => true),
           getReasoning().catch(() => null),
           getVoiceRetention().catch(() => 100),
-          getContextBudgetInfo().catch(() => null),
           getLLMServer().catch(() => ""),
           getUsername().catch(() => ({ name: "", reading: "" })),
           getUserProfile().catch(() => ({ pronouns: "", address: "auto", town: "" })),
@@ -2377,8 +2406,6 @@ export default function App() {
       setWebAccessState(webOn);
       setReasoningState(reasoningInfo);
       setVoiceRetentionState(voiceCap);
-      setContextBudgetState(budgetInfo?.budget ?? null);
-      setContextBudgetInfo(budgetInfo);
       brainModeRef.current = brainInfo?.mode;
       setBrain(brainInfo);
       setServerAddressState(serverAddr);
@@ -3015,8 +3042,21 @@ export default function App() {
       }
       const savedName = await setUsername(userName, userNameReading);
       await setVoiceRetention(voiceRetention);
-      setContextBudgetState(await setContextBudget(contextBudget));
-      void getContextBudgetInfo().then(setContextBudgetInfo).catch(() => {});
+      let capError = "";
+      if (capDraft !== null && !connectionError) {
+        const cap = parsePromptCap(capDraft);
+        if (cap === undefined) {
+          capError = "Enter a whole number from 500 to 1,000,000.";
+        } else {
+          try {
+            const saved = await setContextBudget(cap);
+            setContextBudgetInfo((info) => info && { ...info, budget: saved });
+            setCapDraft(null);
+          } catch (error) {
+            capError = error instanceof Error ? error.message : "Could not save settings";
+          }
+        }
+      }
       // Saved last and never fatal: a backend older than this WebUI has no
       // /setUserProfile yet, and that must not undo the settings above.
       let profileSaved = true;
@@ -3052,7 +3092,12 @@ export default function App() {
       }
       if (connectionError) {
         setStatus("Settings saved");
-        setSettingsError(connectionError + " Everything else was saved.");
+        setSettingsError(capDraft === null ? connectionError + " Everything else was saved." : connectionError);
+        return;
+      }
+      if (capError) {
+        setSettingsSection("connection");
+        setSettingsError(capError);
         return;
       }
       setStatus(!customMode || noModelYet ? "Settings saved" : `Model set to ${nextModel}`);
@@ -3071,6 +3116,7 @@ export default function App() {
     } finally {
       saveInProgress.current = false;
       setSavingSettings(false);
+      setBudgetRevision((n) => n + 1);
     }
   }
 
@@ -3085,11 +3131,8 @@ export default function App() {
       const next = await setBrainMode(mode);
       brainModeRef.current = next.mode;
       setBrain(next);
-      const budget = await getContextBudgetInfo().catch(() => null);
-      if (budget) {
-        setContextBudgetInfo(budget);
-        setContextBudgetState(budget.budget);
-      }
+      setContextBudgetInfo(null);
+      setCapDraft(null);
       setSettingsNotice(brainSwitchNotice(brain.mode, next));
       void refreshConnection();
       void refreshBuiltinModel();
@@ -3207,6 +3250,7 @@ export default function App() {
     setReasoningBusy(true);
     try {
       setReasoningState(await setReasoning({ [key]: level }));
+      setBudgetRevision((n) => n + 1);
       setStatus(`Reasoning (${key === "translations" ? "translations" : "her replies"}): ${level}`);
     } catch (error) {
       setReasoningState(before);
@@ -4930,6 +4974,7 @@ export default function App() {
           />
           <ComposerBox
             ref={composerRef}
+            usableInput={contextBudgetInfo?.usableInput}
             chatgptMode={chatgptMode}
             chatGPTConnection={chatGPTConnection}
             chatGPTModelDisabled={brainSwitching || settingsBusy || loading}
@@ -5720,34 +5765,44 @@ export default function App() {
 
               <div className="settings-section">
                 <div className="settings-field">
-                  <SettingsLabel htmlFor="prompt-cap" tip={<>
-                      <span>Clear the field to use the automatic cap.</span>
-                      <span>{`Automatic cap: ${(contextBudgetInfo?.defaultBudget ?? DEFAULT_PROMPT_CAP).toLocaleString()} tokens.`}</span>
-                      {contextBudgetInfo?.modelLimit != null && (
-                        <span>{contextBudgetInfo.usesPromptCap
+                  <SettingsLabel htmlFor="prompt-cap" tip="The cap includes instructions, history, attachments, and room for her reply. Clear the field to use the automatic cap.">
+                    Total prompt cap (tokens)
+                  </SettingsLabel>
+                  <input
+                    id="prompt-cap"
+                    type="text"
+                    inputMode="numeric"
+                    value={capDraft ?? contextBudgetInfo?.budget ?? ""}
+                    placeholder={contextBudgetInfo ? "Automatic" : budgetUnavailable ? "—" : "Loading..."}
+                    disabled={settingsBusy || !contextBudgetInfo}
+                    aria-invalid={capDraft !== null && parsePromptCap(capDraft) === undefined}
+                    aria-describedby="prompt-cap-info"
+                    onChange={(event) => setCapDraft(event.target.value)}
+                  />
+                  <div id="prompt-cap-info" className="settings-help">
+                    {budgetUnavailable && <div role="alert">Could not load the prompt cap.</div>}
+                    {capDraft !== null && parsePromptCap(capDraft) === undefined &&
+                      <div className="settings-error">Enter a whole number from 500 to 1,000,000.</div>}
+                    {contextBudgetInfo && <>
+                      <div>{`Automatic cap: ${contextBudgetInfo.defaultBudget.toLocaleString()} tokens.`}</div>
+                      {contextBudgetInfo.modelLimit != null && (
+                        <div>{contextBudgetInfo.usesPromptCap
                           ? `Model context limit unknown. Using a prompt cap of ${contextBudgetInfo.modelLimit.toLocaleString()} tokens.`
                           : contextBudgetInfo.estimated
                             ? `Estimated model context limit: ${contextBudgetInfo.modelLimit.toLocaleString()} tokens.`
-                            : `Model context limit: ${contextBudgetInfo.modelLimit.toLocaleString()} tokens.`}</span>
+                            : `Model context limit: ${contextBudgetInfo.modelLimit.toLocaleString()} tokens.`}</div>
                       )}
-                      {contextBudgetInfo?.modelInputLimit != null &&
-                       contextBudgetInfo.modelInputLimit !== contextBudgetInfo.modelLimit && (
-                        <span>{`Model input limit: ${contextBudgetInfo.modelInputLimit.toLocaleString()} tokens.`}</span>
-                      )}
-                    </>}>Total prompt cap (tokens)</SettingsLabel>
-                  <input
-                    id="prompt-cap"
-                    type="number"
-                    min={500}
-                    max={1000000}
-                    value={contextBudget ?? ""}
-                    placeholder="Automatic"
-                    disabled={settingsBusy}
-                    onChange={(event) => {
-                      const input = event.target;
-                      setContextBudgetState(input.value ? Math.floor(input.valueAsNumber) : null);
-                    }}
-                  />
+                      {contextBudgetInfo.modelInputLimit != null &&
+                       contextBudgetInfo.modelInputLimit !== contextBudgetInfo.modelLimit &&
+                        <div>{`Model input limit: ${contextBudgetInfo.modelInputLimit.toLocaleString()} tokens.`}</div>}
+                      {contextBudgetInfo.replyReserve != null && contextBudgetInfo.usableInput != null &&
+                        <div>{`Current reply reserve: ${contextBudgetInfo.replyReserve.toLocaleString()} tokens. Usable input: ${contextBudgetInfo.usableInput.toLocaleString()} tokens.`}</div>}
+                      {contextBudgetInfo.capIgnored &&
+                        <div className="settings-error">Saved cap too small. Using Automatic.</div>}
+                      {contextBudgetInfo.usableInput != null && contextBudgetInfo.usableInput < 500 &&
+                        <div className="settings-error">Too little input space. Raise the cap or reduce the reply limit.</div>}
+                    </>}
+                  </div>
                 </div>
 
                 {!chatgptMode && (
@@ -6242,6 +6297,27 @@ export default function App() {
                 </div>
 
                 <div className="settings-field">
+                  <SettingsLabel htmlFor="web-video-mode" tip="How Amadeus watches pasted YouTube links.">Web video links behaviour</SettingsLabel>
+                  <select
+                    id="web-video-mode"
+                    value={webVideoMode ?? "auto"}
+                    disabled={webVideoMode === null}
+                    onChange={(event) => void changeWebVideoMode(event.target.value as WebVideoMode)}
+                  >
+                    <option value="auto">Auto</option>
+                    <option value="lightweight">Lightweight (transcript & preview stills)</option>
+                    <option value="download">Download video (yt-dlp)</option>
+                  </select>
+                  <span className="settings-help">
+                    {webVideoMode === "lightweight"
+                      ? "Uses metadata, chapters, transcript, and preview stills only - never streams video or downloads MP4 files."
+                      : webVideoMode === "download"
+                        ? "Downloads a bounded copy (up to 720p, 10 min) into her local video pipeline and Gallery."
+                        : "Watches directly on Google Vertex, Gemini, and OpenRouter Gemini; uses transcript and preview stills on ChatGPT, built-in local, and other models."}
+                  </span>
+                </div>
+
+                <div className="settings-field">
                   <SettingsLabel htmlFor="voice-retention" tip="0 keeps all recordings.">Keep last voice recordings</SettingsLabel>
                   <input
                     id="voice-retention"
@@ -6393,7 +6469,8 @@ export default function App() {
             <section className="settings-section" hidden={settingsSection !== "sampling"} aria-label="Model sampling">
               <h4 className="settings-section-title">Model Sampling</h4>
               {chatgptMode && <p className="settings-help">These settings aren't used with ChatGPT.</p>}
-              <SamplingSettings busy={settingsBusy || loading} />
+              <SamplingSettings busy={settingsBusy || loading}
+                onSaved={() => setBudgetRevision((n) => n + 1)} />
             </section>
 
             <section hidden={settingsSection !== "mobile"} aria-label="Mobile and remote access">

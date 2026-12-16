@@ -335,13 +335,13 @@ class StorageTests(TempStore):
 
     def test_room_and_fits(self):
         with patch.object(store, "effective_context_budget", return_value=4000):
-            # (4000 - 1500) // 500 = 5 pictures at most
-            self.assertEqual(attachments.room_left(1), 5)
-            ids = [self.upload()["id"] for _ in range(5)]
+            self.assertEqual(store.PICTURE_TOKENS, 2048)
+            self.assertEqual(attachments.room_left(1), 1)
+            ids = [self.upload()["id"]]
             self.assertEqual(attachments.room_left(1), 0)
-            self.assertEqual(attachments.fits(ids, 1), (True, 5))
+            self.assertEqual(attachments.fits(ids, 1), (True, 1))
             ids.append(self.upload()["id"])
-            self.assertEqual(attachments.fits(ids, 1), (False, 5))
+            self.assertEqual(attachments.fits(ids, 1), (False, 1))
 
 
 # ---------------------------------------------------------------- her prompt (text side)
@@ -375,12 +375,12 @@ class PromptTextTests(TempStore):
         self.assertEqual(store.text_context_budget(1), 16000)
         a, b = self.upload(), self.upload()
         attachments.claim([a["id"], b["id"]], self.user_msg(), 1)
-        self.assertEqual(store.text_context_budget(1), 15000)
+        self.assertEqual(store.text_context_budget(1), 16000 - 2 * store.PICTURE_TOKENS)
         attachments.remove(a["id"])          # off her desk, but still in the newest message
-        self.assertEqual(store.text_context_budget(1), 15000)
+        self.assertEqual(store.text_context_budget(1), 16000 - 2 * store.PICTURE_TOKENS)
         self.her_msg()
         self.user_msg("next")                # a's message is no longer the newest
-        self.assertEqual(store.text_context_budget(1), 15500)
+        self.assertEqual(store.text_context_budget(1), 16000 - store.PICTURE_TOKENS)
 
     def test_content_text_strips_labels_and_rule(self):
         parts = [{"type": "text", "text": "what anime is this?"},
@@ -937,7 +937,7 @@ class ReferenceTests(TempStore):
         msgs = prompt({"role": "user", "content": "what was in picture 2?"})
         with patch.object(attachments, "_newest_user", return_value=(self.newest, "what was in picture 2?")):
             out = attachments.with_pictures(msgs, 1, see=True)
-            self.assertEqual(store.text_context_budget(1), 15500)    # its room is kept free
+            self.assertEqual(store.text_context_budget(1), 16000 - store.PICTURE_TOKENS)    # its room is kept free
         parts = out[1]["content"]
         self.assertEqual(parts[1]["text"],
                          "[Picture 2 (turn 2) from the user" + attachments.PICTURE_AGAIN_NOTE
@@ -1357,8 +1357,8 @@ class SendRouteTests(TempStore):
         self.assertEqual(r.status_code, 400)
 
     def test_send_refuses_what_does_not_fit(self):
-        with patch.object(store, "effective_context_budget", return_value=2000):
-            ids = [self.upload()["id"] for _ in range(2)]       # (2000-1500)//500 = 1
+        with patch.object(store, "effective_context_budget", return_value=4000):
+            ids = [self.upload()["id"] for _ in range(2)]
             r = self.client.post("/", json={"user_input": "", "attachment_ids": ids})
         self.assertEqual(r.status_code, 400)
         self.assertIn("about 1", r.get_json()["message"])

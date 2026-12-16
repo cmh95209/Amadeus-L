@@ -273,15 +273,17 @@ class SettingsTests(_BuiltinApp):
         self.memory.save_context_budget(120000)
         _write(self.cfg_path, _config(self.base, context=49152, history_default=32000, n=1))
         self.assertEqual(self.api.builtin_llm.total_budget_info(), (None, 42096))
-        self.assertEqual(self.client.post("/setContextBudget", json={"budget": 99999}).json["budget"], 99999)
-        self.assertEqual(self.api.builtin_llm.total_budget_info(), (99999, 42096))
-        self.assertEqual(self.memory.load_context_budget(), 120000)
-        client = SimpleNamespace(_amadeus_builtin=True)
+        client = SimpleNamespace(_amadeus_builtin=True, max_tokens=1536)
         limits = self.api.context_window.ModelLimits(49152)
         with patch.object(self.chat, "_reply_llm", return_value=client), patch.object(
                 self.api.llm, "context_budget_info", return_value=(99999, 42096, limits),
-                create=True):
+                create=True), patch.object(self.api.llm, "MIN_USABLE_INPUT", 500, create=True), patch.object(
+                self.api.llm, "usable_prompt_cap", side_effect=lambda cap, *_: cap, create=True):
+            self.assertEqual(self.client.post("/setContextBudget", json={"budget": 99999}).json["budget"], 99999)
+            self.assertEqual(self.api.builtin_llm.total_budget_info(), (99999, 42096))
+            self.assertEqual(self.memory.load_context_budget(), 120000)
             info = self.client.get("/getContextBudget").json
+            self.assertEqual(info["reply_reserve"], 1536)
             self.assertEqual((info["budget"], info["default"], info["model_limit"]),
                              (99999, 42096, 49152))
 

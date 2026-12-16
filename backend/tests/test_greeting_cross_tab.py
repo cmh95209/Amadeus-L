@@ -553,6 +553,13 @@ class CrossTabTimingTests(unittest.TestCase):
         self.assertNotIn("already greeted this tab", content)
 
 
+def _arrival(message):
+    """The arrival line without a self-awareness note an order A server gets
+    at the end of the newest user message (chat._place_awareness)."""
+    content = message["content"].split("\n\n" + chat._RIGHT_NOW_LABEL)[0]
+    return {**message, "content": content}
+
+
 class SwitchGreetingGenerationTests(unittest.TestCase):
     """generate_greeting(mode=...) end to end against the fake LLM + real
     temp store (same pattern as test_greeting.py)."""
@@ -666,7 +673,7 @@ class SwitchGreetingGenerationTests(unittest.TestCase):
         # notes (the position it was ignored from).
         self.assertNotIn("completely different topic", content)
         self.assertEqual(
-            messages[-1], {"role": "user",
+            _arrival(messages[-1]), {"role": "user",
                            "content": "[The user has switched to this "
                                       "conversation again - you have "
                                       "already greeted them. This time "
@@ -704,7 +711,7 @@ class SwitchGreetingGenerationTests(unittest.TestCase):
         self.assertEqual(conv_id, c1)
         messages = fake.last_messages
         self.assertEqual(
-            messages[-1], {"role": "user",
+            _arrival(messages[-1]), {"role": "user",
                            "content": "[The user has switched to this "
                                       "conversation.]"})
         # Full history visible (the seed's assistant line is not a greeting).
@@ -732,7 +739,7 @@ class SwitchGreetingGenerationTests(unittest.TestCase):
         self.assertNotIn(GREET_SWITCH_MARK, system)
         self.assertNotIn("You were just in the conversation", system)
         self.assertEqual(
-            messages[-1],
+            _arrival(messages[-1]),
             {"role": "user", "content": "[The user just opened the app.]"})
         # c3 holds the global anchor -> no cross note in the startup prompt.
         self.assertNotIn(CROSS_MARK, system)

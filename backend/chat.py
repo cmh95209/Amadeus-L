@@ -3,11 +3,13 @@ import builtin_llm
 import chatgpt_llm
 import providers
 import context_window
+import helper_budget
 from llm import get_llm, reset_llm, maybe_strip_rejected_params
 import llm as _llm_module
 from pydantic import BaseModel, Field, PrivateAttr
 from typing import Optional
 from langchain_core.utils.function_calling import convert_to_openai_tool
+import json
 import re
 import threading
 import unicodedata
@@ -16,6 +18,7 @@ import concurrent.futures
 import difflib
 import inspect
 from contextvars import copy_context
+from dataclasses import replace
 from datetime import datetime
 from urllib.parse import urlsplit
 import concerns
@@ -31,7 +34,9 @@ import weblinks
 import webreader
 import websearch
 import weather
+import youtube
 import action_lines
+import dot_lines
 import cm_bridge
 import cross_tab
 import attachments
@@ -40,6 +45,7 @@ import live_lookup
 import prompt_reuse
 import reply_lang
 import meaning
+import self_awareness
 import reply_errors
 import reply_jobs
 import recall_diag
@@ -129,6 +135,9 @@ def get_raw_memory():
 
 class AmadeusPack(BaseModel):
     _verbatim_message_ids: tuple[int, ...] = PrivateAttr(default=())
+    _awareness_token: str | None = PrivateAttr(default=None)
+    _static_line: bool = PrivateAttr(default=False)
+    _model_elapsed_s: float | None = PrivateAttr(default=None)
 
     @property
     def verbatim_message_ids(self) -> tuple[int, ...]:
@@ -795,6 +804,7 @@ def _begin_turn_sources(conversation_id=None) -> None:
     # The chat this reply belongs to: lookups are saved / reused only inside
     # a real reply (searches outside one - tests, tools - leave no trace).
     _turn.conversation = conversation_id
+    _turn.pending_watch_memory = []
 
 
 def take_turn_sources() -> list:
@@ -802,6 +812,52 @@ def take_turn_sources() -> list:
     _turn.sources = None
     _turn.conversation = None
     return sources
+
+
+def _queue_youtube_watch_memory(lookup_id, info, *, stills=None, slice_range=None, start_s=None,
+                                lightweight=False) -> bool:
+    """Queue a post-turn YouTube Watch Memory job on `_turn`; launched ONLY
+    after Turn 1 completes and `store.set_message_sources` / `link_lookups`
+    succeeds."""
+    if not lookup_id or not helper_llm.background_allowed():
+        return False
+    if chatgpt_llm.active() and helper_llm.uses_chatgpt() and not chatgpt_llm.background_allowed():
+        return False
+    queue = getattr(_turn, "pending_watch_memory", None)
+    if queue is None:
+        return False
+    queue.append({
+        "lookup_id": int(lookup_id),
+        "info": info,
+        "stills": stills,
+        "lightweight": lightweight,
+        "slice_range": slice_range,
+        "start_s": start_s,
+    })
+    return True
+
+
+def _clear_pending_watch_memory() -> None:
+    _turn.pending_watch_memory = []
+
+
+def _flush_youtube_watch_memory() -> int:
+    """Launch any queued YouTube Watch Memory jobs now that Turn 1 succeeded
+    and lookups are linked to the committed assistant row."""
+    pending = list(getattr(_turn, "pending_watch_memory", None) or [])
+    _turn.pending_watch_memory = []
+    started = 0
+    for item in pending:
+        if _schedule_youtube_watch_memory(
+            item["lookup_id"],
+            item["info"],
+            stills=item.get("stills"),
+            lightweight=item.get("lightweight", False),
+            slice_range=item.get("slice_range"),
+            start_s=item.get("start_s"),
+        ):
+            started += 1
+    return started
 
 
 def _record_source(entry: dict) -> None:
@@ -964,6 +1020,8 @@ def _reader_call(pin_slot, max_tokens=READER_MAX_TOKENS):
             reply = _invoke_reply_model(client.bind(**kwargs), messages)
         content = reply.content if isinstance(reply.content, str) else str(reply.content or "")
         return _strip_thinking(re.sub(r"(?is)<think>.*?</think>", "", content))
+    # Each page gets its own tokenizer deadline, including parallel reader calls.
+    call.input_budget = lambda: helper_budget.for_client(client, output_tokens=max_tokens)
     return call
 
 
@@ -1013,7 +1071,7 @@ def _read_results(query: str, results: list, source: dict, *, plan=None, deadlin
     if mode == "quick":
         reserve = 0
     question = getattr(_turn, "question", "") or ""
-    page_chars = webfetch.char_budget(store.text_context_budget())   # minus her pictures
+    page_chars = webfetch.char_budget(store.text_context_budget(_lookup_conversation()))   # minus her pictures
     state = bool(getattr(_turn, "state_question", False))
     prefer = (lambda p: webdates.covers_today(p.get("text", ""))) if state else None
     tries = (webreader.MAX_TRIES - (0 if state else webreader.STATE_TRY_BONUS)
@@ -1076,7 +1134,7 @@ def _read_results(query: str, results: list, source: dict, *, plan=None, deadlin
                         p["status"] = "failed"
                 else:
                     webreader.read_pages(question, query, fetched, reader, deadline, today,
-                                         min(page_chars, SEARCH_READER_CHARS), parallel=parallel,
+                                         SEARCH_READER_CHARS, parallel=parallel,
                                          progress=_progress, today_first=state, local=local)
         reply_jobs.check_cancelled()
         if cards:
@@ -1166,7 +1224,8 @@ def _snapshot_aside_context(context):
     messages = [dict(message) for message in context]
     if isinstance(context, context_window.HistoryDraft):
         return context_window.HistoryDraft(
-            context.conversation_id, messages, summary=None,
+            context.conversation_id, messages,
+            summary=context.summary.read_only() if hasattr(context.summary, "read_only") else None,
             recall_excluded_ids=context.recall_excluded_ids,
             proactive=context.proactive, now=context.now,
         )
@@ -1417,8 +1476,16 @@ def _lookup_index_message(last_user: str = ""):
     lines = []
     for lk in lookups:
         sites = _lookup_sites(lk)
+        yt_title = ""
+        if lk.get("engine") == "youtube":
+            for p in lk.get("pages") or []:
+                t = (p.get("title") or (p.get("youtube") or {}).get("title") or "").strip()
+                if t:
+                    yt_title = f" (YouTube: \"{t[:100]}\")"
+                    break
         line = (f"#{lk['id']} (turn {lk.get('turn') or 0}, "
                 f"{_age_text(_lookup_age_seconds(lk))}): \"{lk['query']}\""
+                + yt_title
                 + (f" - {sites}" if sites else ""))
         if with_links:
             links = _lookup_page_links(lk)
@@ -1592,13 +1659,29 @@ def _question_without_links(message) -> str:
     return re.sub(r"\s+", " ", text).strip(" \t-:：、。,.")
 
 
+class _RichLinkResult(str):
+    """A str subclass carrying multimodal link parts (e.g. YouTube video or
+    storyboard stills) alongside a compact text fallback for tiny windows."""
+
+    def __new__(cls, text: str, parts: list, required_text: str = "", *, turn_only: bool = True):
+        obj = super().__new__(cls, text)
+        obj.parts = list(parts)
+        obj.required_text = required_text or text
+        obj.turn_only = turn_only
+        return obj
+
+
 def _link_lookup(url):
     """A lookup of this exact link in this chat from the last
-    LINK_REUSE_SECONDS that kept the page's text, else None."""
+    LINK_REUSE_SECONDS that kept the page's text (or YouTube info), else None."""
+    queries = {LINK_QUERY_PREFIX + url}
+    yt = youtube.parse_youtube_url(url)
+    if yt is not None:
+        queries.add(LINK_QUERY_PREFIX + yt["canonical_url"])
     for lk in _recent_lookups():
-        if lk.get("query") == LINK_QUERY_PREFIX + url and \
-                _lookup_age_seconds(lk) <= LINK_REUSE_SECONDS and \
-                any(p.get("text") for p in lk.get("pages") or []):
+        if lk.get("query") in queries and _lookup_age_seconds(lk) <= LINK_REUSE_SECONDS and \
+                any(p.get("text") or p.get("youtube") or p.get("watch_memory")
+                    for p in lk.get("pages") or []):
             return lk
     return None
 
@@ -1637,11 +1720,11 @@ def _read_link_pages(question, pages, deadline) -> str:
     """Notes (reader mode) or best paragraphs (quick mode) for the opened
     pages -> the mode used. Fills each page's "notes" / "excerpt"."""
     mode, parallel, pin, local = web_reading_plan()
-    page_chars = min(webfetch.char_budget(store.text_context_budget()), LINK_PAGE_CHARS)
+    page_chars = min(webfetch.char_budget(store.text_context_budget(_lookup_conversation())), LINK_PAGE_CHARS)
     if mode == "reader":
         today = datetime.now().strftime("%Y-%m-%d")
         webreader.read_pages(question, "", pages, _reader_call(pin, LINK_READER_MAX_TOKENS),
-                             deadline, today, page_chars, parallel=parallel,
+                             deadline, today, LINK_PAGE_CHARS, parallel=parallel,
                              progress=_progress, links=True, local=local)
     share = max(1500, page_chars // max(1, len(pages)))
     for p in pages:
@@ -1715,9 +1798,184 @@ def _save_link_lookup(u, page, mode):
         return None
 
 
+def _youtube_capability(local: bool) -> tuple[str, str, str]:
+    import gemini_cache
+    model_name = store.load_llm_model(default_model=default_LLM_Model)
+    base_url = _llm_module._configured_server_url()
+    is_chatgpt = chatgpt_llm.active()
+    see = attachments.can_see_pictures()
+    or_video = (not local and not is_chatgpt and "openrouter.ai" in (base_url or "").lower()
+                and attachments.can_watch_videos())
+    ep = gemini_cache.parse_endpoint(base_url, model_name) if (not local and not is_chatgpt) else None
+    endpoint_kind = ep.kind if ep is not None else ""
+    cap = youtube.watch_capability(
+        base_url=base_url,
+        model=model_name,
+        local=local,
+        chatgpt=is_chatgpt,
+        can_see=see,
+        openrouter_video=or_video,
+    )
+    return cap, model_name, endpoint_kind
+
+
+def _youtube_source(u, info, status, *, reason="", watch_mode="",
+                    lookup_id=None, reused=False) -> dict:
+    entry = {
+        "kind": "youtube",
+        "url": u,
+        "final": (info or {}).get("canonical_url") or u,
+        "title": (info or {}).get("title") or "",
+        "channel": (info or {}).get("channel") or "",
+        "duration": (info or {}).get("duration"),
+        "date": (info or {}).get("publish_date") or "",
+        "status": status,
+        "via": "youtube",
+        "watch_mode": watch_mode,
+    }
+    if reason:
+        entry["reason"] = reason
+    if lookup_id:
+        entry["lookup_id"] = lookup_id
+    if reused:
+        entry["reused"] = True
+    return entry
+
+
+def _save_youtube_lookup(u, info, watch_mode, watch_memory=""):
+    conv = _lookup_conversation()
+    if conv is None:
+        return None
+    try:
+        canonical = info.get("canonical_url") or u
+        compact_info = {
+            "video_id": info.get("video_id", ""),
+            "canonical_url": canonical,
+            "title": info.get("title", ""),
+            "channel": info.get("channel", ""),
+            "duration": info.get("duration", 0.0),
+            "publish_date": info.get("publish_date", ""),
+            "description": (info.get("description") or "")[:2000],
+            "is_live": bool(info.get("is_live")),
+            "is_private": bool(info.get("is_private")),
+            "is_unlisted": bool(info.get("is_unlisted")),
+            "playable_public": bool(info.get("playable_public", True)),
+            "chapters": (info.get("chapters") or [])[:40],
+            "transcript": (info.get("transcript") or [])[:youtube.TRANSCRIPT_SAVE_MAX_SEGMENTS],
+            "storyboard_spec": info.get("storyboard_spec") or "",
+        }
+        tr_text = youtube.format_transcript(compact_info["transcript"]) or compact_info["description"]
+        saved = [{
+            "url": canonical,
+            "title": compact_info["title"],
+            "date": compact_info["publish_date"],
+            "rank": 1,
+            "notes": watch_memory or None,
+            "text": tr_text[:LINK_SAVE_CHARS],
+            "youtube": compact_info,
+            "watch_memory": watch_memory,
+        }]
+        return reply_jobs.effect(lambda: store.save_lookup(
+            conv, store.current_turn(conv), LINK_QUERY_PREFIX + canonical, "youtube", watch_mode,
+            [{"title": compact_info["title"], "url": canonical, "date": compact_info["publish_date"]}],
+            saved, watch_memory[:6000]), store.delete_lookup)
+    except reply_jobs.Cancelled:
+        raise
+    except Exception as exc:
+        print(f"[Amadeus] Could not save YouTube lookup for {u}: {exc!r}")
+        return None
+
+
+def _schedule_youtube_watch_memory(
+    lookup_id,
+    info,
+    *,
+    stills=None,
+    slice_range=None,
+    start_s=None,
+    lightweight=False,
+) -> bool:
+    """Write Companion Watch Memory for a YouTube lookup in the background after
+    Turn 1 commits, deriving capability/local/model from the actual helper LLM
+    and strictly respecting helper_llm / chatgpt_llm consent gates."""
+    if not lookup_id or not helper_llm.background_allowed():
+        return False
+    if chatgpt_llm.active() and helper_llm.uses_chatgpt() and not chatgpt_llm.background_allowed():
+        return False
+
+    def _worker():
+        import gemini_cache
+        try:
+            mem_llm = _helper_llm("video_watch_memory", need_vision=True)
+            mem_local = _is_local(mem_llm)
+            if mem_local:
+                voice_gate.wait_quiet()
+            mem_base_url = str(getattr(mem_llm, "openai_api_base", "") or "")
+            mem_model = str(getattr(mem_llm, "model_name", "") or "")
+            mem_is_chatgpt = (
+                isinstance(mem_llm, getattr(chatgpt_llm, "ChatGPTClient", ()))
+                or (chatgpt_llm.active() and helper_llm.uses_chatgpt() and not mem_base_url)
+            )
+            ep = (gemini_cache.parse_endpoint(mem_base_url, mem_model)
+                  if (not mem_local and not mem_is_chatgpt) else None)
+            mem_endpoint_kind = ep.kind if ep is not None else ""
+            mem_see = attachments.can_see_pictures() if helper_llm.effective_mode() == "same" else True
+            mem_or_video = (
+                not mem_local and not mem_is_chatgpt
+                and "openrouter.ai" in mem_base_url.lower()
+                and attachments.can_watch_videos()
+            )
+            mem_cap = youtube.watch_capability(
+                base_url=mem_base_url,
+                model=mem_model,
+                local=mem_local,
+                chatgpt=mem_is_chatgpt,
+                can_see=mem_see,
+                openrouter_video=mem_or_video,
+            )
+            # Respect both the initiating turn and a stricter preference selected since then.
+            if (mem_cap in ("gemini_native", "openrouter_native")
+                    and (lightweight or youtube.load_mode() == "lightweight"
+                         or not youtube.is_native_playable(info))):
+                mem_cap = "lightweight_vision" if mem_see is not False else "lightweight_text"
+            worker_stills = stills
+            if mem_cap == "lightweight_vision" and not worker_stills and info.get("storyboard_spec"):
+                worker_stills = youtube.slice_storyboard_stills(
+                    info["storyboard_spec"],
+                    float(info.get("duration") or 0),
+                    max_stills=youtube.STORYBOARD_MAX_STILLS_LOCAL if mem_local else youtube.STORYBOARD_MAX_STILLS,
+                    window=slice_range,
+                )
+            memory_text = youtube.write_watch_memory(
+                mem_llm,
+                info,
+                capability=mem_cap,
+                stills=worker_stills,
+                local=mem_local,
+                model=mem_model,
+                slice_range=slice_range,
+                start_s=start_s,
+                endpoint_kind=mem_endpoint_kind,
+            )
+            if not memory_text:
+                return
+            lk = store.load_lookup(int(lookup_id))
+            if not lk or not lk.get("pages"):
+                return
+            pages = [dict(p) for p in lk["pages"]]
+            pages[0]["watch_memory"] = memory_text
+            pages[0]["notes"] = memory_text
+            store.update_lookup_pages(int(lookup_id), pages)
+        except Exception as exc:
+            print(f"[Amadeus] YouTube Watch Memory #{lookup_id} skipped: {type(exc).__name__}")
+
+    threading.Thread(target=_worker, daemon=True, name="amadeus-yt-watch-memory").start()
+    return True
+
+
 def _read_user_links(message) -> str:
-    """Open + read the links in the user's latest message -> the text for
-    her prompt ("" when the message has no link)."""
+    """Open + read the links in the user's latest message -> the text (or
+    _RichLinkResult for multimodal YouTube links) for her prompt."""
     links, skipped = weblinks.find_links(message)
     if not links:
         return ""
@@ -1742,23 +2000,61 @@ def _read_user_links(message) -> str:
     if fresh:
         _progress("reading", "Opening " + ", ".join(webreader._site(u) for u in fresh) + "...")
     opened = {**refused, **_fetch_links(fresh, deadline)}
-    pages, failed = [], []
+    pages, yt_entries, failed = [], [], []
     for i, u in enumerate(links, 1):
         if u in reused:
-            saved = next(p for p in reused[u]["pages"] if p.get("text"))
+            lk = reused[u]
+            saved = next(
+                (p for p in lk["pages"] if p.get("youtube") or p.get("text") or p.get("watch_memory")),
+                None,
+            )
+            if saved and (lk.get("engine") == "youtube" or isinstance(saved.get("youtube"), dict)):
+                yt_parsed = youtube.parse_youtube_url(u)
+                yt_entries.append({
+                    "rank": i,
+                    "pasted": u,
+                    "info": saved.get("youtube") or {
+                        "video_id": (yt_parsed or {}).get("video_id", ""),
+                        "canonical_url": saved.get("url") or u,
+                        "title": saved.get("title", ""),
+                        "channel": "",
+                        "duration": 0.0,
+                        "publish_date": saved.get("date", ""),
+                        "chapters": [],
+                        "transcript": [],
+                        "description": saved.get("text", ""),
+                    },
+                    "start_s": (yt_parsed or {}).get("start_s"),
+                    "watch_memory": saved.get("watch_memory") or "",
+                    "lookup": lk["id"],
+                })
+                continue
             page = {"url": saved.get("url") or u, "final_url": saved.get("url") or u,
                     "title": saved.get("title", ""), "date": saved.get("date", ""),
-                    "text": saved["text"], "via": reused[u].get("engine"),
-                    "lookup": reused[u]["id"]}
+                    "text": saved["text"], "via": lk.get("engine"),
+                    "lookup": lk["id"]}
         else:
             got = opened[u]
             if got.get("status") != "ok":
                 reason = got.get("reason") or "could not be opened"
                 failed.append((i, u, reason, got.get("status")))
-                _record_source(_link_source(i, u, got, "failed", reason))
+                if youtube.is_youtube_video_url(u):
+                    _record_source(_youtube_source(u, {"canonical_url": got.get("final_url") or u}, "failed", reason=reason))
+                else:
+                    _record_source(_link_source(i, u, got, "failed", reason))
                 _progress("skip", (f"Didn't open {webreader._site(u)} - the link {reason}"
                                    if got.get("status") == "refused" else
                                    f"Couldn't open {webreader._site(u)} - it {reason}"))
+                continue
+            if got.get("via") == "youtube" and isinstance(got.get("youtube"), dict):
+                yt_entries.append({
+                    "rank": i,
+                    "pasted": u,
+                    "info": got["youtube"],
+                    "start_s": got.get("start_s"),
+                    "watch_memory": "",
+                    "lookup": None,
+                })
                 continue
             page = {"url": got.get("final_url") or u, "final_url": got.get("final_url") or u,
                     "title": got.get("title", ""),
@@ -1766,6 +2062,7 @@ def _read_user_links(message) -> str:
                     "text": got.get("text", ""), "via": got.get("via")}
         page.update(rank=i, pasted=u)
         pages.append(page)
+
     mode = "-"
     if pages:
         _progress("reading", "Reading " + _site_list(pages) + "...")
@@ -1775,25 +2072,271 @@ def _read_user_links(message) -> str:
         lookup_id = p.get("lookup") or _save_link_lookup(p["pasted"], p, mode)
         _record_source(_link_source(p["rank"], p["pasted"], p, status, lookup_id=lookup_id,
                                     reused=bool(p.get("lookup"))))
+
+    # Handle YouTube entries
+    yt_parts: list = []
+    yt_required_blocks: list[str] = []
+    if yt_entries:
+        video_mode = youtube.load_mode()
+        cap_info = _youtube_capability(local)
+        if len(cap_info) == 3:
+            cap, model_name, endpoint_kind = cap_info
+        else:
+            cap, model_name = cap_info
+            endpoint_kind = ""
+        can_see = attachments.can_see_pictures()
+        conv = _lookup_conversation()
+        current_user_msg_id = None
+        if conv is not None:
+            try:
+                newest_id, _ = attachments._newest_user(conv)
+                current_user_msg_id = newest_id if newest_id else None
+            except Exception:
+                current_user_msg_id = None
+        for entry in yt_entries:
+            info = entry["info"]
+            u = entry["pasted"]
+            start_s = entry["start_s"]
+            existing_mem = entry["watch_memory"]
+            existing_lid = entry["lookup"]
+
+            # Download mode (yt-dlp -> video.py local pipeline)
+            if video_mode == "download" and not existing_lid and conv is not None:
+                try:
+                    row = youtube.download_to_attachment(
+                        info["video_id"],
+                        conv,
+                        start_s=start_s,
+                        info=info,
+                        progress=_progress,
+                        message_id=current_user_msg_id,
+                    )
+                    tr_text, _ = youtube.select_transcript_slices(
+                        info.get("transcript") or [], question,
+                        youtube.TRANSCRIPT_MAX_CHARS_LOCAL if local else youtube.TRANSCRIPT_MAX_CHARS_CLOUD,
+                        chapters=info.get("chapters"), start_s=start_s,
+                    )
+                    vid_no = row.get("chat_no") or row["id"]
+                    dl_text = (
+                        youtube._header_lines(info)
+                        + f"\n(Downloaded into this chat's video attachments as Video {vid_no}; "
+                          "preparing full frames and playable copy locally.)"
+                        + (("\n\nTRANSCRIPT:\n" + tr_text) if tr_text else "")
+                        + "\n\n" + youtube.YOUTUBE_TEXT_RULE
+                    )
+                    yt_parts.append({"type": "text", "text": dl_text})
+                    yt_required_blocks.append(dl_text)
+                    lid = _save_youtube_lookup(u, info, "download")
+                    _record_source(_youtube_source(u, info, "ok", watch_mode="download", lookup_id=lid))
+                    continue
+                except youtube.YouTubeError as exc:
+                    print(f"[Amadeus] YouTube download fallback to lightweight: {exc}")
+                    # Fall through gracefully to lightweight below with an honest note
+                    fallback_note = f"(Download mode could not download this video directly because it {exc}; using lightweight view instead.)"
+                    yt_parts.append({"type": "text", "text": fallback_note})
+                    yt_required_blocks.append(fallback_note)
+
+            # Reused with existing Companion Watch Memory (Turn 2+ -> ~0 video tokens!)
+            if existing_mem and start_s is None and not again:
+                import video as video_mod
+                times = video_mod.moment_times(question, info.get("duration") or 0)
+                if times:
+                    # Cheap 30-second closer look on timestamp question
+                    stills = None
+                    eff_cap = cap
+                    if (video_mode == "lightweight" or not youtube.is_native_playable(info)) and eff_cap in ("gemini_native", "openrouter_native"):
+                        eff_cap = "lightweight_vision" if can_see is not False else "lightweight_text"
+                    if eff_cap == "lightweight_vision" and info.get("storyboard_spec"):
+                        a, b, _ = youtube.select_moment_slice(info, times[0], youtube.CLOSE_LOOK_HALF_S)
+                        stills = youtube.slice_storyboard_stills(
+                            info["storyboard_spec"], float(info.get("duration") or 0),
+                            max_stills=youtube.STORYBOARD_CLOSE_STILLS, window=(a, b),
+                        )
+                    payload = youtube.build_turn_payload(
+                        info, question=question, mode=video_mode, capability=eff_cap,
+                        model=model_name, local=local, stills=stills, close_look_t=times[0],
+                        can_see=can_see, endpoint_kind=endpoint_kind,
+                    )
+                    mem_prefix = f"YOUR WATCH MEMORY ON THIS VIDEO:\n{existing_mem}"
+                    yt_parts.append({"type": "text", "text": mem_prefix})
+                    yt_parts.extend(payload["parts"])
+                    yt_required_blocks.append(mem_prefix + "\n\n" + payload["required_text"])
+                    _record_source(_youtube_source(
+                        u, info, "ok", watch_mode=payload["watch_mode"],
+                        lookup_id=existing_lid, reused=True,
+                    ))
+                    continue
+                mem_block = (
+                    youtube._header_lines(info)
+                    + "\n\nYOUR WATCH MEMORY ON THIS VIDEO:\n" + existing_mem
+                    + "\n\n" + youtube.YOUTUBE_WATCH_MEMORY_RULE
+                )
+                yt_parts.append({"type": "text", "text": mem_block})
+                yt_required_blocks.append(mem_block)
+                _record_source(_youtube_source(
+                    u, info, "ok", watch_mode="watch_memory",
+                    lookup_id=existing_lid, reused=True,
+                ))
+                continue
+
+            # Fresh Turn-1 YouTube watch (Auto native or Lightweight transcript + storyboard stills)
+            eff_cap = cap
+            if (video_mode == "lightweight" or not youtube.is_native_playable(info)) and eff_cap in ("gemini_native", "openrouter_native"):
+                eff_cap = "lightweight_vision" if can_see is not False else "lightweight_text"
+            stills = None
+            if eff_cap == "lightweight_vision" and info.get("storyboard_spec"):
+                sb_window = None
+                if start_s is not None and float(info.get("duration") or 0) > youtube.SHORT_DIRECT_MAX_SECONDS:
+                    sb_window = (
+                        max(0.0, float(start_s) - youtube.TIMESTAMP_SLICE_BEFORE_S),
+                        min(float(info.get("duration") or 0), float(start_s) + youtube.TIMESTAMP_SLICE_AFTER_S),
+                    )
+                stills = youtube.slice_storyboard_stills(
+                    info["storyboard_spec"],
+                    float(info.get("duration") or 0),
+                    max_stills=youtube.STORYBOARD_MAX_STILLS_LOCAL if local else youtube.STORYBOARD_MAX_STILLS,
+                    window=sb_window,
+                )
+            _progress("reading", f"Watching YouTube: {info.get('title') or info.get('video_id')}...")
+            payload = youtube.build_turn_payload(
+                info, question=question, start_s=start_s, mode=video_mode,
+                capability=eff_cap, model=model_name, local=local, stills=stills,
+                can_see=can_see, endpoint_kind=endpoint_kind,
+            )
+            lid = existing_lid or _save_youtube_lookup(u, info, payload["watch_mode"])
+            _record_source(_youtube_source(
+                u, info, "ok", watch_mode=payload["watch_mode"],
+                lookup_id=lid, reused=bool(existing_lid),
+            ))
+            if lid and not existing_mem:
+                _queue_youtube_watch_memory(
+                    lid,
+                    info,
+                    stills=stills,
+                    lightweight=video_mode == "lightweight",
+                    slice_range=payload.get("slice_range"),
+                    start_s=start_s,
+                )
+            yt_parts.extend(payload["parts"])
+            yt_required_blocks.append(payload["required_text"])
+
     print(f"[Amadeus] Links ({mode}): {len(links)} sent"
           + (f", {skipped} more left out" if skipped else "")
-          + f"; read {len([p for p in pages if p.get('notes') or p.get('excerpt')])}"
-          + (f" ({', '.join(str(p.get('via')) for p in pages)})" if pages else "")
+          + f"; read {len([p for p in pages if p.get('notes') or p.get('excerpt')]) + len(yt_entries)}"
+          + (f" ({', '.join([str(p.get('via')) for p in pages] + ['youtube'] * len(yt_entries))})"
+             if (pages or yt_entries) else "")
           + (f"; failed: {', '.join(f'{webreader._site(u)} ({r})' for _, u, r, _s in failed)}"
              if failed else ""))
     _progress("thinking", "Amadeus is thinking...")
-    return _links_block(pages, failed, skipped)
+
+    if not yt_entries:
+        return _links_block(pages, failed, skipped)
+
+    regular_block = _links_block(pages, failed, skipped) if (pages or failed or skipped) else ""
+    all_parts = list(yt_parts)
+    if regular_block:
+        all_parts.append({"type": "text", "text": regular_block})
+    req_pieces = list(yt_required_blocks)
+    if regular_block:
+        req_pieces.append(regular_block)
+    req_text = "\n\n".join(req_pieces)
+    return _RichLinkResult(req_text, all_parts, req_text, turn_only=True)
 
 
 def _reread_link_lookup(lookup) -> str:
-    """reread_lookup on a page the user sent: its saved text is read again
-    for the current question (no download); without saved text, the notes."""
-    saved = next((p for p in lookup.get("pages") or [] if p.get("text")), None)
+    """reread_lookup on a page (or YouTube video) the user sent: its saved
+    Watch Memory / text is read again for the current question (no full
+    re-download); timestamp questions on YouTube trigger a cheap 30 s closer look."""
+    saved = next(
+        (p for p in lookup.get("pages") or [] if p.get("youtube") or p.get("text") or p.get("watch_memory")),
+        None,
+    )
     if not saved:
         _record_reused(lookup)
         return _lookup_text(lookup, "the page the user sent earlier")
     question = _question_without_links(getattr(_turn, "question", "") or "")
     url = lookup["query"][len(LINK_QUERY_PREFIX):]
+
+    # YouTube follow-up: Watch Memory + embedder-ranked transcript OR 30 s closer look
+    if lookup.get("engine") == "youtube" or isinstance(saved.get("youtube"), dict):
+        import video as video_mod
+        info = saved.get("youtube") or {
+            "video_id": (youtube.parse_youtube_url(url) or {}).get("video_id", ""),
+            "canonical_url": saved.get("url") or url,
+            "title": saved.get("title", ""),
+            "channel": "",
+            "duration": 0.0,
+            "publish_date": saved.get("date", ""),
+            "chapters": [],
+            "transcript": [],
+            "description": saved.get("text", ""),
+        }
+        _, _, _, local = web_reading_plan()
+        watch_mem = saved.get("watch_memory") or saved.get("notes") or ""
+        times = video_mod.moment_times(question, info.get("duration") or 0)
+        if times:
+            _progress("notes", f"Taking a closer look at {youtube.format_timestamp(times[0])}...")
+            video_mode = youtube.load_mode()
+            cap_info = _youtube_capability(local)
+            if len(cap_info) == 3:
+                cap, model_name, endpoint_kind = cap_info
+            else:
+                cap, model_name = cap_info
+                endpoint_kind = ""
+            can_see = attachments.can_see_pictures()
+            if (video_mode == "lightweight" or not youtube.is_native_playable(info)) and cap in ("gemini_native", "openrouter_native"):
+                cap = "lightweight_vision" if can_see is not False else "lightweight_text"
+            stills = None
+            if cap == "lightweight_vision" and info.get("storyboard_spec"):
+                a, b, _ = youtube.select_moment_slice(info, times[0], youtube.CLOSE_LOOK_HALF_S)
+                stills = youtube.slice_storyboard_stills(
+                    info["storyboard_spec"], float(info.get("duration") or 0),
+                    max_stills=youtube.STORYBOARD_CLOSE_STILLS, window=(a, b),
+                )
+            payload = youtube.build_turn_payload(
+                info, question=question, mode=video_mode, capability=cap,
+                model=model_name, local=local, stills=stills, close_look_t=times[0],
+                can_see=can_see, endpoint_kind=endpoint_kind,
+            )
+            _record_source(_youtube_source(
+                url, info, "ok", watch_mode=payload["watch_mode"],
+                lookup_id=lookup["id"], reused=True,
+            ))
+            _progress("thinking", "Amadeus is thinking...")
+            head = (
+                f"Your lookup #{lookup['id']} is a YouTube video the user sent earlier "
+                f"({_age_text(_lookup_age_seconds(lookup))}); here is a 30-second closer look:"
+            )
+            parts = [{"type": "text", "text": head}]
+            if watch_mem:
+                parts.append({"type": "text", "text": "YOUR WATCH MEMORY ON IT:\n" + watch_mem})
+            parts.extend(payload["parts"])
+            req = head + (("\n\nYOUR WATCH MEMORY ON IT:\n" + watch_mem) if watch_mem else "") + "\n\n" + payload["required_text"]
+            return _RichLinkResult(req, parts, req, turn_only=True)
+
+        _progress("notes", "Checking my watch memory for that YouTube video...")
+        tr_budget = youtube.TRANSCRIPT_MAX_CHARS_LOCAL if local else youtube.TRANSCRIPT_MAX_CHARS_CLOUD
+        tr_slice, _ = youtube.select_transcript_slices(
+            info.get("transcript") or [], question, min(tr_budget, 8000),
+            chapters=info.get("chapters"),
+        )
+        _record_source(_youtube_source(
+            url, info, "ok", watch_mode="watch_memory" if watch_mem else "transcript",
+            lookup_id=lookup["id"], reused=True,
+        ))
+        _progress("thinking", "Amadeus is thinking...")
+        blocks = [
+            f"Your lookup #{lookup['id']} is a YouTube video the user sent earlier "
+            f"({_age_text(_lookup_age_seconds(lookup))}):",
+            youtube._header_lines(info),
+        ]
+        if watch_mem:
+            blocks.append("YOUR WATCH MEMORY ON THIS VIDEO:\n" + watch_mem)
+        if tr_slice:
+            blocks.append("RELEVANT TRANSCRIPT EXCERPT:\n" + tr_slice)
+        blocks.append(youtube.YOUTUBE_WATCH_MEMORY_RULE)
+        return "\n\n".join(blocks)
+
     page = {"url": saved.get("url") or url, "final_url": saved.get("url") or url,
             "title": saved.get("title", ""), "date": saved.get("date", ""),
             "text": saved["text"], "via": lookup.get("engine"), "rank": 1, "pasted": url}
@@ -2382,6 +2925,53 @@ def _unpark_links(text: str, parked) -> str:
     return text
 
 
+def _translate_sections(client, text, render, *, timeout=None, background=False):
+    """Keep a complete source. Split only at the receiving model's limits."""
+    client, budget = helper_budget.short_call(client)
+    core, options = context_window._binding(client)
+    output = context_window.reply_allowance(core, options)
+    room = min(output, budget.ceiling - budget.cost(render("")) - helper_budget.JOIN_MARGIN)
+    chunks = []
+    for part in budget.pieces(text, room):
+        if not part.strip():
+            continue
+        messages = render(part)
+        if not budget.fits(messages):
+            raise context_window.PromptTooLarge()
+        if background:
+            reply = client.invoke(messages)
+        elif timeout is None:
+            reply = _invoke_reply_model(client, messages)
+        else:
+            reply = _invoke_reply_model(client, messages, single_request=timeout)
+        reason = (getattr(reply, "response_metadata", None) or {}).get("finish_reason")
+        if reason in ("length", "max_tokens"):
+            raise ValueError("Translation stopped before the complete source was covered")
+        result = _strip_thinking(str(reply.content or "")).strip()
+        if not result:
+            raise ValueError("Empty translation section")
+        chunks.append(result)
+    return "\n".join(chunks)
+
+
+def _repair_translation(llm, source, *, japanese):
+    if japanese:
+        instructions = (
+            "Translate the following into natural spoken Japanese, in the voice of Amadeus "
+            "(a sharp, confident scientist who speaks casually to close friends). "
+            "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
+        )
+    else:
+        instructions = (
+            f"Translate the following Japanese into natural spoken {_display_name()}{_script_hint()}. "
+            "Copy any web address (https://...) exactly as written. "
+            f"Output ONLY the {_display_name()} text - no quotes, no commentary.\n"
+            + "".join(h + "\n" for h in _user_hint_lines(source)) + "\n"
+        )
+    return _translate_sections(llm, source, lambda part: [
+        {"role": "user", "content": instructions + part}])
+
+
 def _ensure_japanese(pack: "AmadeusPack", llm) -> "AmadeusPack":
     """Guarantee the TTS field is clean, spoken Japanese.
 
@@ -2404,16 +2994,7 @@ def _ensure_japanese(pack: "AmadeusPack", llm) -> "AmadeusPack":
     if not _usable_source(pack.assistant_reply_ENG):
         return pack
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                "Translate the following into natural spoken Japanese, in the voice of Amadeus "
-                "(a sharp, confident scientist who speaks casually to close friends). "
-                "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
-                + (pack.assistant_reply_ENG or "")[:1500]
-            ),
-        }])
-        jps = _clean_tts_text(_strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)))
+        jps = _clean_tts_text(_repair_translation(llm, pack.assistant_reply_ENG or "", japanese=True))
         if _speaks_japanese(jps):
             print("[Amadeus] JPS was not Japanese - repaired with a translation pass")
             return AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=pack.assistant_reply_ENG)
@@ -2451,17 +3032,7 @@ def _ensure_english(pack: "AmadeusPack", llm) -> "AmadeusPack":
         return AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS,
                            assistant_reply_ENG=eng or (pack.assistant_reply_JPS or ""))
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                f"Translate the following Japanese into natural spoken {_display_name()}{_script_hint()}. "
-                "Copy any web address (https://...) exactly as written. "
-                f"Output ONLY the {_display_name()} text - no quotes, no commentary.\n"
-                + "".join(h + "\n" for h in _user_hint_lines(pack.assistant_reply_JPS or eng)) + "\n"
-                + (pack.assistant_reply_JPS or eng)[:1500]
-            ),
-        }])
-        new_eng = _strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)).strip()
+        new_eng = _repair_translation(llm, pack.assistant_reply_JPS or eng, japanese=False)
         if _display_line_ok(new_eng, pack.assistant_reply_JPS or "") and not _META_TRANSLATION.search(new_eng):
             print("[Amadeus] ENG was not English - repaired with a translation pass")
             return AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG=new_eng)
@@ -2596,17 +3167,7 @@ def _salvage_plain_text(raw, llm) -> "AmadeusPack":
         if _display_is_japanese():
             return AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=jps)
         try:
-            trans = _invoke_reply_model(llm, [{
-                "role": "user",
-                "content": (
-                    f"Translate the following Japanese into natural spoken {_display_name()}{_script_hint()}. "
-                    "Copy any web address (https://...) exactly as written. "
-                    f"Output ONLY the {_display_name()} text - no quotes, no commentary.\n"
-                    + "".join(h + "\n" for h in _user_hint_lines(text)) + "\n"
-                    + text[:1500]
-                ),
-            }])
-            eng = _strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)).strip()
+            eng = _repair_translation(llm, text, japanese=False)
         except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
             raise
         except Exception as e:
@@ -2617,16 +3178,7 @@ def _salvage_plain_text(raw, llm) -> "AmadeusPack":
     eng = text
     jps = ""
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                "Translate the following into natural spoken Japanese, in the voice of Amadeus "
-                "(a sharp, confident scientist who speaks casually to close friends). "
-                "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
-                + text[:1500]
-            ),
-        }])
-        jps = _strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)).strip()
+        jps = _repair_translation(llm, text, japanese=True)
     except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
         raise
     except Exception as e:
@@ -2658,16 +3210,7 @@ def _translate_to_japanese(llm, text: str) -> str:
     """Her line written in English (or mostly English) -> the same line in her
     spoken Japanese, cleaned; "" when the pass fails or brings no Japanese."""
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                "Translate the following into natural spoken Japanese, in the voice of Amadeus "
-                "(a sharp, confident scientist who speaks casually to close friends). "
-                "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
-                + (text or "")[:1500]
-            ),
-        }])
-        jps = _clean_tts_text(_strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)))
+        jps = _clean_tts_text(_repair_translation(llm, text or "", japanese=True))
         return jps if _speaks_japanese(jps) else ""
     except (reply_jobs.Cancelled, TimeoutError, chatgpt_llm.ChatGPTError):
         raise
@@ -2701,16 +3244,7 @@ def _salvage_jps_plain_text(raw: str, llm) -> str:
         # She already spoke Japanese - use it as the TTS line.
         return _ensure_japanese_jps(text, llm)
     try:
-        trans = _invoke_reply_model(llm, [{
-            "role": "user",
-            "content": (
-                "Translate the following into natural spoken Japanese, in the voice of Amadeus "
-                "(a sharp, confident scientist who speaks casually to close friends). "
-                "Output ONLY the Japanese text - no quotes, no translation, no commentary.\n\n"
-                + text[:1500]
-            ),
-        }])
-        jps = _clean_tts_text(_strip_thinking(trans.content if isinstance(trans.content, str) else str(trans.content)))
+        jps = _clean_tts_text(_repair_translation(llm, text, japanese=True))
         if _has_japanese_script(jps):
             return jps
     except reply_jobs.Cancelled:
@@ -3005,14 +3539,22 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
         configured = store.load_context_budget()
         default = (context_window.DEFAULT_TOTAL_CAP_LOCAL if _is_local(core)
                    else context_window.DEFAULT_TOTAL_CAP_CLOUD)
+    allowance = context_window.reply_allowance(core, options)
+    choose_cap = getattr(_llm_module, "usable_prompt_cap", lambda value, default, *_: value or default)
     ceiling = context_window.input_ceiling(
-        limits, configured or default, context_window.reply_allowance(core, options))
+        limits, choose_cap(configured, default, limits, allowance), allowance)
     encoding = context_window.encoding_for(core)
+    schema = options.get("tools") or options.get("response_format")
     while True:
+        awareness = next((m["_window_awareness"] for m in messages
+                          if "_window_awareness" in m), None)
+        recorded = {}
         history = context_window.plan_history(
-            messages, owner, ceiling, schema=options.get("tools") or options.get("response_format"),
-            encoding=encoding, builtin=builtin,
-        )
+            _with_renderers(messages, _recorder(recorded)) if awareness else messages,
+            owner, ceiling, schema=schema, encoding=encoding, builtin=builtin)
+        if awareness:
+            history = _plan_with_awareness(history, messages, owner, ceiling, schema, encoding,
+                                           builtin, awareness, recorded)
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Reply expired")
         updated = refresh() if refresh else None
@@ -3023,23 +3565,79 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     wire = history.messages
     if not builtin and prompt_reuse.needs_append_only(
             str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
-        wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
-    reply = _invoke_reply_model(client, wire, abort_check=abort_check)
+        schema_cost = (context_window.count_text(json.dumps(schema, ensure_ascii=False), encoding)
+                       + context_window.MESSAGE_FRAMING if schema else 0)
+        wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling - schema_cost, encoding=encoding)
+    reports_before = context_window.reply_reports_mark()
+    started = time.monotonic()
+    try:
+        reply = _invoke_reply_model(client, wire, abort_check=abort_check)
+    except Exception as exc:
+        if context_window.learns_from_replies(encoding):
+            context_window.reset_on_context_error(core, exc)
+        raise
+    owner.last_model_elapsed_s = time.monotonic() - started
+    if context_window.learns_from_replies(encoding):
+        context_window.learn_from_reports(core, wire, options.get("tools") or options.get("response_format"),
+                                          reports_before)
     reply_jobs.remaining()
     owner.last_history = history
+    owner.last_wire = wire
+    owner.last_results = tuple(m for m in messages if m.get("_window_result"))
     return reply
 
 
-def _with_prompt_ids(pack, messages):
+def _with_prompt_ids(pack, messages, awareness=None):
     owner = context_window.prompt_owner(messages)
     if owner is not None and owner.last_history is not None:
         pack._verbatim_message_ids = owner.last_history.verbatim_message_ids
+        planned = owner.last_history.messages
+        wire = getattr(owner, "last_wire", None) or planned
+    else:
+        planned = wire = messages
+    _mark_awareness_delivery(pack, messages, planned, wire, awareness, owner)
     return pack
+
+
+def _prompt_result(owner):
+    if owner is not None:
+        return owner.last_history, getattr(owner, "last_wire", None), getattr(owner, "last_model_elapsed_s", None), getattr(owner, "last_results", ())
+    return None
+
+
+def _restore_prompt_result(owner, result):
+    if owner is not None:
+        owner.last_history, owner.last_wire, owner.last_model_elapsed_s, owner.last_results = result or (None, None, None, ())
+
+
+@self_awareness.fail_soft()
+def _mark_awareness_delivery(pack, messages, planned, wire, awareness, owner):
+    pack._model_elapsed_s = getattr(owner, "last_model_elapsed_s", None)
+    if awareness is None:
+        slot = next((m["_window_awareness"] for m in messages if "_window_awareness" in m), None)
+        awareness = slot[1].note if slot else None
+    if awareness and awareness.token and not getattr(pack, "_static_line", False) and all(
+            _prompt_has(prompt, awareness.delivered_text) for prompt in (planned, wire)):
+        pack._awareness_token = awareness.token
+
+
+def _prompt_has(prompt, text):
+    """Whether a sent prompt carries `text` (in a system note or, on an order A
+    server, at the end of the newest user message)."""
+    for message in prompt:
+        content = message.get("content") if isinstance(message, dict) else None
+        if isinstance(content, str) and text in content:
+            return True
+        if isinstance(content, list) and any(
+                isinstance(part, dict) and isinstance(part.get("text"), str) and text in part["text"]
+                for part in content):
+            return True
+    return False
 
 
 _PLAIN_LABEL = re.compile(r"^\s*(?:JA|JP|Japanese|日本語|Amadeus|アマデウス)\s*[:：]\s*", re.I)
 _REPEAT_RETRY_NOTE = (
-    "(Internal note: your last line repeated what you just said. Answer in new words.)"
+    "(Internal note: your last line repeated what you already said. Answer in new words.)"
 )
 
 # --- TUNABLES: local plain reply stream ---
@@ -3054,10 +3652,31 @@ _PLAIN_STREAM_MIN_HITS = 5
 # "ふふ……。ちょっと、そんなところを……。" then "……。" forever) keeps the part
 # before the loop when it has at least this many letters - not only dots.
 _LOOP_SALVAGE_MIN_LETTERS = 4
+# Her line repeats one of her replies in the prompt when they share one stretch
+# of this many letters (dots, spaces and marks left out). Live run 6 (built-in
+# 12B): a ~100-letter paragraph came back in 6/41 replies, several replies
+# apart; 50 caught all 6 and 1 of 1,500 replies of a long real chat.
+_REPEAT_SPAN_MIN_LETTERS = 50
+_REPEAT_LOOKBACK = 10            # her newest replies in the prompt compared
 # Nothing worth keeping: the second try gets this line at the end of the prompt.
 _LOOP_RETRY_NOTE = (
     "(Internal note: say it in a few real words - do not trail off into repeated dots.)"
 )
+# Her built-in model, her own line only (not translations, summaries or other
+# helper calls): llama-server's DRY sampler - it lowers only a token that would
+# extend a stretch already seen, so particles and names stay natural, while a
+# "……。……。" run fades (live run 4: 9/55 replies lost to dots). "\n" is left
+# out of the sequence breakers so a run does not restart on every new line.
+# min_p trims the rare noise tokens of the small quantized model. Values the
+# user set in Settings -> Sampling win over these.
+_BUILTIN_REPLY_SAMPLING = {
+    "dry_multiplier": 0.6,
+    "dry_base": 1.75,
+    "dry_allowed_length": 3,
+    "dry_penalty_last_n": 1024,
+    "dry_sequence_breakers": ["\"", "*"],
+    "min_p": 0.02,
+}
 
 
 class NoModelReply(ValueError):
@@ -3074,7 +3693,17 @@ class _EarlyPlainReplyStop(ValueError):
 
 
 class _RepeatedPlainReply(ValueError):
-    """The line was otherwise usable but repeated her previous one."""
+    """The line was otherwise usable but repeated one of her replies. `text`
+    is the line: a second repeat is kept rather than failing the reply."""
+
+    def __init__(self, message, text=""):
+        super().__init__(message)
+        self.text = text
+
+
+class _DotOnlyPlainReply(ValueError):
+    """The line had no real words - only dots, punctuation or gasps (live run
+    4, built-in model: "… … …"). Never saved; the retry asks for real words."""
 
 
 def _plain_stream_check():
@@ -3129,8 +3758,8 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
     cap, no Japanese, markup/tool-call text, a long loop)."""
     reply = initial_reply
     if reply is None:
-        reply = _invoke_prompt(client, messages, deadline=deadline, refresh=refresh,
-                               abort_check=_plain_stream_check())
+        reply = _invoke_prompt(_with_reply_sampling(client), messages, deadline=deadline,
+                               refresh=refresh, abort_check=_plain_stream_check())
     owner = context_window.prompt_owner(messages)
     if owner is not None:
         messages = owner.last_history.messages
@@ -3145,6 +3774,8 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
         why = "unexpected tool call"
     if str(meta.get("finish_reason") or "").lower() in ("content_filter", "safety", "prohibited_content"):
         raise NoModelReply("plain reply was blocked")
+    if text and not why and not dot_lines.has_words(text):
+        raise _DotOnlyPlainReply(f"plain reply unusable (no words, only dots): {text[:80]!r}")
     # Asked to "answer in English only", a small model may agree and write
     # English (2026-10-24, twice in a row -> the honest line). Her words are
     # kept: translated into her Japanese line (the display line shows anyway).
@@ -3162,23 +3793,66 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
     elif not _has_japanese_script(text) or (strict and not _speaks_japanese(_clean_tts_text(text))):
         why = why or "no Japanese"
     elif not why and _repeats_last_line(text, messages):
-        raise _RepeatedPlainReply(f"plain reply unusable (repeated her previous line): {text[:80]!r}")
+        raise _RepeatedPlainReply(f"plain reply unusable (repeated an earlier line of hers): {text[:80]!r}",
+                                  text=text)
     if why:
         raise ValueError(f"plain reply unusable ({why}): {text[:80]!r}")
     return text
 
 
+def _with_reply_sampling(client):
+    """Her line on her built-in model: the client with _BUILTIN_REPLY_SAMPLING
+    added to this request (its own request fields, e.g. thinking off, kept).
+    Any other server: the client unchanged."""
+    try:
+        core, bound = context_window._binding(client)
+    except Exception:
+        return client
+    if getattr(core, "_amadeus_builtin", False) is not True or not hasattr(client, "bind"):
+        return client
+    extra = {**_BUILTIN_REPLY_SAMPLING, **(getattr(core, "extra_body", None) or {}),
+             **(bound.get("extra_body") or {})}
+    return client.bind(extra_body=extra)
+
+
+def _letters_only(text: str) -> str:
+    return "".join(ch for ch in (text or "") if ch.isalnum())
+
+
 def _repeats_last_line(text: str, messages) -> bool:
     """Her new line is (almost) word for word her previous one - a small
-    model did this once in 186 test replies (2026-10-24); worth one retry."""
-    prev = next((m.get("content", "") for m in reversed(messages or [])
-                 if m.get("role") == "assistant"), "")
-    return (len(text) >= 20 and bool(prev)
-            and difflib.SequenceMatcher(None, prev.strip(), text.strip()).ratio() > 0.9)
+    model did this once in 186 test replies (2026-10-24) - or shares a long
+    stretch with one of her newest replies in the prompt (live run 6: the
+    same paragraph several replies apart). Worth one retry."""
+    mine = [m.get("content") for m in (messages or []) if m.get("role") == "assistant"
+            and isinstance(m.get("content"), str)][-_REPEAT_LOOKBACK:]
+    prev = mine[-1] if mine else ""
+    if (len(text) >= 20 and prev
+            and difflib.SequenceMatcher(None, prev.strip(), text.strip()).ratio() > 0.9):
+        return True
+    new = _letters_only(text)
+    if len(new) < _REPEAT_SPAN_MIN_LETTERS:
+        return False
+    for old in mine:
+        old = _letters_only(old)
+        if len(old) < _REPEAT_SPAN_MIN_LETTERS:
+            continue
+        match = difflib.SequenceMatcher(None, new, old, autojunk=False).find_longest_match(
+            0, len(new), 0, len(old))
+        if match.size >= _REPEAT_SPAN_MIN_LETTERS:
+            return True
+    return False
 
 
 def _with_repeat_retry_note(messages, note=_REPEAT_RETRY_NOTE):
+    """The prompt with a retry note: inside the RIGHT NOW note when the prompt
+    ends with one (order B - never a stray user message after it), else at
+    the end of the newest user message."""
     last = messages[-1] if messages else {}
+    content = last.get("content")
+    if (last.get("role") == "system" and isinstance(content, str)
+            and content.startswith(_RIGHT_NOW_LABEL)):
+        return [*messages[:-1], {**last, "content": content + "\n\n" + note}]
     if last.get("role") == "user":
         content = last.get("content")
         if isinstance(content, str):
@@ -3193,9 +3867,9 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
                  raise_unusable=False, strict=False, on_attempt=None, loop_rescue=False):
     """_plain_jps with one retry. Strict callers raise on an unusable result.
     Other callers get None after two unusable lines and supply their own fallback.
-    `loop_rescue` (touches): a line that ran into a repetition loop keeps its
-    clean start when it has real words; otherwise the retry is asked for real
-    words (_LOOP_RETRY_NOTE)."""
+    A line that ran into a repetition loop, or had only dots, is retried with
+    a note asking for real words (_LOOP_RETRY_NOTE). `loop_rescue` (touches):
+    such a line first keeps its clean start when it has real words."""
     retry_note = None
 
     def refresh_prompt():
@@ -3220,13 +3894,16 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
             raise
         except ValueError as exc:
             print(f"[Amadeus] {label}: plain reply attempt {attempt} unusable - {exc}")
-            looped = (loop_rescue and isinstance(exc, _EarlyPlainReplyStop)
-                      and bool(exc.loop_text))
-            if looped:
+            looped = ((isinstance(exc, _EarlyPlainReplyStop) and bool(exc.loop_text))
+                      or isinstance(exc, _DotOnlyPlainReply))
+            if loop_rescue and isinstance(exc, _EarlyPlainReplyStop) and exc.loop_text:
                 kept = _loop_salvage(exc.loop_text)
                 if kept:
                     print(f"[Amadeus] {label}: kept the part before the repetition loop")
                     return kept
+            if attempt == 2 and isinstance(exc, _RepeatedPlainReply) and exc.text:
+                print(f"[Amadeus] {label}: kept the second line although it repeats an earlier one")
+                return exc.text
             if raise_unusable and attempt == 2:
                 raise
             retry_note = (_REPEAT_RETRY_NOTE if isinstance(exc, _RepeatedPlainReply)
@@ -3456,8 +4133,10 @@ def _merge_leading_system_messages(messages):
 # "use it freely" answered 10/10. llm.py holds the SAME text (RIGHT_NOW_LABEL,
 # to recognise the note on its way out; several tests stand in a fake `llm`
 # module, so it is not imported from there) - test_prompt_order checks both match.
-_RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely; "
-                    "the user did not write this):\n\n")
+# 2026-12-12: "the user did not write this" left the label (inside the user
+# turn Gemini read it as a leaked prompt); SELF_CARD, in the trusted
+# instructions, now says the app adds this note and the user never sees it.
+_RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely):\n\n")
 
 
 def _identity_prompt_blocks():
@@ -3465,7 +4144,8 @@ def _identity_prompt_blocks():
     if voice_rules["content"].startswith("VOICE /"):
         voice_rules = {**voice_rules, "_window_required_content":
                        voice_rules["content"].partition("\n\n")[0]}
-    return store.load_default_personality_messages() + [voice_rules]
+    return store.load_default_personality_messages() + [
+        voice_rules, {"role": "system", "content": self_awareness.SELF_CARD}]
 
 
 def _reply_prompt_start(rules_block, web_block):
@@ -3477,6 +4157,11 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
                     conversation_id=None, *, label_clients=False, lang_tail=False):
     # Cross-tab catch-up changes only when another tab changes.
     catch_up = cross_tab.catch_up_block(conversation_id)
+    # Self-awareness notes and cards go to the very END of the prompt, never
+    # into the instructions (2026-12-12 live test: in the middle the built-in
+    # model ignored them; the instructions then also stay byte-identical).
+    notes = [block for block in changing if _is_awareness_block(block)]
+    changing = [block for block in changing if not _is_awareness_block(block)]
     fixed = _reply_prompt_start(rules_block, web_block)
     fixed += _optional_context(catch_up)
     trust = stats.load_stat("trust")
@@ -3529,11 +4214,250 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
     if isinstance(context, context_window.HistoryDraft):
         messages[0] = {**_prompt_block(instructions), "_window_owner": context,
                        "_window_steady_content": _prompt_block(steady_blocks)["content"]}
+    if notes:
+        end = _note_end(right_now, reply_lang.tail_line() if lang_tail else "")
+        request = next((block["_window_awareness"] for block in notes if "_window_awareness" in block), None)
+        if request is not None and isinstance(context, context_window.HistoryDraft):
+            # Placed after planning, in room kept free for it (_plan_with_awareness).
+            messages[0]["_window_awareness"] = (end, request)
+        texts = [block["_window_awareness_text"] for block in notes if block.get("_window_awareness_text")]
+        if texts:
+            messages = _place_awareness(messages, "\n\n".join(texts), end)
     return messages
 
 
 def _optional_context(block):
     return [{**block, "_window_optional": True}] if block else []
+
+
+# --- TUNABLES: self-awareness notes at the end of the prompt ---
+# Tokens kept free beyond the note's own count: joining the note to its
+# neighbour can re-split a few pieces at the seam.
+_AWARENESS_TOKEN_MARGIN = 8
+
+
+def _awareness_block(note):
+    return [{"role": "system", "_window_awareness_text": note.text}] if note.text else []
+
+
+def _is_awareness_block(block):
+    return isinstance(block, dict) and ("_window_awareness" in block or "_window_awareness_text" in block)
+
+
+def _note_end(right_now, tail=""):
+    """Where this brain's notes go - the same way its RIGHT NOW note reaches
+    the end: "right_now" = inside the trailing RIGHT NOW note (order B),
+    "new" = an own RIGHT NOW note after the newest message (a greeting on a
+    brain that takes order B), "user" = appended to the newest user message
+    (order A servers: some chat templates refuse a later system message).
+    `tail` is the language reminder, which stays last."""
+    if right_now:
+        return "right_now", tail
+    return ("new" if _right_now_note() else "user"), tail
+
+
+def _split_tail(content, tail):
+    """(body, rest): `rest` starts at the LAST language reminder, so the note
+    goes before it even when something was added after it (web-on turn note)."""
+    end = "\n\n" + tail
+    at = content.rfind(end) if tail else -1
+    if at >= 0:
+        return content[:at], content[at:]
+    return content, ""
+
+
+def _place_awareness(messages, text, end):
+    """A copy of `messages` with `text` at the end of the prompt (_note_end)."""
+    mode, tail = end
+    messages = list(messages)
+    if mode == "right_now":
+        index = next((i for i in range(len(messages) - 1, 0, -1)
+                      if messages[i].get("role") == "system" and isinstance(messages[i].get("content"), str)
+                      and messages[i]["content"].startswith(_RIGHT_NOW_LABEL)), None)
+        if index is not None:
+            body, rest = _split_tail(messages[index]["content"], tail)
+            messages[index] = {**messages[index], "content": body + "\n\n" + text + rest}
+            return messages
+        mode = "new"
+    index = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
+    user = messages[index] if index is not None else None
+    labelled = _RIGHT_NOW_LABEL + text
+    if mode == "user" and user is not None:
+        content = user.get("content")
+        if isinstance(content, str):
+            body, rest = _split_tail(content, tail)
+            messages[index] = {**user, "content": body + "\n\n" + labelled + rest}
+            return messages
+        if isinstance(content, list):
+            messages[index] = {**user, "content": [*content, {"type": "text", "text": labelled}]}
+            return messages
+    rest = ""
+    if user is not None and isinstance(user.get("content"), str):
+        body, rest = _split_tail(user["content"], tail)
+        if rest:
+            messages[index] = {**user, "content": body}
+    messages.append({"role": "system", "content": labelled + rest})
+    return messages
+
+
+def _awareness_cost(text, encoding=None):
+    """Estimate every placement without sending the note to a tokenizer."""
+    return (context_window.MESSAGE_FRAMING + _AWARENESS_TOKEN_MARGIN
+            + context_window.count_text(_RIGHT_NOW_LABEL + "\n\n" + text,
+                                        None if isinstance(encoding, context_window._LocalTokenizer) else encoding))
+
+
+class _ReplyAwareness:
+    def __init__(self, draft, conversation, text, web, *, note=None, greeting=None):
+        self.draft = draft
+        self.conversation = conversation
+        self.text = text.strip() if isinstance(text, str) else ""
+        self.web = web
+        self.note = note
+        self.greeting = greeting
+
+    @self_awareness.fail_soft(self_awareness.PromptNote())
+    def resolve(self, ceiling=None):
+        if self.note is None and self.greeting is not None:
+            mode, group = self.greeting
+            self.note = self_awareness.prepare_prompt(
+                conversation=self.conversation, group={"greeting_group": group} if group else {},
+                timeout=reply_timeout, web=None, greeting=mode, reserve=False, ceiling=ceiling)
+        if self.note is None:
+            if not self.text:
+                return self_awareness.PromptNote()
+            memory = self.draft.reply_memory
+            search = self.draft.reply_recall
+            vector = meaning.cached_vector(self.text)
+            if vector is None and memory is not None:
+                vector = getattr(memory, "typed_vector", None)
+            if vector is None and search is not None and not self.draft.turn_caption:
+                embedded = getattr(getattr(search, "semantic", None), "embedded", None)
+                vector = embedded[1] if embedded else None
+            diag = getattr(self.draft, "recall_diag", None)
+            sidecar_status = (getattr(diag, "sidecar", None) or {}).get("status")
+            # Also during the meaning warm-up: the self-awareness examples are
+            # then fetched on demand, within the same bounded wait.
+            if sidecar_status != "down" and meaning.ENABLED:
+                if vector is None:
+                    vector = self_awareness.question_vector(self.text)
+                elif not meaning.self_ready():
+                    self_awareness.warm_examples()
+            user = next((m for m in reversed(self.draft) if m["role"] == "user"), {})
+            answering = (user.get("_window_ids") or (None,))[-1]
+            self.note = self_awareness.prepare_prompt(
+                conversation=self.conversation, group={"reply_to": answering},
+                timeout=reply_timeout, web=self.web, user_text=self.text, vector=vector,
+                reserve=False, ceiling=ceiling)
+        return self.note
+
+
+@self_awareness.fail_soft([])
+def _reply_awareness_block(draft, conversation, text, web=False):
+    if isinstance(draft, context_window.HistoryDraft) and self_awareness.in_delivery_turn():
+        return [{"role": "system", "_window_awareness": _ReplyAwareness(draft, conversation, text, web)}]
+    return []
+
+
+_RENDER_SLOTS = ("_window_memory", "_window_recall")
+
+
+def _with_renderers(messages, wrap):
+    """A copy of `messages` whose memory / recall renderers are wrapped."""
+    out = []
+    for message in messages:
+        if any(message.get(key) is not None for key in _RENDER_SLOTS):
+            message = dict(message)
+            for key in _RENDER_SLOTS:
+                if message.get(key) is not None:
+                    offset, render = message[key]
+                    message[key] = (offset, wrap(key, render))
+        out.append(message)
+    return out
+
+
+def _recorder(recorded):
+    def wrap(key, render):
+        def run(*args, **kwargs):
+            recorded[key] = block = render(*args, **kwargs)
+            return block
+        return run
+    return wrap
+
+
+def _replayer(recorded, used):
+    """Reuse the first plan's long-term memory and chat recall unchanged (no
+    second fetch or search); `used` lists the ones that still fitted."""
+    def wrap(key, _render):
+        def run(*_args, fits=None, **_kwargs):
+            block = recorded.get(key)
+            if block is None or (fits is not None and not fits(block["content"])):
+                return None
+            used.add(key)
+            return block
+        return run
+    return wrap
+
+
+@self_awareness.fail_soft(lambda history, *_args, **_kwargs: history)
+def _plan_with_awareness(history, messages, owner, ceiling, schema, encoding, builtin, slot, recorded):
+    """`history` is the usual plan (it fetched memory and recall, whose
+    vectors the note's question check reuses). With a note or card, plan again
+    with room for the estimated note cost, reusing that memory,
+    recall and summary (context_window.plan_history `base`): the note's room
+    comes from the free margin first, then the oldest chat lines give way.
+    Long-term memory is never dropped; only a card (a direct question about
+    her) may drop chat recall. When nothing fits, the note is held (no lease)
+    and `history` is kept. A failure after a lease releases it."""
+    end, request = slot
+    # A corrective call may lose to the original answer. Its reservation
+    # belongs to the turn until the accepted wire is checked at delivery.
+    previous = getattr(request, 'note', None)
+    try:
+        return _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin,
+                              end, request, recorded)
+    except Exception:
+        if previous is not None and previous.token:
+            request.note = previous
+            raise
+        leased, request.note = request.note, self_awareness.PromptNote()
+        if leased is not None and leased.token:
+            self_awareness.release_note(leased)
+        raise
+
+
+def _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin, end, request, recorded):
+    original = request.resolve(ceiling)
+    for note in self_awareness.fitting_options(original):
+        if original.token and note is not original:
+            break
+        text = note.text
+        used = set()
+        try:
+            planned = context_window.plan_history(
+                _with_renderers(messages, _replayer(recorded, used)), owner, ceiling,
+                schema=schema, encoding=encoding, builtin=builtin, extra=_awareness_cost(text, encoding),
+                base=history)
+        except context_window.PromptTooLarge:
+            continue
+        lost = {key for key in _RENDER_SLOTS if recorded.get(key) is not None} - used
+        card_only = not note.event_ids
+        if "_window_memory" in lost or (lost and not card_only):
+            continue
+        if note.event_ids and not note.token:
+            note = self_awareness.reserve_note(note, reply_timeout)
+            if not note.token:
+                continue
+        request.note = note
+        if lost:
+            release = (recorded.get("_window_recall") or {}).get("_window_release_recall")
+            if release is not None:
+                self_awareness.safe_call(release)
+            planned = replace(planned, search_dropped=True)
+        return replace(planned, messages=_place_awareness(planned.messages, text, end))
+    if not original.token:
+        request.note = self_awareness.PromptNote()
+    return history
 
 
 def _prompt_block(blocks, prefix=""):
@@ -3634,7 +4558,9 @@ def _emit_recall_diag(context, conversation_id):
     if diag is None:
         return None
     search = getattr(context, "reply_recall", None)
-    if search is not None and getattr(search, "last_diag", None) is not None:
+    if getattr(context.last_history, "search_dropped", False):
+        diag.search = {"outcome": "budget_skip"}
+    elif search is not None and getattr(search, "last_diag", None) is not None:
         diag.search = dict(search.last_diag)
     elif diag.search is None:
         diag.search = {"outcome": "off"}
@@ -3697,6 +4623,7 @@ class _ReplyMemory:
         self.query = query
         self.draft = draft
         self.cache = {}
+        self.typed_vector = None
 
     def block(self, ids, verbatim_since, wire, *, available=None, existing_cost=None,
               fits=None, count=None, builtin=False):
@@ -3747,6 +4674,9 @@ class _ReplyMemory:
         embedded_text = meta.get("query_embedded_text")
         if embedded_text is None:
             embedded_text = self.query
+        self.typed_vector = meta.get("typed_query_vector")
+        if self.typed_vector is None and not (cap_query or fu_query):
+            self.typed_vector = vec
         search = getattr(self.draft, "reply_recall", None)
         if fp and vec and search is not None and hasattr(search, "seed_vector"):
             seed_kwargs = {"query_text": embedded_text}
@@ -3766,6 +4696,7 @@ class _ReplyMemory:
             if cap_status in ("ok", "timeout"):
                 sidecar_diag["caption_status"] = cap_status
             diag.sidecar = sidecar_diag
+            self_awareness.safe_call(self_awareness.observe_recall, diag.sidecar.get("status"))
         if block is not None and fits is not None and not fits(block["content"]):
             content = block["content"]
             label = getattr(cm_bridge, "_SECTION_LABEL", "")
@@ -3853,7 +4784,7 @@ def _honest_search_failure_pack(weather: bool = False, cause=None, detail: str =
     pipeline."""
     reply_errors.note_failure("weather" if weather else "search", cause, detail)
     if weather:
-        return AmadeusPack(
+        pack = AmadeusPack(
             assistant_reply_JPS=(
                 "天気データはきちんと取れたんだけど、返事をまとめるところで"
                 "途中で止まってしまったみたい。一時的な不具合だと思うの。"
@@ -3865,16 +4796,19 @@ def _honest_search_failure_pack(weather: bool = False, cause=None, detail: str =
                 "me again?"
             ),
         )
-    return AmadeusPack(
-        assistant_reply_JPS=(
-            "今は検索を最後までできなかったの。たぶん一時的な不具合だと思うわ。"
-            "少し待ってから、もう一度聞いてくれる？"
-        ),
-        assistant_reply_ENG=(
-            "I couldn't actually finish the search this time. It's probably a "
-            "temporary glitch, could you ask me again in a moment?"
-        ),
-    )
+    else:
+        pack = AmadeusPack(
+            assistant_reply_JPS=(
+                "今は検索を最後までできなかったの。たぶん一時的な不具合だと思うわ。"
+                "少し待ってから、もう一度聞いてくれる？"
+            ),
+            assistant_reply_ENG=(
+                "I couldn't actually finish the search this time. It's probably a "
+                "temporary glitch, could you ask me again in a moment?"
+            ),
+        )
+    pack._static_line = True
+    return pack
 
 
 # Gemma 4 can write its native tool-call syntax as TEXT inside a field of an
@@ -3932,13 +4866,15 @@ def _honest_plain_failure_pack(detail: str = "") -> "AmadeusPack":
     API call on the apology would be wrong. Same idiom as the search-failure
     line above. Also notes the failure (see _honest_search_failure_pack)."""
     reply_errors.note_failure("unusable", None, detail)
-    return AmadeusPack(
+    pack = AmadeusPack(
         assistant_reply_JPS=_PLAIN_FAILURE_JPS,
         assistant_reply_ENG=(
             "I got tangled up in my own words there. Could you give me a "
             "moment and ask me again?"
         ),
     )
+    pack._static_line = True
+    return pack
 
 
 # --- Repetition-loop guard ------------------------------------------------------
@@ -4364,12 +5300,14 @@ def _claims_lookup(pack: "AmadeusPack") -> bool:
 
 
 def _honest_no_lookup_pack() -> "AmadeusPack":
-    return AmadeusPack(
+    pack = AmadeusPack(
         assistant_reply_JPS=("ごめんなさい、今のは実際に調べた答えじゃなかったわ。"
                              "何を調べてほしいか言ってくれたら、ちゃんと検索するから。"),
         assistant_reply_ENG=("Sorry - that wasn't from an actual search. Tell me what "
                              "you'd like me to look up, and I'll really search for it."),
     )
+    pack._static_line = True
+    return pack
 
 
 def _pretend_lookup_net(pack: "AmadeusPack", llm, messages) -> "AmadeusPack":
@@ -4521,10 +5459,13 @@ def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
     owner = context_window.prompt_owner(messages)
     for guard in (_web_on_false_refusal_net, _weather_retry, _pretend_lookup_net, _tense_net):
         reply_jobs.check_cancelled()
-        previous_history = owner.last_history if owner is not None else None
-        corrected = guard(pack, llm, messages)
+        previous_prompt = _prompt_result(owner)
+        source = messages
+        if guard is _tense_net and getattr(owner, "last_results", ()):
+            source = [*messages, *owner.last_results]
+        corrected = guard(pack, llm, source)
         if owner is not None and corrected is pack:
-            owner.last_history = previous_history
+            _restore_prompt_result(owner, previous_prompt)
         pack = corrected
         if guard is _weather_retry:
             pack = _made_up_weather_net(pack, messages)
@@ -4600,7 +5541,7 @@ def _made_up_weather_net(pack: "AmadeusPack", messages) -> "AmadeusPack":
     if not _made_up_weather(pack, messages):
         return pack
     print("[Amadeus] Web ON: weather figures with no lookup this turn - honest line.")
-    return AmadeusPack(
+    fallback = AmadeusPack(
         assistant_reply_JPS=("ごめんなさい、今は天気をちゃんと調べられていなかったの。"
                              "適当な数字は言いたくないわ。どこの天気か、街の名前を入れて"
                              "もう一度聞いてくれたら、最新の予報を確認するから。"),
@@ -4608,6 +5549,8 @@ def _made_up_weather_net(pack: "AmadeusPack", messages) -> "AmadeusPack":
                              "I don't want to give you made-up numbers. Ask me again with "
                              "the town's name and I'll check the live forecast."),
     )
+    fallback._static_line = True
+    return fallback
 
 
 # =============================================================================
@@ -4803,22 +5746,31 @@ def _web_triage_impl(llm, messages):
     # router, without feeding the whole chat into a call that should stay
     # small. Each message is truncated to keep the call cheap.
     # (Text only: pictures are for her reply calls, never this router.)
-    recent = [{"role": m["role"], "content": _content_text(m.get("content"))}
+    tracked = any(m.get("_window_ids") or m.get("_window_incoming") for m in messages)
+    recent = [{"role": m["role"], "content": _content_text(m.get("content"))[:600]}
               for m in messages
               if m.get("role") in ("user", "assistant")
+              and (not tracked or m.get("_window_ids") or m.get("_window_incoming"))
+              and not (m.get("_window_result") or m.get("_window_turn_only"))
               and isinstance(m.get("content"), (str, list))][-12:]
-    for m in recent:
-        convo.append({"role": m["role"], "content": m["content"][:600]})
-    if not local:
-        convo.append({
-            "role": "user",
-            "content": "Classify the user's latest message. Call the web_triage tool.",
-        })
+    end = [] if local else [{
+        "role": "user", "content": "Classify the user's latest message. Call the web_triage tool.",
+    }]
+    budget = helper_budget.for_client(
+        llm, output_tokens=helper_budget.SHORT_OUTPUT if local else None,
+        schema=None if local else [WEB_TRIAGE_TOOL])
+    while len(recent) > 1 and not budget.fits(convo + recent + end):
+        recent.pop(0)
+    # Leave the question for the regular reply when triage cannot fit it.
+    if not recent or not budget.fits(convo + recent + end):
+        return None
+    convo += recent + end
     try:
         triage_name = WEB_TRIAGE_TOOL["function"]["name"]  # "WebTriagePack"
         if local:
             for attempt in (1, 2):
-                client = llm.bind(timeout=reply_jobs.remaining(reply_timeout()))
+                client = llm.bind(timeout=reply_jobs.remaining(reply_timeout()),
+                                  max_tokens=helper_budget.SHORT_OUTPUT)
                 reply = _invoke_prompt(client, convo)
                 text = _strip_thinking(_content_text(reply.content))
                 # Gemma may quote every value, including "no" and "none".
@@ -5028,7 +5980,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
     last_plain = ""
     initial_reply = None
     owner = context_window.prompt_owner(messages)
-    last_plain_history = None
+    last_plain_prompt = None
     search_ran = False
 
     # ---- Route the message: LLM triage, keyword fallback -----------------
@@ -5068,10 +6020,33 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
     links_text = _read_user_links(_turn.question) if weblinks.has_links(_turn.question) else ""
     if links_text:
         links_read = True
-        convo.append({"role": "assistant", "content": "I opened the link(s) you sent."})
-        convo.append({"role": "user", "_window_result": True,
-                      "content": source_tags.tagged(source_tags.LINKS, links_text) + (
-            f"\n\nNow answer the user's message {answer_format}, based on these notes.")})
+        convo.append({"role": "assistant", "content": "I opened the link(s) you sent.",
+                      "_window_turn_only": True})
+        if isinstance(links_text, _RichLinkResult):
+            result_parts = (
+                [{"type": "text", "text": source_tags.LINKS}]
+                + list(links_text.parts)
+                + [{"type": "text", "text": f"Now answer the user's message {answer_format}, based on what you just watched/read."}]
+            )
+            req_text = (
+                source_tags.tagged(source_tags.LINKS, links_text.required_text)
+                + f"\n\nNow answer the user's message {answer_format}, based on these notes."
+            )
+            convo.append({
+                "role": "user",
+                "_window_result": True,
+                "_window_turn_only": True,
+                "_window_required_content": req_text,
+                "content": result_parts,
+            })
+        else:
+            convo.append({
+                "role": "user",
+                "_window_result": True,
+                "_window_turn_only": True,
+                "content": source_tags.tagged(source_tags.LINKS, links_text) + (
+                    f"\n\nNow answer the user's message {answer_format}, based on these notes."),
+            })
     route = None
     triaged = None
     triage_failed = False
@@ -5130,7 +6105,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 "content": "I checked the live weather service for: " + ", ".join(places),
             })
             convo.append({
-                "role": "user", "_window_result": True,
+                "role": "user", "_window_result": True, "_window_turn_only": True,
                 "content": (
                     source_tags.WEATHER + "\n"
                     "(Fetched from the Open-Meteo service just now, times in "
@@ -5165,7 +6140,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         print("[Amadeus] Web check: test search %s." % ("worked" if worked else "FAILED"))
         convo.append({"role": "assistant",
                       "content": "I ran a test web search for: " + WEB_CHECK_QUERY})
-        convo.append({"role": "user", "_window_result": True, "content": (
+        convo.append({"role": "user", "_window_result": True, "_window_turn_only": True, "content": (
             source_tags.WEB_CHECK + "\n"
             f"Test search results for '{WEB_CHECK_QUERY}':\n{found}\n\n"
             + ("The user asked you to check your web access, and this test search "
@@ -5206,7 +6181,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 "content": "I searched the web for: " + query,
             })
             convo.append({
-                "role": "user", "_window_result": True,
+                "role": "user", "_window_result": True, "_window_turn_only": True,
                 "content": (
                     source_tags.WEB_AUTO + "\n"
                     f"Web search results for '{query}':\n{_web_search_with_content(query)}\n\n"
@@ -5251,7 +6226,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 _log_lookup_choice(reply, [])
                 last_plain = _strip_thinking(raw_text)
                 initial_reply = reply if decision == 0 else None
-                last_plain_history = owner.last_history if owner is not None else None
+                last_plain_prompt = _prompt_result(owner)
                 break
 
         _log_lookup_choice(reply, calls)
@@ -5284,8 +6259,18 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
             elif call.get("name") == "reread_lookup":
                 search_ran = True
                 lid = args.get("lookup", args.get("id"))
-                searches.append((f"your lookup #{lid}", source_tags.tagged(
-                    source_tags.REREAD, _reread_lookup(lid))))
+                reread_out = _reread_lookup(lid)
+                if isinstance(reread_out, _RichLinkResult):
+                    tagged_rich = _RichLinkResult(
+                        source_tags.tagged(source_tags.REREAD, str(reread_out)),
+                        [{"type": "text", "text": source_tags.REREAD}] + list(reread_out.parts),
+                        source_tags.tagged(source_tags.REREAD, reread_out.required_text),
+                        turn_only=True,
+                    )
+                    searches.append((f"your lookup #{lid}", tagged_rich))
+                else:
+                    searches.append((f"your lookup #{lid}", source_tags.tagged(
+                        source_tags.REREAD, reread_out)))
             elif call.get("name") == "get_weather":
                 # The router already found no town in the chat: she asks, she
                 # does not pick one (2026-11-13: the built-in model fetched
@@ -5308,7 +6293,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 convo.append({"role": "assistant",
                               "content": "I checked the live weather service for: "
                                          + ", ".join(places)})
-            convo.append({"role": "user", "_window_result": True, "content": (
+            convo.append({"role": "user", "_window_result": True, "_window_turn_only": True, "content": (
                 source_tags.tagged(source_tags.WEATHER_OWN, text) + "\n\n"
                 f"Now answer the user's original request {answer_format}. Use ONLY "
                 "these live numbers for any weather fact - do not invent figures.")})
@@ -5317,16 +6302,35 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
             convo.append({
                 "role": "assistant",
                 "content": "I searched the web for: " + ", ".join(q for q, _ in searches),
+                "_window_turn_only": True,
             })
             for query, result in searches:
-                convo.append({
-                    "role": "user", "_window_result": True,
-                    "content": (
-                        f"Web search results for '{query}':\n{result}\n\n"
-                        f"Now answer the user's original request {answer_format}, "
-                        "based on these results."
-                    ),
-                })
+                if isinstance(result, _RichLinkResult):
+                    parts = (
+                        [{"type": "text", "text": f"Lookup results for '{query}':"}]
+                        + list(result.parts)
+                        + [{"type": "text", "text": f"Now answer the user's original request {answer_format}, based on these results."}]
+                    )
+                    req = (
+                        f"Lookup results for '{query}':\n{result.required_text}\n\n"
+                        f"Now answer the user's original request {answer_format}, based on these results."
+                    )
+                    convo.append({
+                        "role": "user",
+                        "_window_result": True,
+                        "_window_turn_only": True,
+                        "_window_required_content": req,
+                        "content": parts,
+                    })
+                else:
+                    convo.append({
+                        "role": "user", "_window_result": True, "_window_turn_only": True,
+                        "content": (
+                            f"Web search results for '{query}':\n{result}\n\n"
+                            f"Now answer the user's original request {answer_format}, "
+                            "based on these results."
+                        ),
+                    })
 
     # ---- Refusal override (structural backstop) -----------------------------
     # Layer (b): even the nudge above is prompt text a stubborn small model can
@@ -5348,7 +6352,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
                 "content": "I searched the web for: " + query,
             })
             convo.append({
-                "role": "user", "_window_result": True,
+                "role": "user", "_window_result": True, "_window_turn_only": True,
                 "content": (
                     source_tags.WEB_AUTO + "\n"
                     f"Web search results for '{query}':\n{_web_search_with_content(query)}\n\n"
@@ -5475,7 +6479,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
     if not candidate:
         candidate = last_plain
         if owner is not None:
-            owner.last_history = last_plain_history
+            _restore_prompt_result(owner, last_plain_prompt)
     if not candidate.strip():
         # Live data (weather/search) was in the context, the fast path never
         # captured plain text, and the final call produced nothing even after
@@ -5966,6 +6970,7 @@ def _greeting_timing_log_line(kind: str, conversation_id, situation,
 #       situation-safe line as the last resort; the shipped line is STORED
 #       as an assistant message; returns (pack, assistant_id, conversation_id).
 #       Raises on total failure so the /greet route can report it cleanly.
+@self_awareness.delivery_turn
 def generate_greeting(mode: str = "startup",
                       conversation_id: int | None = None,
                       previous_conversation_id: int | None = None,
@@ -6170,9 +7175,13 @@ def generate_greeting(mode: str = "startup",
     # Greetings are still NEVER mirrored back into the sidecar (the
     # extraction-pollution guard lives in _store_greeting_line, not here).
     try:
-        memory_block = cm_bridge.fetch_memory_block(conversation_id)
+        cap = (getattr(cm_bridge, "CM_MAX_CHARS_BUILTIN", 2000)
+               if builtin_llm.active() else getattr(cm_bridge, "CM_MAX_CHARS", 3600))
+        memory_block = _call_with_supported_kwargs(
+            cm_bridge.fetch_memory_block, conversation_id, max_chars=cap)
     except Exception:
         memory_block = None
+    awareness_request = _ReplyAwareness(None, conversation_id, "", False, greeting=(mode, group))
 
     # Servers like NInfer reject tool_choice="auto" when the prompt has NO
     # user turn at all ("no user query found in chat messages") - which is
@@ -6186,9 +7195,17 @@ def generate_greeting(mode: str = "startup",
     def _greeting_call(client, arrival_line):
         ctx = store.build_prompt_messages(
             exclude_ids=exclude_ids, conversation_id=conversation_id, proactive=True)
-        # Cloud form, reader of another language: the reminder ends the
-        # arrival line (the end of the prompt; reply_lang).
-        if not _is_local(client):
+        if isinstance(ctx, context_window.HistoryDraft):
+            awareness_block = [{"role": "system", "_window_awareness": awareness_request}]
+            unbudgeted_awareness = None
+        else:
+            unbudgeted_awareness = self_awareness.safe_call(
+                self_awareness.reserve_note, awareness_request.resolve(), reply_timeout,
+                fallback=self_awareness.PromptNote())
+            awareness_block = _awareness_block(unbudgeted_awareness)
+        # Put the reminder in the trailing note when the model uses one.
+        use_note = _right_now_note()
+        if not _is_local(client) and not use_note:
             arrival_line = reply_lang.with_tail(arrival_line)
         ctx.append({"role": "user", "content": arrival_line, "_window_client": device})
         # The private timing block (2026-10-05: the locked SITUATION truth
@@ -6201,20 +7218,24 @@ def generate_greeting(mode: str = "startup",
             NO_WEB_BLOCK,
             [instruction]
             + _optional_context(memory_block)
+            + awareness_block
             + [store.load_internal_context(is_greeting=True,
                                            conversation_id=conversation_id,
                                            is_return=not switch,
                                            previous_conversation_id=(
                                                previous_conversation_id
                                                if switch else None))],
-            ctx,
+            ctx, right_now=use_note,
             conversation_id=conversation_id, label_clients=True,
+            # Only tells a note at the end where the arrival line's reminder is.
+            lang_tail=not _is_local(client),
         )
         if _is_local(client):
             # Local model: plain Japanese line + display text. An
             # unusable line raises, so the bounded retry below applies.
             jps = _plain_jps(client, messages)
-            return _with_prompt_ids(_plain_display_pack(jps, _voice_first_context_lines(ctx)), messages)
+            return _with_prompt_ids(_plain_display_pack(jps, _voice_first_context_lines(ctx)),
+                                    messages, unbudgeted_awareness)
         # The same forced-pack call the normal reply path uses: _invoke_forced
         # auto-retries with tool_choice="auto" when the server rejects the
         # forced choice (NInfer does - documented, harmless), and the parse
@@ -6226,7 +7247,7 @@ def generate_greeting(mode: str = "startup",
         calls = getattr(reply, "tool_calls", None) or []
         if calls and calls[0].get("name") == "AmadeusPack":
             try:
-                return _with_prompt_ids(_pack_from_args(calls[0].get("args")), messages)
+                return _with_prompt_ids(_pack_from_args(calls[0].get("args")), messages, unbudgeted_awareness)
             except ValueError as e:
                 # A clipped forced tool call can decode to NOTHING - the same
                 # shape the normal reply path logs with this signal.
@@ -6242,16 +7263,17 @@ def generate_greeting(mode: str = "startup",
             if len(cleaned) >= 40 and _repetition_cut(cleaned) is None:
                 print("[Amadeus] Greeting returned a repetition loop - cut "
                       "out, salvaging the clean part.")
-                return _with_prompt_ids(_salvage_plain_text(cleaned, client), messages)
+                return _with_prompt_ids(_salvage_plain_text(cleaned, client), messages, unbudgeted_awareness)
             print("[Amadeus] Greeting returned a repetition loop - no "
                   "clean part; honest fallback.")
             return _honest_plain_failure_pack("repetition loop")
         print("[Amadeus] Greeting returned no AmadeusPack; salvaging plain text.")
-        return _with_prompt_ids(_salvage_plain_text(raw, client), messages)
+        return _with_prompt_ids(_salvage_plain_text(raw, client), messages, unbudgeted_awareness)
 
     def _out(p: "AmadeusPack") -> "AmadeusPack":
         final = _finalize(p, _reply_llm())
         final._verbatim_message_ids = p.verbatim_message_ids
+        final._awareness_token = getattr(p, "_awareness_token", None)
         return final
 
     llm = _reply_llm()
@@ -6285,7 +7307,13 @@ def generate_greeting(mode: str = "startup",
     # ships. Voice and tone are never touched - only provably false time
     # claims (hard facts, soft voice).
     net_result = "no-situation"
-    if situation is not None:
+    # A greeting answering a developer's personal message (Fresh dev notes) is
+    # exempt: the letter speaks of how long they have known each other ("3
+    # months since we started"), which the net misreads as a claimed absence
+    # (live run 8: Vertex reply bounced twice, stock line served).
+    if situation is not None and getattr(awareness_request.note, "letter", False):
+        net_result = "letter"
+    elif situation is not None:
         net_result = "ok"
         violation = _greeting_time_lie_check(
             situation, pack.assistant_reply_ENG, pack.assistant_reply_JPS)
@@ -6333,6 +7361,9 @@ def generate_greeting(mode: str = "startup",
     except GreetingSuperseded:
         print("[Amadeus] Greeting dropped - the user spoke first.")
         raise
+    self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
+                             {"greeting_group": group or assistant_id},
+                             pack.assistant_reply_JPS, pack.assistant_reply_ENG)
     print("[Amadeus] Greeting generated and stored (assistant id %d)." % assistant_id)
     return pack, assistant_id, conv_id
 
@@ -6546,6 +7577,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         + _optional_context(lookup_index)
         + _optional_context(picture_index)
         + ([link_note] if link_note else [])
+        + _reply_awareness_block(message_context, picture_conv, last_user, web=web_on)
         + [internal_context if internal_context is not None else store.load_internal_context(
             conversation_id=picture_conv)],
         message_context,
@@ -6560,8 +7592,11 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
     def _out(p: "AmadeusPack") -> "AmadeusPack":
         # Every reply goes through the output guards; the web-off honesty net
         # applies only when the search tool really is off this turn.
+        static_line = getattr(p, "_static_line", False)
         p = _finalize(p, llm)
-        return _with_prompt_ids(_web_off_honesty_net(p) if not web_on else p, messages)
+        final = _web_off_honesty_net(p) if not web_on else p
+        final._static_line = static_line or final is not p
+        return _with_prompt_ids(final, messages)
 
     def _attempt(client):
         if web_on:
@@ -6674,7 +7709,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                 print("[Amadeus] Reply stalled on a check promise - finishing with "
                       "one bounded follow-up.")
                 owner = context_window.prompt_owner(messages)
-                previous_history = owner.last_history if owner is not None else None
+                previous_prompt = _prompt_result(owner)
                 finish_convo = list(messages) + [
                     {"role": "assistant",
                      "content": _strip_thinking(raw).strip()},
@@ -6708,7 +7743,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                     print("[Amadeus] Check-promise follow-up failed; serving the "
                           "original line:", repr(e3))
                 if owner is not None:
-                    owner.last_history = previous_history
+                    _restore_prompt_result(owner, previous_prompt)
             print("[Amadeus] Forced pack call returned no AmadeusPack; salvaging plain text.")
             return _out(_salvage_plain_text(raw, llm))
     finally:
@@ -6723,7 +7758,7 @@ _UNFETCHED_REPLY_MEMORY = object()
 
 def _conversation_reply_prompt(rules, message_context, picture_conv, internal_context=None,
                                *, memory_block=_UNFETCHED_REPLY_MEMORY, unstored_user=False,
-                               lang_tail=False):
+                               lang_tail=False, awareness=False):
     """Compose a tool-free reply prompt using the chat history and recall budget."""
     last_user = next(
         (m.get("content", "") for m in reversed(message_context) if m.get("role") == "user"),
@@ -6742,6 +7777,8 @@ def _conversation_reply_prompt(rules, message_context, picture_conv, internal_co
         + _optional_context(memory_block)
         + _optional_context(found)
         + _optional_context(picture_index)
+        + (_reply_awareness_block(message_context, picture_conv, last_user)
+           if awareness and not unstored_user else [])
         + [internal_context if internal_context is not None else store.load_internal_context(
             conversation_id=picture_conv)],
         message_context,
@@ -6769,7 +7806,8 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
             "Understand the user in whichever language they write. Use Japanese grammar and wording "
             "throughout the voice line, even if the user's language shares characters with Japanese. "
             "The user's display language is handled in a separate translation.\n\n" + rules["content"])}
-    messages = _conversation_reply_prompt(rules, message_context, picture_conv, internal_context)
+    messages = _conversation_reply_prompt(rules, message_context, picture_conv, internal_context,
+                                          awareness=True)
 
     def _attempt(client):
         # The client carries her replies' Reasoning level; call 2 (the English
@@ -6789,12 +7827,12 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
         # the spoken line. The English field stays empty either way - the
         # backfill translates the line she actually speaks, so UI and history
         # always agree.
-        pack = _web_off_honesty_net(
-            AmadeusPack(assistant_reply_JPS=_ensure_japanese_jps(jps, llm),
-                        assistant_reply_ENG=""))
-        return _with_prompt_ids(
-            AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG=""),
-            messages)
+        spoken = AmadeusPack(assistant_reply_JPS=_ensure_japanese_jps(jps, llm),
+                             assistant_reply_ENG="")
+        pack = _web_off_honesty_net(spoken)
+        final = AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG="")
+        final._static_line = pack is not spoken
+        return _with_prompt_ids(final, messages)
 
     try:
         if plain:
@@ -6875,7 +7913,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                 # Same bounded finish-the-line follow-up as the single-call path.
                 print("[Amadeus] Voice-first: reply stalled on a check promise - finishing with one bounded follow-up.")
                 owner = context_window.prompt_owner(messages)
-                previous_history = owner.last_history if owner is not None else None
+                previous_prompt = _prompt_result(owner)
                 finish_convo = list(messages) + [
                     {"role": "assistant", "content": _strip_thinking(raw).strip()},
                     {"role": "user",
@@ -6904,7 +7942,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                 except Exception as e3:
                     print("[Amadeus] Voice-first: check-promise follow-up failed; serving the original line:", repr(e3))
                 if owner is not None:
-                    owner.last_history = previous_history
+                    _restore_prompt_result(owner, previous_prompt)
             print("[Amadeus] Voice-first: forced call returned no AmadeusReply; salvaging plain text.")
             return _out(_salvage_jps_plain_text(raw, llm))
     finally:
@@ -7067,7 +8105,12 @@ def _save_user_for_reply(conv, user_message, attachment_ids, client, request_id,
         user_id = save_user()
         # The job becomes cancellable once its attachments are claimed.
         job.anchor_id = user_id
-        job.on_outcome = lambda outcome: store.mark_reply_outcome(conv, user_id, outcome)
+
+        def save_outcome(outcome):
+            store.mark_reply_outcome(conv, user_id, outcome)
+            self_awareness.safe_call(self_awareness.note_reply_outcome, conv, user_id, outcome)
+
+        job.on_outcome = save_outcome
         return user_id
 
 
@@ -7092,6 +8135,7 @@ def _recoverable_reply():
     return job is not None and job.recovery
 
 
+@self_awareness.delivery_turn
 def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=None,
                     client=None, request_id=None, existing_user_id=None):
     # Snapshot the previous turn before the new message becomes the latest one.
@@ -7121,10 +8165,14 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
             japanese=pack.assistant_reply_JPS, reply_to=user_id,
             expected_question=user_message if existing_user_id is not None or _recoverable_reply() else None,
         ))
+        self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
+                                 {"reply_to": user_id}, pack.assistant_reply_JPS, pack.assistant_reply_ENG)
     except reply_jobs.Cancelled:
+        _clear_pending_watch_memory()
         close_aside()
         raise
     except Exception:
+        _clear_pending_watch_memory()
         _drop_aside()
         if aside_id is not None:
             store.delete_message(aside_id)
@@ -7134,6 +8182,7 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
             store.delete_message(user_id)
         raise
     store.set_message_sources(assistant_id, take_turn_sources())
+    _flush_youtube_watch_memory()
     store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (prompt-history
     # rule: the japanese column when present, else the display text).
@@ -7333,11 +8382,9 @@ def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> s
         if line and line.strip():
             lines.append(line.strip()[:300])
     lines.append("Japanese line she spoke:")
-    lines.append((jps or "").strip()[:1500])
-    lines.append(f"{name} line:")
     with call_log.tag("translation"):
-        reply = _invoke_reply_model(llm, [{"role": "user", "content": "\n".join(lines)}])
-    content = reply.content if isinstance(reply.content, str) else str(reply.content)
+        content = _translate_sections(llm, (jps or "").strip(), lambda part: [
+            {"role": "user", "content": "\n".join([*lines, part, f"{name} line:"])}])
     en = _strip_thinking(content).strip().strip(chr(34)).strip()
     if not en:
         print(f"[Amadeus] Voice-first: English backfill unusable (empty) - raw: {content[:120]!r}")
@@ -7459,7 +8506,7 @@ def retranslate_message(message_id: int) -> str:
     jps = (store.get_message_japanese(message_id) or "").strip()
     if not jps:
         raise ValueError("This reply has no Japanese line to translate")
-    context_lines = _voice_first_context_lines(store.build_prompt_messages())
+    context_lines = _voice_first_context_lines(store.translation_context(message_id))
     en = _translate_reply_en(_translation_llm(), jps, context_lines)
     if not en:
         raise ValueError("The model returned an unusable translation")
@@ -7471,6 +8518,7 @@ def retranslate_message(message_id: int) -> str:
 # or recoverable job keeps the user's message for recovery. Other failures
 # before the assistant save remove only a newly created user row. Retrying
 # an existing row never deletes it here.
+@self_awareness.delivery_turn
 def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, conversation_id=None,
                               client=None, request_id=None, job=None, existing_user_id=None) -> VoiceFirstTurn:
     conv_now = conversation_id if conversation_id is not None else store.load_active_conversation()
@@ -7478,6 +8526,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
     internal_context = store.load_internal_context(conversation_id=conv_now, **timing_context)
     user_id = _save_user_for_reply(conv_now, user_message, attachment_ids, client, request_id, existing_user_id)
     spoken = action_lines.dialogue(user_message)
+    judge_offer = None
     try:
         pictures = _pictures_for_reply(conv_now, user_id, attachment_ids, existing_user_id)
         context = store.build_prompt_messages(conversation_id=conv_now, answering_id=user_id)
@@ -7491,62 +8540,79 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
             japanese=pack.assistant_reply_JPS, reply_to=user_id,
             expected_question=user_message if existing_user_id is not None or _recoverable_reply() else None,
         ))
+        judge_offer = self_awareness.safe_call(
+            self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
+            {"reply_to": user_id}, pack.assistant_reply_JPS, defer=True)
         reply_jobs.report("preparing_voice")
     except reply_jobs.Cancelled:
+        if judge_offer:
+            self_awareness.safe_call(judge_offer, "")
         raise
     except Exception:
+        if judge_offer:
+            self_awareness.safe_call(judge_offer, "")
         if existing_user_id is None and not _recoverable_reply():
             if attachment_ids:
                 attachments.release(user_id)
             store.delete_message(user_id)
         raise
-    store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
-    # CharacterMemory: mirror the line she actually spoke (same rule as the
-    # single-call path: the Japanese line when present).
-    her_line = (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG
-    turn = VoiceFirstTurn(pack, user_id, assistant_id, conv_now)
-    turn.job = job
-    if pictures:
-        # The caption call waits for the display line (2026-11-19).
-        turn.after_english.append(lambda: _after_picture_turn(
-            conv_now, user_id, user_message, her_line, assistant_id))
-    elif spoken.strip():
-        _save_memory_turn(conv_now, "user", spoken, message_id=user_id)
-        _save_memory_turn(conv_now, "assistant", her_line, message_id=assistant_id)
-    _note_reply_feelings()
-    turn.after_english.append(maybe_schedule_trust_rescore)
-
     try:
-        llm = _translation_llm()
-    except reply_jobs.Cancelled:
-        raise
-    except Exception as exc:
-        # The saved Japanese source remains available if translation fails.
-        print("[Amadeus] Voice-first: model server unreachable for the English "
-              f"backfill: {exc!r}")
-        llm = None
-    def translate():
-        if job is None:
-            _backfill_english(turn, llm, context_lines)
-            return
+        store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
+        # CharacterMemory: mirror the line she actually spoke (same rule as the
+        # single-call path: the Japanese line when present).
+        her_line = (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG
+        turn = VoiceFirstTurn(pack, user_id, assistant_id, conv_now)
+        turn.job = job
+        if pictures:
+            # The caption call waits for the display line (2026-11-19).
+            turn.after_english.append(lambda: _after_picture_turn(
+                conv_now, user_id, user_message, her_line, assistant_id))
+        elif spoken.strip():
+            _save_memory_turn(conv_now, "user", spoken, message_id=user_id)
+            _save_memory_turn(conv_now, "assistant", her_line, message_id=assistant_id)
+        _note_reply_feelings()
+        turn.after_english.append(maybe_schedule_trust_rescore)
+
         try:
-            with reply_jobs.work(job):
-                _backfill_english(turn, llm, context_lines)
+            llm = _translation_llm()
+        except reply_jobs.Cancelled:
+            raise
+        except Exception as exc:
+            # The saved Japanese source remains available if translation fails.
+            print("[Amadeus] Voice-first: model server unreachable for the English "
+                  f"backfill: {exc!r}")
+            llm = None
+        def translate():
+            try:
+                if job is None:
+                    _backfill_english(turn, llm, context_lines)
+                else:
+                    with reply_jobs.work(job):
+                        _backfill_english(turn, llm, context_lines)
+            finally:
+                if judge_offer:
+                    self_awareness.safe_call(judge_offer, turn._en_text)
+                if job is not None:
+                    reply_jobs.finish(job)
+
+        if llm is not None:
+            try:
+                threading.Thread(target=translate, daemon=True, name="voice-first-en").start()
+                return turn
+            except RuntimeError as exc:
+                print("[Amadeus] Voice-first: could not start the backfill:", repr(exc))
+        try:
+            store.update_message_content(assistant_id, her_line)
         finally:
-            reply_jobs.finish(job)
-
-    if llm is not None:
-        try:
-            threading.Thread(target=translate, daemon=True, name="voice-first-en").start()
-            return turn
-        except RuntimeError as exc:
-            print("[Amadeus] Voice-first: could not start the backfill:", repr(exc))
-    try:
-        store.update_message_content(assistant_id, her_line)
-    finally:
-        turn._set_en(her_line, failed=True)
-        turn._run_after_english()
-    return turn
+            turn._set_en(her_line, failed=True)
+            turn._run_after_english()
+            if judge_offer:
+                self_awareness.safe_call(judge_offer, her_line)
+        return turn
+    except Exception:
+        if judge_offer:
+            self_awareness.safe_call(judge_offer, "")
+        raise
 
 
 # pre:
@@ -7557,6 +8623,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
 # - the old reply stays saved as a previous version (nothing is deleted); the
 #   fresh reply is stored as the new viewed version, with its Japanese line
 # - returns (AmadeusPack, new_assistant_message_id) for the re-answered turn
+@self_awareness.delivery_turn
 def regenerateReply(conversation_id=None):
     conv = conversation_id if conversation_id is not None else store.load_active_conversation()
     last = store.get_last_message(conversation_id=conv)
@@ -7597,6 +8664,7 @@ def regenerateReply(conversation_id=None):
             lambda: getResponsePacked(context, internal_context=internal_context))
         reply_jobs.remaining()
     except Exception:
+        _clear_pending_watch_memory()
         # The fresh version never got stored - restore the previous versions to
         # viewed state so nothing the user had is lost.
         if excluded:
@@ -7609,7 +8677,10 @@ def regenerateReply(conversation_id=None):
         "assistant", pack.assistant_reply_ENG, japanese=pack.assistant_reply_JPS,
         created_at=stamp, conversation_id=conv, reply_to=answering_id
     )
+    self_awareness.safe_call(self_awareness.acknowledge, getattr(pack, "_awareness_token", None),
+                             {"reply_to": answering_id}, pack.assistant_reply_JPS, pack.assistant_reply_ENG)
     store.set_message_sources(new_id, take_turn_sources())
+    _flush_youtube_watch_memory()
     store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
     return pack, new_id
 
@@ -7641,7 +8712,7 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
     with call_log.tag("touch_reaction"):
         internal_context = store.load_internal_context(conversation_id=conversation_id)
         context = store.build_prompt_messages(conversation_id=conversation_id, unstored_user="")
-        memory_block = _reply_memory_block(conversation_id)
+        memory_block = _reply_memory_block(conversation_id, context=context)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("Touch reaction expired")
@@ -7848,10 +8919,10 @@ def run_trust_rescore() -> None:
         if len(recent) < 2:
             return
         old = int(stats.load_stat("trust"))
-        transcript = chr(10).join(
+        transcript = [
             ("USER" if m["role"] == "user" else "AMADEUS") + ": " + m["content"][:400]
             for m in recent
-        )
+        ]
         llm = _helper_llm("trust_feelings")
         prompt = chr(10).join([
             "You are judging how the CLOSURE between a user and an AI assistant "
@@ -7890,10 +8961,19 @@ def run_trust_rescore() -> None:
             concerns.check_list(path=_concerns_path()),
             "",
             "CONVERSATION:",
-            transcript,
+            "",
         ])
+        llm, budget = helper_budget.short_call(llm)
+        # Keep role labels intact and never judge a single isolated message.
+        while len(transcript) >= 2:
+            messages = [{"role": "user", "content": prompt + "\n".join(transcript)}]
+            if budget.fits(messages):
+                break
+            transcript.pop(0)
+        else:
+            return
         with call_log.tag("trust_feelings"):
-            reply = llm.invoke([{"role": "user", "content": prompt}])
+            reply = llm.invoke(messages)
         content = reply.content if isinstance(reply.content, str) else str(reply.content)
         delta, changes = _parse_check(content)
         if delta is None:
@@ -7972,17 +9052,16 @@ def _voice_rewrite_prompt(english_reply: str, previous_user) -> str:
     ]
     if previous_user:
         lines.append("The user's message right before this reply was: " + previous_user[:300])
-    lines.append("English reply:")
-    lines.append(english_reply[:1500])
+    lines.append("Displayed reply:")
+    lines.append(english_reply)
     lines.append("Output ONLY the Japanese line.")
     return chr(10).join(lines)
 
 
 def _voice_line_for_reply(llm, english_reply: str, previous_user) -> str:
-    prompt = _voice_rewrite_prompt(english_reply, previous_user)
     with call_log.tag("voice_backfill"):
-        reply = llm.invoke([{"role": "user", "content": prompt}])
-    content = reply.content if isinstance(reply.content, str) else str(reply.content)
+        content = _translate_sections(llm, english_reply, lambda part: [
+            {"role": "user", "content": _voice_rewrite_prompt(part, previous_user)}], background=True)
     return _strip_thinking(content).strip().strip(chr(34)).strip()
 
 
@@ -7997,13 +9076,14 @@ def voice_line_for_edit(english_reply: str, previous_user) -> str:
     with call_log.tag("edit_rewrite"):
         client = _translation_llm("edit_rewrite")
         local = _is_local(client)
-        messages = [{"role": "user", "content": _voice_rewrite_prompt(english_reply, previous_user)}]
-        if local:
-            messages = _merge_leading_system_messages(
-                _reply_prompt_start(_lang_rules(_PLAIN_RULES_JA), NO_WEB_BLOCK) + messages)
+        start = _reply_prompt_start(_lang_rules(_PLAIN_RULES_JA), NO_WEB_BLOCK) if local else []
+
+        def render(part):
+            messages = [{"role": "user", "content": _voice_rewrite_prompt(part, previous_user)}]
+            return _merge_leading_system_messages(start + messages) if local else messages
+
         timeout = reply_timeout() if local else EDIT_REWRITE_TIMEOUT_CLOUD_S
-        reply = _invoke_reply_model(client, messages, single_request=timeout)
-    content = reply.content if isinstance(reply.content, str) else str(reply.content)
+        content = _translate_sections(client, english_reply, render, timeout=timeout)
     jps = _clean_tts_text(_strip_thinking(content).strip().strip(chr(34)).strip())
     if not _has_japanese(jps):
         raise ValueError("model returned no Japanese")
@@ -8079,10 +9159,11 @@ def seed_concerns_once() -> None:
             "<YYYY-MM-DD if a day was given, else none>. If there is nothing, "
             "reply: CONCERN: none",
             "",
-            material,
+            "",
         ])
         with call_log.tag("concerns_seed"):
-            reply = _helper_llm("concerns_seed").invoke([{"role": "user", "content": prompt}])
+            llm, budget = helper_budget.short_call(_helper_llm("concerns_seed"))
+            reply = llm.invoke(budget.text_request(prompt, material))
         content = reply.content if isinstance(reply.content, str) else str(reply.content)
         text = _strip_thinking(content)
         concerns.save([], path=path)
@@ -8160,15 +9241,7 @@ def summary_encoding():
         return None
 
 
-@chatgpt_llm.background_task
-def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
-                       *, shrink: bool = False, clean: bool = False) -> str:
-    if not helper_llm.background_allowed():
-        return ""  # memory.py can fold the exchange without a model
-    # Vertex's default summary client uses low reasoning. The reply setting
-    # does not affect background folds.
-    llm = _helper_llm("summary")
-    out_cap = max(1, token_cap if clean else min(token_cap, summary_policy.OUTPUT_CAP_TOKENS))
+def _summary_messages(current_summary, new_exchange, out_cap, *, shrink=False, clean=False):
     if clean:
         prompt = (
             "Clean this conversation summary. Remove incidental touch events, touch wording, "
@@ -8203,18 +9276,49 @@ def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
     pronouns = store.pronoun_sentence()
     if pronouns:
         prompt += " " + pronouns + " Use them when the summary refers to the user."
-    core, options = context_window.client_options(llm)
-    output_allowance = getattr(_llm_module, "summary_output_allowance", lambda _, cap: cap)(core, out_cap)
+    return [{"role": "user", "content": prompt}]
+
+
+def _summary_request(current_summary, token_cap, *, shrink=False, clean=False):
+    """Resolve a real helper budget. Keep room for the seed and at least one small piece."""
+    client = _helper_llm("summary")
+    core, _ = context_window.client_options(client)
+    cap = token_cap if clean else min(token_cap, summary_policy.OUTPUT_CAP_TOKENS)
+    allowance = getattr(_llm_module, "summary_output_allowance", lambda _, n: n)
+    minimum = 0 if shrink or clean else summary_policy.MIN_CHUNK_TOKENS
+    while cap > 0:
+        output = allowance(core, cap)
+        budget = helper_budget.for_client(client, output_tokens=output)
+        fixed = _summary_messages(current_summary, "", cap, shrink=shrink, clean=clean)
+        room = budget.ceiling - budget.cost(fixed) - helper_budget.JOIN_MARGIN
+        if room >= minimum:
+            return client, core, cap, output, budget, room
+        # Free output space before giving up. Never cut an existing summary to
+        # make the input fit, as that would falsely advance durable coverage.
+        if cap <= summary_policy.MIN_SUMMARY_TEXT_TOKENS:
+            break
+        cap = max(summary_policy.MIN_SUMMARY_TEXT_TOKENS, cap // 2)
+    raise context_window.PromptTooLarge()
+
+
+def _summary_piece_budget(seed, cap):
+    if not helper_llm.background_allowed():
+        return None
+    _, _, _, _, budget, room = _summary_request(seed, cap)
+    return room, budget.encoding
+
+
+@chatgpt_llm.background_task
+def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
+                       *, shrink: bool = False, clean: bool = False) -> str:
+    if not helper_llm.background_allowed():
+        return ""  # memory.py can fold the exchange without a model
+    llm, core, out_cap, output_allowance, budget, _ = _summary_request(
+        current_summary, token_cap, shrink=shrink, clean=clean)
+    messages = _summary_messages(current_summary, new_exchange, out_cap, shrink=shrink, clean=clean)
     local = _is_local(core)
-    messages = [{"role": "user", "content": prompt}]
-    limits_for = getattr(_llm_module, "context_limits", None)
-    limits = limits_for(core, options) if limits_for else context_window.UNKNOWN_LIMITS
-    total = limits.total
-    if total is None:
-        total = store.load_context_budget() or context_window.DEFAULT_TOTAL_CAP_CLOUD
-    encoding = context_window.encoding_for(core)
-    if (sum(context_window.message_cost(message, encoding) for message in messages)
-            + context_window.REQUEST_FRAMING > context_window.input_ceiling(limits, total, output_allowance)):
+    encoding = budget.encoding
+    if not budget.fits(messages):
         raise context_window.PromptTooLarge()
     with call_log.tag("summary"):
         if local:
@@ -8233,4 +9337,5 @@ def _merge_summary_llm(current_summary: str, new_exchange: str, token_cap: int,
 
 
 _merge_summary_llm._amadeus_live_merger = True
+_merge_summary_llm.piece_budget = _summary_piece_budget
 store.set_summary_merger(_merge_summary_llm)

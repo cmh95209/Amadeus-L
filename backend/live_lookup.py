@@ -134,19 +134,49 @@ def run_get_weather(args, fetch, record) -> tuple:
                     "local time.)\n" + "\n\n".join(reports))
 
 
-def add_turn_note(convo, right_now_label: str, note: str = None) -> list:
+def _before_tail(content: str, note: str, tail: str) -> str:
+    """`content` + `note`, kept before the language reminder `tail` when the
+    content ends with it (the reminder stays the last line of the prompt)."""
+    end = "\n\n" + tail
+    if tail and content.endswith(end):
+        return content[:-len(end)] + "\n\n" + note + end
+    return content + "\n\n" + note
+
+
+def add_note_text(message, note, tail=None):
+    """Keep the final language reminder and optional versions in sync."""
+    if tail is None:
+        import reply_lang
+        tail = reply_lang.tail_line()
+    out = {**message, "content": _before_tail(message["content"], note, tail)}
+    if "_window_bases" in message:
+        out["_window_bases"] = tuple(_before_tail(text, note, tail)
+                                     for text in message["_window_bases"])
+    return out
+
+
+def add_turn_note(convo, right_now_label: str, note: str = None, tail: str = None) -> list:
     """The prompt with a note (TURN_NOTE by default) added for this turn:
     into the RIGHT NOW note when the prompt ends with one, else at the end
-    of the newest user message (both are the part that changes every turn)."""
+    of the newest user message (both are the part that changes every turn).
+    The display-language reminder (reply_lang.tail_line, or `tail`) stays
+    last: the note goes in before it (2026-12-12: after it, self-awareness
+    placement no longer found the reminder)."""
     note = note or TURN_NOTE
     out = list(convo)
     if not out:
         return out
+    if tail is None:
+        try:
+            import reply_lang
+            tail = reply_lang.tail_line()
+        except Exception:
+            tail = ""
     last = out[-1]
     content = last.get("content")
     if last.get("role") == "system" and isinstance(content, str) \
             and content.startswith(right_now_label):
-        out[-1] = {**last, "content": content + "\n\n" + note}
+        out[-1] = add_note_text(last, note, tail)
         return out
     for i in range(len(out) - 1, -1, -1):
         if out[i].get("role") != "user":
@@ -155,7 +185,7 @@ def add_turn_note(convo, right_now_label: str, note: str = None) -> list:
         def with_note(content):
             if isinstance(content, list):
                 return content + [{"type": "text", "text": note}]
-            return (str(content or "") + "\n\n" + note).strip()
+            return _before_tail(str(content or ""), note, tail).strip()
 
         updated = {**out[i], "content": with_note(out[i].get("content"))}
         if "_window_required_content" in updated:

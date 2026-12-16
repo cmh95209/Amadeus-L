@@ -118,6 +118,19 @@ class TurnNoteTests(unittest.TestCase):
         self.assertEqual(out[0], convo[0])
         self.assertEqual(out[1]["content"], chat._RIGHT_NOW_LABEL + "NOW\n\n" + live_lookup.TURN_NOTE)
 
+    def test_note_goes_before_the_language_reminder(self):
+        convo = [{"role": "user", "content": "hi"},
+                 {"role": "system", "content": chat._RIGHT_NOW_LABEL + "NOW\n\nTAIL"}]
+        out = live_lookup.add_turn_note(convo, chat._RIGHT_NOW_LABEL, tail="TAIL")
+        self.assertEqual(out[1]["content"],
+                         chat._RIGHT_NOW_LABEL + "NOW\n\n" + live_lookup.TURN_NOTE + "\n\nTAIL")
+        user = [{"role": "user", "content": "hi\n\nTAIL"}]
+        out = live_lookup.add_turn_note(user, chat._RIGHT_NOW_LABEL, tail="TAIL")
+        self.assertEqual(out[0]["content"], "hi\n\n" + live_lookup.TURN_NOTE + "\n\nTAIL")
+        with patch.object(chat.reply_lang, "tail_line", return_value="TAIL"):
+            out = live_lookup.add_turn_note(convo, chat._RIGHT_NOW_LABEL)
+        self.assertTrue(out[1]["content"].endswith(live_lookup.TURN_NOTE + "\n\nTAIL"))
+
     def test_note_after_newest_message_with_pictures(self):
         convo = [{"role": "user", "content": [{"type": "text", "text": "look"}]}]
         out = live_lookup.add_turn_note(convo, chat._RIGHT_NOW_LABEL)

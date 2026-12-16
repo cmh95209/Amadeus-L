@@ -248,8 +248,11 @@ class PromptTests(VideoStore):
         tokens = attachments.get(v["id"])["tokens"]
         self.assertEqual(tokens, video.estimate_tokens(42.0, True, video.speech_text(SAID)))
         attachments.claim([v["id"]], self.user_msg("look"), 1)
-        self.assertEqual(store.picture_reserve_tokens(1), tokens)
-        self.assertEqual(attachments.room_tokens(1), 16000 - 4000 - tokens)
+        import context_window
+        parts = video.video_block(attachments.get(v["id"]), video.FRAMES)
+        cost = context_window.message_cost({"role": "user", "content": parts})
+        self.assertEqual(store.picture_reserve_tokens(1), cost)
+        self.assertEqual(attachments.room_tokens(1), 16000 - 4000 - cost)
 
 
 class SendTests(VideoStore):
@@ -261,8 +264,10 @@ class SendTests(VideoStore):
 
     def test_no_room(self):
         v = self.vid()
-        video._update_row(v["id"], tokens=20000)
-        self.assertIn("no room for this video", api._check_attachments_for_send([v["id"]], ""))
+        # A saved token hint never overrides the actual frames being sent.
+        video._update_row(v["id"], tokens=1)
+        with patch.object(store, "effective_context_budget", return_value=2000):
+            self.assertIn("no room for this video", api._check_attachments_for_send([v["id"]], ""))
 
 
 class AroundTheVideoTests(VideoStore):

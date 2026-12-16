@@ -113,9 +113,13 @@ class SpeechTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location('speech_gate_test', ROOT / 'voice_gate.py')
         voice_gate = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(voice_gate)
+        observations = []
         scope = dict(request=SimpleNamespace(method='GET'), _speech_requests=tickets, timing=timing,
                      voice_gate=voice_gate,
                      voice_engine=SimpleNamespace(is_enabled=lambda: True),
+                     self_awareness=SimpleNamespace(safe_call=lambda hook: hook(),
+                                                    note_speech_failure=lambda: observations.append("failure"),
+                                                    note_speech_success=lambda: observations.append("success")),
                      _speech_requests_lock=threading.Lock(), time=time, chain=chain,
                      jsonify=lambda data: data, Response=Response,
                      _voice_for_speech=lambda jps, mid, fixed='': (jps, 'ja'),
@@ -132,6 +136,7 @@ class SpeechTests(unittest.TestCase):
         scope['streamVoiceChunks'] = fail
         tickets['error'] = (time.monotonic(), 'test', None)
         self.assertEqual(scope['speech']('error')[1], 502)
+        self.assertEqual(observations, ["success", "failure"])
 
 
 if __name__ == '__main__':

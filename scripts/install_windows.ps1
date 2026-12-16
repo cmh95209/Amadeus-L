@@ -4594,6 +4594,11 @@ try {
         Invoke-PipInEnv $EnvApp @("install", "Flask", "flask-cors", "requests", "tqdm", "langchain", "langchain-openai", "pydantic", "ddgs", "e2k", "pillow", "pypdf", "python-docx") "Installing the app packages"
         if ($LASTEXITCODE -ne 0) { throw ("Could not install the backend packages. The last lines were:" + [Environment]::NewLine + (Get-ToolTail)) }
     }
+    # YouTube link watching (yt-dlp, the newest build that supports the app env's Python 3.10).
+    # Runs in BOTH cases (normal update and "tools moved in", where the pip line above is
+    # skipped); pip does nothing when it is already there. Not fatal: she works without it.
+    Invoke-PipInEnv $EnvApp @("install", "yt-dlp==2026.10.21") "Installing yt-dlp (YouTube links)"
+    if ($LASTEXITCODE -ne 0) { Log "  WARNING: yt-dlp could not be installed - YouTube links will use the transcript only." "Yellow" }
     $appReady = $moved.app -or (Test-AppSmoke $amPy $proj)
     if ($appReady) { Log "  Backend ready (startup smoke test passed)." "Green" }
     elseif ($FromLauncher -or $failedMoves.app) { throw "The backend did not pass its startup smoke test. See the install log." }

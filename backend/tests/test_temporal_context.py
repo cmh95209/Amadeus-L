@@ -9,7 +9,10 @@ import unittest
 from unittest.mock import patch
 import action_lines
 
+import call_log
 import reply_jobs
+import thoughts
+import time
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('temporal_memory', ROOT / 'memory.py')
@@ -107,6 +110,8 @@ class TemporalContextTests(unittest.TestCase):
                      'maybe_schedule_trust_rescore': lambda: None,
                      '_note_reply_feelings': lambda: None,
                      'take_turn_sources': lambda: [],   # this reply searched nothing
+                     # her thoughts (thoughts.py): switch off in this temp home
+                     'call_log': call_log, 'thoughts': thoughts, 'time': time,
                      'close_aside': lambda: None,       # no hold-on line (web OFF)
                      # no pictures in this turn (attachments, 2026-10-26)
                      '_with_picture_retry': lambda reply, cleanup=None: reply(),

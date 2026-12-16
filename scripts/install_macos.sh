@@ -3900,6 +3900,10 @@ if [ "$app_moved" = 0 ]; then
     pip_in_env amadeus install Flask flask-cors requests tqdm langchain langchain-openai pydantic ddgs e2k pillow pypdf python-docx \
         || die "Could not install the app's packages." "See the install log for details: $INSTALL_LOG"
 fi
+# YouTube link watching (yt-dlp, newest build for the app env's Python 3.10). Runs for a moved
+# toolbox too (the line above is skipped then). Not fatal: she works without it.
+pip_in_env amadeus install yt-dlp==2026.10.21 >>"$INSTALL_LOG" 2>&1 \
+    || log "  WARNING: yt-dlp could not be installed - YouTube links will use the transcript only."
 if [ "$app_moved" = 0 ] && ! app_smoke "$APP_PREFIX" >>"$INSTALL_LOG" 2>&1; then
     app_ok=0
     log "  WARNING: the app startup smoke test failed. See $INSTALL_LOG."

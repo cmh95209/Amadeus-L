@@ -231,7 +231,8 @@ class LocalStreamTests(_Home):
         entry = thoughts.take()
         self.assertEqual(entry["text"], "She sounds tired. Keep it short.")
         self.assertEqual(entry["kind"], "full")
-        self.assertGreaterEqual(entry["seconds"], 0)   # a fake stream can finish in under 0.05 s
+        # A fake stream can finish before the clock moves: then no seconds (None).
+        self.assertTrue(entry["seconds"] is None or entry["seconds"] > 0, entry["seconds"])
 
     def test_switch_off_same_reply(self):
         self.streams.append(tpr._ReplyEvents([{"reasoning_content": "x"}, "JA: 「", tpr.JA, "」"]))

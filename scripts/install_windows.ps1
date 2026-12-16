@@ -1,9 +1,14 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.5.1  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.6.0  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
 #  This is the official installer for Amadeus-L. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.6.0 (December 2026):
+#   - App update: YouTube link watching and watch memory; self-awareness
+#     (version, update news, restarts, voice/memory/connection changes);
+#     steadier long chats. Installs yt-dlp 2026.10.21 for YouTube.
 #
 #  WHAT'S NEW IN v3.5.1 (December 2026):
 #   - App update: chat groups and archive; Avatar Director (livelier Live2D,
@@ -332,7 +337,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.5.1"
+$InstallerVersion = "v3.6.0"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{

@@ -1,5 +1,17 @@
 # Changelog
 
+## v3.6.0 — YouTube watching and self-awareness — December 2026
+
+**NEW:**
+- Share a YouTube link and she watches it. On Google Vertex AI, the Gemini API and OpenRouter (Gemini models) she watches the video itself; on ChatGPT, the built-in model and other connections she uses its transcript and preview stills. Choose how in Settings > Preferences > Web video links behaviour.
+- Watch memory: after her first look at a video, shared or uploaded, she keeps what she saw for the rest of the chat instead of watching it again for every reply.
+- Self-awareness: she knows which version she is running and tells you once what an update brought. She notices restarts and changes to her voice, memory and connection, and remembers landmarks such as how long you have been talking.
+
+**Fixes:**
+- Long chats keep the latest exchanges in view, and prompts are sized for the model that receives them. Settings shows the usable space under the prompt cap, and the message box warns when a message may be too long.
+- Built-in model: no more "……" loops or repeated older paragraphs in long chats.
+- Installs and updates now add yt-dlp, which YouTube watching uses for transcripts and downloads.
+
 ## v3.5.1 — Chat groups and Avatar Director — December 2026
 
 **NEW:**

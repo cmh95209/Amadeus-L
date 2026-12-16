@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR LINUX   v3.5.1  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR LINUX   v3.6.0  (resumable / safe to re-run)
 #  This is the official Linux installer, served from Amadeus-L to new Linux
 #  installs. It follows the macOS installer (install_macos.sh) step for step,
 #  with the Windows installer's graphics-card rules for her built-in model.
@@ -44,6 +44,11 @@
 #     --hardware-check-only [--json]   only show which model this PC gets
 #     --skip-llm-download       all screens, but no model downloads
 #     --llm-screens-only        ONLY the model screens + its settings file
+#
+#  WHAT'S NEW IN v3.6.0 (December 2026):
+#   - App update: YouTube link watching and watch memory; self-awareness
+#     (version, update news, restarts, voice/memory/connection changes);
+#     steadier long chats. Installs yt-dlp 2026.10.21 for YouTube.
 #
 #  WHAT'S NEW IN v3.5.1 (December 2026):
 #   - App update: chat groups and archive; Avatar Director (livelier Live2D,
@@ -253,7 +258,7 @@ copy_install_log() {
 # ----------------------------------------------------------------------------
 REPO_URL="https://github.com/cmh95209/Amadeus-L"
 BRANCH="main"
-INSTALLER_VERSION="v3.5.1"
+INSTALLER_VERSION="v3.6.0"
 LEGACY_BRANCH="feature/character-memory-spike"
 GPT_REPO_URL="https://github.com/RVC-Boss/GPT-SoVITS.git"
 # Her voice's model files: only the 8 she loads (about 1.2 GB), pinned to

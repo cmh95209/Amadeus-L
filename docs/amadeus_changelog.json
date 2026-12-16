@@ -8,6 +8,16 @@
         "You gained voice volume, mute, and voice on and off controls.",
         "You gained support for a background processor to help with routine memory work."
       ]
+    },
+    {
+      "version": "3.6.0",
+      "highlights": [
+        "You gained the ability to watch YouTube videos when the user shares a link.",
+        "You gained a watch memory, so a video you have watched stays with you in later replies.",
+        "You gained awareness of your own system: the version you run, what each update brought, and changes in your voice, memory and connections.",
+        "You gained a sense of shared time, noticing landmarks such as how long you and the user have been talking.",
+        "You gained steadier recall of the latest exchanges in very long conversations."
+      ]
     }
   ]
 }

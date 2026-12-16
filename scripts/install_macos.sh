@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR MAC OS   v3.5.1  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR MAC OS   v3.6.0  (resumable / safe to re-run)
 #  This is the official macOS installer, served from Amadeus-L to new Mac
 #  installs. (Any local test copy made outside the repo during development
 #  is never committed.)
@@ -49,6 +49,11 @@
 #   - Every Git-LFS failure now shows its real reason in the install log
 #     (plus what the downloaded archive contains) instead of a generic line.
 #   - Step 1 now prints the actual chip name (the first version had a typo).
+#
+#  WHAT'S NEW IN v3.6.0 (December 2026):
+#   - App update: YouTube link watching and watch memory; self-awareness
+#     (version, update news, restarts, voice/memory/connection changes);
+#     steadier long chats. Installs yt-dlp 2026.10.21 for YouTube.
 #
 #  WHAT'S NEW IN v3.5.1 (December 2026):
 #   - App update: chat groups and archive; Avatar Director (livelier Live2D,
@@ -298,7 +303,7 @@ REPO_URL="https://github.com/cmh95209/Amadeus-L"
 # on the old feature branch and are moved to main in step 3 (when they hold
 # nothing of the user's own).
 BRANCH="main"
-INSTALLER_VERSION="v3.5.1"
+INSTALLER_VERSION="v3.6.0"
 LEGACY_BRANCH="feature/character-memory-spike"
 GPT_REPO_URL="https://github.com/RVC-Boss/GPT-SoVITS.git"
 # Her voice's model files: only the 8 she loads (about 1.2 GB), pinned to

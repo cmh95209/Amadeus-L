@@ -4,7 +4,7 @@
 
 # Amadeus-L
 
-**Latest version: v3.5.1 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)**
+**Latest version: v3.6.0 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)**
 
 **Join Discord for support and discussions:** [![](https://dcbadge.limes.pink/api/server/qSYmSYkpuA)](https://discord.gg/qSYmSYkpuA)
 
@@ -240,7 +240,7 @@ choice and point Amadeus at it (on an Intel Mac, this is the way).
 
 # Development Roadmap
 
-Status as of v3.5.1:
+Status as of v3.6.0:
 
 ```text
 Live2D static rendering       ✓
@@ -278,6 +278,8 @@ Natural touch & touch menu    ✓ v3.4
 Gallery & chat search         ✓ v3.5
 Chat groups & archive         ✓ v3.5.1
 Avatar Director (Live2D life) ✓ v3.5.1
+YouTube watching + memory     ✓ v3.6
+Self-awareness layer          ✓ v3.6
 Better web and harness tools  planned
 Agentic workflows             planned
 AR Glasses support            planned (prototype in development)
@@ -289,10 +291,10 @@ Amadeus-L is an active, long-term project aimed at building a genuine local-firs
 digital companion — not a one-off chat wrapper. Every milestone is tested on both
 6 GB local GPUs and cloud models before release:
 
-- **Inner life between chats:** Self-awareness layer, private diary, and periodic
-  heartbeat check-ins so she doesn't freeze when you close the tab.
-- **Shared watching & screen awareness:** YouTube watching with unified watch
-  memory, live screen awareness, and an always-on-top desktop companion mode.
+- **Inner life between chats:** A private diary and periodic heartbeat check-ins,
+  built on the v3.6 self-awareness layer, so she doesn't freeze when you close the tab.
+- **Shared watching & screen awareness:** Live screen awareness and an always-on-top
+  desktop companion mode, building on v3.6 YouTube watching and watch memory.
 - **Deeper embodiment:** Expanded Live2D direction, evolving memory files, and
   future 3D / VRM support.
 - **Everywhere presence:** Companion phone remote and AR smart-glasses

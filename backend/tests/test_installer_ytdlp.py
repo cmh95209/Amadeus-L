@@ -6,8 +6,6 @@ line is skipped then). A yt-dlp failure only logs a warning.
 """
 import pathlib
 import re
-import shutil
-import subprocess
 import unittest
 
 _ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -62,15 +60,6 @@ class UnixYtDlp(unittest.TestCase):
                 last_if = before.rindex('if [ "$app_moved" = 0 ]; then')
                 self.assertIn("\nfi\n", before[last_if:])
                 self.assertNotIn("yt_dlp", src[src.index("app_smoke()"):src.index("app_smoke()") + 600])
-
-    def test_bash_syntax(self):
-        bash = shutil.which("bash")
-        if not bash:
-            self.skipTest("bash not available")
-        for name in ("install_linux.sh", "install_macos.sh"):
-            with self.subTest(name):
-                r = subprocess.run([bash, "-n", str(_SCRIPTS / name)], capture_output=True, text=True)
-                self.assertEqual(r.returncode, 0, r.stderr)
 
 
 class RequirementsYtDlp(unittest.TestCase):

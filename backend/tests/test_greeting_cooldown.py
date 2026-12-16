@@ -93,11 +93,6 @@ class RecentGreetingTests(_Base):
             conversation_id=conv or self.tab_a,
             japanese="こんにちは。", is_greeting=True)
 
-    def test_recent_within_the_window(self):
-        mid = self.greeting_line()
-        self.gc.note_greeting(self.tab_a, mid)
-        self.assertEqual(self.gc.recent_greeting(self.tab_a), mid)
-
     def test_expires_once_the_window_has_elapsed(self):
         mid = self.greeting_line()
         clock = _Clock()
@@ -127,19 +122,13 @@ class RecentGreetingTests(_Base):
         self.assertIsNone(self.gc.recent_greeting(self.tab_a))
 
     def test_a_user_message_since_clears_it(self):
+        # setUp stored a user line before the greeting. Only a later one cancels it.
         mid = self.greeting_line()
         self.gc.note_greeting(self.tab_a, mid)
         self.assertEqual(self.gc.recent_greeting(self.tab_a), mid)
         self.memory.append_message("user", "sorry, I'm back",
                                    conversation_id=self.tab_a)
         self.assertIsNone(self.gc.recent_greeting(self.tab_a))
-
-    def test_a_user_message_before_it_does_not(self):
-        # setUp already stored a user line before her greeting: a normal
-        # conversation history must not cancel the cooldown.
-        mid = self.greeting_line()
-        self.gc.note_greeting(self.tab_a, mid)
-        self.assertEqual(self.gc.recent_greeting(self.tab_a), mid)
 
     def test_deleting_her_line_clears_it(self):
         mid = self.greeting_line()

@@ -36,64 +36,12 @@ import api
 import chat
 import memory as store
 from chat import AmadeusPack
+from fake_models import FakeReply, GreetingLLM
 
 
 GREET_MARK = "The user just opened the app"
 PERSONALITY_MARK = "GREETING_TEST_PERSONALITY"
 VOICELINE_MARK = "VOICELINE_BLOCK"
-
-
-class FakeReply:
-    def __init__(self, content="", tool_calls=None):
-        self.content = content
-        self.tool_calls = tool_calls
-        self.tool_call_chunks = None
-
-
-def pack_call(eng="Welcome back.", jps="おかえり。"):
-    return [{"name": "AmadeusPack",
-             "args": {"assistant_reply_JPS": jps, "assistant_reply_ENG": eng}}]
-
-
-class _FakeBound:
-    def __init__(self, handler):
-        self._handler = handler
-
-    def invoke(self, messages):
-        return self._handler(messages)
-
-
-class _FakeLLM:
-    """Stands in for get_llm(): bind_tools(...).invoke(messages) - the exact
-    surface generate_greeting() uses via _invoke_forced - records the prompt
-    and answers with a canned AmadeusPack tool call (or raises per the
-    attempt script)."""
-
-    def __init__(self, script=None, eng="Welcome back.", jps="おかえり。"):
-        self.script = list(script) if script else []
-        self.eng = eng
-        self.jps = jps
-        self.calls = 0
-        self.last_messages = None
-        self.last_tool_choice = None
-        self.last_tool_names = None
-
-    def bind_tools(self, tools, tool_choice=None):
-        self.last_tool_choice = tool_choice
-        self.last_tool_names = [t.get("function", {}).get("name")
-                                if isinstance(t, dict) else None
-                                for t in tools]
-        return _FakeBound(self._invoke)
-
-    def _invoke(self, messages):
-        self.calls += 1
-        self.last_messages = messages
-        if self.script:
-            step = self.script.pop(0)
-            if isinstance(step, Exception):
-                raise step
-            return step  # a FakeReply
-        return FakeReply(tool_calls=pack_call(self.eng, self.jps))
 
 
 def _fake_store_messages():
@@ -108,7 +56,7 @@ class GreetingGenerationTests(unittest.TestCase):
         """Run the REAL generate_greeting() against a faked LLM and a temp
         SQLite store. Returns (fake_llm, result_or_exc, rows, reset_calls,
         mem_db)."""
-        fake = _FakeLLM(script=script)
+        fake = GreetingLLM(script=script)
         reset_calls = []
         fake_ja = SimpleNamespace(build_closeness_context=lambda trust: {"role": "system", "content": "CLOSENESS"},
             build_voice_rules=lambda: {

@@ -24,12 +24,10 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from installer_modes import SavedModeChecks
+
 _INSTALLER = Path(__file__).resolve().parents[2] / "scripts" / "install_windows.ps1"
 _POWERSHELL = shutil.which("powershell.exe") if os.name == "nt" else None
-
-# The "what the app uses now" lines of the "keep that choice?" screen.
-SWITCHED_CUSTOM = "In the app you switched to your own model since - that stays"
-SWITCHED_BUILTIN = "In the app you switched to her built-in model since - that stays"
 
 
 def _ps(args, stdin_text="", timeout=180):
@@ -86,7 +84,12 @@ class InstallerChoiceTextTests(unittest.TestCase):
 
 
 @unittest.skipUnless(_POWERSHELL, "Windows PowerShell not available")
-class ScreenTests(unittest.TestCase):
+class ScreenTests(SavedModeChecks, unittest.TestCase):
+    option_a = ("-SimulateVramGB", "12", "-SimulateRamGB", "32"), {}
+    option_b = ("-SimulateVramGB", "24", "-SimulateRamGB", "32"), {}
+    expected_model_file = "gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"
+    expected_context = 24576
+
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix="amadeus_screens_"))
 
@@ -96,6 +99,8 @@ class ScreenTests(unittest.TestCase):
     def screens(self, answers, *extra):
         out = _ps(["-File", str(_INSTALLER), "-InstallDir", str(self.dir), "-LlmScreensOnly", *extra],
                   "\n".join(answers) + "\n")
+        if answers:  # EOF is a separately tested failure
+            self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         return out
 
     def choice(self):
@@ -109,7 +114,6 @@ class ScreenTests(unittest.TestCase):
 
     def test_option_a_writes_choice_and_settings(self):
         out = self.screens(["A", "Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         c = self.choice()
         self.assertEqual((c["mode"], c["model"], c["tier"]), ("builtin", "12B", "12-15"))
         s = self.settings()
@@ -144,13 +148,11 @@ class ScreenTests(unittest.TestCase):
         c["tier"] = "8-15"
         (self.dir / "models" / "local_llm_choice.json").write_text(json.dumps(c), encoding="utf-8")
         out = self.screens(["Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual((self.choice()["tier"], self.choice()["context"]), ("12-15", 24576))
         self.assertEqual(self.settings()["context"], 24576)
 
     def test_option_c_prepares_the_runner_and_keeps_in_app_sign_in(self):
         out = self.screens(["C"], "-SimulateVramGB", "24", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         choice = self.choice()
         self.assertEqual(choice["mode"], "chatgpt")
         self.assertNotIn("model", choice)
@@ -161,7 +163,6 @@ class ScreenTests(unittest.TestCase):
         self.set_app_mode("chatgpt")
         signed_in = self.settings()
         out = self.screens(["Y"], "-SimulateVramGB", "24", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("Last time you chose: C)", out.stdout)
         self.assertIn("In the app you switched to ChatGPT since", out.stdout)
         self.assertEqual(self.choice(), {**choice, "kept": True})
@@ -173,77 +174,11 @@ class ScreenTests(unittest.TestCase):
 
     def test_option_c_without_a_runner_starts_in_custom_mode(self):
         out = self.screens(["C"], "-SimulateVramGB", "0")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(self.choice()["mode"], "chatgpt")
         self.assertEqual(self.settings(), {"mode": "custom"})
 
-    def set_app_mode(self, mode):
-        # What the app's own Settings screen saves (json.dump, indent=4)
-        # without the installer knowing: the user switched the mode in-app.
-        s = self.settings()
-        s["mode"] = mode
-        self.settings_path().write_text(json.dumps(s, indent=4, ensure_ascii=False), encoding="utf-8")
-
-    def test_kept_a_keeps_the_apps_custom_mode(self):
-        # The user switched to a cloud model in Settings after the first
-        # install: keeping the remembered "A" must not switch her back.
-        self.screens(["A", "Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.set_app_mode("custom")
-        out = self.screens(["Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn(SWITCHED_CUSTOM, out.stdout)
-        s = self.settings()
-        self.assertEqual(s["mode"], "custom")
-        # The model files and the other settings are still updated.
-        self.assertEqual(s["model"], "12B")
-        self.assertEqual(s["context"], 24576)
-        self.assertTrue(s["model_file"].endswith("gemma-4-12B-it-qat-UD-Q4_K_XL.gguf"))
-        self.assertFalse(s["model_ok"])
-
-    def test_kept_a_keeps_the_apps_builtin_mode(self):
-        self.screens(["A", "Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.set_app_mode("builtin")
-        out = self.screens(["Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertNotIn("In the app you switched", out.stdout)
-        self.assertEqual(self.settings()["mode"], "builtin")
-
-    def test_fresh_a_over_the_apps_custom_mode_sets_builtin(self):
-        # A fresh choice (N, then A) sets the mode from the answer, even
-        # though the app is on a cloud model now.
-        self.screens(["A", "Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.set_app_mode("custom")
-        out = self.screens(["N", "A", "Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn(SWITCHED_CUSTOM, out.stdout)   # step 0 still says what the app uses now
-        self.assertEqual(self.settings()["mode"], "builtin")
-
-    def test_kept_b_keeps_the_apps_builtin_mode(self):
-        # Option B remembered, but the user switched back to her built-in
-        # model in Settings since: keeping B keeps that too.
-        self.screens(["B"], "-SimulateVramGB", "24", "-SimulateRamGB", "32")
-        self.set_app_mode("builtin")
-        out = self.screens(["Y"], "-SimulateVramGB", "24", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn(SWITCHED_BUILTIN, out.stdout)
-        s = self.settings()
-        self.assertEqual(s["mode"], "builtin")
-        self.assertEqual(s["model"], "12B")
-
-    def test_kept_a_without_the_settings_file_writes_builtin(self):
-        # No app settings file (yet): nothing to win, the answer applies.
-        self.screens(["A", "Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.settings_path().unlink()
-        out = self.screens(["Y"], "-SimulateVramGB", "12", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertNotIn("In the app you switched", out.stdout)
-        s = self.settings()
-        self.assertEqual(s["mode"], "builtin")
-        self.assertEqual(s["model"], "12B")
-
     def test_option_b_without_a_card_writes_no_settings(self):
         out = self.screens(["B"], "-SimulateVramGB", "0")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(self.choice()["mode"], "custom")
         self.assertFalse(self.settings_path().exists())
 
@@ -252,7 +187,6 @@ class ScreenTests(unittest.TestCase):
         # Built-in can run a GGUF of the user's own later - the settings
         # file is written with mode "custom" and this PC's tier settings.
         out = self.screens(["B"], "-SimulateVramGB", "24", "-SimulateRamGB", "32")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(self.choice()["mode"], "custom")
         s = self.settings()
         self.assertEqual((s["mode"], s["model"], s["tier"], s["context"]),

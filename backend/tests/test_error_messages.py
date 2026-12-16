@@ -85,43 +85,34 @@ class ModelNotFoundMessageTests(unittest.TestCase):
 
 
 class TestConnectionBatchWarningTests(unittest.TestCase):
-    def _probe(self, reachable=True, models=(), error=None):
-        return {"reachable": reachable, "models": list(models), "error": error}
+    def _report(self, model, *, reachable=True):
+        # The warning depends only on the selected model and the server's reply.
+        # Never auto-detect local model servers or contact the voice service here.
+        probe = {"reachable": reachable, "models": [model] if reachable else [],
+                 "error": None if reachable else "connection refused"}
+        with (patch.object(api.chatgpt_llm, "active", return_value=False),
+              patch.object(api.builtin_llm, "active", return_value=False),
+              patch.object(api.memory, "load_llm_server", return_value="https://model.invalid/v1"),
+              patch.object(api, "_voice_engine_reachable", return_value=False),
+              patch.object(llm, "test_server", return_value=probe),
+              patch.object(api, "getLLMModel", return_value=model)):
+            response = api.application.test_client().get("/testConnection")
+        self.assertEqual(response.status_code, 200)
+        return response.get_json()
 
     def test_batch_model_found_still_warns(self):
-        probe = self._probe(models=["deepseek/deepseek-v4.1-flash:batch"])
-        with patch.object(llm, "test_server", return_value=probe), \
-             patch.object(api, "getLLMModel",
-                          return_value="deepseek/deepseek-v4.1-flash:batch"), \
-             patch.object(api.memory, "load_llm_server", return_value=""):
-            client = api.application.test_client()
-            response = client.get("/testConnection")
-        self.assertEqual(response.status_code, 200)
-        body = response.get_json()
-        self.assertTrue(body["model_found"])  # the trap: the name IS listed
+        body = self._report("example/model:batch")
+        self.assertTrue(body["model_found"])
         self.assertIsNotNone(body["batch_warning"])
         self.assertIn(":batch", body["batch_warning"])
 
     def test_regular_model_has_no_warning(self):
-        probe = self._probe(models=["deepseek/deepseek-v4.1-flash"])
-        with patch.object(llm, "test_server", return_value=probe), \
-             patch.object(api, "getLLMModel",
-                          return_value="deepseek/deepseek-v4.1-flash"), \
-             patch.object(api.memory, "load_llm_server", return_value=""):
-            client = api.application.test_client()
-            response = client.get("/testConnection")
-        body = response.get_json()
+        body = self._report("example/model")
         self.assertTrue(body["model_found"])
         self.assertIsNone(body["batch_warning"])
 
     def test_unreachable_has_no_warning(self):
-        probe = self._probe(reachable=False, error="connection refused")
-        with patch.object(llm, "test_server", return_value=probe), \
-             patch.object(api, "getLLMModel", return_value="x/y:batch"), \
-             patch.object(api.memory, "load_llm_server", return_value=""):
-            client = api.application.test_client()
-            response = client.get("/testConnection")
-        body = response.get_json()
+        body = self._report("example/model:batch", reachable=False)
         self.assertFalse(body["model_found"])
         self.assertIsNone(body["batch_warning"])
 

@@ -23,14 +23,27 @@ class Step3SelfHealTests(unittest.TestCase):
     OLD = b"#!/bin/sh\necho old\n"
     NEW = b"#!/bin/sh\necho new\n"
 
+    @classmethod
+    def setUpClass(cls):
+        # Build the two revisions only once. Tests change files, branches,
+        # and even Git settings, so each needs a private copy including .git.
+        temporary = tempfile.TemporaryDirectory(prefix="amadeus-step3-template-")
+        cls.addClassCleanup(temporary.cleanup)
+        cls.git = shutil.which("git")
+        seed = cls()
+        seed.project = Path(temporary.name)
+        seed.create_history()
+        cls.template = seed.project
+        cls.head, cls.target = seed.head, seed.target
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(prefix="amadeus-step3-")
         self.addCleanup(temporary.cleanup)
         self.install = Path(temporary.name).resolve()
-        self.project = self.install / "Amadeus-Project"
-        self.project.mkdir()
-        self.git = shutil.which("git")
+        self.project = shutil.copytree(self.template, self.install / "Amadeus-Project")
         self.addCleanup(setattr, state, "TOOL_PATH", list(state.TOOL_PATH))
+
+    def create_history(self):
         self.run_git("init", "-q")
         for key, value in (
             ("user.name", "test"), ("user.email", "t@example.invalid"),
@@ -54,7 +67,7 @@ class Step3SelfHealTests(unittest.TestCase):
         self.run_git("checkout", "-q", "--detach", self.head)
 
     def run_git(self, *args):
-        result = subprocess.run([self.git, "-C", str(self.project), *args], check=True, capture_output=True)
+        result = subprocess.run([self.git, "-C", str(self.project), *args], check=True, capture_output=True, timeout=180)
         return result.stdout.decode("utf-8").strip()
 
     def put(self, name, contents):

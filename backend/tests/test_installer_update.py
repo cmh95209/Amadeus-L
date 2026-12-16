@@ -20,6 +20,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
+
+from installer_powershell import definitions
+
 _SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 _WIN = _SCRIPTS / "install_windows.ps1"
 _MAC = _SCRIPTS / "install_macos.sh"
@@ -51,7 +55,7 @@ def _ja_voice(block: str) -> str:
 
 
 def _git(*args, cwd=None):
-    out = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    out = subprocess.run(["git", *args], cwd=cwd, timeout=180, capture_output=True, text=True)
     if out.returncode != 0:
         raise AssertionError(f"git {' '.join(args)} failed: {out.stderr}")
     return out.stdout.strip()
@@ -67,15 +71,11 @@ def _read(root: Path, rel: str) -> str:
     return (root / rel).read_bytes().decode("utf-8").replace("\r\n", "\n")
 
 
-@unittest.skipUnless(_GIT, "git not available")
-class _FakeRelease(unittest.TestCase):
-    """A local 'fork' with an old release and a new one that changes the
-    shipped personality.txt; an install of the old one that the user used."""
-
-    def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="amadeus_update_"))
-        self.addCleanup(shutil.rmtree, self.tmp, True)
-        fork = self.tmp / "fork"
+@pytest.fixture(scope="module")
+def release_template():
+    """Build once per worker. Never run an update against this repository."""
+    with tempfile.TemporaryDirectory(prefix="amadeus_template_") as folder:
+        fork = Path(folder) / "fork"
         _git("init", "-q", "-b", "main", str(fork))
         _git("config", "user.email", "t@example.invalid", cwd=fork)
         _git("config", "user.name", "cmh95209", cwd=fork)
@@ -89,17 +89,30 @@ class _FakeRelease(unittest.TestCase):
         _write(fork, MODEL, "")
         _git("add", "-A", cwd=fork)
         _git("commit", "-q", "-m", "old release", cwd=fork)
-        self.old = _git("rev-parse", "HEAD", cwd=fork)
+        old = _git("rev-parse", "HEAD", cwd=fork)
         _write(fork, PERSONALITY, "new default personality\n")
         _write(fork, PERSONALITY_DEFAULT, "new default personality\n")
         _write(fork, JA_VOICE, _ja_voice(NEW_VOICE))
         _write(fork, "backend/new_feature.py", "# v3\n")
         _git("add", "-A", cwd=fork)
         _git("commit", "-q", "-m", "new release", cwd=fork)
-        self.new = _git("rev-parse", "HEAD", cwd=fork)
-        _git("branch", "-q", "old", self.old, cwd=fork)
+        new = _git("rev-parse", "HEAD", cwd=fork)
+        _git("branch", "-q", "old", old, cwd=fork)
         _git("checkout", "-q", "--detach", cwd=fork)   # so 'main' can be moved
-        self.fork = fork
+        yield fork, old, new
+
+
+@unittest.skipUnless(_GIT, "git not available")
+class _FakeRelease(unittest.TestCase):
+    @pytest.fixture(autouse=True)
+    def prepare_release(self, release_template):
+        template, self.old, self.new = release_template
+        # Tests publish different branches. Copy .git too, with no shared
+        # references. TemporaryDirectory handles read-only Git objects on Windows.
+        with tempfile.TemporaryDirectory(prefix="amadeus_update_") as folder:
+            self.tmp = Path(folder)
+            self.fork = shutil.copytree(template, self.tmp / "fork")
+            yield
 
     def make_install(self, shallow: bool, edited: bool = True, voice: str | None = None) -> Path:
         dest = self.tmp / "install" / "Amadeus-Project"
@@ -131,7 +144,7 @@ class _FakeRelease(unittest.TestCase):
         self.assertEqual(_read(dest, MODEL), "my-model\n")
         self.assertEqual(_git("stash", "list", cwd=dest), "")       # nothing left shelved
         status = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no"], cwd=dest,
-                                capture_output=True, text=True).stdout
+                                timeout=180, capture_output=True, text=True).stdout
         for line in status.splitlines():
             self.assertTrue(line.startswith(" M "), status)         # only unstaged own edits, no conflict
 
@@ -156,15 +169,14 @@ def _win_update_block() -> str:
     return text[start:end] + "    }\n"
 
 
+_PS = [_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
+
+
 @unittest.skipUnless(_POWERSHELL and _GIT, "Windows PowerShell + git needed")
 class WindowsUpdateTests(_FakeRelease):
     def run_update(self, dest: Path) -> str:
-        (self.tmp / "extract.ps1").write_text(_EXTRACT, encoding="utf-8")
+        (self.tmp / "defs.ps1").write_bytes(definitions(_EXTRACT, _WIN.read_bytes()))
         env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-        ps = [_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
-        out = subprocess.run(ps + [str(self.tmp / "extract.ps1"), "-Installer", str(_WIN),
-                                   "-Out", str(self.tmp / "defs.ps1")], capture_output=True, text=True, env=env)
-        self.assertEqual(out.returncode, 0, out.stderr)
         run = self.tmp / "run.ps1"
         run.write_text(
             f"$LogPath = '{self.tmp / 'log.txt'}'\n"
@@ -175,7 +187,7 @@ class WindowsUpdateTests(_FakeRelease):
             f"git -C '{self.fork}' branch -q -f main '{self.new}'\n"
             f"try {{\n{_win_update_block()}    'RESULT=OK'\n}} catch {{ 'RESULT=ERR ' + $_.Exception.Message }}\n",
             encoding="utf-8-sig")
-        out = subprocess.run(ps + [str(run)], capture_output=True, text=True, env=env)
+        out = subprocess.run(_PS + [str(run)], timeout=180, capture_output=True, text=True, env=env)
         return out.stdout + out.stderr
 
     def test_full_clone_with_edited_personality(self):
@@ -215,16 +227,12 @@ class WindowsUpdateTests(_FakeRelease):
         _git("remote", "set-url", "origin", other, cwd=dest)
         _git("remote", "add", "fork", "https://github.com/cmh95209/Amadeus-L.git", cwd=dest)
         # Only the switch itself runs (no fetch: nothing goes online).
-        (self.tmp / "extract.ps1").write_text(_EXTRACT, encoding="utf-8")
+        (self.tmp / "defs.ps1").write_bytes(definitions(_EXTRACT, _WIN.read_bytes()))
         env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-        ps = [_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]
-        out = subprocess.run(ps + [str(self.tmp / "extract.ps1"), "-Installer", str(_WIN),
-                                   "-Out", str(self.tmp / "defs.ps1")], capture_output=True, text=True, env=env)
-        self.assertEqual(out.returncode, 0, out.stderr)
         run = self.tmp / "moved.ps1"
         run.write_text(f". '{self.tmp / 'defs.ps1'}'\n$ForkUrl = '{self.fork}'\n"
                        f"Update-MovedRemotes 'git' '{dest}'\n'RESULT=OK'\n", encoding="utf-8-sig")
-        out = subprocess.run(ps + [str(run)], capture_output=True, text=True, env=env)
+        out = subprocess.run(_PS + [str(run)], timeout=180, capture_output=True, text=True, env=env)
         self.assertIn("RESULT=OK", out.stdout, out.stdout + out.stderr)
         self.assertEqual(_git("remote", "get-url", "origin", cwd=dest), other)
         self.assertEqual(_git("remote", "get-url", "fork", cwd=dest), "https://github.com/cmh95209/Amadeus-L.git")
@@ -256,13 +264,7 @@ class WindowsNewDefaultsTests(_FakeRelease):
 
     def defs(self) -> Path:
         out = self.tmp / "defaults_defs.ps1"
-        if not out.exists():
-            (self.tmp / "extract_defaults.ps1").write_text(_EXTRACT_DEFAULTS, encoding="utf-8")
-            env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-            ran = subprocess.run([_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
-                                  str(self.tmp / "extract_defaults.ps1"), "-Installer", str(_WIN),
-                                  "-Out", str(out)], capture_output=True, text=True, env=env)
-            self.assertEqual(ran.returncode, 0, ran.stderr)
+        out.write_bytes(definitions(_EXTRACT_DEFAULTS, _WIN.read_bytes()))
         return out
 
     def run_installer(self, dest: Path, answer: str, publish_new: bool = True, local_source: bool = False) -> str:
@@ -284,8 +286,8 @@ class WindowsNewDefaultsTests(_FakeRelease):
             "    'RESULT=OK'\n} catch { 'RESULT=ERR ' + $_.Exception.Message }\n",
             encoding="utf-8-sig")
         env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
-        out = subprocess.run([_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(run)],
-                             input=answer + "\n", capture_output=True, text=True, env=env, encoding="utf-8")
+        out = subprocess.run(_PS + [str(run)],
+                             input=answer + "\n", timeout=180, capture_output=True, text=True, env=env, encoding="utf-8")
         text = out.stdout + out.stderr
         return ("ASKED=True" if "IMPORTANT: this update" in text else "ASKED=False") + "\n" + text
 
@@ -366,8 +368,8 @@ class WindowsNewDefaultsTests(_FakeRelease):
         run.write_text(f". '{self.defs()}'\nfunction Refresh-Path {{ }}\n$ForkUrl = '{self.fork}'\n$Branch = 'main'\n"
                        f"'OFFER=' + (@(Get-DefaultsToOffer '{self.tmp / 'nothing-here'}').Count)\n",
                        encoding="utf-8-sig")
-        out = subprocess.run([_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(run)],
-                             capture_output=True, text=True)
+        out = subprocess.run(_PS + [str(run)],
+                             timeout=180, capture_output=True, text=True)
         self.assertIn("OFFER=0", out.stdout, out.stdout + out.stderr)
 
     def test_reads_the_real_defaults_like_the_app(self):
@@ -386,13 +388,13 @@ class WindowsNewDefaultsTests(_FakeRelease):
             f"$p = Get-NewDefaultText '{repo}' 'HEAD' 'personality'\n"
             f"[IO.File]::WriteAllText('{out_file}', (ConvertTo-NormalText $v) + \"`n=====SPLIT=====`n\" + (ConvertTo-NormalText $p), (New-Object Text.UTF8Encoding $false))\n",
             encoding="utf-8-sig")
-        ran = subprocess.run([_POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(run)],
-                             capture_output=True, text=True)
+        ran = subprocess.run(_PS + [str(run)],
+                             timeout=180, capture_output=True, text=True)
         self.assertEqual(ran.returncode, 0, ran.stderr)
         voice, personality = out_file.read_bytes().decode("utf-8").split("\n=====SPLIT=====\n")
         self.assertEqual(voice, defaults_refresh.normalize(ja_voice.DEFAULT_VOICE_BLOCK))
         committed = subprocess.run(["git", "show", "HEAD:backend/data/personality.default.txt"], cwd=repo,
-                                   capture_output=True).stdout.decode("utf-8")
+                                   timeout=180, capture_output=True).stdout.decode("utf-8")
         self.assertEqual(personality, defaults_refresh.normalize(committed))
         self.assertTrue(len(voice) > 500 and "Amadeus" in voice)
 
@@ -418,7 +420,7 @@ class MacUpdateTests(_FakeRelease):
             "log() { echo \"$*\"; }\ndie() { echo \"DIE: $*\"; exit 1; }\n"
             f"PROJ='{dest.as_posix()}'\nBRANCH=main\nLEGACY_BRANCH=feature/character-memory-spike\n"
             + _mac_update_block() + "echo RESULT=OK\n").encode("utf-8"))
-        out = subprocess.run([_BASH, str(script)], capture_output=True, text=True)
+        out = subprocess.run([_BASH, str(script)], timeout=180, capture_output=True, text=True)
         return out.stdout + out.stderr
 
     # The Mac installer makes full clones (no --depth).
@@ -453,7 +455,7 @@ class MacUpdateTests(_FakeRelease):
             f"PROJ='{dest.as_posix()}'\nBRANCH=main\nLEGACY_BRANCH=feature/character-memory-spike\n"
             f"REPO_URL='{self.fork.as_posix()}'\n"
             + _mac_update_block() + "echo RESULT=OK\n").encode("utf-8"))
-        out = subprocess.run([_BASH, str(script)], capture_output=True, text=True)
+        out = subprocess.run([_BASH, str(script)], timeout=180, capture_output=True, text=True)
         return out.stdout + out.stderr
 
     def test_old_project_address_is_switched_to_the_new_one(self):
@@ -513,7 +515,7 @@ class MacNewDefaultsTests(_FakeRelease):
             "tee_to() { cat; }\nlog() { echo \"$*\"; }\ndie() { echo \"DIE: $*\"; exit 1; }\n"
             f"PROJ='{dest.as_posix()}'\nBRANCH=main\nLEGACY_BRANCH=feature/character-memory-spike\n"
             f". '{defs.as_posix()}'\n" + body).encode("utf-8"))
-        out = subprocess.run([_BASH, str(script)], capture_output=True, input=b"")
+        out = subprocess.run([_BASH, str(script)], timeout=180, capture_output=True, input=b"")
         return (out.stdout + out.stderr).decode("utf-8", "replace")
 
     def run_installer(self, dest: Path, answer: str, publish_new: bool = True) -> str:
@@ -631,7 +633,7 @@ class MacNewDefaultsTests(_FakeRelease):
         personality = out_p.read_bytes().decode("utf-8").rstrip("\n")
         self.assertEqual(voice, defaults_refresh.normalize(ja_voice.DEFAULT_VOICE_BLOCK))
         committed = subprocess.run(["git", "show", "HEAD:backend/data/personality.default.txt"], cwd=repo,
-                                   capture_output=True).stdout.decode("utf-8")
+                                   timeout=180, capture_output=True).stdout.decode("utf-8")
         self.assertEqual(personality, defaults_refresh.normalize(committed))
         self.assertTrue(len(voice) > 500 and "Amadeus" in voice)
 
@@ -661,4 +663,4 @@ class SameRuleTests(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main()
+    raise SystemExit(pytest.main([__file__]))

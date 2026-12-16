@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "परिपक्व सामग्री (केवल 18+)",
   "Enables more intimate touch interactions and expressions.": "अधिक अंतरंग स्पर्श और भाव-भंगिमाएँ चालू करता है।",
   "Enable mature content?": "परिपक्व सामग्री चालू करें?",
-  "I am 18 or older": "मेरी उम्र 18 साल या उससे अधिक है"
+  "I am 18 or older": "मेरी उम्र 18 साल या उससे अधिक है",
+  "Her thoughts": "उसके विचार",
+  "summary": "सारांश",
+  "She thought it over · {1} s": "उसने सोच-विचार किया · {1} से.",
+  "She thought it over": "उसने सोच-विचार किया",
+  "Show her thinking": "उसकी सोच दिखाएँ",
+  "Turn on Reasoning so she has thoughts to show.": "रीज़निंग चालू करें ताकि उसके पास दिखाने के लिए विचार हों।",
+  "Show what she was thinking": "देखें वह क्या सोच रही थी",
+  "Hide her thoughts": "उसके विचार छिपाएँ",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "उसके जवाब के नीचे दिखाता है कि वह क्या सोच रही थी। लोकल मॉडल पूरी सोच दिखाते हैं; Google और कुछ क्लाउड मॉडल सिर्फ़ सारांश भेजते हैं, या बस इतना कि उसने सोचा।",
+  "Could not change Show her thinking": "“उसकी सोच दिखाएँ” नहीं बदला जा सका",
+  "Could not read the Show her thinking setting": "“उसकी सोच दिखाएँ” सेटिंग पढ़ी नहीं जा सकी"
  },
  "her": {
   "Mm—hey, that tickles.": "हूँ... अरे, गुदगुदी हो रही है।",

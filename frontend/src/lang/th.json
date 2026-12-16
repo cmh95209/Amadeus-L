@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "เนื้อหาสำหรับผู้ใหญ่ (18+ เท่านั้น)",
   "Enables more intimate touch interactions and expressions.": "เปิดการสัมผัสและสีหน้าที่ใกล้ชิดมากขึ้น",
   "Enable mature content?": "เปิดเนื้อหาสำหรับผู้ใหญ่ไหม",
-  "I am 18 or older": "ฉันอายุ 18 ปีขึ้นไป"
+  "I am 18 or older": "ฉันอายุ 18 ปีขึ้นไป",
+  "Her thoughts": "ความคิดของเธอ",
+  "summary": "สรุป",
+  "She thought it over · {1} s": "เธอคิดทบทวนแล้ว · {1} วิ",
+  "She thought it over": "เธอคิดทบทวนแล้ว",
+  "Show her thinking": "แสดงความคิดของเธอ",
+  "Turn on Reasoning so she has thoughts to show.": "เปิดการให้เหตุผลเพื่อให้เธอมีความคิดให้แสดง",
+  "Show what she was thinking": "ดูว่าเธอคิดอะไรอยู่",
+  "Hide her thoughts": "ซ่อนความคิดของเธอ",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "แสดงใต้คำตอบว่าเธอคิดอะไรอยู่ โมเดลในเครื่องจะแสดงความคิดทั้งหมด ส่วน Google และโมเดลคลาวด์บางตัวส่งมาเพียงสรุป หรือแค่บอกว่าเธอได้คิด",
+  "Could not change Show her thinking": "ไม่สามารถเปลี่ยน แสดงความคิดของเธอ ได้",
+  "Could not read the Show her thinking setting": "ไม่สามารถอ่านการตั้งค่า แสดงความคิดของเธอ ได้"
  },
  "her": {
   "Mm—hey, that tickles.": "อืม… นี่ จั๊กจี้นะ",

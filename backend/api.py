@@ -64,6 +64,7 @@ import providers
 import reply_errors
 import reply_jobs
 import gemini_cache
+import thoughts
 import google_tier
 import helper_llm
 import vertex_auth
@@ -1237,7 +1238,16 @@ def _reply_payload(conv, user_id, assistant_id, display, spoken):
         "conversation_id": conv,
         "sources": memory.sources_for_ui(memory.load_message_sources(assistant_id)),
         **memory.load_message_read_details(assistant_id),
+        **_thoughts_field(assistant_id),
     }
+
+
+def _thoughts_field(assistant_id):
+    """{"thoughts": ...} when her reply has saved thoughts (thoughts.py), else {}."""
+    if assistant_id is None:
+        return {}
+    shown = memory.load_message_thoughts(assistant_id)
+    return {"thoughts": shown} if shown else {}
 
 
 @application.route("/conversations/<int:conversation_id>/reply-status", methods=["GET"])
@@ -1426,7 +1436,8 @@ def _voice_first_events(turn, content, started):
     yield {"phase": "voice", "speech_id": speech_id, "user_id": turn.user_id,
              "assistant_id": turn.assistant_id, "conversation_id": turn.conv_id,
              "japanese": turn.pack.assistant_reply_JPS,
-             **memory.load_message_read_details(turn.assistant_id)}
+             **memory.load_message_read_details(turn.assistant_id),
+             **_thoughts_field(turn.assistant_id)}
     # In early-voice mode on a processor, translation waits until speech finishes.
     # A rate limit can also put translation into its own background retry.
     pending = getattr(turn, "en_pending", None)
@@ -2009,6 +2020,20 @@ def set_reasoning():
         return jsonify({"message": "Unknown setting or level: " + ", ".join(map(str, bad or ["(none)"]))}), 400
     memory.save_reasoning(data)
     return get_reasoning()
+
+
+@application.route("/show_thoughts", methods=["GET"])
+def get_show_thoughts():
+    """Settings -> Show her thinking (thoughts.py): {"on": bool}."""
+    return jsonify({"on": thoughts.is_on()})
+
+
+@application.route("/show_thoughts", methods=["POST"])
+def set_show_thoughts():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("on"), bool):
+        return jsonify({"message": "Expected {\"on\": true|false}"}), 400
+    return jsonify(thoughts.save(data["on"]))
 
 
 # The old Deep thinking switch (replaced 2026-10-20) - kept one release for

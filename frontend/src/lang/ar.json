@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "محتوى ناضج (+18 فقط)",
   "Enables more intimate touch interactions and expressions.": "يتيح تفاعلات لمس وتعابير أكثر حميمية.",
   "Enable mature content?": "هل تريد تفعيل المحتوى الناضج؟",
-  "I am 18 or older": "عمري 18 عامًا أو أكثر"
+  "I am 18 or older": "عمري 18 عامًا أو أكثر",
+  "Her thoughts": "أفكارها",
+  "summary": "ملخص",
+  "She thought it over · {1} s": "فكّرت في الأمر · {1} ث",
+  "She thought it over": "فكّرت في الأمر",
+  "Show her thinking": "إظهار تفكيرها",
+  "Turn on Reasoning so she has thoughts to show.": "فعّل الاستدلال ليكون لديها أفكار تعرضها.",
+  "Show what she was thinking": "اعرض ما كانت تفكر فيه",
+  "Hide her thoughts": "إخفاء أفكارها",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "يعرض أسفل ردها ما كانت تفكر فيه. تعرض النماذج المحلية تفكيرها كاملًا، بينما ترسل Google وبعض النماذج السحابية ملخصًا فقط، أو مجرد أنها فكّرت.",
+  "Could not change Show her thinking": "تعذّر تغيير «إظهار تفكيرها»",
+  "Could not read the Show her thinking setting": "تعذّرت قراءة إعداد «إظهار تفكيرها»"
  },
  "her": {
   "Mm—hey, that tickles.": "همم... مهلاً، هذا يدغدغني.",

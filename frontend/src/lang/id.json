@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "Konten dewasa (khusus 18+)",
   "Enables more intimate touch interactions and expressions.": "Mengaktifkan interaksi sentuhan dan ekspresi yang lebih intim.",
   "Enable mature content?": "Aktifkan konten dewasa?",
-  "I am 18 or older": "Saya berusia 18 tahun atau lebih"
+  "I am 18 or older": "Saya berusia 18 tahun atau lebih",
+  "Her thoughts": "Pikirannya",
+  "summary": "ringkasan",
+  "She thought it over · {1} s": "Dia memikirkannya · {1} dtk",
+  "She thought it over": "Dia memikirkannya",
+  "Show her thinking": "Tampilkan pemikirannya",
+  "Turn on Reasoning so she has thoughts to show.": "Aktifkan Penalaran agar dia punya pikiran untuk ditampilkan.",
+  "Show what she was thinking": "Lihat apa yang dipikirkannya",
+  "Hide her thoughts": "Sembunyikan pikirannya",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "Menampilkan apa yang dipikirkannya di bawah balasannya. Model lokal menampilkan seluruh pemikirannya; Google dan beberapa model cloud hanya mengirim ringkasan, atau hanya bahwa dia berpikir.",
+  "Could not change Show her thinking": "Tidak dapat mengubah Tampilkan pemikirannya",
+  "Could not read the Show her thinking setting": "Tidak dapat membaca setelan Tampilkan pemikirannya"
  },
  "her": {
   "Mm—hey, that tickles.": "Hm... Hei, geli.",

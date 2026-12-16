@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "大人向けコンテンツ（18歳以上のみ）",
   "Enables more intimate touch interactions and expressions.": "より親密なタッチのやり取りと表情が有効になります。",
   "Enable mature content?": "大人向けコンテンツを有効にしますか？",
-  "I am 18 or older": "私は18歳以上です"
+  "I am 18 or older": "私は18歳以上です",
+  "Her thoughts": "彼女の考え",
+  "summary": "要約",
+  "She thought it over · {1} s": "じっくり考えた · {1} 秒",
+  "She thought it over": "じっくり考えた",
+  "Show her thinking": "彼女の思考を表示",
+  "Turn on Reasoning so she has thoughts to show.": "「推論」をオンにすると、表示できる考えが生まれます。",
+  "Show what she was thinking": "彼女が何を考えていたか見る",
+  "Hide her thoughts": "彼女の考えを隠す",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "返信の下に、彼女がそのとき考えていたことを表示します。ローカルモデルは思考の全文を表示します。Google や一部のクラウドモデルは要約だけ、または考えたことだけを送ります。",
+  "Could not change Show her thinking": "「彼女の思考を表示」を変更できませんでした",
+  "Could not read the Show her thinking setting": "「彼女の思考を表示」の設定を読み込めませんでした"
  },
  "her": {
   "Mm—hey, that tickles.": "んっ……ちょっと、くすぐったいんだけど。",

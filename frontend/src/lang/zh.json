@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "成熟内容（仅限 18 岁以上）",
   "Enables more intimate touch interactions and expressions.": "启用更亲密的触碰互动和表情。",
   "Enable mature content?": "启用成熟内容？",
-  "I am 18 or older": "我已年满 18 岁"
+  "I am 18 or older": "我已年满 18 岁",
+  "Her thoughts": "她的想法",
+  "summary": "摘要",
+  "She thought it over · {1} s": "她想了想 · {1} 秒",
+  "She thought it over": "她想了想",
+  "Show her thinking": "显示她的思考",
+  "Turn on Reasoning so she has thoughts to show.": "开启“推理”，她才会有可显示的想法。",
+  "Show what she was thinking": "查看她在想什么",
+  "Hide her thoughts": "隐藏她的想法",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "在她的回复下方显示她当时在想什么。本地模型会显示完整的思考过程；Google 和部分云端模型只发送摘要，或仅表明她思考过。",
+  "Could not change Show her thinking": "无法更改“显示她的思考”",
+  "Could not read the Show her thinking setting": "无法读取“显示她的思考”设置"
  },
  "her": {
   "Mm—hey, that tickles.": "唔……喂，有点痒。",

@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "Nội dung trưởng thành (chỉ 18+)",
   "Enables more intimate touch interactions and expressions.": "Bật các tương tác chạm và biểu cảm thân mật hơn.",
   "Enable mature content?": "Bật nội dung trưởng thành?",
-  "I am 18 or older": "Tôi từ đủ 18 tuổi"
+  "I am 18 or older": "Tôi từ đủ 18 tuổi",
+  "Her thoughts": "Suy nghĩ của cô ấy",
+  "summary": "tóm tắt",
+  "She thought it over · {1} s": "Cô ấy đã suy nghĩ · {1} giây",
+  "She thought it over": "Cô ấy đã suy nghĩ",
+  "Show her thinking": "Hiện suy nghĩ của cô ấy",
+  "Turn on Reasoning so she has thoughts to show.": "Bật Suy luận để cô ấy có suy nghĩ để hiển thị.",
+  "Show what she was thinking": "Xem cô ấy đã nghĩ gì",
+  "Hide her thoughts": "Ẩn suy nghĩ của cô ấy",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "Hiển thị bên dưới câu trả lời những gì cô ấy đã nghĩ. Mô hình cục bộ hiện toàn bộ suy nghĩ; Google và một số mô hình đám mây chỉ gửi bản tóm tắt, hoặc chỉ cho biết cô ấy đã suy nghĩ.",
+  "Could not change Show her thinking": "Không thể thay đổi Hiện suy nghĩ của cô ấy",
+  "Could not read the Show her thinking setting": "Không thể đọc cài đặt Hiện suy nghĩ của cô ấy"
  },
  "her": {
   "Mm—hey, that tickles.": "Ừm… Này, nhột đấy.",

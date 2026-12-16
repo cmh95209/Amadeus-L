@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "Contenido maduro (solo +18)",
   "Enables more intimate touch interactions and expressions.": "Habilita interacciones de contacto y expresiones más íntimas.",
   "Enable mature content?": "¿Activar contenido maduro?",
-  "I am 18 or older": "Tengo 18 años o más"
+  "I am 18 or older": "Tengo 18 años o más",
+  "Her thoughts": "Sus pensamientos",
+  "summary": "resumen",
+  "She thought it over · {1} s": "Lo pensó bien · {1} s",
+  "She thought it over": "Lo pensó bien",
+  "Show her thinking": "Mostrar lo que piensa",
+  "Turn on Reasoning so she has thoughts to show.": "Activa el Razonamiento para que tenga pensamientos que mostrar.",
+  "Show what she was thinking": "Ver lo que estaba pensando",
+  "Hide her thoughts": "Ocultar sus pensamientos",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "Muestra bajo su respuesta lo que estaba pensando. Los modelos locales muestran todo su razonamiento; Google y algunos modelos en la nube solo envían un resumen, o solo indican que pensó.",
+  "Could not change Show her thinking": "No se pudo cambiar Mostrar lo que piensa",
+  "Could not read the Show her thinking setting": "No se pudo leer el ajuste Mostrar lo que piensa"
  },
  "her": {
   "Mm—hey, that tickles.": "Mmm... Oye, eso hace cosquillas.",

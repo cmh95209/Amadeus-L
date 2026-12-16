@@ -1480,7 +1480,18 @@
   "Mature content (18+ only)": "Mature content (18+ only)",
   "Enables more intimate touch interactions and expressions.": "Enables more intimate touch interactions and expressions.",
   "Enable mature content?": "Enable mature content?",
-  "I am 18 or older": "I am 18 or older"
+  "I am 18 or older": "I am 18 or older",
+  "Her thoughts": "Her thoughts",
+  "summary": "summary",
+  "She thought it over · {1} s": "She thought it over · {1} s",
+  "She thought it over": "She thought it over",
+  "Show her thinking": "Show her thinking",
+  "Turn on Reasoning so she has thoughts to show.": "Turn on Reasoning so she has thoughts to show.",
+  "Show what she was thinking": "Show what she was thinking",
+  "Hide her thoughts": "Hide her thoughts",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.",
+  "Could not change Show her thinking": "Could not change Show her thinking",
+  "Could not read the Show her thinking setting": "Could not read the Show her thinking setting"
  },
  "her": {
   "Mm—hey, that tickles.": "Mm—hey, that tickles.",

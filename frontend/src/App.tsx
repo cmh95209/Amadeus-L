@@ -35,6 +35,7 @@ import { ModelPicker } from "./components/ModelPicker";
 import { HelperModelSettings } from "./components/HelperModelSettings";
 import { NameListEditor, nameListProblem } from "./components/NameListEditor";
 import { SourcesBar } from "./components/SourcesBar";
+import { ThoughtsBar } from "./components/ThoughtsBar";
 import { ReplyRecoveryActions } from "./components/ReplyRecoveryActions";
 import { LinkedText } from "./components/LinkedText";
 import { InfoIcon, SettingsLabel } from "./components/InfoIcon";
@@ -224,6 +225,8 @@ import {
   StatInfo,
   translateMessage,
   untranslatedState,
+  getShowThoughts,
+  setShowThoughts,
 } from "./api";
 import type {
   NameEntry,
@@ -415,6 +418,16 @@ export default function App() {
   const [webToggling, setWebToggling] = useState(false);
   const [reasoning, setReasoningState] = useState<ReasoningInfo | null>(null);
   const [reasoningBusy, setReasoningBusy] = useState(false);
+  // Settings -> Show her thinking (backend thoughts.py); null = not read yet.
+  const [showThoughts, setShowThoughtsState] = useState<boolean | null>(null);
+  const [showThoughtsBusy, setShowThoughtsBusy] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    getShowThoughts().then((on) => { if (alive) setShowThoughtsState(on); })
+      .catch(() => { if (alive) setShowThoughtsState(false); });
+    return () => { alive = false; };
+  }, []);
+
   // Display-only, so it lives in this browser (no backend setting file).
   const [showJapanese, setShowJapanese] = useState<boolean>(() => {
     try {
@@ -2773,6 +2786,7 @@ export default function App() {
           ...(englishPending ? { translation: "pending" as const } : {}),
           ...(englishFailed ? { translation: "failed" as const } : {}),
           ...(reply.sources && reply.sources.length > 0 ? { sources: reply.sources } : {}),
+          ...(reply.thoughts ? { thoughts: reply.thoughts } : {}),
           ...(reply.docReads ? { doc_reads: reply.docReads } : {}),
           ...(reply.recalledAttachments?.length ? { recalled_attachments: reply.recalledAttachments } : {}),
         };
@@ -3197,6 +3211,21 @@ export default function App() {
       );
     } finally {
       setWebToggling(false);
+    }
+  }
+
+  async function toggleShowThoughts() {
+    if (showThoughtsBusy || showThoughts === null) return;
+    const next = !showThoughts;
+    setShowThoughtsState(next);
+    setShowThoughtsBusy(true);
+    try {
+      setShowThoughtsState(await setShowThoughts(next));
+    } catch (error) {
+      setShowThoughtsState(!next);
+      setStatus(error instanceof Error ? error.message : "Could not change Show her thinking");
+    } finally {
+      setShowThoughtsBusy(false);
     }
   }
 
@@ -4825,6 +4854,9 @@ export default function App() {
                 !isEditing && (
                 <SourcesBar sources={message.sources} />
               )}
+              {message.role !== "user" && message.thoughts && showThoughts && !isEditing && (
+                <ThoughtsBar thoughts={message.thoughts} />
+              )}
               {message.role !== "user" && message.doc_reads && !isEditing && (
                 <AttachmentReads text={message.doc_reads} recalled={message.recalled_attachments}
                   onOpen={messageId == null ? undefined : (id) => void openRecalledAttachment(messageId, id)} />
@@ -5783,6 +5815,28 @@ export default function App() {
                         ))}
                       </select>
                     </label>
+                    <div className="settings-toggle-row" aria-label="Show her thinking">
+                      <div className="settings-toggle-text">
+                        <div className="settings-label-line">
+                          <span className="settings-label">Show her thinking</span>
+                          <InfoIcon>Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.</InfoIcon>
+                        </div>
+                        {showThoughts && reasoning &&
+                          reasoning[builtinMode ? "replies_builtin" : "replies_custom"] === "off" && (
+                          <span className="settings-help">Turn on Reasoning so she has thoughts to show.</span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className={`settings-toggle${showThoughts ? " on" : ""}`}
+                        onClick={() => void toggleShowThoughts()}
+                        aria-pressed={showThoughts === true}
+                        disabled={showThoughts === null || showThoughtsBusy}
+                      >
+                        <span className="settings-toggle-knob" aria-hidden="true" />
+                        <span>{showThoughts ? "On" : "Off"}</span>
+                      </button>
+                    </div>
                   </>
                 )}
               </div>

@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "Contenu mature (18+ uniquement)",
   "Enables more intimate touch interactions and expressions.": "Active des interactions tactiles et des expressions plus intimes.",
   "Enable mature content?": "Activer le contenu mature ?",
-  "I am 18 or older": "J’ai 18 ans ou plus"
+  "I am 18 or older": "J’ai 18 ans ou plus",
+  "Her thoughts": "Ses pensées",
+  "summary": "résumé",
+  "She thought it over · {1} s": "Elle y a réfléchi · {1} s",
+  "She thought it over": "Elle y a réfléchi",
+  "Show her thinking": "Afficher sa réflexion",
+  "Turn on Reasoning so she has thoughts to show.": "Activez le Raisonnement pour qu’elle ait des pensées à montrer.",
+  "Show what she was thinking": "Voir ce qu’elle pensait",
+  "Hide her thoughts": "Masquer ses pensées",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "Affiche sous sa réponse ce qu’elle pensait. Les modèles locaux montrent toute leur réflexion ; Google et certains modèles cloud n’envoient qu’un résumé, ou seulement le fait qu’elle a réfléchi.",
+  "Could not change Show her thinking": "Impossible de modifier Afficher sa réflexion",
+  "Could not read the Show her thinking setting": "Impossible de lire le réglage Afficher sa réflexion"
  },
  "her": {
   "Mm—hey, that tickles.": "Mmh… Hé, ça chatouille.",

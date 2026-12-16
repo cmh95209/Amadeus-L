@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "முதிர்ந்தோருக்கான உள்ளடக்கம் (18+ மட்டும்)",
   "Enables more intimate touch interactions and expressions.": "மேலும் நெருக்கமான தொடுதல் தொடர்புகளையும் முகபாவனைகளையும் இயக்குகிறது.",
   "Enable mature content?": "முதிர்ந்தோருக்கான உள்ளடக்கத்தை இயக்கவா?",
-  "I am 18 or older": "எனக்கு 18 வயது அல்லது அதற்கு மேல்"
+  "I am 18 or older": "எனக்கு 18 வயது அல்லது அதற்கு மேல்",
+  "Her thoughts": "அவளின் எண்ணங்கள்",
+  "summary": "சுருக்கம்",
+  "She thought it over · {1} s": "அவள் யோசித்தாள் · {1} வி",
+  "She thought it over": "அவள் யோசித்தாள்",
+  "Show her thinking": "அவளின் சிந்தனையைக் காட்டு",
+  "Turn on Reasoning so she has thoughts to show.": "காட்டுவதற்கு எண்ணங்கள் இருக்க ரீசனிங்கை இயக்கவும்.",
+  "Show what she was thinking": "அவள் என்ன நினைத்தாள் என்று பார்",
+  "Hide her thoughts": "அவளின் எண்ணங்களை மறை",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "அவளின் பதிலுக்குக் கீழே அவள் என்ன நினைத்தாள் என்பதைக் காட்டும். லோக்கல் மாடல்கள் முழுச் சிந்தனையையும் காட்டும்; Google மற்றும் சில கிளவுட் மாடல்கள் சுருக்கத்தை மட்டும், அல்லது அவள் யோசித்தாள் என்பதை மட்டும் அனுப்பும்.",
+  "Could not change Show her thinking": "“அவளின் சிந்தனையைக் காட்டு” என்பதை மாற்ற முடியவில்லை",
+  "Could not read the Show her thinking setting": "“அவளின் சிந்தனையைக் காட்டு” அமைப்பைப் படிக்க முடியவில்லை"
  },
  "her": {
   "Mm—hey, that tickles.": "ம்… ஏய், கூச்சமாக இருக்கிறது.",

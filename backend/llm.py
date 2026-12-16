@@ -460,7 +460,14 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             metadata = {"finish_reason": finish_reason}
             if has_tool_call:
                 metadata["unexpected_tool_call"] = True
-            return AIMessage(content=builtin_llm.strip_thoughts(text), response_metadata=metadata)
+            extra = {}
+            thought_text = "".join(thoughts).strip()
+            if thought_text:
+                # Kept for "Her thoughts" (thoughts.py), like _keep_reasoning_text.
+                extra["reasoning"] = thought_text
+                extra["reasoning_kind"] = "full"
+            return AIMessage(content=builtin_llm.strip_thoughts(text), response_metadata=metadata,
+                             additional_kwargs=extra)
         except (reply_jobs.Cancelled, asyncio.CancelledError) as exc:
             error = type(exc).__name__
             raise
@@ -1119,17 +1126,22 @@ def _keep_reasoning_text(response, result) -> None:
         for gen, choice in zip(result.generations, choices):
             msg = (choice or {}).get("message") or {}
             text = msg.get("reasoning") or msg.get("reasoning_content")
+            details = [item for item in msg.get("reasoning_details") or [] if isinstance(item, dict)]
             if not (isinstance(text, str) and text.strip()):
                 parts = []
-                for item in msg.get("reasoning_details") or []:
-                    if isinstance(item, dict):
-                        piece = item.get("summary") or item.get("text")
-                        if isinstance(piece, str) and piece.strip():
-                            parts.append(piece.strip())
+                for item in details:
+                    piece = item.get("summary") or item.get("text")
+                    if isinstance(piece, str) and piece.strip():
+                        parts.append(piece.strip())
                 text = "\n".join(parts)
             message = getattr(gen, "message", None)
             if message is not None and isinstance(text, str) and text.strip():
                 message.additional_kwargs["reasoning"] = text.strip()
+                # "Her thoughts" (thoughts.py) labels a summary as one:
+                # OpenRouter marks it in reasoning_details ("reasoning.summary");
+                # everything else here is the model's own raw thinking.
+                summary = any(item.get("type") == "reasoning.summary" for item in details)
+                message.additional_kwargs["reasoning_kind"] = "summary" if summary else "full"
     except Exception:
         pass
 

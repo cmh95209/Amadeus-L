@@ -45,6 +45,7 @@ import reply_jobs
 import recall_diag
 import recall_policy
 import call_log
+import thoughts
 import cloud_retry
 import helper_llm
 import summary_policy
@@ -2986,11 +2987,17 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
                    abort_check=None):
     reply_jobs.remaining()
     owner = context_window.prompt_owner(messages)
+    # Her thoughts (thoughts.py): only her main reply's calls count - the same
+    # rule _invoke_reply_model uses to tag a call "reply".
+    her_reply = call_log.current_job() in ("other", "reply")
     if owner is None:
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Reply expired")
+        started = time.monotonic()
         reply = _invoke_reply_model(client, context_window.provider_messages(messages),
                                     abort_check=abort_check)
+        if her_reply:
+            thoughts.add(reply, time.monotonic() - started)
         reply_jobs.remaining()
         return reply
     core, options = context_window.client_options(client, base_client=base_client)
@@ -3024,7 +3031,10 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     if not builtin and prompt_reuse.needs_append_only(
             str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
         wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
+    started = time.monotonic()
     reply = _invoke_reply_model(client, wire, abort_check=abort_check)
+    if her_reply:
+        thoughts.add(reply, time.monotonic() - started)
     reply_jobs.remaining()
     owner.last_history = history
     return reply
@@ -6495,6 +6505,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         picture_conv = store.load_active_conversation()
     # This reply's searches (saved with its row) + the chat its lookups go to.
     _begin_turn_sources(picture_conv)
+    thoughts.begin()   # her thoughts for this reply (does nothing while the switch is off)
     _turn.reply_context = message_context   # for her hold-on line
 
     web_override = getattr(_turn, "web_on", None)
@@ -6757,6 +6768,7 @@ def _conversation_reply_prompt(rules, message_context, picture_conv, internal_co
 @chatgpt_llm.user_message
 def getResponsePackedVoiceFirst(message_context, internal_context=None) -> AmadeusPack:
     llm = _reply_llm()
+    thoughts.begin()   # her thoughts for this reply (does nothing while the switch is off)
     picture_conv = getattr(message_context, "conversation_id", None)
     if picture_conv is None:
         picture_conv = store.load_active_conversation()
@@ -7134,6 +7146,7 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
             store.delete_message(user_id)
         raise
     store.set_message_sources(assistant_id, take_turn_sources())
+    store.set_message_thoughts(assistant_id, thoughts.take())
     store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (prompt-history
     # rule: the japanese column when present, else the display text).
@@ -7500,6 +7513,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
                 attachments.release(user_id)
             store.delete_message(user_id)
         raise
+    store.set_message_thoughts(assistant_id, thoughts.take())
     store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (same rule as the
     # single-call path: the Japanese line when present).
@@ -7610,6 +7624,7 @@ def regenerateReply(conversation_id=None):
         created_at=stamp, conversation_id=conv, reply_to=answering_id
     )
     store.set_message_sources(new_id, take_turn_sources())
+    store.set_message_thoughts(new_id, thoughts.take())
     store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
     return pack, new_id
 

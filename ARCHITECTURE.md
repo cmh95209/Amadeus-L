@@ -263,6 +263,7 @@ memory data in an issue, log paste or test fixture.
 | `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`) |
 | `gemini_cache.py` | explicit context caching for Google Vertex AI and Gemini API (`cachedContents` + native `:generateContent`, TTL refresh, fallback) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |
+| `thoughts.py` | "Her thoughts": the Show her thinking switch (`show_thoughts.json`, off by default) and the per-reply collector of the model's reasoning text / thinking tokens, saved with the reply row (`messages.thoughts`) and shown only - never sent back to a model |
 | `reply_errors.py` | plain error messages when a reply cannot be completed |
 | `builtin_llm.py` | talking to the built-in model (mode, file choice, fixed alias) |
 | `builtin_server.py` | starting/stopping the built-in llama-server on :8091 |
@@ -343,6 +344,7 @@ memory data in an issue, log paste or test fixture.
 | `chatSearch.ts`, `searchHighlight.ts`, `searchCaseFold.ts`, `components/ChatSearchBar.tsx` | Telegram/WhatsApp-style chat search bar, Unicode case-folding highlight matcher, and cross-chat / meaning results |
 | `components/DeleteMessageDialog.tsx` | in-app confirmation dialog when deleting a message that has attachments (keep-in-Gallery choice) |
 | `sources.ts`, `components/SourcesBar.tsx` | the "where this came from" chips |
+| `thoughts.ts`, `components/ThoughtsBar.tsx` | "Her thoughts" under her reply (folded text, "summary" tag, or "She thought it over · N s") while Show her thinking is on |
 | `providers.ts`, `components/ModelPicker.tsx`, `components/HelperModelSettings.tsx` | Settings: model provider, main model, and optional background helper model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |

@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "성인 콘텐츠 (18세 이상 전용)",
   "Enables more intimate touch interactions and expressions.": "더 친밀한 터치 상호작용과 표정을 활성화합니다.",
   "Enable mature content?": "성인 콘텐츠를 활성화할까요?",
-  "I am 18 or older": "만 18세 이상입니다"
+  "I am 18 or older": "만 18세 이상입니다",
+  "Her thoughts": "그녀의 생각",
+  "summary": "요약",
+  "She thought it over · {1} s": "곰곰이 생각했어요 · {1}초",
+  "She thought it over": "곰곰이 생각했어요",
+  "Show her thinking": "그녀의 생각 보기",
+  "Turn on Reasoning so she has thoughts to show.": "보여 줄 생각이 생기도록 추론을 켜세요.",
+  "Show what she was thinking": "그녀가 무슨 생각을 했는지 보기",
+  "Hide her thoughts": "그녀의 생각 숨기기",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "답장 아래에 그녀가 그때 무슨 생각을 했는지 보여 줍니다. 로컬 모델은 생각 전체를 보여 주고, Google 및 일부 클라우드 모델은 요약만 보내거나 생각했다는 사실만 알려 줍니다.",
+  "Could not change Show her thinking": "‘그녀의 생각 보기’를 변경할 수 없습니다",
+  "Could not read the Show her thinking setting": "‘그녀의 생각 보기’ 설정을 읽을 수 없습니다"
  },
  "her": {
   "Mm—hey, that tickles.": "음… 야, 간지러워.",

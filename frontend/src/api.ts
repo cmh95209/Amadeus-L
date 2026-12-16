@@ -3,6 +3,7 @@ import { codedMessage } from "./i18n";
 import { currentDevice } from "./clientContext";
 import type { ClientDevice } from "./clientContext";
 import { normalizeSources } from "./sources";
+import { normalizeThoughts, type Thoughts } from "./thoughts";
 import type { SourceEntry } from "./sources";
 import type { PictureInfo, RecalledAttachment } from "./attachments";
 import type { TouchBurst, TouchMode } from "./touchBursts";
@@ -55,6 +56,8 @@ export type MemoryMessage = {
   is_greeting?: boolean;
   /** The web pages / live data her reply used (web access ON); shown under it. */
   sources?: SourceEntry[];
+  /** What she was thinking while writing this reply (Show her thinking ON). */
+  thoughts?: Thoughts;
   /** What she read of a long document for this reply ("Read: Document 1: notes + pages 54-55"). */
   doc_reads?: string;
   recalled_attachments?: RecalledAttachment[];
@@ -83,6 +86,8 @@ export type MessageReply = {
   conversationId?: number;
   /** The web pages / live data the reply used (web-ON replies). */
   sources?: SourceEntry[];
+  /** Her thoughts for this reply (Show her thinking ON). */
+  thoughts?: Thoughts;
   /** What she read of a long document ("" / absent when none). */
   docReads?: string;
   recalledAttachments?: RecalledAttachment[];
@@ -268,6 +273,7 @@ async function readMessageTurn(response: Response, hooks: StreamHooks): Promise<
     conversationId:
       typeof data.conversation_id === "number" ? data.conversation_id : undefined,
     sources: normalizeSources(data.sources),
+    thoughts: normalizeThoughts(data.thoughts),
     docReads: typeof data.doc_reads === "string" ? data.doc_reads : undefined,
     recalledAttachments: Array.isArray(data.recalled_attachments) ? data.recalled_attachments : undefined,
   };
@@ -288,6 +294,7 @@ type VoiceFirstEvent = {
   text?: string;
   message?: string;
   sources?: unknown;
+  thoughts?: unknown;
   doc_reads?: string;
   recalled_attachments?: RecalledAttachment[];
   translation_failed?: boolean;
@@ -312,6 +319,7 @@ function replyFromEvent(event: VoiceFirstEvent, response: string): MessageReply 
       typeof event.conversation_id === "number" ? event.conversation_id : undefined,
     ...(typeof event.doc_reads === "string" && event.doc_reads ? { docReads: event.doc_reads } : {}),
     ...(Array.isArray(event.recalled_attachments) ? { recalledAttachments: event.recalled_attachments } : {}),
+    ...(normalizeThoughts(event.thoughts) ? { thoughts: normalizeThoughts(event.thoughts) } : {}),
   };
 }
 
@@ -808,9 +816,14 @@ export async function getMemory(conversationId?: number | null, signal?: AbortSi
   const data = await parseResponse(response);
   const messages: MemoryMessage[] = Array.isArray(data.messages) ? data.messages : [];
   const outcomes = Array.isArray(data.touch_outcomes) ? data.touch_outcomes as TouchOutcome[] : [];
-  return placeTouchOutcomes(messages.map((m) =>
-    m.sources === undefined ? m : { ...m, sources: normalizeSources(m.sources) }
-  ), outcomes);
+  return placeTouchOutcomes(messages.map((m) => {
+    const withSources = m.sources === undefined ? m : { ...m, sources: normalizeSources(m.sources) };
+    if (withSources.thoughts === undefined) return withSources;
+    const thoughts = normalizeThoughts(withSources.thoughts);
+    if (thoughts) return { ...withSources, thoughts };
+    const { thoughts: _dropped, ...rest } = withSources;
+    return rest;
+  }), outcomes);
 }
 
 /** A touch reaction still running in the chat (shown again after a reload). */
@@ -970,6 +983,22 @@ export async function setReasoning(levels: Partial<Record<ReasoningKey, Reasonin
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(levels),
   }));
+}
+
+// Settings -> Show her thinking (backend thoughts.py): off by default.
+export async function getShowThoughts(signal?: AbortSignal): Promise<boolean> {
+  const data = await parseResponse(await fetch(`${API_BASE}/show_thoughts`, { cache: "no-store", signal }));
+  if (typeof data.on !== "boolean") throw new Error("Could not read the Show her thinking setting");
+  return data.on;
+}
+
+export async function setShowThoughts(on: boolean): Promise<boolean> {
+  const data = await parseResponse(await fetch(`${API_BASE}/show_thoughts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on }),
+  }));
+  return data.on === true;
 }
 
 function readTouchMode(value: unknown): TouchMode {

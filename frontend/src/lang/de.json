@@ -1475,7 +1475,18 @@
   "Mature content (18+ only)": "Freizügige Inhalte (nur ab 18)",
   "Enables more intimate touch interactions and expressions.": "Ermöglicht intimere Berührungen und Ausdrücke.",
   "Enable mature content?": "Freizügige Inhalte aktivieren?",
-  "I am 18 or older": "Ich bin mindestens 18 Jahre alt"
+  "I am 18 or older": "Ich bin mindestens 18 Jahre alt",
+  "Her thoughts": "Ihre Gedanken",
+  "summary": "Zusammenfassung",
+  "She thought it over · {1} s": "Sie hat nachgedacht · {1} s",
+  "She thought it over": "Sie hat nachgedacht",
+  "Show her thinking": "Ihr Nachdenken anzeigen",
+  "Turn on Reasoning so she has thoughts to show.": "Schalte Reasoning ein, damit sie Gedanken zum Anzeigen hat.",
+  "Show what she was thinking": "Zeigen, was sie gedacht hat",
+  "Hide her thoughts": "Ihre Gedanken ausblenden",
+  "Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.": "Zeigt unter ihrer Antwort, was sie gedacht hat. Lokale Modelle zeigen ihr ganzes Nachdenken; Google und einige Cloud-Modelle senden nur eine Zusammenfassung oder nur, dass sie nachgedacht hat.",
+  "Could not change Show her thinking": "Ihr Nachdenken anzeigen konnte nicht geändert werden",
+  "Could not read the Show her thinking setting": "Die Einstellung Ihr Nachdenken anzeigen konnte nicht gelesen werden"
  },
  "her": {
   "Mm—hey, that tickles.": "Hm … hey, das kitzelt.",

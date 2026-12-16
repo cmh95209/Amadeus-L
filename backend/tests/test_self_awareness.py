@@ -376,9 +376,10 @@ class StateTests(unittest.TestCase):
         self.override(awareness.update_check, "UpdateCheck", return_value=Mock(installed_version=lambda: None,
                                                                                _read=lambda: {}))
         card = self.sized(64000, deliver=True)
-        for line in awareness._releases()[-1]["highlights"]:
+        highlights = awareness._latest_release("3.5.0")["highlights"]
+        for line in highlights:
             self.assertEqual(card.card.count(line[1:]), 1)
-        self.assertEqual(len(card.event_ids), 4)
+        self.assertEqual(len(card.event_ids), len(highlights))
         self.assertEqual(self.state()["pending_deltas"], [])
 
     def test_seed_fresh_and_migrate_existing_once(self):
@@ -699,7 +700,8 @@ class StateTests(unittest.TestCase):
         self.assertEqual(self.turn(mode="startup").text.count("brief restart"), 1)
 
     def test_b03_migration_uses_real_release_for_final_and_hotfix(self):
-        expected = awareness._releases()[-1]["highlights"]
+        # The 3.5.0 entry, not the newest one: a later release must not leak into older installs.
+        expected = next(r for r in awareness._releases() if r["version"] == "3.5.0")["highlights"]
         for version in ("3.5.0", "3.5.0b"):
             with self.subTest(version=version):
                 self.version = version

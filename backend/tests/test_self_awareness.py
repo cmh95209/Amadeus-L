@@ -1720,8 +1720,13 @@ class DeliveryOverlapTests(_AwarenessAppTests):
                 patch.object(awareness.meaning, "_recent_vecs", new={}), \
                 patch.object(awareness.meaning, "_embed_vectors", return_value=[[1.0]]) as embed:
             self.direct_prompt(question)
-        embed.assert_called_once_with([question], awareness.AWARENESS_EMBED_WAIT_S,
-                                      background=False, report_busy=True)
+        # The wait is what is left of the total budget, so a fine-grained clock
+        # (Linux) gives a hair under the full value (GitHub run 2026-12-17).
+        embed.assert_called_once()
+        (texts, wait), options = embed.call_args
+        self.assertEqual(texts, [question])
+        self.assertTrue(0 < wait <= awareness.AWARENESS_EMBED_WAIT_S, wait)
+        self.assertEqual(options, {"background": False, "report_busy": True})
         self.assertIn("You can talk with the user across separate chats.", self.system())
 
     def test_unavailable_embedder_never_waits_for_a_question_vector(self):

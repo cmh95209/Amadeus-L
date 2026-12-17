@@ -1,3 +1,9 @@
+const version_name = "121626";
+const is_developer_build = false;
+
+const build = is_developer_build ? "Developer Build" : "Release Build";
+
+
 import { FormEvent, Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
 import { ArchivedConversation, ConversationActions, ConversationSection, GroupEditor } from "./components/ChatOrganization";
@@ -5013,7 +5019,7 @@ export default function App() {
         )}
         <div className="build-label">
           <span className="build-dot" aria-hidden="true" />
-          DEVELOPER BUILD
+          {build} - {version_name}
         </div>
       </section>
 

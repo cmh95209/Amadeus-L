@@ -111,7 +111,8 @@ def save(on) -> dict:
 
 # Her messages whose calls go through Google's own API on Vertex / Gemini
 # (it returns the thought summary; the OpenAI-style endpoint drops it).
-NATIVE_JOBS = frozenset({"reply", "greeting"})
+# Touch and attachment reactions too (MH 2026-12-17: "Do 1").
+NATIVE_JOBS = frozenset({"reply", "greeting", "touch_reaction", "attach_reaction"})
 # The jobs of her own message calls (chat._invoke_prompt): their thoughts are
 # collected inside an interaction (begin ... take). Triage, captions and the
 # like are other jobs and never collected.

@@ -996,12 +996,16 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
         if cloud:
             messages = _right_now_note_as_user(messages)
 
-        def run_once():
+        def time_left():
             left = reply_jobs.remaining()
             call_kwargs = dict(kwargs)
             if left is not None:
                 cur_to = call_kwargs.get("timeout", self.request_timeout)
                 call_kwargs["timeout"] = min(cur_to, left) if isinstance(cur_to, (int, float)) else left
+            return call_kwargs
+
+        def run_once():
+            call_kwargs = time_left()
             if cloud and gemini_cache.should_handle(self):
                 cached = gemini_cache.try_generate(self, messages, stop=stop, **call_kwargs)
                 if cached is not None:
@@ -1013,6 +1017,16 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
                 )
                 if flex_res is not None:
                     return flex_res
+            if cloud and thoughts.wants_native_reply():
+                # Her touch reaction on Vertex / Gemini through Google's own
+                # API, as her reply (MH 2026-12-17): its thought summary comes
+                # back. None = today's route with the time that is left.
+                native_res = gemini_cache.try_generate_native_reply(
+                    self, messages, stop=stop, **call_kwargs
+                )
+                if native_res is not None:
+                    return native_res
+                call_kwargs = time_left()
             return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **call_kwargs)
 
         def noted(result):

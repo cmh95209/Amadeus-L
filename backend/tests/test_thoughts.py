@@ -28,7 +28,7 @@ for _p in (ROOT, ROOT / "tests"):
     if str(_p) not in sys.path:
         sys.path.insert(0, str(_p))
 
-from langchain_core.messages import AIMessage  # noqa: E402
+from langchain_core.messages import AIMessage, HumanMessage  # noqa: E402
 
 import api  # noqa: E402
 import call_log  # noqa: E402
@@ -139,9 +139,12 @@ class MainReplyTests(_Home):
         self.switch(True)
         self.in_reply()
         self.assertEqual(self.check(her_reply=False), (False, False))
-        for job in ("translation", "web_triage", "touch_reaction", "attach_reaction", "other"):
+        for job in ("translation", "web_triage", "other"):
             self.in_reply()
             self.assertEqual(self.check(job=job), (False, False), job)
+        for job in ("touch_reaction", "attach_reaction"):        # MH 2026-12-17: native too
+            self.in_reply()
+            self.assertEqual(self.check(job=job), (True, True), job)
 
     def test_end_and_take_close_the_reply(self):
         self.switch(True)
@@ -657,9 +660,10 @@ class NativeConfigTests(_GoogleHome):
         self.switch(True)
         self.assertEqual(self.cfg("reply")["thinkingConfig"],
                          {"thinkingLevel": "HIGH", "includeThoughts": True})
-        self.assertTrue(self.cfg("greeting")["thinkingConfig"]["includeThoughts"])
+        for job in ("greeting", "touch_reaction", "attach_reaction"):
+            self.assertTrue(self.cfg(job)["thinkingConfig"]["includeThoughts"], job)
         self.assertFalse(self.cfg("reply", main_reply=False)["thinkingConfig"]["includeThoughts"])
-        for job in ("translation", "web_triage", "summary", "touch_reaction"):
+        for job in ("translation", "web_triage", "summary"):
             self.assertFalse(self.cfg(job)["thinkingConfig"]["includeThoughts"], job)
 
     def test_no_thinking_level_no_thinking_config(self):
@@ -686,6 +690,51 @@ class NativeConfigTests(_GoogleHome):
             self.assertEqual(f(blocked, False), "content_filter", blocked)
         self.assertEqual(f("OTHER", False), "other")
         self.assertIsNone(f(None, False))
+
+
+class TouchClientNativeTests(_GoogleHome):
+    """Her touch reaction's one-call client tries Google's own API first
+    (MH 2026-12-17), and falls back to today's route when it gives None."""
+
+    def run_touch_call(self, native_answer, *, collect=True):
+        import llm
+        client = llm.get_llm_for(VERTEX, "test-key", "google/gemini-4-argon", reasoning="high",
+                                 single_call_timeout=30)
+        self.assertIsInstance(client, llm._SingleCallChatOpenAI)
+        natives, plain = [], []
+        fallback = ChatResult(generations=[ChatGeneration(message=AIMessage(content="old route"))])
+
+        def native(_client, _messages, stop=None, **kw):
+            natives.append(kw.get("timeout"))
+            return native_answer
+        with patch.object(gemini_cache, "should_handle", return_value=False), \
+             patch.object(gemini_cache, "try_generate_native_reply", side_effect=native), \
+             patch.object(llm.ChatOpenAI, "_generate", side_effect=lambda *a, **k: plain.append(1) or fallback), \
+             patch.object(llm.call_log, "emit"):
+            if not collect:
+                with call_log.tag("touch_reaction"):
+                    return client._generate([HumanMessage(content="[pat]")]), natives, plain
+            thoughts.begin()
+            try:
+                with thoughts.reply_call(True), call_log.tag("touch_reaction"):
+                    return client._generate([HumanMessage(content="[pat]")]), natives, plain
+            finally:
+                thoughts.end()
+
+    def test_native_first(self):
+        answer = ChatResult(generations=[ChatGeneration(message=AIMessage(content="native"))])
+        got, natives, plain = self.run_touch_call(answer)
+        self.assertEqual(got.generations[0].message.content, "native")
+        self.assertEqual((len(natives), plain), (1, []))
+
+    def test_falls_back_when_native_gives_none(self):
+        got, natives, plain = self.run_touch_call(None)
+        self.assertEqual(got.generations[0].message.content, "old route")
+        self.assertEqual((len(natives), plain), (1, [1]))
+
+    def test_outside_her_message_never_native(self):
+        got, natives, plain = self.run_touch_call(None, collect=False)
+        self.assertEqual((natives, plain), ([], [1]))
 
 
 class NativeReplyTests(_GoogleHome):

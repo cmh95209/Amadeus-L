@@ -37,9 +37,12 @@ from datetime import datetime, timedelta
 import requests
 
 import action_lines
+import context_window as window
+import live_lookup
 import meaning
 import chatgpt_llm
 import memory as store
+import helper_budget
 import source_tags
 
 try:  # Pillow: installed with the app (both installers); tests need it too
@@ -409,13 +412,15 @@ def card(row, conversation_id=None) -> dict:
         item.update(video.card_info(row))
     if row.get("kind") == "document":
         # E2 a: the card warns before sending when she can read only part.
-        total = int(row.get("tokens") or 0)
-        can = min(total, DOC_MAX_TOKENS, max(0, room_tokens(conv, skip=(row["id"],))))
-        item["read_pages"] = store.document_pages(can) if can >= min(total, DOC_MIN_TOKENS) else 0
+        text = document_text(row)
+        room = min(DOC_MAX_TOKENS, max(0, room_tokens(conv, skip=(row["id"],))))
+        part = _prompt_part(text, room, prompt_encoding())
+        enough = room >= DOC_MIN_TOKENS or part == text
+        item["read_pages"] = store.document_pages(store.estimate_tokens(part)) if enough else 0
         progress = notes_progress(row)
         if progress:
             item["notes"] = progress
-        if can < min(total, DOC_MIN_TOKENS):
+        if not enough:
             item["warning"] = ("No room for this document with what is on her desk - "
                                "take something off her desk first.")
         elif progress.get("state") == "done":
@@ -425,7 +430,7 @@ def card(row, conversation_id=None) -> dict:
             pct = int(100 * progress["done"] / max(1, progress["total"]))
             item["warning"] = (f"Reading... {pct}% - she is making notes on all {item['pages']} "
                                f"pages (until then she reads the first {item['read_pages']}).")
-        elif can < total:
+        elif part != text:
             item["warning"] = (f"Long document: she will read the first {item['read_pages']} "
                                f"of {item['pages']} pages.")
     return item
@@ -458,18 +463,25 @@ def claim(ids, message_id: int, conversation_id: int) -> list:
     conv = int(conversation_id)
     # Room for this message's documents: her desk only (other cards still
     # in the tray are not sent), minus this message's pictures.
-    avail = (room_tokens(conv, waiting=False, skip=[r["id"] for r in rows])
-             - sum(_cost(r) for r in rows if r["kind"] != "document"))
+    docs = [r for r in rows if r["kind"] == "document"]
     reads = {}
-    for r in rows:
-        if r["kind"] == "document":
+    if docs:
+        encoding = prompt_encoding()
+        avail = (room_tokens(conv, waiting=False, skip=[r["id"] for r in rows])
+                 - sum(_cost(r, encoding) for r in rows if r["kind"] != "document"))
+        # Reserve each later document its minimum before spending the rest.
+        minima = [_cost(r, encoding) if r.get("notes") == store.NOTES_DONE
+                  else min(_cost(r, encoding), DOC_MIN_TOKENS) for r in docs]
+        reserve = sum(minima)
+        for r, minimum in zip(docs, minima):
+            reserve -= minimum
             text = document_text(r)
-            total = int(r.get("tokens") or 0)
-            allowed = max(0, min(total, DOC_MAX_TOKENS, avail))
-            part = cut_text(text, allowed) if allowed >= min(total, DOC_MIN_TOKENS) else ""
-            used = store.estimate_tokens(part) if part else 0
-            reads[r["id"]] = (len(part), used if part != text else int(r.get("tokens") or used))
-            avail -= used
+            allowed = min(DOC_MAX_TOKENS, max(0, avail - reserve))
+            part = _prompt_part(text, allowed, encoding)
+            # Preserve page indices and historical labels across model changes.
+            reads[r["id"]] = (len(part), store.estimate_tokens(part))
+            avail -= (minimum if r.get("notes") == store.NOTES_DONE
+                      else window.count_text(part, encoding))
     conn = store._connect_db()
     try:
         c = conn.cursor()
@@ -592,17 +604,50 @@ def _text_floor(budget: int) -> int:
     return max(1500, budget // 4)
 
 
-def _cost(row) -> int:
-    """The room one attachment takes in her prompt: a picture about
-    PICTURE_TOKENS, a document the part she reads (a card not sent yet: as
-    much as she could read of it)."""
+def prompt_encoding():
+    """Use the current reply counter for attached text and media."""
+    from types import SimpleNamespace
+    import builtin_llm
+    base, model = _brain()
+    return window.encoding_for(SimpleNamespace(openai_api_base=base, model_name=model,
+                                               _amadeus_builtin=builtin_llm.active()))
+
+
+def _prompt_part(text, tokens, encoding):
+    """Use prompt tokens here. Stored document page numbers use cut_text as before."""
+    if tokens <= 0:
+        return ""
+    # Keep a very large file out of the local tokenizer request.
+    text = text[:max(4096, tokens * 8)]
+    import helper_budget
+    part = helper_budget.Budget(tokens, encoding).clip(text, tokens)
+    if len(part) == len(text):
+        return part
+    low = len(part)
+    for mark in ("\n\n", "\n", "。", ". "):
+        at = part.rfind(mark)
+        if at >= int(low * 0.85):
+            return part[:at + len(mark)].rstrip()
+    return part.rstrip()
+
+
+def _cost(row, encoding=None, *, fresh=None) -> int:
+    """Cost the rendered attachment, even for cards saved by an older version."""
     if row.get("kind") == "video":
-        return int(row.get("tokens") or 0)
+        import video
+        if not video.is_ready(row):
+            return int(row.get("tokens") or 0)
+        if fresh is None:
+            fresh = not row.get("message_id")
+        see = can_see_pictures()
+        mode = video.mode_for(row, fresh, see, fresh and see is not False and can_watch_videos())
+        parts = video.video_block(row, mode, fresh=fresh, estimate=True)
+        return window.message_cost({"role": "user", "content": parts}, encoding)
     if row.get("kind") != "document":
         return store.PICTURE_TOKENS
-    if row.get("read_tokens") is not None:
-        return int(row["read_tokens"])
-    return min(int(row.get("tokens") or 0), DOC_MAX_TOKENS)
+    if row.get("message_id") or row.get("notes") == store.NOTES_DONE:
+        return window.message_cost({"role": "user", "content": document_block(row)}, encoding)
+    return min(window.count_text(document_text(row)[:DOC_MAX_TOKENS * 8], encoding), DOC_MAX_TOKENS)
 
 
 def room_tokens(conversation_id=None, waiting: bool = True, skip=()) -> int:
@@ -615,7 +660,9 @@ def room_tokens(conversation_id=None, waiting: bool = True, skip=()) -> int:
         "conversation_id = ? AND message_id IS NULL AND COALESCE(detached, 0) = 0", (conv,)
     ) if waiting else [])
     skip = set(skip or ())
-    return budget - _text_floor(budget) - sum(_cost(r) for r in rows if r["id"] not in skip)
+    rows = [r for r in rows if r["id"] not in skip]
+    encoding = prompt_encoding() if any(r["kind"] != "picture" for r in rows) else None
+    return budget - _text_floor(budget) - sum(_cost(r, encoding) for r in rows)
 
 
 def room_left(conversation_id=None, extra: int = 0) -> int:
@@ -631,8 +678,10 @@ def fits(ids, conversation_id=None) -> tuple:
     conv = store.load_active_conversation() if conversation_id is None else int(conversation_id)
     budget = store.effective_context_budget()
     rows = pending(ids)
-    need = sum(min(int(r.get("tokens") or 0), DOC_MIN_TOKENS) if r["kind"] == "document"
-               else _cost(r) for r in rows)
+    encoding = prompt_encoding() if any(r["kind"] != "picture" for r in rows) else None
+    need = sum(min(_cost(r, encoding), DOC_MIN_TOKENS)
+               if r["kind"] == "document" and r.get("notes") != store.NOTES_DONE
+               else _cost(r, encoding) for r in rows)
     limit = (budget - _text_floor(budget)) // store.PICTURE_TOKENS
     return room_tokens(conv, waiting=False, skip=[r["id"] for r in rows]) >= need, max(0, limit)
 
@@ -818,6 +867,37 @@ def _clean_note(reply) -> str:
     return re.sub(r"\s+", " ", text).strip().strip('"').strip()[:NOTE_MAX_CHARS]
 
 
+def _document_note(llm, row, instructions, text, *, checkpoint=None):
+    """Read every piece of an oversized section, carrying the previous note forward."""
+    import reply_jobs
+    offset, note = 0, ""
+    if checkpoint is not None:
+        partial = checkpoint.get("partial") or {}
+        if partial.get("section") == len(checkpoint["sections"]):
+            offset, note = partial["offset"], partial["note"]
+    while offset < len(text):
+        reply_jobs.check_cancelled()
+        if get(row["id"]) is None:
+            return None
+        client, budget = helper_budget.short_call(llm)
+        prefix = instructions + "\n\n"
+        if note:
+            prefix += "Update the previous note using the next part.\nPrevious note: " + note + "\nNext part:\n"
+        messages = budget.text_request(prefix, text[offset:])
+        note = _clean_note(client.invoke(messages))
+        if not note:
+            raise ValueError("empty document note")
+        offset += len(messages[0]["content"]) - len(prefix)
+        if checkpoint is not None and offset < len(text):
+            if get(row["id"]) is None:
+                return None
+            checkpoint["partial"] = {"section": len(checkpoint["sections"]), "offset": offset, "note": note}
+            _save_notes(row, checkpoint)
+    if checkpoint is not None:
+        checkpoint.pop("partial", None)
+    return note
+
+
 def write_notes(llm, row) -> bool:
     """Write (or finish) a document's reading notes, one call per section,
     then the part notes and a new one-line summary from them. Stops quietly
@@ -833,8 +913,10 @@ def write_notes(llm, row) -> bool:
         if get(row["id"]) is None:
             return False
         text = "\n\n".join(pages[a - 1:b])
-        note = _clean_note(llm.invoke([{"role": "user", "content": (
-            NOTE_PROMPT.format(name=name, a=a, b=b) + "\n\n" + text)}]))
+        note = _document_note(llm, row, NOTE_PROMPT.format(name=name, a=a, b=b), text,
+                              checkpoint=data)
+        if note is None or get(row["id"]) is None:
+            return False
         done.append({"from": a, "to": b, "note": note})
         _save_notes(row, data)
     if len(done) > PART_SECTIONS and len(data.get("parts") or []) * PART_SECTIONS < len(done):
@@ -843,8 +925,10 @@ def write_notes(llm, row) -> bool:
             group = done[i:i + PART_SECTIONS]
             a, b = group[0]["from"], group[-1]["to"]
             lines = "\n".join(f"- pages {s['from']}-{s['to']}: {s['note']}" for s in group)
-            parts.append({"from": a, "to": b, "note": _clean_note(llm.invoke([{
-                "role": "user", "content": PART_PROMPT.format(name=name, a=a, b=b) + "\n\n" + lines}]))})
+            note = _document_note(llm, row, PART_PROMPT.format(name=name, a=a, b=b), lines)
+            if note is None:
+                return False
+            parts.append({"from": a, "to": b, "note": note})
         data["parts"] = parts
         _save_notes(row, data)
     if get(row["id"]) is None:
@@ -852,8 +936,11 @@ def write_notes(llm, row) -> bool:
     _set_notes_state(row["id"], store.NOTES_DONE)
     try:   # her one-line summary, now from the whole document
         overview = "\n".join(s["note"] for s in (data.get("parts") or done))
-        save_caption(row["id"], _clean_note(llm.invoke([{"role": "user", "content": (
-            SUMMARY_PROMPT + f'\n\nReading notes on the whole document "{name}":\n' + overview)}])))
+        note = _document_note(llm, row, SUMMARY_PROMPT + f'\n\nReading notes on the whole document "{name}":',
+                              overview)
+        if note is None:
+            return False
+        save_caption(row["id"], note)
     except Exception as exc:
         print(f"[Amadeus] Document #{row['id']}: summary from notes failed:", repr(exc))
     return True
@@ -936,7 +1023,10 @@ def maybe_start_notes(row, conversation_id=None) -> bool:
         # This document alone next to her desk (other cards in the tray are
         # not counted: they may never be sent).
         can = min(DOC_MAX_TOKENS, max(0, room_tokens(conv, waiting=False, skip=(row["id"],))))
-    if int(row.get("tokens") or 0) <= can:
+        text = document_text(row)
+        if _prompt_part(text, can, prompt_encoding()) == text:
+            return False
+    if row.get("read_tokens") is not None and int(row.get("tokens") or 0) <= can:
         return False
     start_notes(row)
     return True
@@ -1194,6 +1284,9 @@ _WATCH_CAPS = {}      # (server, model) -> (checked_at, True / False)
 
 
 def _probe_video(url: str, model: str) -> bool:
+    import gemini_cache
+    if gemini_cache.parse_endpoint(url, model) is not None:
+        return True
     if "openrouter.ai" not in url:
         return False
     try:
@@ -1818,9 +1911,11 @@ def _document_plan(conv: int, newest_id: int, newest_text: str):
         videos = store.attachments_where(
             "conversation_id = ? AND message_id IS NOT NULL AND kind = 'video' "
             "AND (on_desk = 1 OR message_id = ?)", (int(conv), int(newest_id)))
-        used = (sum(_cost(r) for r in base + videos)
+        encoding = prompt_encoding()
+        used = (sum(_cost(r, encoding, fresh=r.get("message_id") == newest_id)
+                    for r in base + videos)
                 + store.PICTURE_TOKENS * len(prompt_pictures(conv)))
-        if _cost(again[0]) > budget - _text_floor(budget) - used:
+        if _cost(again[0], encoding, fresh=True) > budget - _text_floor(budget) - used:
             again = []
     return own, desk, again
 
@@ -1858,6 +1953,11 @@ class _DeskBlock:
     content: str | list
 
 
+@dataclass(frozen=True)
+class _TurnOnlyBlock:
+    content: str | list
+
+
 def _place_documents(out, users, own, desk, again) -> dict:
     """Where the documents' text goes in her prompt: {message index: [blocks]}
     - each block goes into its OWN user message right BEFORE that message
@@ -1887,30 +1987,42 @@ def _place_documents(out, users, own, desk, again) -> dict:
         plan.setdefault(last, []).extend(document_block(a) for a in own)
     if again:
         plan.setdefault(last, []).extend(
-            document_block(a, a.get("_note", source_tags.RECALLED_NOTE)) for a in again)
+            _TurnOnlyBlock(document_block(a, a.get("_note", source_tags.RECALLED_NOTE))) for a in again)
     return plan
 
 
 def _insert_documents(out, plan) -> list:
     """The prompt with each planned document / video message put in place
     (a video brings stills or the video itself: that message is then parts)."""
+    def unwrap(b):
+        return b.content if isinstance(b, (_DeskBlock, _TurnOnlyBlock)) else b
+
     def content_of(blocks):
         if all(isinstance(b, str) for b in blocks):
             return "\n\n".join(blocks)
         return [part for block in blocks for part in
                 (block if isinstance(block, list) else [{"type": "text", "text": block}])]
 
-    planned = bool(out and out[0].get("_window_owner"))
+    planned = bool(out and out[0].get("_window_owner") is not None)
     for i in sorted(plan, reverse=True):
         blocks = plan[i]
-        all_blocks = [b.content if isinstance(b, _DeskBlock) else b for b in blocks]
+        all_blocks = [unwrap(b) for b in blocks]
         message = {"role": "user", "content": content_of(all_blocks)}
         if planned:
             required = [b for b in blocks if not isinstance(b, _DeskBlock)]
             if not required:
                 message["_window_optional"] = True
+                if i < len(out) and "_window_exchange" in out[i]:
+                    message["_window_desk_home"] = out[i]["_window_exchange"]
             elif len(required) < len(blocks):
-                message["_window_required_content"] = content_of(required)
+                message["_window_required_content"] = content_of([unwrap(b) for b in required])
+            if len(required) < len(blocks):
+                message["_window_has_desk"] = True
+            transient = [b.content for b in blocks if isinstance(b, _TurnOnlyBlock)]
+            if len(transient) == len(blocks):
+                message["_window_turn_only"] = True
+            elif transient:
+                message["_window_turn_only_content"] = content_of(transient)
         out.insert(i, message)
     return out
 
@@ -2004,9 +2116,11 @@ def _video_plan(conv: int, newest_id: int, newest_text: str):
     if again:
         budget = store.effective_context_budget()
         d_own, d_desk, _again = _document_plan(conv, newest_id, newest_text)
-        used = (sum(_cost(r) for r in base + d_own + d_desk)
+        encoding = prompt_encoding()
+        used = (sum(_cost(r, encoding, fresh=r.get("message_id") == newest_id)
+                    for r in base + d_own + d_desk)
                 + store.PICTURE_TOKENS * len(prompt_pictures(conv)))
-        if _cost(again[0]) > budget - _text_floor(budget) - used:
+        if _cost(again[0], encoding, fresh=True) > budget - _text_floor(budget) - used:
             again = []
     return own, desk, again
 
@@ -2031,10 +2145,10 @@ def _place_videos(out, users, plan, own, desk, again, see) -> list:
         mode = video.mode_for(a, False, see, False)
         home = next((i for i in users[:-1] if label in _text(out[i].get("content"))), None)
         if home is not None:
-            plan.setdefault(home, []).append(_DeskBlock(video.video_block(a, mode)))
+            plan.setdefault(home, []).append(_DeskBlock(video.video_block(a, mode, fresh=False)))
         else:
             plan.setdefault(users[0], []).append(
-                _DeskBlock(video.video_block(a, mode, source_tags.DESK_NOTE)))
+                _DeskBlock(video.video_block(a, mode, source_tags.DESK_NOTE, fresh=False)))
     fresh = []
     if own:
         labels = [store.video_label({**a, "caption": None}) for a in own]
@@ -2042,11 +2156,12 @@ def _place_videos(out, users, plan, own, desk, again, see) -> list:
             t for t in [_text(out[last].get("content")).strip()] + labels if t)
         for a in own:
             mode = video.mode_for(a, True, see, watch)
-            plan.setdefault(last, []).append(video.video_block(a, mode))
+            plan.setdefault(last, []).append(_TurnOnlyBlock(video.video_block(a, mode, fresh=True)))
             fresh.append((a, mode))
     for a in again:
         mode = video.mode_for(a, True, see, watch)
-        plan.setdefault(last, []).append(video.video_block(a, mode, source_tags.RECALLED_NOTE))
+        plan.setdefault(last, []).append(
+            _TurnOnlyBlock(video.video_block(a, mode, source_tags.RECALLED_NOTE, fresh=True)))
         fresh.append((a, mode))
     return fresh
 
@@ -2325,7 +2440,7 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
                 parts, words, clip = video.close_block(row, t, how, watch)
                 # A message of its own after the words: the video's own
                 # message stays the same next turn (prompt reuse).
-                docs.setdefault(last + 1, []).append(parts)
+                docs.setdefault(last + 1, []).append(_TurnOnlyBlock(parts))
                 looks.append(words)
                 _turn.video = _turn.video or clip
         except Exception as exc:
@@ -2366,6 +2481,9 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
         # The sources line first, then the rules (they keep the end spot).
         notes = ([src] if src else []) + x_text + list(texts)
         _add_turn_text(out, last, notes, turn_only=turn_only)
+        if x_text or found:
+            target = out[-1] if out[-1].get("role") == "system" else out[last]
+            target["_window_turn_only_notes"] = tuple(x_text + found)
     # Shown under her reply: "Watched: Video 1 (16 stills + what is said) · Read: ...
     # · Recalled: Video 2 (9 stills + what is said)"
     _turn.reads = " · ".join((["Watched: " + "; ".join(watched)] if watched else [])
@@ -2400,7 +2518,7 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
     # byte-for-byte the same and her built-in model reuses it (F4, 2026-10-26).
     placed = {}   # message index -> [(row, label)]
     words = {}    # message index -> its words without those labels
-    planned = bool(out and out[0].get("_window_owner"))
+    planned = bool(out and out[0].get("_window_owner") is not None)
     user_homes = {mid: i for i in users[:-1] for mid in out[i].get("_window_ids", ())}
     for a in own:
         placed.setdefault(last, []).append((a, _sent_label(a)))
@@ -2488,7 +2606,7 @@ def _add_turn_text(out, last, texts, *, turn_only=()) -> None:
     after the newest message's own content."""
     if len(out) - 1 > last and out[-1].get("role") == "system" \
             and isinstance(out[-1].get("content"), str):
-        out[-1] = {**out[-1], "content": out[-1]["content"] + "\n\n" + "\n".join(texts)}
+        out[-1] = live_lookup.add_note_text(out[-1], "\n".join(texts))
         if turn_only:
             out[-1]["_window_turn_picture_notes"] = turn_only
         return
@@ -2576,8 +2694,9 @@ def write_summary(llm, row) -> str:
         return ""
     import call_log
     with call_log.tag("doc_summary"):
-        reply = llm.invoke([{"role": "user", "content": (
-            SUMMARY_PROMPT + f'\n\nDocument "{row.get("name") or "document"}":\n' + part)}])
+        client, budget = helper_budget.short_call(llm)
+        prefix = SUMMARY_PROMPT + f'\n\nDocument "{row.get("name") or "document"}":\n'
+        reply = client.invoke(budget.text_request(prefix, part))
     text = reply.content if isinstance(reply.content, str) else _text(reply.content)
     text = re.sub(r"<[^>]*>", " ", text or "")
     text = re.sub(r"\s+", " ", text).strip().strip('"').strip()

@@ -1,29 +1,59 @@
 # License
 
-Original Amadeus project code is licensed under the [MIT License](../LICENSE).
+Amadeus-L is licensed under the [GNU Affero General Public License v3.0 (AGPL-3.0-or-later)](../LICENSE),
+with a Section 7 linking exception for the Live2D Cubism SDK. See
+[NOTICE](../NOTICE) for the full copyright statement, linking exception, and
+preserved upstream MIT notice.
+
+In short:
+
+- You are free to use, modify, and redistribute the software under AGPL-3.0.
+- If you distribute a modified version or run a modified version as a hosted
+  network service, you must make the corresponding source code available under
+  AGPL-3.0 and retain all copyright and license notices.
+- Releases prior to the AGPL-3.0 switch remain available under the MIT License
+  as originally published.
+
+## Forks and Naming
+
+The AGPL-3.0 license covers the source code, not the project identity. If you
+publish a fork or redistribution:
+
+- Keep the original copyright, license, and attribution notices intact.
+- Use a distinct project name for your fork and builds. Do not represent
+  unofficial builds, repositories, or community channels as official
+  Amadeus-L releases.
+
+## Third-Party Assets and Intellectual Property
 
 Third-party components and assets — including the Live2D Cubism SDK,
 character models, artwork, voice recordings, and model weights — are not
-covered by this MIT license and remain subject to their respective licenses
-and permissions.
+covered by the AGPL-3.0 license and remain subject to their respective
+licenses and rights holders.
 
-External components and contributions:
+The character concept, visual likeness, and voice references for Amadeus /
+Makise Kurisu are based on *Steins;Gate* (MAGES Inc. and respective rights
+holders) and are provided strictly for personal, non-commercial use. Do not
+sell or commercialize those character assets or voice materials without
+permission from the rights holders.
 
-- **Touch reactions** from [reflectors02/Amadeus-Project](https://github.com/reflectors02/Amadeus-Project)
-  (commits `a438691` and `aa0f5ea`). Credit to reflectors02 for the MIT-licensed
-  implementation and reaction line set used for the neck, arms, and belly.
+## External Components and Credits
 
+- **Amadeus-Project** ([reflectors02/Amadeus-Project](https://github.com/reflectors02/Amadeus-Project))
+  — original upstream project (MIT License), including the touch reaction
+  implementation and line set (`a438691`, `aa0f5ea`). Original MIT license
+  preserved in [NOTICE](../NOTICE).
 - **GPT-SoVITS** ([RVC-Boss/GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS),
-  by lj1995 and contributors) — the voice engine. MIT-licensed; it is cloned
-  at install time and is not part of this repository.
+  by lj1995 and contributors) — voice synthesis engine (MIT License). Cloned
+  at install time and not part of this repository.
 - **CharacterMemory** ([Francesco Caracciolo](https://github.com/FrancescoCaracciolo/CharacterMemory))
-  — the long-term memory engine. GPL-3.0-or-later; it is vendored in
-  `memory_sidecar/lib/` and runs **only inside the sidecar's own process**
-  (127.0.0.1:9870), which keeps the GPL engine cleanly separated from the
-  MIT-licensed application. See `memory_sidecar/LICENSE-NOTE.md` for the full
-  notes.
-- **e2k** ([Patchethium/e2k](https://github.com/Patchethium/e2k)) — the
-  offline English→katakana model her voice uses for English words. The code
-  is public domain (Unlicense); its model is trained on Wiktionary and
-  JMdict/EDICT data (CC-BY-SA). It is installed from PyPI at install time and
-  is not part of this repository.
+  — long-term memory engine (GPL-3.0-or-later). Vendored in
+  `memory_sidecar/lib/` and run inside the sidecar process (`127.0.0.1:9870`).
+  Compatible with AGPL-3.0 under Section 13 of both licenses. See
+  `memory_sidecar/LICENSE-NOTE.md`.
+- **Live2D Cubism SDK** (`frontend/cubism/`) — proprietary runtime and
+  framework by Live2D Inc. Governed by Live2D's own license agreements;
+  combined with Amadeus-L under the Section 7 exception in [NOTICE](../NOTICE).
+- **e2k** ([Patchethium/e2k](https://github.com/Patchethium/e2k)) — offline
+  English-to-katakana model (Unlicense code; model trained on Wiktionary and
+  JMdict/EDICT, CC-BY-SA). Installed from PyPI at install time.

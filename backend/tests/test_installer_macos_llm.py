@@ -31,11 +31,9 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-_MAC = Path(__file__).resolve().parents[2] / "scripts" / "install_macos.sh"
+from installer_modes import SavedModeChecks
 
-# The "what the app uses now" lines of the "keep that choice?" screen.
-SWITCHED_CUSTOM = "In the app you switched to your own model since - that stays"
-SWITCHED_BUILTIN = "In the app you switched to her built-in model since - that stays"
+_MAC = Path(__file__).resolve().parents[2] / "scripts" / "install_macos.sh"
 
 
 def _find_bash():
@@ -110,12 +108,18 @@ class _Base(unittest.TestCase):
         self.inst = self.tmp / "inst"
 
 
-class ScreenTests(_Base):
+class ScreenTests(SavedModeChecks, _Base):
+    option_a = (), {"ram": 24}
+    option_b = (), {"ram": 32}
+    expected_context = 24576
+
     def screens(self, answers, ram=16, chip="apple", extra=()):
-        return subprocess.run(
+        out = subprocess.run(
             [_BASH, str(self.script), _posix(self.inst), "--llm-screens-only",
              "--simulate-chip", chip, "--simulate-ram-gb", str(ram), *extra],
             input="\n".join(answers) + "\n", capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        return out
 
     def choice(self):
         return json.loads((self.inst / "models" / "local_llm_choice.json").read_text(encoding="utf-8"))
@@ -128,7 +132,6 @@ class ScreenTests(_Base):
 
     def test_option_a_writes_choice_and_settings(self):
         out = self.screens(["A", "Y"], ram=16)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("STEP 0: How should Amadeus think?", out.stdout)
         self.assertIn("Memory        : 16 GB", out.stdout)
         c = self.choice()
@@ -176,7 +179,6 @@ class ScreenTests(_Base):
 
     def test_intel_mac_gets_option_b(self):
         out = self.screens(["A", ""], ram=64, chip="intel")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("needs a Mac with an Apple chip", out.stdout)
         self.assertEqual(self.choice()["mode"], "custom")
         self.assertFalse(self.settings_path().exists())
@@ -212,7 +214,6 @@ class ScreenTests(_Base):
 
     def test_option_c_prepares_the_runner_and_keeps_in_app_sign_in(self):
         out = self.screens(["C"], ram=24)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         choice = self.choice()
         self.assertEqual(choice["mode"], "chatgpt")
         self.assertNotIn("model", choice)
@@ -223,7 +224,6 @@ class ScreenTests(_Base):
         self.set_app_mode("chatgpt")
         signed_in = self.settings()
         out = self.screens(["Y"], ram=24)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("Last time you chose: C)", out.stdout)
         self.assertIn("In the app you switched to ChatGPT since", out.stdout)
         self.assertEqual(self.choice(), choice)
@@ -235,70 +235,8 @@ class ScreenTests(_Base):
 
     def test_option_c_without_a_runner_starts_in_custom_mode(self):
         out = self.screens(["C"], ram=24, chip="intel")
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertEqual(self.choice()["mode"], "chatgpt")
         self.assertEqual(self.settings(), {"mode": "custom"})
-
-    def set_app_mode(self, mode):
-        # What the app's own Settings screen saves (json.dump, indent=4)
-        # without the installer knowing: the user switched the mode in-app.
-        s = self.settings()
-        s["mode"] = mode
-        self.settings_path().write_text(json.dumps(s, indent=4, ensure_ascii=False), encoding="utf-8")
-
-    def test_kept_a_keeps_the_apps_custom_mode(self):
-        # The user switched to a cloud model in Settings after the first
-        # install: keeping the remembered "A" must not switch her back.
-        self.screens(["A", "Y"], ram=24)
-        self.set_app_mode("custom")
-        out = self.screens(["Y"], ram=24)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn(SWITCHED_CUSTOM, out.stdout)
-        s = self.settings()
-        self.assertEqual(s["mode"], "custom")
-        # The model files and the other settings are still updated.
-        self.assertEqual(s["model"], "12B")
-        self.assertEqual(s["context"], 24576)
-        self.assertFalse(s["model_ok"])
-
-    def test_kept_a_keeps_the_apps_builtin_mode(self):
-        self.screens(["A", "Y"], ram=24)
-        self.set_app_mode("builtin")
-        out = self.screens(["Y"], ram=24)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertNotIn("In the app you switched", out.stdout)
-        self.assertEqual(self.settings()["mode"], "builtin")
-
-    def test_fresh_a_over_the_apps_custom_mode_sets_builtin(self):
-        # A fresh choice (N, then A) sets the mode from the answer, even
-        # though the app is on a cloud model now.
-        self.screens(["A", "Y"], ram=24)
-        self.set_app_mode("custom")
-        out = self.screens(["N", "A", "Y"], ram=24)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn(SWITCHED_CUSTOM, out.stdout)   # step 0 still says what the app uses now
-        self.assertEqual(self.settings()["mode"], "builtin")
-
-    def test_kept_b_keeps_the_apps_builtin_mode(self):
-        # Option B remembered, but the user switched back to her built-in
-        # model in Settings since: keeping B keeps that too.
-        self.screens(["B"], ram=32)
-        self.set_app_mode("builtin")
-        out = self.screens(["Y"], ram=32)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertIn(SWITCHED_BUILTIN, out.stdout)
-        s = self.settings()
-        self.assertEqual(s["mode"], "builtin")
-        self.assertEqual(s["model"], "12B")
-
-    def test_kept_a_without_the_settings_file_writes_builtin(self):
-        # No app settings file (yet): nothing to win, the answer applies.
-        self.screens(["A", "Y"], ram=24)
-        self.settings_path().unlink()
-        out = self.screens(["Y"], ram=24)
-        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
-        self.assertNotIn("In the app you switched", out.stdout)
-        self.assertEqual(self.settings()["mode"], "builtin")
 
     def test_no_answer_stops_instead_of_looping(self):
         out = subprocess.run([_BASH, str(self.script), _posix(self.inst), "--llm-screens-only",

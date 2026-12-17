@@ -52,6 +52,7 @@ OLD_DEFAULTS = {
         "ca5836252d87b959",  # sample, 2026-10-05 716b788
     },
     "voice": {
+        "1d9ff18c9e3d624a",  # 2026-12-12 (no "silence (……) is natural" - dot loops)
         "60ea5b7aa6a29a7d",  # 2026-12-01 tier-text (each tier's lines in its own section)
         "0101e1c54ab7c20b",  # 2026-10-30 (identity-trust: feelings open up by tier)
         "a3f7b4cc41fa945f",  # 2026-10-29 bedf3d3 (identity-trust)

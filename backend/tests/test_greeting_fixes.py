@@ -193,10 +193,13 @@ class ModelLoadingDetectionTests(unittest.TestCase):
         backend = str(Path(__file__).resolve().parents[1])
         if backend not in sys.path:
             sys.path.insert(0, backend)
-        sys.modules.pop("llm", None)
+        previous_llm = sys.modules.pop("llm", None)
+        if previous_llm is None:
+            self.addCleanup(sys.modules.pop, "llm", None)
+        else:
+            self.addCleanup(sys.modules.__setitem__, "llm", previous_llm)
         import llm  # the real module (other suites stub it)
         self.llm = llm
-        self.addCleanup(sys.modules.pop, "llm", None)
 
     def probe(self, status, text="", json_body=None):
         def fake_get(*a, **k):

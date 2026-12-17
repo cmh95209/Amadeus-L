@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR LINUX   v3.5.1  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR LINUX   v3.6.0  (resumable / safe to re-run)
 #  This is the official Linux installer, served from Amadeus-L to new Linux
 #  installs. It follows the macOS installer (install_macos.sh) step for step,
 #  with the Windows installer's graphics-card rules for her built-in model.
@@ -44,6 +44,11 @@
 #     --hardware-check-only [--json]   only show which model this PC gets
 #     --skip-llm-download       all screens, but no model downloads
 #     --llm-screens-only        ONLY the model screens + its settings file
+#
+#  WHAT'S NEW IN v3.6.0 (December 2026):
+#   - App update: YouTube link watching and watch memory; self-awareness
+#     (version, update news, restarts, voice/memory/connection changes);
+#     steadier long chats. Installs yt-dlp 2026.10.21 for YouTube.
 #
 #  WHAT'S NEW IN v3.5.1 (December 2026):
 #   - App update: chat groups and archive; Avatar Director (livelier Live2D,
@@ -253,7 +258,7 @@ copy_install_log() {
 # ----------------------------------------------------------------------------
 REPO_URL="https://github.com/cmh95209/Amadeus-L"
 BRANCH="main"
-INSTALLER_VERSION="v3.5.1"
+INSTALLER_VERSION="v3.6.0"
 LEGACY_BRANCH="feature/character-memory-spike"
 GPT_REPO_URL="https://github.com/RVC-Boss/GPT-SoVITS.git"
 # Her voice's model files: only the 8 she loads (about 1.2 GB), pinned to
@@ -4171,6 +4176,10 @@ if [ "$app_moved" = 0 ]; then
     pip_in_env amadeus install Flask flask-cors requests tqdm langchain langchain-openai pydantic ddgs e2k pillow pypdf python-docx \
         || die "Could not install the app's packages." "See the install log for details: $INSTALL_LOG"
 fi
+# YouTube link watching (yt-dlp, newest build for the app env's Python 3.10). Runs for a moved
+# toolbox too (the line above is skipped then). Not fatal: she works without it.
+pip_in_env amadeus install yt-dlp==2026.10.21 >>"$INSTALL_LOG" 2>&1 \
+    || log "  WARNING: yt-dlp could not be installed - YouTube links will use the transcript only."
 if [ "$app_moved" = 0 ] && ! app_smoke "$APP_PREFIX" >>"$INSTALL_LOG" 2>&1; then
     app_ok=0
     log "  WARNING: the app startup smoke test failed. See $INSTALL_LOG."

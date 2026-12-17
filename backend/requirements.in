@@ -7,6 +7,7 @@ langchain
 langchain-openai
 pydantic
 ddgs
+yt-dlp==2026.10.21  # YouTube link watching; newest build supporting Python 3.10
 # Her voice reads English words the Japanese way (offline English->katakana)
 e2k
 # Pictures the user attaches (check, shrink, strip location data)
@@ -17,3 +18,5 @@ python-docx
 
 # Voice client
 gradio_client
+# YouTube metadata fallback and optional download mode
+yt-dlp

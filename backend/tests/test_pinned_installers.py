@@ -192,10 +192,7 @@ class SharedGuardTests(unittest.TestCase):
 
 class RealReleaseTests(unittest.TestCase):
     def test_newest_release_builds(self):
-        try:
-            tags = maker.release_tags()
-        except Exception:
-            tags = []
+        tags = maker.release_tags()
         if not tags:
             self.skipTest("no release tags in this copy")
         tag = tags[-1]
@@ -205,6 +202,9 @@ class RealReleaseTests(unittest.TestCase):
             self.assertIn(f"install_windows-{tag}.ps1", names)
             self.assertIn(f"Install-Amadeus-{tag}.bat", names)
             self.assertIn(f"install_macos-{tag}.sh", names)
+            linux = "scripts/install_linux.sh"
+            if maker.git("ls-tree", "--name-only", tag, "--", linux).strip():
+                self.assertIn(f"install_linux-{tag}.sh", names)
             ps1 = (pathlib.Path(tmp) / tag / f"install_windows-{tag}.ps1").read_text(encoding="utf-8")
             self.assertRegex(ps1, r'\$PinnedCommit  = "[0-9a-f]{40}"')
             self.assertTrue(re.search(rf'\[string\]\$Branch = "{re.escape(tag)}"', ps1))

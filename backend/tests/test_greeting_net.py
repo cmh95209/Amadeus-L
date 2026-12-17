@@ -12,6 +12,7 @@ the greeting prompt (read-only; the sidecar is faked so the tests stay
 hermetic).
 """
 import sqlite3
+from dataclasses import replace
 import tempfile
 import unittest
 from datetime import datetime, timedelta
@@ -327,6 +328,27 @@ class GreetingNetEndToEndTests(unittest.TestCase):
         en, ja = chat._GREETING_FALLBACK_LINES["continuous"]
         self.assertEqual(pack.assistant_reply_ENG, en)
         self.assertEqual(pack.assistant_reply_JPS, ja)
+
+    def test_greeting_carrying_a_personal_message_skips_the_net(self):
+        # Live run 8: a developer's letter says "3 months since we started";
+        # her answer speaks of months, which the net read as a claimed
+        # absence. A greeting carrying such a letter ships as generated.
+        letter = chat.self_awareness.PromptNote(
+            "A new addition. A personal message.", event_ids=("dev:x",),
+            letters=frozenset({"dev:x"}))
+        self.assertTrue(letter.letter)
+        self.assertFalse(chat.self_awareness.PromptNote(event_ids=("dev:x",)).letter)
+        fake = _FakeLLM(script=[
+            _lie_reply("Three months since we started, huh? Thank you.",
+                       "始めてから三ヶ月なのね。ありがとう。")])
+        self._seed_continuous()
+        with patch.object(chat.self_awareness, "prepare_prompt", return_value=letter), \
+             patch.object(chat.self_awareness, "reserve_note",
+                          side_effect=lambda note, *_a, **_k: replace(note, token="t")), \
+             patch.object(chat.self_awareness, "acknowledge"):
+            pack, _aid, _cid = self._run(fake)
+        self.assertEqual(fake.calls, 1)
+        self.assertEqual(pack.assistant_reply_ENG, "Three months since we started, huh? Thank you.")
 
     def test_return_overstatement_falls_back_to_safe_line(self):
         # A return whose generated line overstates the measured gap twice:

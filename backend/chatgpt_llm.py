@@ -6,6 +6,7 @@ import time
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
+from typing import ClassVar
 
 import httpx
 import requests
@@ -327,6 +328,11 @@ def _response_error(error, status=None):
     if not isinstance(error, dict):
         error = {}
     code = error.get("code")
+    if code in ("context_length_exceeded", "context_window_exceeded", "prompt_too_long"):
+        # Preserve a safe signal for the planner without exposing provider data.
+        rejected = ChatGPTError("This request exceeds the context window. Please shorten it.")
+        rejected.code = code
+        return rejected
     mapped = _plan_error(code, status)
     if mapped and str(mapped) != UNSUPPORTED_CAPABILITY:
         return mapped
@@ -416,6 +422,10 @@ REPLY_TIMEOUT = 120.0
 class ChatGPTClient(ChatOpenAI):
     # Keep LangChain's standard message/tool bindings, and own the wire
     # format so SDK defaults can never add unsupported plan parameters.
+    # Sign in with ChatGPT excludes max_output_tokens. Bound helper limits
+    # cannot free input space here. Keep the reserve local on both transports.
+    # https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations
+    supports_output_limit: ClassVar[bool] = False
     use_saved_reasoning: bool = False
     plan_timeout: float = REPLY_TIMEOUT
     plan_model: str | None = None

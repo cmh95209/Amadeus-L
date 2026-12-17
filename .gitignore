@@ -1,4 +1,3 @@
-```gitignore
 # =====================
 # Python / Conda
 # =====================
@@ -48,6 +47,8 @@ backend/data/llm_provider.txt
 backend/data/memory.db
 backend/data/transcript_vectors.sqlite3*
 backend/data/memory.json
+backend/data/self_awareness.json
+backend/data/meaning_self_vectors.json*
 backend/data/stats.db
 backend/data/active_conversation.txt
 backend/data/web_access.txt
@@ -68,6 +69,8 @@ backend/data/greeting_cooldown.txt
 backend/data/vertex_priority.txt
 # Google Vertex / Gemini explicit prompt cache setting (Settings -> Custom Model)
 backend/data/gemini_cache.json
+# Learned cloud token ratios (token_calibration.py), rebuilt from replies
+backend/data/token_ratios.json
 backend/data/google_tier.json
 backend/data/helper_llm.json
 # Character memory sidecar data (user data)
@@ -126,4 +129,3 @@ UsefulInfo/
 /logs/
 # Manual .bak_* snapshots made while editing (never commit these)
 *.bak_*
-```

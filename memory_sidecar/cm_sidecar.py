@@ -70,6 +70,13 @@ EMBED_MAX_CHARS = 2000
 TRANSCRIPT_EMBED_MAX_TEXTS = 4
 EMBED_ADMISSION_MAX_SECONDS = 30.0
 REPLY_BACKGROUND_WAIT_SECONDS = 2.0
+# Background /embed requests this small (the app's mention judge: two reply
+# lines + a few note lines) wait up to EMBED_BACKGROUND_WAIT_SECONDS for a gap
+# between transcript batches instead of answering "busy" at once (live
+# 2026-12-12: busy on 102/114 judge checks). Foreground work still goes first.
+EMBED_BACKGROUND_SMALL_TEXTS = 4
+EMBED_BACKGROUND_SMALL_CHARS = 1200
+EMBED_BACKGROUND_WAIT_SECONDS = 8.0
 EMBED_MODEL = "Qwen/Qwen3-Embedding-0.6B"
 EMBED_FORMAT = 1  # Bump when the encoding or wire representation changes.
 EMBED_CACHE_SIZE = 64           # bounded LRU of query vectors (~256 KB RAM)
@@ -2054,7 +2061,14 @@ def embed_endpoint(req: EmbedIn):
                 "vectors": [[round(float(x), 5) for x in v] for v in cached],
             }
         if req.background:
-            if not _embed_admission.try_background():
+            # A tiny background request (the app's mention judge) may wait
+            # for the gap between transcript batches; larger ones never wait.
+            small = (len(texts) <= EMBED_BACKGROUND_SMALL_TEXTS
+                     and all(len(t) <= EMBED_BACKGROUND_SMALL_CHARS for t in texts))
+            wait = min(EMBED_BACKGROUND_WAIT_SECONDS, max(0.0, req.wait_seconds)) if small else 0.0
+            admitted = (_embed_admission.wait_background(wait) if wait > 0
+                        else _embed_admission.try_background())
+            if not admitted:
                 return {"ok": False, "note": "embedder busy"}
             try:
                 return {"ok": True, **_encode_wire(texts)}

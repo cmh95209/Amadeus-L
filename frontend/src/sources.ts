@@ -43,7 +43,23 @@ export type LinkSource = {
   reused?: boolean;
 };
 
-export type SourceEntry = SearchSource | WeatherSource | LinkSource;
+/** A YouTube video link the user sent: watched natively, via lightweight
+ *  transcript + stills, via saved Watch Memory, or downloaded locally. */
+export type YouTubeSource = {
+  kind: "youtube";
+  url: string;
+  final: string;
+  title: string;
+  channel?: string;
+  duration?: number;
+  watch_mode?: string;
+  date?: string;
+  opened: boolean;
+  reason?: string;
+  reused?: boolean;
+};
+
+export type SourceEntry = SearchSource | WeatherSource | LinkSource | YouTubeSource;
 
 /** One link in the panel: every result of every search, once. */
 export type SourceLink = {
@@ -53,12 +69,17 @@ export type SourceLink = {
   date?: string;
   /** She read this page (took notes from it), not just its snippet. */
   read: boolean;
-  /** "weather" for the live-weather service, "web" otherwise. */
-  kind: "web" | "weather";
+  /** "weather" for the live-weather service, "youtube" for YouTube videos, "web" otherwise. */
+  kind: "web" | "weather" | "youtube";
   /** A link the user sent (not a search result). */
   sent?: boolean;
   /** A link the user sent that could not be opened: why. */
   failed?: string;
+  /** YouTube metadata when kind === "youtube". */
+  channel?: string;
+  duration?: number;
+  watchMode?: string;
+  reused?: boolean;
 };
 
 const WEB_LINK = /^https?:\/\/[^\s/]+/i;
@@ -119,6 +140,22 @@ export function normalizeSources(raw: unknown): SourceEntry[] {
         ...(typeof e.reason === "string" && e.reason ? { reason: e.reason } : {}),
         ...(e.reused === true ? { reused: true } : {}),
       });
+    } else if (e.kind === "youtube" && isWebLink(e.url)) {
+      out.push({
+        kind: "youtube",
+        url: e.url.trim(),
+        final: isWebLink(e.final) ? e.final.trim() : e.url.trim(),
+        title: typeof e.title === "string" ? e.title : "",
+        ...(typeof e.channel === "string" && e.channel ? { channel: e.channel } : {}),
+        ...(typeof e.duration === "number" && Number.isFinite(e.duration) && e.duration >= 0
+          ? { duration: Math.round(e.duration) } : {}),
+        ...(typeof e.watch_mode === "string" && e.watch_mode ? { watch_mode: e.watch_mode } : {}),
+        ...(typeof e.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(e.date)
+          ? { date: e.date } : {}),
+        opened: e.opened === true,
+        ...(typeof e.reason === "string" && e.reason ? { reason: e.reason } : {}),
+        ...(e.reused === true ? { reused: true } : {}),
+      });
     }
   }
   return out;
@@ -171,6 +208,27 @@ export function sourceLinks(entries: SourceEntry[]): SourceLink[] {
           read: entry.opened,
           kind: "web",
           sent: true,
+          ...(entry.opened ? {} : { failed: entry.reason || "could not be opened" }),
+        });
+      }
+      continue;
+    }
+    if (entry.kind === "youtube") {
+      const url = entry.opened ? entry.final : entry.url;
+      const key = linkKey(url);
+      if (!seen.has(key)) {
+        seen.set(key, {
+          url,
+          title: entry.title || "YouTube video",
+          domain: domainOf(url) || "youtube.com",
+          ...(entry.date ? { date: entry.date } : {}),
+          read: entry.opened,
+          kind: "youtube",
+          sent: true,
+          ...(entry.channel ? { channel: entry.channel } : {}),
+          ...(entry.duration !== undefined ? { duration: entry.duration } : {}),
+          ...(entry.watch_mode ? { watchMode: entry.watch_mode } : {}),
+          ...(entry.reused ? { reused: true } : {}),
           ...(entry.opened ? {} : { failed: entry.reason || "could not be opened" }),
         });
       }
@@ -236,7 +294,19 @@ export function dateLabel(iso: string | undefined, now: Date = new Date()): { te
   return { text, stale: days > STALE_DAYS };
 }
 
-/** The chip's text: "5 sources · read 3" / "1 source" / "Live weather";
+/** Format duration seconds as "M:SS" or "H:MM:SS". */
+export function formatDuration(seconds: number | undefined): string {
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds <= 0) return "";
+  const total = Math.round(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+/** The chip's text: "5 sources · read 3" / "1 source" / "Live weather" / "YouTube · watched";
  *  "From my notes · ..." when every search was answered from saved notes. */
 export function chipLabel(links: SourceLink[], entries: SourceEntry[] = []): string {
   if (links.length > 0 && links.every((l) => l.kind === "weather")) {
@@ -247,6 +317,18 @@ export function chipLabel(links: SourceLink[], entries: SourceEntry[] = []): str
     }
     return "Live weather" + (failed.length ? ` · ${failed.length} failed` : "");
   }
+  if (links.length > 0 && links.every((l) => l.kind === "youtube")) {
+    const opened = links.filter((l) => l.read).length;
+    if (links.length === 1) {
+      const only = links[0];
+      if (!only.read) return "YouTube · couldn't open";
+      if (only.watchMode === "watch_memory") return "YouTube · watch memory";
+      if (only.watchMode === "download") return "YouTube · downloaded";
+      return "YouTube · watched";
+    }
+    if (opened === 0) return `YouTube (${links.length}) · couldn't open`;
+    return `YouTube · ${opened} of ${links.length} watched`;
+  }
   if (links.length > 0 && links.every((l) => l.sent)) {
     const opened = links.filter((l) => l.read).length;
     const what = links.length === 1 ? "Your link" : `Your ${links.length} links`;
@@ -254,7 +336,7 @@ export function chipLabel(links: SourceLink[], entries: SourceEntry[] = []): str
     return opened === 0 ? `${what} · couldn't open` : `${what} · read ${opened}`;
   }
   let label = `${links.length} source${links.length === 1 ? "" : "s"}`;
-  const read = links.filter((l) => l.kind === "web" && l.read).length;
+  const read = links.filter((l) => (l.kind === "web" || l.kind === "youtube") && l.read).length;
   if (read > 0) label += ` · read ${read}`;
   const searches = entries.filter((e) => e.kind === "search");
   if (searches.length > 0 && searches.every((e) => e.kind === "search" && e.reused)) {

@@ -4,7 +4,7 @@
 
 # Amadeus-L
 
-**Latest version: v3.5.1 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)**
+**Latest version: v3.6.0 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)**
 
 **Join Discord for support and discussions:** [![](https://dcbadge.limes.pink/api/server/qSYmSYkpuA)](https://discord.gg/qSYmSYkpuA)
 
@@ -14,23 +14,33 @@
   <a href="docs/images/screenshot-web-search.png"><img width="32%" alt="Amadeus answering a travel question with web search, pictures and videos on her desk" src="docs/images/screenshot-web-search.png" /></a>
   <a href="docs/images/screenshot-pictures.png"><img width="32%" alt="Amadeus reading a newspaper photo the user sent" src="docs/images/screenshot-pictures.png" /></a>
 </p>
-Amadeus-L is a Steins;Gate 0-inspired AI assistant designed to
-replicate the Amadeus AI assistant as seen in the anime!
+**Amadeus-L** is an open-source ([AGPL-3.0](LICENSE)) multimodal AI companion
+recreating the **Amadeus** system (**Makise Kurisu**) from *Steins;Gate 0*.
+It runs locally on Windows, macOS, and Linux with an interactive **Live2D**
+avatar, **GPT-SoVITS** neural voice synthesis, persistent long-term memory,
+and either its built-in local LLM or your choice of local/cloud models.
 
-Amadeus-L can run on her own built-in local
-model after installation, 
-sees your pictures, 
-reads your documents, watches your videos, 
-grows closer to you over time...
+### Key Features
 
-She also has long-term memory, 
-voice-first native-Japanese
-dialogue, web search and weather, and installers for Windows, Mac and Linux. 
-
-Amadeus is multilingual with 17 display languages (English, Chinese, Japanese, Korean,
-Spanish, French, German, Brazilian Portuguese, European Portuguese, Russian, Arabic, Hindi,
-Tamil, Malay, Indonesian, Thai and Vietnamese), and you can choose 5 different voices for her (Japanese, English,
-Mandarin, Cantonese and Korean).
+- **Built-in local LLM or cloud models:** Ships with an optional built-in
+  `llama.cpp` model (Gemma 4, auto-sized to your GPU or Apple Silicon) — or
+  connect Ollama, LM Studio, vLLM, OpenRouter, Google Gemini / Vertex AI,
+  OpenAI, ChatGPT Plus/Pro sign-in, DeepSeek, or Groq.
+- **Interactive Live2D avatar & Avatar Director:** Lip-sync, procedural eye
+  and breathing life, mood-driven animations, and Natural touch reactions.
+- **Multilingual text & neural voice:** 17 display languages (English, Chinese,
+  Japanese, Korean, Spanish, French, German, Brazilian & European Portuguese,
+  Russian, Arabic, Hindi, Tamil, Malay, Indonesian, Thai, Vietnamese) and 5
+  GPT-SoVITS voice languages (Japanese, English, Mandarin, Cantonese, Korean)
+  with native-Japanese dialogue and low-latency streaming audio.
+- **Long-term memory:** Local SQLite chat history plus a dedicated
+  `CharacterMemory` + `Qwen3-Embedding` sidecar that remembers facts,
+  episodes, and cross-chat context over time.
+- **Multimodal & tools:** Send pictures, documents, and videos; built-in
+  Gallery, chat search, chat groups and archive, live web search, and weather.
+- **Trust & relationship system:** Closeness levels and mood tracking,
+  private phone access over Tailscale, and 1-click Windows, macOS, and Linux
+  installers.
 
 
 ---
@@ -140,7 +150,7 @@ For other users who use cloud model or their custom model server,
 
 1. Open **Settings → Connection** in the app.
 2. Point her at a language model — **any** of these work:
-   - a local server on your own GPU (llama.cpp, vLLM, or any OpenAI-compatible server)
+   - a local server on your own GPU (llama.cpp, Ollama, LM Studio, vLLM, or any OpenAI-compatible server)
    - or a cloud provider from the list (OpenRouter, Google Gemini, Google Vertex AI,
      OpenAI, DeepSeek, Groq and more) with your own key.
 3. Pick the model from the list and press **Test** - one real message tells you
@@ -230,7 +240,7 @@ choice and point Amadeus at it (on an Intel Mac, this is the way).
 
 # Development Roadmap
 
-Status as of v3.3:
+Status as of v3.6.0:
 
 ```text
 Live2D static rendering       ✓
@@ -264,11 +274,33 @@ Live weather lookups (v3.2)   ✓ she checks it herself, honest sources
 Busy-cloud retry (v3.2)       ✓ plus a Vertex AI Priority switch
 ChatGPT sign-in (v3.3)        ✓ use your ChatGPT Plus or Pro plan
 Emoji, GIF + stickers (v3.3)  ✓ picker next to Send
-Better animations/Live2D      planned
+Natural touch & touch menu    ✓ v3.4
+Gallery & chat search         ✓ v3.5
+Chat groups & archive         ✓ v3.5.1
+Avatar Director (Live2D life) ✓ v3.5.1
+YouTube watching + memory     ✓ v3.6
+Self-awareness layer          ✓ v3.6
 Better web and harness tools  planned
 Agentic workflows             planned
 AR Glasses support            planned (prototype in development)
 ```
+
+### Where This Is Going
+
+Amadeus-L is an active, long-term project aimed at building a genuine local-first
+digital companion — not a one-off chat wrapper. Every milestone is tested on both
+6 GB local GPUs and cloud models before release:
+
+- **Inner life between chats:** A private diary and periodic heartbeat check-ins,
+  built on the v3.6 self-awareness layer, so she doesn't freeze when you close the tab.
+- **Shared watching & screen awareness:** Live screen awareness and an always-on-top
+  desktop companion mode, building on v3.6 YouTube watching and watch memory.
+- **Deeper embodiment:** Expanded Live2D direction, evolving memory files, and
+  future 3D / VRM support.
+- **Everywhere presence:** Companion phone remote and AR smart-glasses
+  integration (Rokid prototype in progress).
+- **Stronger agency:** Better web tools and autonomous workflows while keeping
+  her personality and memory intact.
 
 ---
 
@@ -279,7 +311,7 @@ The longer sections of this README live in the [docs/ folder](docs/).
 | Section | What's inside |
 |---------|---------------|
 | [Long-Term Memory (v2.0)](docs/long-term-memory.md) | How her memory works and where it lives |
-| [Latest features (v3.3)](docs/latest-features.md) | Everything she can do today |
+| [Latest features (v3.5.1)](docs/latest-features.md) | Everything she can do today |
 | [Remote access](docs/remote-access.md) | Open her on your phone through Tailscale |
 | [Architecture](docs/architecture.md) | The five components and how they talk to each other |
 | [Project Structure](docs/architecture.md#project-structure) | What lives in each folder |
@@ -295,18 +327,24 @@ The longer sections of this README live in the [docs/ folder](docs/).
 | [Common Issues](docs/common-issues.md) | Fixes for the problems people actually hit |
 | [Changelog](docs/changelog.md) | Every release since the first build |
 | [Notes](docs/notes.md) | Small project notes |
-| [License](docs/license.md) | MIT app, MIT voice engine, isolated GPL-3.0 memory engine |
+| [License](docs/license.md) | AGPL-3.0 app (with Live2D exception), MIT voice engine, GPL-3.0 memory engine |
 
 ---
 
 # License
 
-The Amadeus project code is MIT-licensed; her voice engine (GPT-SoVITS) is
-MIT; her long-term memory engine (CharacterMemory) is GPL-3.0 and runs only
-inside the sidecar's own process. Full notes and credits:
+Amadeus-L is licensed under [AGPL-3.0-or-later](LICENSE) with a Section 7
+linking exception for the Live2D Cubism SDK (see [NOTICE](NOTICE)).
+GPT-SoVITS is MIT-licensed; CharacterMemory is GPL-3.0-or-later. Full
+licensing notes, fork guidelines, and credits are in
 [docs/license.md](docs/license.md).
 
-Amadeus-L started as a fork of [Amadeus-Project](https://github.com/reflectors02/Amadeus-Project) by reflectors02. Thank you for the original work.
+Amadeus-L is the continuation of
+[Amadeus-Project](https://github.com/reflectors02/Amadeus-Project), originally
+created by reflectors02 (MIT License).
 
-The voice sample and concept of Amadeus is a copyright of the original IP holders (MAGES inc and relevant parties), and is only used for entertainment and personal purposes.
-Do not attempt to sell or commercialize the app and/or voice sample without permission of the original IP holders.
+The character concept, visual likeness, and voice references for Amadeus /
+Makise Kurisu are based on *Steins;Gate* (MAGES Inc. and respective rights
+holders) and are provided strictly for personal, non-commercial use. Do not
+sell or commercialize the character assets or voice materials without
+permission from the rights holders.

@@ -32,7 +32,7 @@ const TOOLTIPS: Record<string, string> = {
   presence_penalty:
     "Bonus for introducing new topics instead of repeating existing ones. Positive = more variety, negative = more repetition. 0 = off.",
   max_tokens:
-    "Hard limit on how long one reply may be, in tokens (1 token is about three quarters of a word). When off, Amadeus uses its built-in 4096 limit (large enough for her longest replies).",
+    "Default reply tokens: 1,536 built-in, 4,096 custom. Reasoning adds to this minimum. ChatGPT sets its own limit.",
 };
 
 type ParamRowProps = {
@@ -132,7 +132,7 @@ function ParamRow({ name, spec, entry, isLocalOnly, isRejected, disabled, onChan
   );
 }
 
-export default function SamplingSettings({ busy }: { busy: boolean }) {
+export default function SamplingSettings({ busy, onSaved }: { busy: boolean; onSaved: () => void }) {
   const [params, setParams] = useState<Record<string, SamplingParamSpec>>({});
   const [localOnly, setLocalOnly] = useState<string[]>([]);
   const [rejected, setRejected] = useState<string[]>([]);
@@ -179,6 +179,7 @@ export default function SamplingSettings({ busy }: { busy: boolean }) {
     setNotice("");
     try {
       await setSampling(draft);
+      onSaved();
       const config = await getSampling(); // server clamps values; refresh everything
       setParams(config.params);
       setLocalOnly(config.local_only);

@@ -120,6 +120,9 @@ class SamplingClientTests(SamplingBase):
         big = self._with(self.memory.default_sampling(), max_tokens=8192)
         client2 = self._build("http://localhost:8888/v1", big, enable_thinking=True)
         self.assertEqual(client2.max_tokens, 8192)
+        medium = self._with(self.memory.default_sampling(), max_tokens=4500)
+        client3 = self._build("http://localhost:8888/v1", medium, enable_thinking=True)
+        self.assertEqual(client3.max_tokens, 4096 + self.llm.THINKING_BUDGETS["medium"])
 
     def test_changed_settings_rebuild_the_client(self):
         first = self._build("http://localhost:8888/v1",
@@ -137,6 +140,7 @@ class SamplingClientTests(SamplingBase):
             (False, False, None, 4096),
             (False, False, 777, 777),
             (True, True, 256, builtin_cap + medium_budget),
+            (True, True, 3000, 3000),
             (False, True, 8192, 8192),
         )
         for builtin, enable_thinking, user_cap, expected_cap in cases:

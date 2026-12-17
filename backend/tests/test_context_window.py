@@ -333,15 +333,15 @@ class MemoryReserveAndOrderTests(unittest.TestCase):
         }
         fixed = {"role": "system", "content": "FIXED", "_window_owner": owner}
         # Without a memory slot, ceiling=1400 fits old_u/old_a (1227 <= ~1318).
-        # With a memory slot, reserving memory room trims old_u/old_a out of verbatim.
+        # The newest exchange must also win over the optional memory reserve.
         no_mem_note = {"role": "system", "content": "RIGHT NOW (use it freely):\n\nTIMING"}
         without_mem = window.plan_history([fixed, old_u, old_a, cur_u, no_mem_note], owner, ceiling=1400, builtin=True)
         self.assertEqual(without_mem.verbatim_message_ids, (10, 11, 20))
 
         history = window.plan_history([fixed, old_u, old_a, cur_u, note], owner, ceiling=1400, builtin=True)
         self.assertEqual(order, ["memory", "search"])
-        self.assertEqual(seen["ids"], (20,))
-        self.assertEqual(seen["verbatim_since"], 1700009000.0)
+        self.assertEqual(seen["ids"], (10, 11, 20))
+        self.assertEqual(seen["verbatim_since"], 1700000100.0)
         self.assertEqual(history.messages[0]["content"], "FIXED")
         note_text = history.messages[-1]["content"]
         self.assertIn("LONG-TERM MEMORY: Summary first", note_text)
@@ -350,5 +350,164 @@ class MemoryReserveAndOrderTests(unittest.TestCase):
         self.assertLess(note_text.index("FROM CHAT HISTORY"), note_text.index("TIMING"))
         self.assertFalse(any(k.startswith("_window_") for m in history.messages for k in m))
 
+    def test_empty_or_small_memory_returns_space_before_search(self):
+        for block in ("", "small"):
+            seen = []
+            def memory(ids, since, wire, **kwargs):
+                return {"content": block} if block else None
+
+            def search(ids, wire, **kwargs):
+                seen.append(ids)
+
+            owner = window.HistoryDraft(16, [], None)
+            lead = {"role": "system", "content": "a" * 1190}
+            tail = {"role": "system", "content": "tail", "_window_memory": (0, memory),
+                    "_window_recall": (0, search)}
+            messages = [lead, {"role": "user", "content": "z" * 3000,
+                               "_window_exchange": 1, "_window_ids": (1,)},
+                        {"role": "user", "content": "b" * 240,
+                         "_window_exchange": 2, "_window_ids": (2,)},
+                        {"role": "assistant", "content": "c" * 210,
+                         "_window_exchange": 3, "_window_ids": (3,)}, tail]
+            result = window.plan_history(messages, owner, 1000)
+            self.assertEqual(result.verbatim_message_ids, (2, 3))
+            self.assertEqual(seen, [(2, 3)])
+            self.assertLessEqual(window.REQUEST_FRAMING + sum(map(window.message_cost, result.messages)), 1000)
+
+    def test_tight_summary_never_takes_newest_exchange(self):
+        summary = Mock(visible=True, covers=1)
+        summary.batch_cutoff.return_value = 2
+        summary.select.side_effect = lambda omitted, cap, *a, **kw: "s" * cap
+        owner = window.HistoryDraft(16, [], summary)
+        messages = [{"role": "system", "content": "x" * 10100},
+                    {"role": "user", "content": "earlier" * 300, "_window_exchange": 1, "_window_ids": (1,)},
+                    {"role": "user", "content": "n" * 920, "_window_exchange": 2, "_window_ids": (2,)},
+                    {"role": "assistant", "content": "a" * 250, "_window_exchange": 2, "_window_ids": (3,)},
+                    {"role": "system", "content": "tail", "_window_memory": (0, Mock(return_value=None)),
+                     "_window_recall": (0, Mock(return_value=None))}]
+        result = window.plan_history(messages, owner, 5950, builtin=True)
+        self.assertEqual(result.verbatim_message_ids, (2, 3))
+        self.assertEqual(summary.select.call_args.args[0], [1])
+        self.assertLessEqual(window.REQUEST_FRAMING + sum(map(window.message_cost, result.messages)), 5950)
+
     def test_legacy_history_only_migration_adds_old_allowance(self):
         self.assertEqual(window.migrate_total_cap(8192, history_only=True), 18288)
+
+
+class _ShownSummary:
+    """A summary already on screen; records every planner call."""
+    visible = True
+
+    def __init__(self):
+        self.batches = []
+        self.selects = []
+
+    def batch_cutoff(self, targets, cutoff, headroom_cutoff):
+        self.batches.append((cutoff, headroom_cutoff))
+        return headroom_cutoff
+
+    def select(self, omitted, cap, encoding, budget, **planned):
+        self.selects.append((tuple(omitted), cap))
+        return "SUMMARY: they talked about a trip and a new recipe."
+
+
+class NoteTurnTests(unittest.TestCase):
+    """A self-awareness note turn plans twice (plan_history `base`)."""
+
+    def setUp(self):
+        self.summary = _ShownSummary()
+        self.owner = window.HistoryDraft(9, [], self.summary)
+        self.messages = [{"role": "system", "content": "instructions", "_window_owner": self.owner}]
+        for index in range(40):
+            self.messages += [
+                {"role": "user", "content": f"user line {index} " + "u" * 90,
+                 "_window_exchange": index, "_window_ids": (2 * index + 1,)},
+                {"role": "assistant", "content": f"reply line {index} " + "a" * 90,
+                 "_window_exchange": index, "_window_ids": (2 * index + 2,)}]
+        self.messages.append({"role": "user", "content": "And today?", "_window_ids": (99,)})
+        self.ceiling = 2400
+
+    def plan(self, **kwargs):
+        return window.plan_history(self.messages, self.owner, self.ceiling, **kwargs)
+
+    def total(self, history):
+        return window.REQUEST_FRAMING + sum(window.message_cost(m) for m in history.messages)
+
+    def test_awareness_reuses_reclaimed_room_at_tight_builtin_cap(self):
+        # Reproduce the 7,800 total cap with an empty sidecar and a short note.
+        self.owner.summary = None
+        self.ceiling = 5950
+        self.messages[0]["content"] = "x" * 9650
+        self.messages.append({"role": "system", "content": "NOW",
+                              "_window_memory": (0, Mock(return_value=None)),
+                              "_window_recall": (0, Mock(return_value=None))})
+        first = self.plan(builtin=True)
+        self.assertGreaterEqual(self.ceiling - self.total(first), 87)
+        self.assertGreater(len(first.verbatim_message_ids), 7)
+        second = self.plan(builtin=True, base=first, extra=87)
+        self.assertEqual(second.messages, first.messages)
+        self.assertEqual(second.verbatim_message_ids, first.verbatim_message_ids)
+        self.assertLessEqual(self.total(second) + 87, self.ceiling)
+
+    def test_awareness_pays_actual_replay_cost_and_trims_only_one_exchange(self):
+        import chat
+        self.ceiling = 5950
+        memory = Mock(return_value={"content": "memory " * 9})
+        search = Mock(return_value={"content": "result " * 12})
+        self.messages.append({"role": "system", "content": "NOW",
+                              "_window_memory": (0, memory), "_window_recall": (0, search)})
+        recorded, used = {}, set()
+        first = window.plan_history(chat._with_renderers(self.messages, chat._recorder(recorded)),
+                                    self.owner, self.ceiling)
+        before = memory.call_count, search.call_count
+        replay = chat._with_renderers(self.messages, chat._replayer(recorded, used))
+        free = self.ceiling - self.total(first)
+        for extra, skip in ((free, 0), (free + 1, 2)):
+            used.clear()
+            second = window.plan_history(replay, self.owner, self.ceiling, base=first, extra=extra)
+            self.assertEqual(used, {"_window_memory", "_window_recall"})
+            self.assertEqual(second.messages[0], first.messages[0])
+            self.assertEqual(second.messages[-1], first.messages[-1])
+            self.assertEqual(second.verbatim_message_ids, first.verbatim_message_ids[skip:])
+            self.assertLessEqual(self.total(second) + extra, self.ceiling)
+        self.assertEqual((memory.call_count, search.call_count), before)
+        self.assertEqual(len(self.summary.selects), 1)
+
+    def test_small_note_uses_the_headroom_margin_and_keeps_every_line(self):
+        first = self.plan()
+        self.assertIn("SUMMARY:", first.messages[0]["content"])
+        free = self.ceiling - self.total(first)
+        self.assertGreater(free, 40)
+        second = self.plan(extra=free - 5, base=first)
+        self.assertEqual(second.verbatim_message_ids, first.verbatim_message_ids)
+        self.assertEqual(second.messages, first.messages)
+        self.assertEqual((len(self.summary.batches), len(self.summary.selects)), (1, 1))
+
+    def test_large_note_trims_oldest_lines_and_never_touches_the_summary(self):
+        first = self.plan()
+        free = self.ceiling - self.total(first)
+        extra = free + 300
+        second = self.plan(extra=extra, base=first)
+        self.assertEqual(second.messages[0]["content"], first.messages[0]["content"])
+        self.assertEqual(second.messages[0], first.messages[0])
+        self.assertLess(len(second.verbatim_message_ids), len(first.verbatim_message_ids))
+        self.assertEqual(second.verbatim_message_ids,
+                         first.verbatim_message_ids[-len(second.verbatim_message_ids):])
+        self.assertEqual(second.verbatim_message_ids[-1], 99)
+        self.assertLessEqual(self.total(second) + extra, self.ceiling)
+        # No second summary job or selection from the second pass.
+        self.assertEqual((len(self.summary.batches), len(self.summary.selects)), (1, 1))
+
+    def test_note_is_held_when_the_first_plan_dropped_optional_blocks_or_nothing_fits(self):
+        optional = {"role": "system", "content": "o" * 6000, "_window_optional": True}
+        self.messages.insert(1, optional)
+        first = self.plan()
+        self.assertTrue(first.plan[3])
+        with self.assertRaises(window.PromptTooLarge):
+            self.plan(extra=10, base=first)
+        self.messages.remove(optional)
+        first = self.plan()
+        with self.assertRaises(window.PromptTooLarge):
+            self.plan(extra=self.ceiling, base=first)
+        with self.assertRaises(window.PromptTooLarge):
+            self.plan(extra=10)

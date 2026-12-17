@@ -69,6 +69,9 @@ class VoiceGpuTests(unittest.TestCase):
                              "if ($c) { $c | ConvertTo-Json -Compress } else { 'null' }")
 
     def test_reads_the_card_line(self):
+        self.assertEqual(self.parse(["NVIDIA GeForce RTX 3050 Laptop GPU, 6144, 581.57, 8.6"]),
+                         {"name": "NVIDIA GeForce RTX 3050 Laptop GPU", "vram_mb": 6144,
+                          "driver": "581.57", "compute_cap": 8.6})
         self.assertEqual(self.parse(["NVIDIA GeForce RTX 5090, 32607, 581.57, 12.0"]),
                          {"name": "NVIDIA GeForce RTX 5090", "vram_mb": 32607,
                           "driver": "581.57", "compute_cap": 12.0})

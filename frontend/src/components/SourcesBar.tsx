@@ -3,6 +3,7 @@ import {
   badgeHue,
   chipLabel,
   dateLabel,
+  formatDuration,
   searchQueries,
   sourceLinks,
 } from "../sources";
@@ -28,8 +29,22 @@ function SiteBadge({ domain, size = "sm" }: { domain: string; size?: "sm" | "md"
   );
 }
 
+function youtubeBadgeText(watchMode: string | undefined): string {
+  if (watchMode === "watch_memory") return "watch memory";
+  if (watchMode === "download") return "downloaded";
+  if (watchMode === "lightweight_vision") return "stills + transcript";
+  if (watchMode === "lightweight_text" || watchMode === "transcript") return "transcript";
+  if (watchMode === "native_agentic") return "watched (agentic)";
+  if (watchMode === "native_close_look") return "closer look";
+  return "watched";
+}
+
 function SourceCard({ link, index }: { link: SourceLink; index: number }) {
   const when = dateLabel(link.date);
+  const dur = link.kind === "youtube" ? formatDuration(link.duration) : "";
+  const ytMeta = link.kind === "youtube"
+    ? [link.channel, dur].filter(Boolean).join(" · ")
+    : "";
   return (
     <li>
       <a
@@ -48,15 +63,24 @@ function SourceCard({ link, index }: { link: SourceLink; index: number }) {
               className="source-read"
               title={link.kind === "weather"
                 ? "Live data she used for this reply"
-                : link.sent
-                  ? "The link you sent - she opened it and took notes"
-                  : "She read this page and took notes from it, not just its snippet"}
+                : link.kind === "youtube"
+                  ? "The YouTube video you sent"
+                  : link.sent
+                    ? "The link you sent - she opened it and took notes"
+                    : "She read this page and took notes from it, not just its snippet"}
             >
-              {link.kind === "weather" ? "live" : link.sent ? "your link" : "read"}
+              {link.kind === "weather"
+                ? "live"
+                : link.kind === "youtube"
+                  ? youtubeBadgeText(link.watchMode)
+                  : link.sent
+                    ? "your link"
+                    : "read"}
             </span>
           )}
         </span>
         <span className="source-title">{link.title}</span>
+        {ytMeta && <span className="source-date">{ytMeta}</span>}
         {link.failed && link.kind === "weather" && (
           <span className="source-date stale"
             title="The weather service was asked, but returned no weather for this">

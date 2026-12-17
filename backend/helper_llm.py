@@ -37,6 +37,7 @@ HELPER_JOBS = frozenset({
     "caption",
     "caption_now",
     "doc_summary",
+    "video_watch_memory",
     "web_triage",
     "web_reader",
     "name_reading",
@@ -54,6 +55,7 @@ BACKGROUND_JOBS = frozenset({
     "sidecar_extract",
     "sidecar_profile_refresh",
     "doc_summary",
+    "video_watch_memory",
     "concerns_seed",
     "voice_backfill",
 })

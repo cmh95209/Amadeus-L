@@ -357,7 +357,12 @@ class GeminiCacheTests(unittest.TestCase):
         entry.expire_at = time.monotonic() + 120.0  # < REFRESH_WINDOW_S (600 s)
         with patch.object(gemini_cache.requests, "post", side_effect=fake_post), \
              patch.object(gemini_cache.requests, "patch", side_effect=fake_patch):
-            self.assertIsNotNone(gemini_cache.try_generate(client2, []))
+            with call_log.tag("touch_reaction"), patch.object(
+                    gemini_cache, "_schedule_refresh_ttl") as refresh:
+                self.assertIsNotNone(gemini_cache.try_generate(client2, []))
+                refresh.assert_not_called()
+            with call_log.tag("reply"):
+                self.assertIsNotNone(gemini_cache.try_generate(client2, []))
             self.assertTrue(patch_event.wait(timeout=3.0))
             self.assertEqual(patch_calls[0][1], {"updateMask": "ttl"})
             self.assertEqual(patch_calls[0][2], {"ttl": "1800s"})
@@ -524,7 +529,7 @@ class GeminiCacheTests(unittest.TestCase):
         }
         client = _fake_client(payload=payload)
         with patch.object(gemini_cache.requests, "post") as mock_post:
-            for job in ("summary", "trust_feelings", "attach_reaction", "caption", "doc_summary", "other"):
+            for job in ("greeting", "touch_reaction", "summary", "trust_feelings", "attach_reaction", "caption", "doc_summary", "other"):
                 with call_log.tag(job):
                     self.assertFalse(gemini_cache.maybe_warm(client, []), msg=f"job={job} should not warm")
             mock_post.assert_not_called()

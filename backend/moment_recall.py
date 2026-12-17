@@ -61,6 +61,11 @@ def sensitive(row, vector):
     return _classified(vector, meaning.SENSITIVE_MOMENT, SENSITIVE_COSINE, SENSITIVE_MARGIN)
 
 
+def sensitive_vector(vector):
+    """Classify the current message without requiring an indexed transcript row."""
+    return _classified(vector, meaning.SENSITIVE_MOMENT, SENSITIVE_COSINE, SENSITIVE_MARGIN)
+
+
 def salient(vector):
     return _classified(vector, meaning.SALIENT_MOMENT, EMOTION_COSINE, EMOTION_MARGIN) is True
 
@@ -168,25 +173,42 @@ class Cadence:
         self._used = {}
 
     def claim(self, transcript, answering, latest, scene):
+        allowed, _ = self.claim_for_prompt(transcript, answering, latest, scene)
+        return allowed
+
+    def claim_for_prompt(self, transcript, answering, latest, scene):
+        """Return permission and a release callback for a newly claimed slot."""
         if answering not in latest:
-            return False
+            return False, None
         with self._lock:
             if self._transcript != transcript:
                 self._transcript = transcript
                 self._used.clear()
-            used = {mid: scene_keys for mid, scene_keys in self._used.items() if mid in latest}
+            used = {mid: claim for mid, claim in self._used.items() if mid in latest}
             if answering in used:
-                return bool(used[answering] & scene)
+                previous, _ = used[answering]
+                if previous & scene:
+                    # A reused claim may belong to an earlier sent prompt.
+                    self._used[answering] = (previous, None)
+                    return True, None
+                return False, None
             if (answering != latest[0] or any(mid > answering for mid in self._used)
                     or len(used) >= CALLBACKS_PER_WINDOW):
-                return False
+                return False, None
             if any(mid in used for mid in latest[1:1 + INTERVENING_TURNS]):
-                return False
-            if any(previous & scene for previous in used.values()):
-                return False
-            used[answering] = scene
+                return False, None
+            if any(previous & scene for previous, _ in used.values()):
+                return False, None
+            token = object()
+            used[answering] = (scene, token)
             self._used = used
-            return True
+        return True, lambda: self._release(transcript, answering, token)
+
+    def _release(self, transcript, answering, token):
+        with self._lock:
+            claim = self._used.get(answering)
+            if self._transcript == transcript and claim is not None and claim[1] is token:
+                del self._used[answering]
 
 
 cadence = Cadence()

@@ -14,6 +14,7 @@ import unicodedata
 import time
 import concurrent.futures
 import difflib
+import functools
 import inspect
 from contextvars import copy_context
 from datetime import datetime
@@ -130,6 +131,10 @@ def get_raw_memory():
 
 class AmadeusPack(BaseModel):
     _verbatim_message_ids: tuple[int, ...] = PrivateAttr(default=())
+    # A touch reaction's thoughts and its translation's, carried from the
+    # worker that wrote it to the code that saves it (thoughts.py).
+    _thoughts: Optional[dict] = PrivateAttr(default=None)
+    _translation_thoughts: Optional[dict] = PrivateAttr(default=None)
 
     @property
     def verbatim_message_ids(self) -> tuple[int, ...]:
@@ -1225,6 +1230,16 @@ def _aside_messages(topic: str, context, local: bool, avoid=None):
 
 @chatgpt_llm.background_task
 def _write_aside(run: "_AsideRun", topic: str, context, conv, emit) -> None:
+    # Her thoughts for this line (thoughts.py): collected in this thread,
+    # saved with the row only when it is saved; dropped on every other way out.
+    token = _thoughts_begin()
+    try:
+        _write_aside_line(run, topic, context, conv, emit, token)
+    finally:
+        _thoughts_end(token)   # after a save: nothing left to drop
+
+
+def _write_aside_line(run, topic, context, conv, emit, token) -> None:
     started = time.monotonic()
     try:
         client = get_llm(API_KEY, LLM_Model).bind(max_tokens=ASIDE_MAX_TOKENS)
@@ -1241,9 +1256,11 @@ def _write_aside(run: "_AsideRun", topic: str, context, conv, emit) -> None:
             made = _structured(client, AmadeusPack, messages)
             # The wrong-language safety net replies get (cloud form only).
             return _ensure_english(made, client) if made is not None else made
+        base = thoughts.mark()
         pack = write(recent)
         if recent and _aside_too_similar(pack.assistant_reply_JPS or "", recent):
             print("[Amadeus] Hold-on line repeats an earlier one - one retry.")
+            thoughts.rollback(base)   # the repeated line is not used
             pack = write(recent + [pack.assistant_reply_JPS or ""])
         jps = (pack.assistant_reply_JPS or "").strip()
         eng = (pack.assistant_reply_ENG or "").strip() or jps
@@ -1262,6 +1279,10 @@ def _write_aside(run: "_AsideRun", topic: str, context, conv, emit) -> None:
         def save():
             run.saved_id = store.append_message("assistant", eng, conversation_id=conv,
                                                 japanese=jps, aside=True)
+            # Saved before the page hears of the line, so it arrives with them.
+            own, translation = _thoughts_take(token)
+            # Its client asks for no thinking (a model may still think).
+            _save_thoughts(run.saved_id, own, translation, job="aside", reasoning="off")
             emit(run.saved_id, AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=eng))
             return run.saved_id
         try:
@@ -2887,6 +2908,73 @@ def _reasoning_level(kind):
         return None
 
 
+# --- Her thoughts for her other messages (thoughts.py, 2026-12-17) -------------
+# Greetings, touch and attachment reactions, her hold-on line and the
+# translations of her lines keep their thoughts the way her main reply does:
+# collected in the thread where their model calls run, saved with their row.
+
+def _thoughts_begin():
+    """Start collecting one of her messages in this thread. Returns a token
+    for _thoughts_take / _thoughts_end. Inside another message's collection
+    (not expected: each runs in its own request or worker thread) that one is
+    left alone and this message's thoughts are cut out of it again."""
+    if thoughts.active():
+        return thoughts.mark()
+    thoughts.begin()
+    return None
+
+
+def _thoughts_take(token):
+    """(her thoughts, the translation's) for the message; ends the collection."""
+    if token is not None:
+        thoughts.rollback(token)
+        return None, None
+    return thoughts.take_all()
+
+
+def _thoughts_end(token):
+    """The message failed: forget what was collected for it."""
+    if token is not None:
+        thoughts.rollback(token)
+    else:
+        thoughts.end()
+
+
+def _save_thoughts(message_id, own, translation, *, job, reasoning):
+    """Save both parts with her row (one log line each; see thoughts.save_for).
+    The translation part is logged only when one came back: many of her lines
+    have no separate translation call at all."""
+    thoughts.save_for(message_id, own, job=job, reasoning=reasoning)
+    if translation:
+        thoughts.save_for(message_id, translation, job=job, part="translation",
+                          reasoning=_reasoning_level("translations"))
+
+
+def _message_thoughts(job, reasoning=None):
+    """For a function that writes and stores one line of hers and returns
+    (pack, message_id, ...): its thoughts are collected while it runs and
+    saved with that row. `reasoning` is the level it runs with (default: the
+    Reasoning setting for her replies)."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(*args, **kwargs):
+            token = _thoughts_begin()
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException:
+                _thoughts_end(token)
+                raise
+            own, translation = _thoughts_take(token)
+            message_id = result[1] if isinstance(result, tuple) and len(result) > 1 else None
+            if message_id is not None:
+                _save_thoughts(message_id, own, translation, job=job,
+                               reasoning=reasoning if reasoning is not None
+                               else _reasoning_level("replies"))
+            return result
+        return run
+    return wrap
+
+
 def _reply_llm(**options):
     """Her replies' client (replies, greetings, the web-search decision)."""
     reply_jobs.check_cancelled()
@@ -2997,7 +3085,7 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     # Her main reply (thoughts.py): only these calls count - the same rule
     # _invoke_reply_model uses to tag a call "reply" - and only between
     # thoughts.begin() and take()/end() in this thread.
-    her_reply = call_log.current_job() in ("other", "reply")
+    her_reply = thoughts.is_message_call()   # one of her messages (thoughts.py)
     if owner is None:
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Reply expired")
@@ -3272,6 +3360,7 @@ def _plain_display_pack(jps, context_lines, *, keep_japanese=False):
     if _display_is_japanese():
         return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=japanese)
     reply_jobs.report("writing_english")
+    point = thoughts.mark()   # a rejected translation's reasoning is not kept
     try:
         reply_jobs.remaining()
         display = _translate_reply_en(_translation_llm(), japanese, context_lines)
@@ -3282,10 +3371,12 @@ def _plain_display_pack(jps, context_lines, *, keep_japanese=False):
     except reply_jobs.Cancelled:
         raise
     except TimeoutError:
+        thoughts.rollback(point)
         if not keep_japanese:
             raise
         print("[Amadeus] Touch translation timed out")
     except Exception as exc:
+        thoughts.rollback(point)
         if not keep_japanese:
             raise
         print("[Amadeus] Touch translation failed:", type(exc).__name__)
@@ -4556,7 +4647,7 @@ def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
             if owner is not None:
                 owner.last_history = previous_history
         elif guard in _REPLACING_GUARDS:
-            thoughts.cut((0, 0.0), point)   # a new answer replaced the first one
+            thoughts.cut(thoughts.START, point)   # a new answer replaced the first one
         pack = corrected
         if guard is _weather_retry:
             pack = _made_up_weather_net(pack, messages)
@@ -6003,6 +6094,9 @@ def _greeting_timing_log_line(kind: str, conversation_id, situation,
 #       situation-safe line as the last resort; the shipped line is STORED
 #       as an assistant message; returns (pack, assistant_id, conversation_id).
 #       Raises on total failure so the /greet route can report it cleanly.
+#       Her thoughts for the line shipped (and its translation's) are saved
+#       with its row (thoughts.py; a fixed line keeps none).
+@_message_thoughts("greeting")
 def generate_greeting(mode: str = "startup",
                       conversation_id: int | None = None,
                       previous_conversation_id: int | None = None,
@@ -6292,6 +6386,7 @@ def generate_greeting(mode: str = "startup",
         return final
 
     llm = _reply_llm()
+    base = thoughts.mark()   # her thoughts: a line not shipped keeps none
     try:
         with call_log.tag("greeting"):
             pack = _greeting_call(llm, arrival)
@@ -6305,6 +6400,7 @@ def generate_greeting(mode: str = "startup",
         # same max-output-tokens signal the normal reply path uses). There is
         # no user turn to roll back if it fails again.
         print("[Amadeus] Greeting call failed:", repr(e))
+        thoughts.rollback(base)   # the failed attempt was thrown away
         reset_llm()
         llm = _reply_llm()
         try:
@@ -6334,6 +6430,9 @@ def generate_greeting(mode: str = "startup",
             # vary-topic directive on a bounce) and appends the pointed
             # correction to it.
             corrected = None
+            # The first line is not shipped either way (the correction or the
+            # fixed line replaces it): its thoughts go now.
+            thoughts.rollback(base)
             try:
                 with call_log.tag("greeting"):
                     corrected = _out(_greeting_call(
@@ -6356,6 +6455,7 @@ def generate_greeting(mode: str = "startup",
                                  else "correction failed"))
                 pack = _greeting_fallback_pack(situation)
                 net_result = "fallback-line"
+                thoughts.rollback(base)   # a fixed line: the model's thoughts don't belong to it
     kind = (store.GREETING_KIND_SWITCH if switch
             else store.GREETING_KIND_WAKE if wake
             else store.GREETING_KIND_POKE if poke
@@ -6490,9 +6590,11 @@ def generate_withdraw_reaction(row, conversation_id=None, *, client=None):
                         ATTACH_WITHDRAWN_INSTRUCTION, device=client)
 
 
+@_message_thoughts("attach_reaction", reasoning="off")
 def _attach_line(conv, ctx, event_line, instruction, *, device=None):
     """One short line of hers about an attachment event, stored like a
-    greeting (kind attach); reasoning off - it must be quick."""
+    greeting (kind attach); reasoning off - it must be quick (whatever the
+    model still thinks is kept with the row, thoughts.py)."""
     after_user_id = store.latest_user_message_id(conv)
     ctx.append({"role": "user", "content": event_line, "_window_client": device})
     client = get_llm(API_KEY, LLM_Model, reasoning="off")
@@ -6533,7 +6635,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         picture_conv = store.load_active_conversation()
     # This reply's searches (saved with its row) + the chat its lookups go to.
     _begin_turn_sources(picture_conv)
-    thoughts.begin()   # her thoughts for this reply (does nothing while the switch is off)
+    thoughts.begin()   # her thoughts for this reply (kept whenever she thinks)
     _turn.reply_context = message_context   # for her hold-on line
 
     web_override = getattr(_turn, "web_on", None)
@@ -6806,7 +6908,7 @@ def _conversation_reply_prompt(rules, message_context, picture_conv, internal_co
 @chatgpt_llm.user_message
 def getResponsePackedVoiceFirst(message_context, internal_context=None) -> AmadeusPack:
     llm = _reply_llm()
-    thoughts.begin()   # her thoughts for this reply (does nothing while the switch is off)
+    thoughts.begin()   # her thoughts for this reply (kept whenever she thinks)
     picture_conv = getattr(message_context, "conversation_id", None)
     if picture_conv is None:
         picture_conv = store.load_active_conversation()
@@ -7192,9 +7294,13 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
                 attachments.release(user_id)
             store.delete_message(user_id)
         raise
-    turn_thoughts = thoughts.take()   # first: the reply is over even if a save below fails
+    # First: the reply is over even if a save below fails. The translation's
+    # thoughts are there when the display line was written in this thread
+    # (her local plain line + its translation call).
+    turn_thoughts, turn_translation = thoughts.take_all()
     store.set_message_sources(assistant_id, take_turn_sources())
-    store.set_message_thoughts(assistant_id, turn_thoughts)
+    _save_thoughts(assistant_id, turn_thoughts, turn_translation, job="reply",
+                   reasoning=_reasoning_level("replies"))
     store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (prompt-history
     # rule: the japanese column when present, else the display text).
@@ -7396,8 +7502,10 @@ def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> s
     lines.append("Japanese line she spoke:")
     lines.append((jps or "").strip()[:1500])
     lines.append(f"{name} line:")
+    started = time.monotonic()
     with call_log.tag("translation"):
         reply = _invoke_reply_model(llm, [{"role": "user", "content": "\n".join(lines)}])
+    translate_seconds = time.monotonic() - started
     content = reply.content if isinstance(reply.content, str) else str(reply.content)
     en = _strip_thinking(content).strip().strip(chr(34)).strip()
     if not en:
@@ -7419,6 +7527,7 @@ def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> s
     if _is_verbatim_echo(en, (jps or "").strip()):
         print(f"[Amadeus] Voice-first: English backfill unusable (echoed the Japanese line) - raw: {en[:120]!r}")
         return ""
+    thoughts.add_translation(reply, translate_seconds)   # "Translation reasoning" (a used translation only)
     return en
 
 
@@ -7462,6 +7571,9 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
     started = timing.now()
     timing.start_reports()
     en = ""
+    # "Translation reasoning" for this reply (thoughts.py): this thread's
+    # translation calls; only a used translation adds any.
+    token = _thoughts_begin()
     try:
         # Voice on the processor + voice started early: let her finish first.
         turn._wait_for_voice()
@@ -7494,12 +7606,14 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
                 reply_jobs.check_cancelled()
                 en = _translate_reply_en(llm, jps, context_lines)
     except reply_jobs.Cancelled:
+        _thoughts_end(token)
         raise
     except Exception as exc:
         print("[Amadeus] Voice-first: English backfill failed:", repr(exc))
         if isinstance(exc, chatgpt_llm.ChatGPTError):
             turn.en_error = str(exc)
         en = ""
+    _, translation = _thoughts_take(token)
     timing.english_done(turn.assistant_id, started)
     final = en or jps
     try:
@@ -7508,6 +7622,9 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
         raise
     except Exception as exc:
         print("[Amadeus] Voice-first: could not store the English line:", repr(exc))
+    if en:
+        # Saved before the page hears of the line (its "text" event).
+        _save_thoughts(turn.assistant_id, None, translation, job="reply", reasoning=None)
     turn._set_en(final, failed=not en)
     turn._run_after_english()
 
@@ -7521,10 +7638,20 @@ def retranslate_message(message_id: int) -> str:
     if not jps:
         raise ValueError("This reply has no Japanese line to translate")
     context_lines = _voice_first_context_lines(store.build_prompt_messages())
-    en = _translate_reply_en(_translation_llm(), jps, context_lines)
+    token = _thoughts_begin()   # "Translation reasoning" (thoughts.py)
+    try:
+        en = _translate_reply_en(_translation_llm(), jps, context_lines)
+    except BaseException:
+        _thoughts_end(token)
+        raise
+    _, translation = _thoughts_take(token)
     if not en:
         raise ValueError("The model returned an unusable translation")
     store.update_message_content(message_id, en)
+    if translation:
+        _save_thoughts(message_id, None, translation, job="reply", reasoning=None)
+    else:   # the new translation did not think: the old one's reasoning goes
+        store.set_message_thoughts(message_id, None, part="translation", clear=True)
     return en
 
 
@@ -7563,7 +7690,11 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
                 attachments.release(user_id)
             store.delete_message(user_id)
         raise
-    store.set_message_thoughts(assistant_id, thoughts.take())
+    # Her display line is written later (_backfill_english), which saves its
+    # own thoughts; a translation already made here is kept too.
+    turn_thoughts, turn_translation = thoughts.take_all()
+    _save_thoughts(assistant_id, turn_thoughts, turn_translation, job="reply",
+                   reasoning=_reasoning_level("replies"))
     store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (same rule as the
     # single-call path: the Japanese line when present).
@@ -7670,13 +7801,16 @@ def regenerateReply(conversation_id=None):
         raise
     finally:
         _turn.skip_lookup_turn = None
-    turn_thoughts = thoughts.take()   # first: the reply is over even if a save below fails
+    # First: the reply is over even if a save below fails (with its display
+    # line's thoughts when that was written in this thread).
+    turn_thoughts, turn_translation = thoughts.take_all()
     new_id = store.append_message(
         "assistant", pack.assistant_reply_ENG, japanese=pack.assistant_reply_JPS,
         created_at=stamp, conversation_id=conv, reply_to=answering_id
     )
     store.set_message_sources(new_id, take_turn_sources())
-    store.set_message_thoughts(new_id, turn_thoughts)
+    _save_thoughts(new_id, turn_thoughts, turn_translation, job="reply",
+                   reasoning=_reasoning_level("replies"))
     store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
     return pack, new_id
 
@@ -7704,7 +7838,31 @@ def _regenerate_moment(answering_id, excluded):
 
 @chatgpt_llm.user_message
 def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, *, client=None):
-    """Read normal chat context, then turn the pending taps into one user message."""
+    """Read normal chat context, then turn the pending taps into one user message.
+    Her thoughts for the line (and its translation's) are collected in this
+    thread - a worker thread for cloud models - and carried on the returned
+    pack (`_thoughts`, `_translation_thoughts`) to the code that saves the row
+    (touch_reactions, save_pack_thoughts)."""
+    token = _thoughts_begin()
+    try:
+        pack, event = _touch_pack(conversation_id, read_event, deadline, block_retries, client=client)
+    except BaseException:
+        _thoughts_end(token)
+        raise
+    pack._thoughts, pack._translation_thoughts = _thoughts_take(token)
+    return pack, event
+
+
+def save_pack_thoughts(message_id, pack, *, job) -> None:
+    """Save the thoughts a pack carries (generate_touch_pack) with her row."""
+    if message_id is None or pack is None:
+        return
+    _save_thoughts(message_id, getattr(pack, "_thoughts", None),
+                   getattr(pack, "_translation_thoughts", None), job=job,
+                   reasoning=_reasoning_level("replies"))
+
+
+def _touch_pack(conversation_id, read_event, deadline, block_retries=0, *, client=None):
     with call_log.tag("touch_reaction"):
         internal_context = store.load_internal_context(conversation_id=conversation_id)
         context = store.build_prompt_messages(conversation_id=conversation_id, unstored_user="")
@@ -7754,6 +7912,7 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
         tools = [_pack_tool()]
         bound = client.bind_tools(tools, tool_choice="required")
         for attempt in range(block_retries + 1):
+            point = thoughts.mark()   # a blocked attempt's thoughts are dropped
             try:
                 reply_jobs.remaining()
                 reply_jobs.trace("model call started", attempt=attempt + 1)
@@ -7765,6 +7924,7 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
                     raise _llm_module.TouchBlocked([finish_reason])
                 break
             except _llm_module.TouchBlocked:
+                thoughts.rollback(point)
                 reply_jobs.remaining()
                 retry = attempt < block_retries and time.monotonic() < deadline
                 reply_jobs.trace("blocked", attempt=attempt + 1, retry=retry)

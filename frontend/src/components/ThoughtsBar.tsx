@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { thoughtItOverLabel, thoughtLines, type Thoughts } from "../thoughts";
+import { thoughtItOverLabel, thoughtLines, translationThoughtLabel, type Thoughts } from "../thoughts";
 
 // Her thinking under her reply (backend thoughts.py), shown only while
 // Settings -> Show her thinking is on. With text: a folded chip like the
@@ -7,8 +7,10 @@ import { thoughtItOverLabel, thoughtLines, type Thoughts } from "../thoughts";
 // summary" for a summary the provider wrote (MH 2026-12-17: a summary is not
 // her own voice, so it is labelled plainly); without text (the server only
 // reported that she thought): a quiet "She thought it over · N s" line.
-export function ThoughtsBar({ thoughts, defaultOpen = false }: {
+export function ThoughtsBar({ thoughts, part = "thoughts", defaultOpen = false }: {
   thoughts: Thoughts;
+  /** "translation" = how the translation of her line was thought out. */
+  part?: "thoughts" | "translation";
   /** Start with the panel open (tests / previews). */
   defaultOpen?: boolean;
 }) {
@@ -16,13 +18,18 @@ export function ThoughtsBar({ thoughts, defaultOpen = false }: {
   const panelId = useId();
   if (!thoughts.text) {
     if (!thoughts.tokens) return null;
-    return <p className="thoughts-quiet">{thoughtItOverLabel(thoughts.seconds)}</p>;
+    return <p className="thoughts-quiet">{part === "translation"
+      ? translationThoughtLabel(thoughts.seconds) : thoughtItOverLabel(thoughts.seconds)}</p>;
   }
   const summary = thoughts.kind === "summary";
-  const hideLabel = summary ? "Hide the reasoning summary" : "Hide her thoughts";
-  const showLabel = summary ? "Show the reasoning summary" : "Show what she was thinking";
+  const translation = part === "translation";
+  const chipLabel = translation ? "Translation reasoning" : summary ? "Reasoning summary" : "Her thoughts";
+  const hideLabel = translation ? "Hide the translation reasoning"
+    : summary ? "Hide the reasoning summary" : "Hide her thoughts";
+  const showLabel = translation ? "Show the translation reasoning"
+    : summary ? "Show the reasoning summary" : "Show what she was thinking";
   return (
-    <div className={`thoughts${open ? " open" : ""}${summary ? " summary" : ""}`}>
+    <div className={`thoughts${open ? " open" : ""}${summary ? " summary" : ""}${translation ? " translation" : ""}`}>
       <button
         type="button"
         className="thoughts-chip"
@@ -31,7 +38,7 @@ export function ThoughtsBar({ thoughts, defaultOpen = false }: {
         title={open ? hideLabel : showLabel}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="thoughts-chip-label">{summary ? "Reasoning summary" : "Her thoughts"}</span>
+        <span className="thoughts-chip-label">{chipLabel}</span>
         <span className="thoughts-chevron" aria-hidden="true">{open ? "▴" : "▾"}</span>
       </button>
       {open && (

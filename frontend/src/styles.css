@@ -1092,8 +1092,7 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
 }
 
 .thoughts-panel {
-  max-height: 22em;
-  overflow-y: auto;
+  /* Shown whole (MH 2026-12-17): no inner scroll box. */
   margin-top: 6px;
   padding: 10px 12px;
   border-left: 2px solid rgba(150, 140, 197, 0.3);

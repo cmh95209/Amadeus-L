@@ -35,3 +35,13 @@ def _no_voice_lines_pending():
     _clear_voice_lines()
     yield
     _clear_voice_lines()
+
+
+@pytest.fixture(autouse=True)
+def _no_thoughts_collection_left():
+    """A test that calls her reply builder directly leaves its thoughts
+    collection running in this thread; it must not leak into the next test
+    (ChatGPT asks for a reasoning summary only while one runs)."""
+    import thoughts
+    yield
+    thoughts.end()

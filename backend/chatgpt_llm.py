@@ -17,6 +17,7 @@ import builtin_llm
 import chatgpt_auth
 import memory
 import reply_jobs
+import thoughts
 import timing
 
 # ---- TUNABLES ----
@@ -39,6 +40,12 @@ NO_MODELS = "There are no ChatGPT models available for this account."
 # A dropped or refused connection is sent once more before the user sees an
 # error. A reply that timed out already waited the whole timeout: not repeated.
 NETWORK_RETRIES = 1
+# "Show her thinking" (thoughts.py, MH 2026-12-17): ask for OpenAI's reasoning
+# summary on every call (ChatGPT always reasons; the switch only shows or
+# hides it). "" never asks. A plan that refuses the field is asked once more
+# without it, and not again until the app restarts.
+REASONING_SUMMARY = "auto"
+_summary_refused = False
 _model_levels = {}
 _model_generation = None
 _limit_pause = None
@@ -278,7 +285,7 @@ def _response_input(messages):
                    "name": call["function"]["name"], "arguments": call["function"]["arguments"]}
 
 
-def _response_body(payload, model, effort):
+def _response_body(payload, model, effort, *, summary=True):
     messages = payload["messages"]
     leading = 0
     instructions = []
@@ -294,8 +301,11 @@ def _response_body(payload, model, effort):
             leading += 1
             if content:
                 instructions.append(content)
+    reasoning = {"effort": effort}
+    if summary and REASONING_SUMMARY and not _summary_refused:
+        reasoning["summary"] = REASONING_SUMMARY
     body = {"model": model, "input": list(_response_input(messages[leading:])),
-            "stream": True, "store": False, "reasoning": {"effort": effort}}
+            "stream": True, "store": False, "reasoning": reasoning}
     if instructions:
         body["instructions"] = "\n\n".join(instructions)
     if payload.get("tools"):
@@ -323,9 +333,34 @@ def _event_data(response):
         yield json.loads(b"\n".join(data).decode("utf-8"))
 
 
+class _SummaryRefused(Exception):
+    """The plan refused the reasoning summary field (asked again without it)."""
+
+
+def _refuses_summary(error, status) -> bool:
+    if status not in (400, None) or not isinstance(error, dict):
+        return False
+    param, message = error.get("param"), error.get("message")
+    return (isinstance(param, str) and re.match(r"^reasoning[._]summary", param, re.I) is not None
+            or isinstance(message, str)
+            and re.search(r"\breasoning[._ ]summary\b", message, re.I) is not None)
+
+
+def _without_summary(body):
+    """The same request without the reasoning summary; remembered."""
+    global _summary_refused
+    _summary_refused = True
+    print("[ChatGPT] This plan does not send a reasoning summary - asking without it.")
+    reasoning = dict(body.get("reasoning") or {})
+    reasoning.pop("summary", None)
+    return {**body, "reasoning": reasoning}
+
+
 def _response_error(error, status=None):
     if not isinstance(error, dict):
         error = {}
+    if _refuses_summary(error, status):
+        return _SummaryRefused()
     code = error.get("code")
     mapped = _plan_error(code, status)
     if mapped and str(mapped) != UNSUPPORTED_CAPABILITY:
@@ -386,10 +421,23 @@ async def _read_async_response(response):
     raise ChatGPTError("ChatGPT's reply ended early. Please try again.")
 
 
+def _reasoning_summary(item) -> list:
+    """The summary text of one "reasoning" output item (reasoning.summary)."""
+    found = []
+    for part in item.get("summary") or ():
+        if isinstance(part, dict) and part.get("type") == "summary_text" \
+                and isinstance(part.get("text"), str) and part["text"].strip():
+            found.append(part["text"].strip())
+    return found
+
+
 def _chat_result(response, access_token):
     text = []
     calls = []
+    summary = []
     for item in response["output"]:
+        if item["type"] == "reasoning":
+            summary.extend(_reasoning_summary(item))   # "Show her thinking" (thoughts.py)
         if item["type"] == "message":
             text.extend(part["text"] for part in item["content"] if part["type"] == "output_text")
         if item["type"] == "function_call":
@@ -404,9 +452,17 @@ def _chat_result(response, access_token):
         timing.note_server_report({"usage": {"prompt_tokens": usage.get("input_tokens"),
                                              "completion_tokens": usage.get("output_tokens")}})
     content = builtin_llm.strip_thoughts("".join(text))
+    reasoning = "\n\n".join(summary)
     if access_token:
         content = content.replace(access_token, "[redacted]")
-    message = AIMessage(content=content, tool_calls=calls)
+        reasoning = reasoning.replace(access_token, "[redacted]")
+    extra = {"reasoning": reasoning, "reasoning_kind": "summary"} if reasoning else {}
+    meta = {}
+    reasoning_tokens = ((usage or {}).get("output_tokens_details") or {}).get("reasoning_tokens")
+    if isinstance(reasoning_tokens, int) and not isinstance(reasoning_tokens, bool):
+        meta = {"token_usage": {"completion_tokens_details": {"reasoning_tokens": reasoning_tokens}}}
+    message = AIMessage(content=content, tool_calls=calls, additional_kwargs=extra,
+                        response_metadata=meta)
     return ChatResult(generations=[ChatGeneration(message=message)])
 
 
@@ -438,11 +494,14 @@ class ChatGPTClient(ChatOpenAI):
         model = self.plan_model or choices["model"] or self.model_name
         effort = choices["level"] if self.use_saved_reasoning else _supported_level(model, DEFAULT_LEVEL)
         headers = {"Authorization": f"Bearer {token}", "Accept": "text/event-stream"}
+        # Triage is a helper call: nobody sees its thinking, so no summary.
+        body = _response_body(payload, model, effort, summary=False)
         try:
             async with httpx.AsyncClient(timeout=timeout) as client:
-                async with client.stream("POST", RESPONSES_URL, headers=headers,
-                                         json=_response_body(payload, model, effort)) as response:
+                async with client.stream("POST", RESPONSES_URL, headers=headers, json=body) as response:
                     completed = await _read_async_response(response)
+        except _SummaryRefused:
+            raise ChatGPTError("ChatGPT couldn't answer this request. Please try again.") from None
         except _RejectedToken:
             raise TimeoutError("ChatGPT session needs refresh") from None
         except chatgpt_auth.ChatGPTSignInError as exc:
@@ -473,7 +532,9 @@ class ChatGPTClient(ChatOpenAI):
         if not model:
             raise ChatGPTError(NO_MODELS)
         payload = self._get_request_payload(messages, **kwargs)
-        body = _response_body(payload, model, effort)
+        # A summary only for one of her messages (or its translation) being
+        # collected in this thread; background helpers' thinking is never shown.
+        body = _response_body(payload, model, effort, summary=thoughts.active())
         try:
             token = chatgpt_auth.access_token(generation=generation)
             ceiling = min(self.plan_timeout, kwargs.get("timeout") or self.plan_timeout)
@@ -481,11 +542,16 @@ class ChatGPTClient(ChatOpenAI):
             while True:
                 _check_background()
                 timeout = reply_jobs.remaining(ceiling)
+                started = time.monotonic()
                 try:
                     with requests.post(RESPONSES_URL, json=body, stream=True, allow_redirects=False,
                                        headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream"},
                                        timeout=(min(5.0, timeout), timeout)) as response:
                         result = _chat_result(_read_response(response), token)
+                except _SummaryRefused:
+                    if "summary" not in body["reasoning"]:
+                        raise ChatGPTError("ChatGPT couldn't answer this request. Please try again.") from None
+                    body = _without_summary(body)
                 except (_RejectedToken, _WithdrawnScope) as exc:
                     reply_jobs.check_cancelled()
                     if refreshed or isinstance(exc, _WithdrawnScope):
@@ -508,6 +574,7 @@ class ChatGPTClient(ChatOpenAI):
                 else:
                     if _task.get() == "user_message":
                         _update_pause(generation, limited=False)
+                    thoughts.note_raw(result, time.monotonic() - started)   # her thinking (thoughts.py)
                     return result
         except chatgpt_auth.ChatGPTSignInError as exc:
             raise _call_error(exc, generation) from None

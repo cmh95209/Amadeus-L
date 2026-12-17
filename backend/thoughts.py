@@ -12,12 +12,16 @@ thinking happened.
 
 Her main reply on Vertex / Gemini goes through Google's own API
 (gemini_cache.try_generate_native_reply, MH 2026-12-17); wants_native_reply()
-says when a call is that main reply. The switch only decides whether Google
-is asked for the thought summary (wants_native_thoughts).
+says when a call is that main reply, and Google is asked for its thought
+summary whenever that call thinks (wants_native_thoughts).
 
-Rules (MH 2026-12-16):
-  * The switch "Show her thinking" is saved on the PC and OFF by default.
-  * While it is off this module does NOTHING: no collecting, no saving.
+Rules (MH 2026-12-17):
+  * Saving follows the Reasoning setting, not the switch: whatever the model
+    thought is kept (reasoning off -> the model does not think -> nothing).
+  * The switch "Show her thinking" (saved on the PC, ON by default) only
+    shows or hides what was kept.
+  * No length limit of our own: the model's output-token limit already
+    bounds its thinking.
   * The thought text is never sent back to any model (not in the prompt
     history, memory, summaries or chat search) - it is only shown.
   * No model call is added by this module.
@@ -52,10 +56,9 @@ import memory as store
 # =============================================================================
 
 SETTING_FILE = "show_thoughts.json"   # stored next to memory.db
-SHOW_DEFAULT = False                  # "Show her thinking" starts off
-MAX_THOUGHT_CHARS = 12000             # longest thought text kept per reply
+SHOW_DEFAULT = True                   # "Show her thinking" starts on (MH 2026-12-17)
 JOIN_SEPARATOR = "\n\n"               # between thoughts of several calls in one reply
-CUT_MARK = "…"                        # appended when the text was cut
+LOG_PREFIX = "[Amadeus] Thoughts"     # one privacy-safe line per saved interaction
 
 # =============================================================================
 
@@ -74,7 +77,7 @@ def setting_path() -> str:
 
 
 def is_on() -> bool:
-    """Is "Show her thinking" on? A missing or broken file means the default (off)."""
+    """Is "Show her thinking" on? A missing or broken file means the default (on)."""
     try:
         with open(setting_path(), encoding="utf-8") as fh:
             data = json.load(fh)
@@ -106,18 +109,32 @@ def save(on) -> dict:
     return {"on": is_on()}
 
 
+# Her messages whose calls go through Google's own API on Vertex / Gemini
+# (it returns the thought summary; the OpenAI-style endpoint drops it).
+NATIVE_JOBS = frozenset({"reply", "greeting"})
+# The jobs of her own message calls (chat._invoke_prompt): their thoughts are
+# collected inside an interaction (begin ... take). Triage, captions and the
+# like are other jobs and never collected.
+MESSAGE_JOBS = frozenset({"other", "reply", "greeting", "touch_reaction", "attach_reaction"})
+
+
 def wants_native_reply() -> bool:
-    """Is this model call her main reply (inside reply_call)? Her main reply
-    on Vertex / Gemini goes through Google's own API, switch on or off."""
-    return _call.get() is not None and call_log.current_job() == "reply"
+    """Is this model call one of her messages (inside reply_call)? On Vertex /
+    Gemini it goes through Google's own API, switch on or off."""
+    return _call.get() is not None and call_log.current_job() in NATIVE_JOBS
 
 
 def wants_native_thoughts() -> bool:
     """Should a Google call ask for the thought summary (includeThoughts)?
-    Only for her main reply and only while the switch is on (the collector
-    is armed for this reply)."""
+    For her messages, switch on or off (saving follows Reasoning; the
+    request only asks when the call thinks at all)."""
     call = _call.get()
-    return call is not None and call.collect and call_log.current_job() == "reply"
+    return call is not None and call.collect and call_log.current_job() in NATIVE_JOBS
+
+
+def is_message_call() -> bool:
+    """chat._invoke_prompt: does this call write one of her messages?"""
+    return call_log.current_job() in MESSAGE_JOBS
 
 
 # ---------- reading one model answer -------------------------------------------
@@ -177,39 +194,65 @@ def from_message(message) -> dict | None:
 # ---------- one reply's thoughts -----------------------------------------------
 
 def begin() -> None:
-    """Her reply starts. The reply's calls count as her main reply from now
-    until take() / end(); the thoughts are collected only while the switch
-    is on (otherwise add/take keep nothing)."""
+    """One of her messages starts (reply, greeting, touch reaction, ...). Its
+    calls are collected in this thread from now until take() / end() (switch
+    on or off: the switch only shows or hides them); translations of it are
+    kept apart (add_translation)."""
     _turn.active = True
-    _turn.parts = [] if is_on() else None
+    _turn.parts = []
     _turn.seconds = 0.0
+    _turn.translation = []
+    _turn.translation_seconds = 0.0
 
 
 def end() -> None:
-    """Her reply failed or was cancelled: forget this reply's thoughts, so a
-    reused request thread starts clean."""
+    """The message failed or was cancelled: forget its thoughts, so a reused
+    request thread starts clean."""
     _turn.active = False
     _turn.parts = None
     _turn.seconds = 0.0
+    _turn.translation = None
+    _turn.translation_seconds = 0.0
+
+
+def active() -> bool:
+    """Is a message being collected in this thread?"""
+    return bool(getattr(_turn, "active", False))
+
+
+_LISTS = (("parts", "seconds"), ("translation", "translation_seconds"))
 
 
 def mark():
-    """Where the reply's thoughts stand now (see rollback)."""
-    parts = getattr(_turn, "parts", None)
-    return (len(parts) if parts is not None else 0,
-            float(getattr(_turn, "seconds", 0.0) or 0.0))
+    """Where the message's thoughts (and its translation's) stand now (see
+    rollback)."""
+    point = []
+    for name, clock in _LISTS:
+        parts = getattr(_turn, name, None)
+        point += [len(parts) if parts is not None else 0,
+                  float(getattr(_turn, clock, 0.0) or 0.0)]
+    return tuple(point)
+
+
+def _pairs(point):
+    """A mark as ((count, seconds), (translation count, seconds)); an old
+    two-number mark leaves the translation alone."""
+    if len(point) == 2:
+        return ((point[0], point[1]), None)
+    return ((point[0], point[1]), (point[2], point[3]))
 
 
 def rollback(point) -> None:
-    """The reply code threw away what came after `point` (an unusable
+    """The message code threw away what came after `point` (an unusable
     attempt it retries, or a line it replaced): its thoughts go too."""
-    parts = getattr(_turn, "parts", None)
-    if parts is None:
-        return
     try:
-        count, seconds = point
-        del parts[count:]
-        _turn.seconds = seconds
+        for (name, clock), pair in zip(_LISTS, _pairs(point)):
+            parts = getattr(_turn, name, None)
+            if parts is None or pair is None:
+                continue
+            count, seconds = pair
+            del parts[count:]
+            setattr(_turn, clock, seconds)
     except Exception:  # noqa: BLE001
         pass
 
@@ -217,21 +260,25 @@ def rollback(point) -> None:
 def cut(start, end) -> None:
     """Drop only what came between two marks (an attempt in the middle that
     was not used), keeping what came before and after."""
-    parts = getattr(_turn, "parts", None)
-    if parts is None:
-        return
     try:
-        (start_count, start_seconds), (end_count, end_seconds) = start, end
-        del parts[start_count:end_count]
-        _turn.seconds = max(0.0, float(getattr(_turn, "seconds", 0.0) or 0.0)
-                            - (end_seconds - start_seconds))
+        for (name, clock), first, last in zip(_LISTS, _pairs(start), _pairs(end)):
+            parts = getattr(_turn, name, None)
+            if parts is None or first is None or last is None:
+                continue
+            del parts[first[0]:last[0]]
+            setattr(_turn, clock, max(0.0, float(getattr(_turn, clock, 0.0) or 0.0)
+                                      - (last[1] - first[1])))
     except Exception:  # noqa: BLE001
         pass
 
 
+START = (0, 0.0, 0, 0.0)   # a mark before anything was collected
+
+
 def discard() -> None:
-    """The reply shown is not the model's (a fixed honest line): keep no thoughts."""
-    rollback((0, 0.0))
+    """The message shown is not the model's (a fixed honest line): keep no
+    thoughts, nor its translation's."""
+    rollback(START)
 
 
 class _ReplyCall:
@@ -248,10 +295,11 @@ class _ReplyCall:
 def reply_call(her_reply: bool):
     """Around one full-prompt call (chat._invoke_prompt). When it belongs to
     her main reply (begin() ran in this thread), the call is marked as such -
-    her main reply goes Google's own way (wants_native_reply) - and, while the
-    switch is on, the client's answer is kept (note_raw): her cloud reply form
+    her main reply goes Google's own way (wants_native_reply) - and the
+    client's answer is kept (note_raw): her cloud reply form
     turns that answer into the reply fields and drops the reasoning on the
     way. Yields the call (or None for any other call)."""
+    # (collect is always True inside a reply now; kept for callers' checks)
     if not her_reply or not getattr(_turn, "active", False):
         yield None
         return
@@ -266,7 +314,7 @@ def reply_call(her_reply: bool):
 def note_raw(result, seconds=None) -> None:
     """llm.py: the attempt that won came back (a ChatResult or a message),
     with how long that attempt itself took. Kept only inside reply_call
-    while the switch is on; never raises."""
+    never raises."""
     call = _call.get()
     if call is None or not call.collect:
         return
@@ -304,13 +352,47 @@ def add(call, reply, seconds: float = 0.0) -> None:
         pass
 
 
+def add_translation(reply, seconds: float = 0.0) -> None:
+    """A translation of the message being collected answered (chat's
+    translation calls): kept apart as "Translation reasoning". Never raises."""
+    parts = getattr(_turn, "translation", None)
+    if parts is None or not getattr(_turn, "active", False):
+        return
+    try:
+        part = from_message(reply)
+        if part is None:
+            return
+        if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds > 0:
+            _turn.translation_seconds = float(getattr(_turn, "translation_seconds", 0.0) or 0.0) + float(seconds)
+        parts.append(part)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def take_all() -> tuple[dict | None, dict | None]:
+    """(her thoughts, the translation's) to save with the message row, each
+    None when there is nothing; always ends the collection."""
+    translation = _combine(getattr(_turn, "translation", None),
+                           float(getattr(_turn, "translation_seconds", 0.0) or 0.0))
+    _turn.translation = None
+    _turn.translation_seconds = 0.0
+    return take(), translation
+
+
 def take() -> dict | None:
-    """The reply's thoughts to save with its row, or None; always ends the turn."""
+    """The message's own thoughts to save with its row, or None; always ends
+    the collection (a translation not taken with take_all is dropped)."""
     parts = getattr(_turn, "parts", None)
     seconds = float(getattr(_turn, "seconds", 0.0) or 0.0)
     _turn.active = False
     _turn.parts = None
     _turn.seconds = 0.0
+    _turn.translation = None
+    _turn.translation_seconds = 0.0
+    return _combine(parts, seconds)
+
+
+def _combine(parts, seconds: float) -> dict | None:
     if not parts:
         return None
     texts = [p["text"] for p in parts if p.get("text")]
@@ -319,13 +401,52 @@ def take() -> dict | None:
     if not texts and not tokens:
         return None
     text = JOIN_SEPARATOR.join(texts) if texts else None
-    if text and len(text) > MAX_THOUGHT_CHARS:
-        text = text[:MAX_THOUGHT_CHARS].rstrip() + CUT_MARK
     kind = None
     if text:
         kind = "summary" if any(p.get("kind") == "summary" for p in parts if p.get("text")) else "full"
     return {"text": text, "kind": kind,
             "seconds": round(seconds, 1) if seconds > 0 else None, "tokens": tokens}
+
+
+# ---------- saving, with one privacy-safe log line ----------------------------
+
+PARTS = ("thoughts", "translation")   # her own thinking / how a translation was thought out
+
+
+def _log_line(job: str, part: str, entry, message_id, reasoning) -> str | None:
+    """One line per interaction for troubleshooting (MH 2026-12-17): fixed
+    words, counts and the message id only - never the thought text (users
+    send their logs folder when asking for help)."""
+    job = "".join(ch for ch in str(job or "other").lower() if ch.isalnum() or ch in "_-") or "other"
+    label = job if part == "thoughts" else f"{job}/{part}"
+    if not entry:
+        level = "".join(ch for ch in str(reasoning or "").lower() if ch.isalnum() or ch in "_-")
+        if not level or level == "off":
+            return None   # reasoning off: nothing to think, nothing to say
+        return f"{LOG_PREFIX}: job={label} none received (think={level})"
+    text = entry.get("text") or ""
+    tokens = entry.get("tokens")
+    seconds = entry.get("seconds")
+    return (f"{LOG_PREFIX}: job={label} kind={entry.get('kind') or 'tokens-only'} "
+            f"chars={len(text)} tokens={tokens if isinstance(tokens, int) else '-'} "
+            f"time={seconds if seconds else '-'}s saved=message {message_id} "
+            f"shown={'on' if is_on() else 'off'}")
+
+
+def save_for(message_id, entry, *, job: str = "reply", part: str = "thoughts",
+             reasoning=None) -> None:
+    """Save an interaction's thoughts with its message row and write the log
+    line. `reasoning` is the Reasoning level the interaction ran with (only
+    for the "none received" line). Never raises: thoughts must never break
+    a reply."""
+    try:
+        line = _log_line(job, part, entry, message_id, reasoning)
+        if entry and message_id is not None:
+            store.set_message_thoughts(message_id, entry, part=part)
+        if line:
+            print(line)
+    except Exception as exc:  # noqa: BLE001
+        print(f"{LOG_PREFIX}: job={job} save failed ({type(exc).__name__}) message {message_id}")
 
 
 # ---------- what the page gets ------------------------------------------------
@@ -337,7 +458,7 @@ def for_ui(entry) -> dict | None:
     if not isinstance(entry, dict):
         return None
     text = entry.get("text")
-    text = text[:MAX_THOUGHT_CHARS + len(CUT_MARK)] if isinstance(text, str) and text.strip() else None
+    text = text if isinstance(text, str) and text.strip() else None
     kind = entry.get("kind") if entry.get("kind") in KINDS else None
     if text and kind is None:
         kind = "full"

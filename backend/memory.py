@@ -2151,10 +2151,12 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     # searches (query, result titles + links, the page read) and live-weather
     # fetches; NULL = none. Saved now so a later version can show her links.
     _add_column(c, "messages", "sources", "TEXT")
-    # Her thoughts for this reply (2026-12-17, thoughts.py): JSON {"text",
-    # "kind", "seconds", "tokens"}; NULL = none. Saved only while "Show her
-    # thinking" is on; only ever shown, never sent back to a model.
+    # Her thoughts for this message (2026-12-17, thoughts.py): JSON {"text",
+    # "kind", "seconds", "tokens"}; NULL = none. Saved whenever the model
+    # thought (Reasoning setting); only ever shown, never sent back to a model.
     _add_column(c, "messages", "thoughts", "TEXT")
+    # How the translation of this message was thought out (same JSON).
+    _add_column(c, "messages", "translation_thoughts", "TEXT")
     # What she read of a long document for this reply ("Document 1: notes +
     # pages 54-55"), shown under the reply (attachments Phase 4b, 2026-10-29).
     _add_column(c, "messages", "doc_reads", "TEXT")
@@ -3262,7 +3264,8 @@ def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=
     c.execute(
         "SELECT id, role, content, created_at, audio, japanese, active, conversation_id, "
         "greeting, greeting_group, greeting_kind, sources, aside, doc_reads, client, request_id, "
-        "touch, touch_detail, reply_outcome, reply_to, recalled_attachments, thoughts "
+        "touch, touch_detail, reply_outcome, reply_to, recalled_attachments, thoughts, "
+        "translation_thoughts "
         "FROM messages WHERE conversation_id = ? ORDER BY id ASC",
         (conv,),
     )
@@ -3299,11 +3302,12 @@ def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=
             if incidental and not row[8]:
                 continue
         item = _message_item(row)
-        if show_thoughts and row[1] == "assistant" and len(row) > 21 and row[21]:
+        if show_thoughts and row[1] == "assistant":
             # Her thoughts (thoughts.py): for the page only, never for learning.
-            shown_thoughts = _thoughts_for_ui(row[21])
-            if shown_thoughts:
-                item["thoughts"] = shown_thoughts
+            for index, key in ((21, "thoughts"), (22, "translation_thoughts")):
+                shown_thoughts = _thoughts_for_ui(row[index]) if len(row) > index and row[index] else None
+                if shown_thoughts:
+                    item[key] = shown_thoughts
         if touch_outcomes is not None:
             if row[1] == "assistant" and row[16] is not None and row[5] and not row[2]:
                 item["translation_failed"] = True
@@ -4333,35 +4337,50 @@ def load_message_doc_reads(message_id) -> str:
     return load_message_read_details(message_id)["doc_reads"]
 
 
-# pre: entry is thoughts.take()'s result for the reply stored as message_id
-#      (None when there is nothing - then nothing is stored)
-# post: saved in the row's thoughts column as JSON
-def set_message_thoughts(message_id: int, entry) -> None:
+_THOUGHT_COLUMNS = {"thoughts": "thoughts", "translation": "translation_thoughts"}
+
+
+# pre: entry is a thoughts entry (thoughts.take()) for the message stored as
+#      message_id (None when there is nothing - then nothing is stored);
+#      part "thoughts" (her own thinking) or "translation" (its translation's)
+# post: saved in the row's matching column as JSON
+def set_message_thoughts(message_id: int, entry, part: str = "thoughts", *, clear: bool = False) -> None:
+    """Save one part of the message's thoughts; `clear` empties that part
+    when there is nothing new (a line written again without thinking)."""
     if not isinstance(entry, dict) or not entry:
-        return
+        if not clear:
+            return
+        entry = None
+    column = _THOUGHT_COLUMNS[part]
     conn = _connect_db()
     try:
         c = conn.cursor()
         _ensure_messages_table(c)
-        c.execute("UPDATE messages SET thoughts = ? WHERE id = ?",
-                  (json.dumps(entry, ensure_ascii=False), int(message_id)))
+        c.execute(f"UPDATE messages SET {column} = ? WHERE id = ?",
+                  (json.dumps(entry, ensure_ascii=False) if entry else None, int(message_id)))
         conn.commit()
     finally:
         conn.close()
 
 
-# post: the reply's saved thoughts, checked for the page (None when none or
-#       unreadable). Never modifies memory.
-def load_message_thoughts(message_id: int):
+# post: the message's saved thoughts for the page, {"thoughts": ...,
+#       "translation_thoughts": ...} with only the parts present (unreadable
+#       ones left out). Never modifies memory.
+def load_message_thoughts(message_id: int) -> dict:
     conn = _connect_db()
     try:
         c = conn.cursor()
         _ensure_messages_table(c)
-        row = c.execute("SELECT thoughts FROM messages WHERE id = ?",
+        row = c.execute("SELECT thoughts, translation_thoughts FROM messages WHERE id = ?",
                         (int(message_id),)).fetchone()
     finally:
         conn.close()
-    return _thoughts_for_ui(row[0]) if row and row[0] else None
+    found = {}
+    for raw, key in zip(row or (), ("thoughts", "translation_thoughts")):
+        shown = _thoughts_for_ui(raw) if raw else None
+        if shown:
+            found[key] = shown
+    return found
 
 
 def _thoughts_shown() -> bool:

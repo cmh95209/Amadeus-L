@@ -547,6 +547,9 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
             reply = _save(conversation_id, pending.bursts, pack.assistant_reply_ENG,
                           pack.assistant_reply_JPS, after_user_id=pending.after_user_id,
                           deadline=None if translation_failed else job.deadline, retry_id=retry_id)
+            # Her thoughts for the line, carried on the pack from where it was
+            # written (thoughts.py); saved before the page hears of it.
+            chat.save_pack_thoughts(reply["response_id"], pack, job="touch_reaction")
             trace("saved", duration_s=f"{time.monotonic() - trace.started:.2f}")
             job.publish("preparing_voice")
             pending.result.set_result(reply)

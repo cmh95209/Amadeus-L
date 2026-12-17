@@ -648,8 +648,8 @@ def _build_generation_config(endpoint: EndpointInfo, payload: dict, client) -> d
     elif isinstance(stop, list) and stop:
         cfg["stopSequences"] = [str(s) for s in stop if s]
     level = _thinking_level_for(endpoint, payload, client)
-    # Thought summaries only for her main reply while "Show her thinking" is
-    # on (thoughts.py); every other call keeps asking for none.
+    # Thought summaries for her messages (reply, greeting; thoughts.py),
+    # whatever the display switch says; every other call keeps asking for none.
     # No thinking level = a model without one, or reasoning stripped after a
     # refusal: no thinkingConfig at all (asking for thoughts there can be refused).
     if level is not None:
@@ -1279,11 +1279,11 @@ def _note_native_reply_refused(endpoint: "EndpointInfo") -> None:
 
 
 def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResult | None:
-    """Her main reply on Vertex / Gemini through Google's own `:generateContent`
-    (MH 2026-12-17: the default for her main reply, thoughts.wants_native_reply).
-    Google's thought summary comes back while "Show her thinking" is on
-    (Vertex's OpenAI-style endpoint drops it - live check 2026-12-16), and
-    Google's own stop reason always does. Returns None - the caller then sends
+    """Her reply or greeting on Vertex / Gemini through Google's own
+    `:generateContent` (MH 2026-12-17: the default for her messages,
+    thoughts.wants_native_reply). Google's thought summary comes back whenever
+    the call thinks (Vertex's OpenAI-style endpoint drops it - live check
+    2026-12-16), and Google's own stop reason always does. Returns None - the caller then sends
     today's OpenAI-style request with the time that is left - on anything it
     cannot do cleanly: not a Google host, the built-in model, a tool round or
     a reply format in the request, a network error, a non-200 answer (a model

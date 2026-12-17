@@ -24,7 +24,7 @@ assert.deepEqual(normalizeThoughts({ text: null, kind: "summary", seconds: 30, t
 // Junk numbers are dropped.
 assert.deepEqual(normalizeThoughts({ text: "x", seconds: -1, tokens: 2.5 }),
   { text: "x", kind: "full", seconds: null, tokens: null });
-assert.equal(normalizeThoughts({ text: "y".repeat(50000) })?.text?.length, 12001);
+assert.equal(normalizeThoughts({ text: "y".repeat(50000) })?.text?.length, 50000);   // shown whole
 
 // --- lines and labels
 assert.deepEqual(thoughtLines("**My Assessment**\nShe is upset.\n\nTell the truth."), [
@@ -76,5 +76,17 @@ const nothing = renderToStaticMarkup(createElement(ThoughtsBar, {
   thoughts: { text: null, kind: null, seconds: 5, tokens: null },
 }));
 assert.equal(nothing, "");
+
+// --- Translation reasoning: its own section, whatever the kind
+const translation = renderToStaticMarkup(createElement(ThoughtsBar, {
+  thoughts: { text: "how to say it", kind: "summary", seconds: 2, tokens: 50 }, part: "translation",
+}));
+assert.match(translation, /Translation reasoning/);
+assert.doesNotMatch(translation, /Reasoning summary|Her thoughts/);
+assert.match(translation, /Show the translation reasoning/);
+const translationQuiet = renderToStaticMarkup(createElement(ThoughtsBar, {
+  thoughts: { text: null, kind: null, seconds: 3.4, tokens: 90 }, part: "translation",
+}));
+assert.match(translationQuiet, /Thought about the translation · 3 s/);
 
 console.log("thoughts.test.ts: ok");

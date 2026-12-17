@@ -1015,17 +1015,23 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
                     return flex_res
             return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **call_kwargs)
 
+        def noted(result):
+            # Her thinking (thoughts.py): the answer that is used, kept even
+            # when the reply form turns it into fields (cloud touch reactions).
+            thoughts.note_raw(result, time.monotonic() - t0)
+            return result
+
         try:
             if not cloud:
-                return run_once()
+                return noted(run_once())
             host = base_url.split("//", 1)[-1].split("/")[0]
             try:
-                return cloud_retry.call_with_retry(
+                return noted(cloud_retry.call_with_retry(
                     run_once,
                     profile="foreground",
                     on_wait=_busy_on_wait,
                     label=host,
-                )
+                ))
             except Exception as exc:
                 if (self._amadeus_tier != "standard"
                         and google_tier.is_tier_rejection(exc)):
@@ -1040,9 +1046,9 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
                         single_call_timeout=self.request_timeout,
                         tier="standard",
                     )
-                    return ChatOpenAI._generate(
+                    return noted(ChatOpenAI._generate(
                         fallback, messages, stop=stop, run_manager=run_manager, **kwargs
-                    )
+                    ))
                 raise
         except Exception as exc:
             err_kind = type(exc).__name__

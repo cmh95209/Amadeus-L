@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import chatgpt_auth
 import chatgpt_llm as plan
 import llm
+import thoughts
 
 
 class FakeResponse:
@@ -111,6 +112,9 @@ def test_responses_body_forced_tool_and_token_rotation(plan_mode):
     reply = client.bind_tools([tool], tool_choice="answer").bind(**ignored).invoke(messages)
     assert reply.content == "你好"
     assert reply.tool_calls[0]["args"] == {"text": "こんにちは"}
+    # her reasoning summary is kept for "Show her thinking" (thoughts.py), never in the reply
+    assert reply.additional_kwargs["reasoning"] == "private"
+    assert reply.additional_kwargs["reasoning_kind"] == "summary"
     request = plan_mode.call_args
     assert request.args == (plan.RESPONSES_URL,)
     assert request.kwargs["stream"] is True
@@ -343,3 +347,41 @@ def test_reply_timeout_is_not_repeated(plan_mode, capsys):
         _plan_client().invoke([{"role": "user", "content": "hi"}])
     assert plan_mode.call_count == 1
     assert "(ReadTimeout)" in capsys.readouterr().out
+
+
+def test_summary_asked_only_while_one_of_her_messages_is_collected(plan_mode, monkeypatch):
+    monkeypatch.setattr(plan, "_summary_refused", False)
+    plan_mode.return_value = FakeResponse(body={"output": [
+        {"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]})
+    llm.get_llm("saved-custom-key", "saved-custom-model").invoke("hi")
+    assert "summary" not in plan_mode.call_args.kwargs["json"]["reasoning"]   # a helper: never shown
+    thoughts.begin()
+    try:
+        llm.get_llm("saved-custom-key", "saved-custom-model").invoke("hi")
+    finally:
+        thoughts.end()
+    assert plan_mode.call_args.kwargs["json"]["reasoning"]["summary"] == "auto"
+
+
+def test_a_plan_that_refuses_the_summary_is_asked_again_without_it(plan_mode, monkeypatch):
+    monkeypatch.setattr(plan, "_summary_refused", False)
+    thoughts.begin()
+    monkeypatch.setattr(plan, "_summary_refused", False)   # reset again after the test (monkeypatch)
+    refused = FakeResponse(status=400, body={"error": {
+        "message": "Unsupported parameter: 'reasoning.summary'", "param": "reasoning.summary"}})
+    plan_mode.side_effect = [refused, FakeResponse(body={"output": [
+        {"type": "message", "content": [{"type": "output_text", "text": "ok"}]}],
+        "usage": {"input_tokens": 3, "output_tokens": 5, "output_tokens_details": {"reasoning_tokens": 4}}})]
+    reply = llm.get_llm("saved-custom-key", "saved-custom-model").invoke("hi")
+    assert reply.content == "ok"
+    first, second = (call.kwargs["json"]["reasoning"] for call in plan_mode.call_args_list)
+    assert "summary" in first and "summary" not in second
+    assert reply.response_metadata["token_usage"]["completion_tokens_details"]["reasoning_tokens"] == 4
+    plan_mode.side_effect = None
+    plan_mode.return_value = FakeResponse(body={"output": [
+        {"type": "message", "content": [{"type": "output_text", "text": "again"}]}]})
+    try:
+        llm.get_llm("saved-custom-key", "saved-custom-model").invoke("hi")
+    finally:
+        thoughts.end()
+    assert "summary" not in plan_mode.call_args.kwargs["json"]["reasoning"]   # remembered

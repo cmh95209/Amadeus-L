@@ -56,8 +56,10 @@ export type MemoryMessage = {
   is_greeting?: boolean;
   /** The web pages / live data her reply used (web access ON); shown under it. */
   sources?: SourceEntry[];
-  /** What she was thinking while writing this reply (Show her thinking ON). */
+  /** What she was thinking while writing this message (Show her thinking ON). */
   thoughts?: Thoughts;
+  /** How the translation of this message was thought out (Show her thinking ON). */
+  translation_thoughts?: Thoughts;
   /** What she read of a long document for this reply ("Read: Document 1: notes + pages 54-55"). */
   doc_reads?: string;
   recalled_attachments?: RecalledAttachment[];
@@ -88,10 +90,33 @@ export type MessageReply = {
   sources?: SourceEntry[];
   /** Her thoughts for this reply (Show her thinking ON). */
   thoughts?: Thoughts;
+  /** How its translation was thought out (Show her thinking ON). */
+  translationThoughts?: Thoughts;
   /** What she read of a long document ("" / absent when none). */
   docReads?: string;
   recalledAttachments?: RecalledAttachment[];
 };
+
+/** The thoughts a new line of hers arrived with, as fields of its chat row
+ *  (only present while Show her thinking is on). */
+export function thoughtFields(
+  reply: { thoughts?: Thoughts; translationThoughts?: Thoughts },
+): Pick<MemoryMessage, "thoughts" | "translation_thoughts"> {
+  return {
+    ...(reply.thoughts ? { thoughts: reply.thoughts } : {}),
+    ...(reply.translationThoughts ? { translation_thoughts: reply.translationThoughts } : {}),
+  };
+}
+
+/** The thoughts fields of a backend answer, normalized (absent when none). */
+function readThoughtFields(data: { thoughts?: unknown; translation_thoughts?: unknown }) {
+  const thoughts = normalizeThoughts(data.thoughts);
+  const translationThoughts = normalizeThoughts(data.translation_thoughts);
+  return {
+    ...(thoughts ? { thoughts } : {}),
+    ...(translationThoughts ? { translationThoughts } : {}),
+  };
+}
 
 // On the PC the backend is at 127.0.0.1:5050. Opened from another device through
 // Tailscale (`tailscale serve`, https), the backend is the same host on port 8443.
@@ -189,6 +214,9 @@ export type MessageTurn = {
   translationFailed: Promise<boolean>;
   /** True when a final reply or translation frame arrived. */
   complete: Promise<boolean>;
+  /** After `text`: how that display line was thought out (voice-first,
+   *  Show her thinking on); undefined when none came. */
+  textThoughts?: () => Thoughts | undefined;
 };
 
 /** What a live web-ON reply reports while it is being written. */
@@ -274,6 +302,7 @@ async function readMessageTurn(response: Response, hooks: StreamHooks): Promise<
       typeof data.conversation_id === "number" ? data.conversation_id : undefined,
     sources: normalizeSources(data.sources),
     thoughts: normalizeThoughts(data.thoughts),
+    translationThoughts: normalizeThoughts(data.translation_thoughts),
     docReads: typeof data.doc_reads === "string" ? data.doc_reads : undefined,
     recalledAttachments: Array.isArray(data.recalled_attachments) ? data.recalled_attachments : undefined,
   };
@@ -295,6 +324,7 @@ type VoiceFirstEvent = {
   message?: string;
   sources?: unknown;
   thoughts?: unknown;
+  translation_thoughts?: unknown;
   doc_reads?: string;
   recalled_attachments?: RecalledAttachment[];
   translation_failed?: boolean;
@@ -320,6 +350,8 @@ function replyFromEvent(event: VoiceFirstEvent, response: string): MessageReply 
     ...(typeof event.doc_reads === "string" && event.doc_reads ? { docReads: event.doc_reads } : {}),
     ...(Array.isArray(event.recalled_attachments) ? { recalledAttachments: event.recalled_attachments } : {}),
     ...(normalizeThoughts(event.thoughts) ? { thoughts: normalizeThoughts(event.thoughts) } : {}),
+    ...(normalizeThoughts(event.translation_thoughts)
+      ? { translationThoughts: normalizeThoughts(event.translation_thoughts) } : {}),
   };
 }
 
@@ -392,6 +424,7 @@ export async function readVoiceFirstStream(
 
   let reply: MessageReply | null = null;
   let text = "";
+  let textThoughts: Thoughts | undefined;
   let replySettled = false;
   let textSettled = false;
 
@@ -421,6 +454,7 @@ export async function readVoiceFirstStream(
           (resolvePending as (() => void) | null)?.();
         } else if (event.phase === "text") {
           if (typeof event.response === "string") text = event.response;
+          textThoughts = normalizeThoughts(event.translation_thoughts);
           completed = typeof event.response === "string" && event.incomplete !== true;
           textFailed = event.translation_failed === true || !completed;
           if (event.message) hooks.onTranslationError?.(event.message);
@@ -469,16 +503,20 @@ export async function readVoiceFirstStream(
 
   const resolvedReply = await replyPromise;
   return { reply: resolvedReply, text: textPromise, pending: pendingPromise,
-           translationFailed: failedPromise, complete };
+           translationFailed: failedPromise, complete, textThoughts: () => textThoughts };
 }
 
-/** Rebuild display text from the stored Japanese reply. */
-export async function translateMessage(messageId: number): Promise<string> {
+/** Rebuild display text from the stored Japanese reply (with how the new
+ *  translation was thought out, while Show her thinking is on). */
+export async function translateMessage(
+  messageId: number,
+): Promise<{ text: string; translationThoughts?: Thoughts }> {
   const data = await parseResponse(await fetch(`${API_BASE}/messages/${messageId}/translate`, {
     method: "POST",
   }));
   if (typeof data.response !== "string") throw new Error("Backend returned an invalid response");
-  return data.response;
+  const { translationThoughts } = readThoughtFields(data);
+  return { text: data.response, ...(translationThoughts ? { translationThoughts } : {}) };
 }
 
 /** A reply shown without its display line: still waiting for a retry, or
@@ -513,6 +551,9 @@ export type GreetingReply = {
    *  written: the backend dropped the line (not an error, no retry). */
   superseded?: boolean;
   busy?: boolean;
+  /** Her thoughts for the line and its translation's (Show her thinking ON). */
+  thoughts?: Thoughts;
+  translationThoughts?: Thoughts;
 };
 
 async function fetchGreetingReport(
@@ -583,6 +624,7 @@ async function fetchGreetingReport(
     ceremony,
     kind: typeof data.kind === "string" ? data.kind : undefined,
     wait: data.wait === true,
+    ...readThoughtFields(data),
   };
 }
 
@@ -818,11 +860,14 @@ export async function getMemory(conversationId?: number | null, signal?: AbortSi
   const outcomes = Array.isArray(data.touch_outcomes) ? data.touch_outcomes as TouchOutcome[] : [];
   return placeTouchOutcomes(messages.map((m) => {
     const withSources = m.sources === undefined ? m : { ...m, sources: normalizeSources(m.sources) };
-    if (withSources.thoughts === undefined) return withSources;
-    const thoughts = normalizeThoughts(withSources.thoughts);
-    if (thoughts) return { ...withSources, thoughts };
-    const { thoughts: _dropped, ...rest } = withSources;
-    return rest;
+    const { thoughts: rawThoughts, translation_thoughts: rawTranslation, ...rest } = withSources;
+    const thoughts = rawThoughts === undefined ? undefined : normalizeThoughts(rawThoughts);
+    const translation = rawTranslation === undefined ? undefined : normalizeThoughts(rawTranslation);
+    return {
+      ...rest,
+      ...(thoughts ? { thoughts } : {}),
+      ...(translation ? { translation_thoughts: translation } : {}),
+    };
   }), outcomes);
 }
 
@@ -1050,6 +1095,8 @@ type TouchEvent = {
   job_id?: string;
   step?: string;
   text?: string;
+  thoughts?: unknown;
+  translation_thoughts?: unknown;
 };
 
 function readTouchSuperseded(data: TouchEvent): TouchSuperseded {
@@ -1076,6 +1123,7 @@ function readTouchReply(data: TouchEvent, conversationId: number): TouchReply {
     assistantId: data.response_id,
     conversationId,
     audioRelUrl,
+    ...readThoughtFields(data),
   }, detail: Array.isArray(data.touch_detail) ? data.touch_detail : undefined,
     ...(data.translation_failed === true ? { translationFailed: true } : {}) };
 }

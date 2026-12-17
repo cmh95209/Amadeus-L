@@ -110,8 +110,9 @@ class TemporalContextTests(unittest.TestCase):
                      'maybe_schedule_trust_rescore': lambda: None,
                      '_note_reply_feelings': lambda: None,
                      'take_turn_sources': lambda: [],   # this reply searched nothing
-                     # her thoughts (thoughts.py): switch off in this temp home
+                     # her thoughts (thoughts.py): nothing collected in this test
                      'call_log': call_log, 'thoughts': thoughts, 'time': time,
+                     '_save_thoughts': lambda *a, **k: None, '_reasoning_level': lambda kind: None,
                      'close_aside': lambda: None,       # no hold-on line (web OFF)
                      # no pictures in this turn (attachments, 2026-10-26)
                      '_with_picture_retry': lambda reply, cleanup=None: reply(),

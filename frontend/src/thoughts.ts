@@ -16,16 +16,12 @@ export type Thoughts = {
   tokens: number | null;
 };
 
-// --- TUNABLES -------------------------------------------------------------
-export const THOUGHT_TEXT_MAX = 12001;   // the server already cuts at 12,000 + "…"
-// ---------------------------------------------------------------------------
-
 /** The server's field, checked; undefined when there is nothing to show. */
 export function normalizeThoughts(raw: unknown): Thoughts | undefined {
   if (!raw || typeof raw !== "object") return undefined;
   const value = raw as Record<string, unknown>;
   const text = typeof value.text === "string" && value.text.trim()
-    ? value.text.slice(0, THOUGHT_TEXT_MAX) : null;
+    ? value.text : null;   // shown whole: the model's own token limit bounds it
   const kind = value.kind === "summary" ? "summary" : text ? "full" : null;
   const seconds = typeof value.seconds === "number" && Number.isFinite(value.seconds) && value.seconds > 0
     ? value.seconds : null;
@@ -49,4 +45,11 @@ export function thoughtLines(text: string): ThoughtLine[] {
 /** "She thought it over · 12 s" (or without seconds when unknown). */
 export function thoughtItOverLabel(seconds: number | null): string {
   return seconds ? `She thought it over · ${Math.max(1, Math.round(seconds))} s` : "She thought it over";
+}
+
+/** The translation's line when only the fact that it was thought out came back. */
+export function translationThoughtLabel(seconds: number | null): string {
+  return seconds
+    ? `Thought about the translation · ${Math.max(1, Math.round(seconds))} s`
+    : "Thought about the translation";
 }

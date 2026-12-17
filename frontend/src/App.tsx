@@ -227,6 +227,7 @@ import {
   untranslatedState,
   getShowThoughts,
   setShowThoughts,
+  thoughtFields,
 } from "./api";
 import type {
   NameEntry,
@@ -445,11 +446,15 @@ export default function App() {
     const conv = displayedConvIdRef.current;
     const fresh = await getMemory(conv).catch(() => null);
     if (!fresh || conv !== displayedConvIdRef.current) return;
-    const byId = new Map(fresh.filter((m) => m.id != null && m.thoughts)
-      .map((m) => [m.id, m.thoughts]));
+    const byId = new Map(fresh.filter((m) => m.id != null && (m.thoughts || m.translation_thoughts))
+      .map((m) => [m.id, m]));
     setMessages((current) => current.map((m) => {
       const found = m.id != null ? byId.get(m.id) : undefined;
-      return found ? { ...m, thoughts: found } : m;
+      return found ? {
+        ...m,
+        ...(found.thoughts ? { thoughts: found.thoughts } : {}),
+        ...(found.translation_thoughts ? { translation_thoughts: found.translation_thoughts } : {}),
+      } : m;
     }));
   }
 
@@ -899,6 +904,7 @@ export default function App() {
       id: reply.assistantId,
       is_greeting: true,
       greeting_regenerable: false,
+      ...thoughtFields(reply),
     }]);
     if (reply.speechUrl) {
       const url = reply.speechUrl;
@@ -1752,7 +1758,7 @@ export default function App() {
         sessionStorage.setItem("amadeusGreeted", "1");
       }
       settleGreetPhase(line.waiting ? "idle" : "done");
-      setMessages((current) => placeGreeting(current, line.message));
+      setMessages((current) => placeGreeting(current, { ...line.message, ...thoughtFields(g) }));
       if (g.speechUrl) rememberVoiceLine(g.assistantId); // the Replay button
       // The user spoke while she was writing: the line is shown (above
       // their message) but not voiced - her reply to them speaks instead.
@@ -1805,7 +1811,7 @@ export default function App() {
       const line = g.response;
       setMessages((current) => placeGreeting(current, {
         role: "assistant", content: line, id: g.assistantId, is_greeting: true,
-        greeting_regenerable: true,
+        greeting_regenerable: true, ...thoughtFields(g),
       }));
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (userSpokeSeq.current !== spokeBefore) return; // her reply speaks
@@ -2740,6 +2746,7 @@ export default function App() {
               japanese: aside.japanese,
               id: aside.assistantId,
               is_aside: true,
+              ...thoughtFields(aside),
             });
             return next;
           });
@@ -2818,6 +2825,7 @@ export default function App() {
           ...(englishFailed ? { translation: "failed" as const } : {}),
           ...(reply.sources && reply.sources.length > 0 ? { sources: reply.sources } : {}),
           ...(reply.thoughts ? { thoughts: reply.thoughts } : {}),
+          ...(reply.translationThoughts ? { translation_thoughts: reply.translationThoughts } : {}),
           ...(reply.docReads ? { doc_reads: reply.docReads } : {}),
           ...(reply.recalledAttachments?.length ? { recalled_attachments: reply.recalledAttachments } : {}),
         };
@@ -2877,9 +2885,11 @@ export default function App() {
         await reconcileReply(conv, pending);
         return;
       }
+      const textThoughts = turn.textThoughts?.();
       setMessages((current) => current.map((m) =>
         m.role === "assistant" && m.id === reply.assistantId
-          ? { ...m, content: english, translating: false, translation: failed ? "failed" : undefined }
+          ? { ...m, content: english, translating: false, translation: failed ? "failed" : undefined,
+              ...(textThoughts ? { translation_thoughts: textThoughts } : {}) }
           : m));
       if (pending && !acknowledged) {
         removePendingTurn(conv, pending.id);
@@ -3427,7 +3437,8 @@ export default function App() {
       const { reply } = result;
       const id = reply.assistantId;
       if (deletedTouchRows.current.has(id)) return;
-      const rows = savedTouchRows(convId, result);
+      const rows = savedTouchRows(convId, result).map((row) =>
+        row.id === id && row.role === "assistant" ? { ...row, ...thoughtFields(reply) } : row);
       setMessages((current) => mergeTouchRows(
         retryId ? current.filter((message) => message.touch_outcome_id !== retryId) : current,
         rows, deletedTouchRows.current,
@@ -4152,10 +4163,11 @@ export default function App() {
   async function handleTranslateAgain(messageId: number) {
     setRetranslatingId(messageId);
     try {
-      const english = await translateMessage(messageId);
+      const { text: english, translationThoughts } = await translateMessage(messageId);
       setMessages((current) => current.map((m) =>
         m.id === messageId && m.role !== "user"
-          ? { ...m, content: english, translating: false, translation: undefined, translation_failed: undefined } : m));
+          ? { ...m, content: english, translating: false, translation: undefined, translation_failed: undefined,
+              translation_thoughts: translationThoughts } : m));   // none now: the old one goes
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Translation failed. Please try again.");
     } finally {
@@ -4249,7 +4261,7 @@ export default function App() {
       const line = g.response;
       setMessages((current) => placeGreeting(current, {
         role: "assistant", content: line, id: g.assistantId, is_greeting: true,
-        greeting_regenerable: true,
+        greeting_regenerable: true, ...thoughtFields(g),
       }));
       touchGate.arrive();
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
@@ -4892,6 +4904,9 @@ export default function App() {
               )}
               {message.role !== "user" && message.thoughts && showThoughts && !isEditing && (
                 <ThoughtsBar thoughts={message.thoughts} />
+              )}
+              {message.role !== "user" && message.translation_thoughts && showThoughts && !isEditing && (
+                <ThoughtsBar thoughts={message.translation_thoughts} part="translation" />
               )}
               {message.role !== "user" && message.doc_reads && !isEditing && (
                 <AttachmentReads text={message.doc_reads} recalled={message.recalled_attachments}
@@ -5853,12 +5868,12 @@ export default function App() {
                     </label>
                   </>
                 )}
-                {/* Shown in every mode, so old replies' thoughts can always be hidden. */}
+                {/* Shown in every mode (ChatGPT sends a reasoning summary too). */}
                 <div className="settings-toggle-row">
                       <div className="settings-toggle-text">
                         <div className="settings-label-line">
                           <span className="settings-label" id="show-thoughts-label">Show her thinking</span>
-                          <InfoIcon>Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.</InfoIcon>
+                          <InfoIcon>Shows what she was thinking under her messages, and how she worked out each translation. It is kept whenever Reasoning is on; this switch only shows or hides it. Local models show their full thinking; Google, ChatGPT and some cloud models send a summary, or just that she thought.</InfoIcon>
                         </div>
                         {showThoughts && !chatgptMode && reasoning &&
                           reasoning[builtinMode ? "replies_builtin" : "replies_custom"] === "off" && (

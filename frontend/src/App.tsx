@@ -1,5 +1,5 @@
-const version_name = "121626";
-const is_developer_build = false;
+const version_name = "121726";
+const is_developer_build = true;
 
 const build = is_developer_build ? "Developer Build" : "Release Build";
 
@@ -3233,12 +3233,23 @@ export default function App() {
   }
 
   // A press shorter than holdMinMs stays a tap. Longer presses commit on release.
-  function startTouchHold(spot: InteractionName) {
+  function startTouchHold(spot: InteractionName, detail?: "hair" | "forehead", side?: "left" | "right") {
     if (!canHold(spot) || touchMode === null) return;
     if (touchMode === "natural" && (displayedConvIdRef.current == null ||
         sessionsBusyRef.current || touchSettingBusy || ceremonyPendingRef.current)) return;
     touchPressInterrupt.current = interruptTouchSpeech(touchMode, loadingRef.current, characterRef.current)
       ? spot : null;
+    if (figureMode !== "classic") {
+      if (touchMode === "pre-recorded" && hasRecording(spot) && loadingRef.current) return;
+      const contact = makeTouchCue(spot, "hold_start", HOLD_MOTION);
+      if (spot === "head" && detail) {
+        contact.zone = detail;
+        contact.side = side;
+      }
+      touchHold.start(spot, () => pulseAvatar("touch", contact),
+        () => pulseAvatar("touch", { ...contact, phase: "hold_release" }));
+      return;
+    }
     touchHold.start(spot, () => {
       if (touchMode === "pre-recorded" && hasRecording(spot) && loadingRef.current) return;
       if (!touchBursts.canStartMotion(spot)) return;
@@ -3250,21 +3261,26 @@ export default function App() {
 
   function endTouchHold(spot: InteractionName, pointerLeft = false) {
     const held = touchHold.release(spot);
-    if (held !== undefined) handleInteraction(spot, Math.round(held), takeTouchPressInterrupt(spot));
-    else if (pointerLeft) takeTouchPressInterrupt(spot);
+    if (held !== undefined) {
+      handleInteraction(spot, Math.round(held), takeTouchPressInterrupt(spot), undefined, figureMode !== "classic");
+    } else if (pointerLeft) takeTouchPressInterrupt(spot);
   }
 
-  function cancelTouchHold(spot: InteractionName) {
+  function cancelTouchHold(spot?: InteractionName) {
     touchHold.cancel(spot);
-    takeTouchPressInterrupt(spot);
+    if (spot) takeTouchPressInterrupt(spot);
+    else touchPressInterrupt.current = null;
   }
 
-  function clickTouch(spot: InteractionName) {
-    if (!touchHold.consumeClick(spot)) handleInteraction(spot, undefined, takeTouchPressInterrupt(spot));
+  function clickTouch(spot: InteractionName, animated = false) {
+    if (!touchHold.consumeClick(spot)) {
+      handleInteraction(spot, undefined, takeTouchPressInterrupt(spot), undefined, animated);
+    }
   }
 
   function handleInteraction(
     pickedSpot: TouchSpot, holdMs?: number, pressInterrupted = false, menuMetadata?: TouchMenuMetadata,
+    animated = false,
   ) {
     const convId = displayedConvIdRef.current;
     const mode = touchMode;
@@ -3286,15 +3302,22 @@ export default function App() {
       : recorded && spot.endsWith("_shoulder")
       ? "PokeReaction" : menu ? menuItemForSpot(spot)?.motion : interactions[spot].motion;
     if (!motion) return;
-    if ((recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
-      const result = pulseAvatar("touch", { ...cue, motionGroup: motion });
-      if (result === "started") touchBursts.motionStarted(spot);
-      else if (result === "blocked" && menu) {
-        handleInteraction(generalTouchSpot(cue), holdMs, pressInterrupted);
-        return;
-      } else if (recorded && !motionOnly && !holdMs) return;
-    } else if (holdMs) {
-      pulseAvatar("touch", cue);
+    // Direct 04 presses already started and released their visual layer.
+    // Keyboard and menu picks have no pointer lifecycle. Keep a timed hold
+    // on the avatar only, retaining the original hold_ms for the chat.
+    if (!animated) {
+      const procedural = figureMode !== "classic" && cueRating(cue) === "general";
+      if (procedural || (recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
+        const visual = procedural && holdMs ? { ...cue, phase: "hold_start" as const, durationMs: holdMs } : cue;
+        const result = pulseAvatar("touch", { ...visual, motionGroup: motion });
+        if (result === "started") touchBursts.motionStarted(spot);
+        else if (result === "blocked" && menu) {
+          handleInteraction(generalTouchSpot(cue), holdMs, pressInterrupted);
+          return;
+        } else if (recorded && !motionOnly && !holdMs) return;
+      } else if (holdMs) {
+        pulseAvatar("touch", cue);
+      }
     }
     if (motionOnly) return;
 
@@ -4304,7 +4327,7 @@ export default function App() {
 
           <TouchViewport
             figureMode={figureMode}
-            onBoot={(side) => pulseAvatar("touch", { group: "touch", zone: "leg", kind: "tap", phase: "quick", side })}
+            onBoot={(side, phase) => pulseAvatar("touch", { group: "touch", zone: "leg", kind: "tap", phase, side })}
             disabled={touchesDisabled}
             feedback={touchFeedback}
             recorded={touchMode === "pre-recorded"}

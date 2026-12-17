@@ -38,6 +38,7 @@ try {
   await server.ssrLoadModule("/tests/touchAim.test.ts");
   await server.ssrLoadModule("/tests/touchMenu.test.ts");
   await server.ssrLoadModule("/tests/touchBursts.test.ts");
+  await server.ssrLoadModule("/tests/kurisu04Touch.test.ts");
   await server.ssrLoadModule("/tests/touchStream.test.ts");
   await server.ssrLoadModule("/tests/touchRecovery.test.ts");
   await server.ssrLoadModule("/tests/avatarDirector.test.ts");

@@ -3,6 +3,7 @@ import type { AvatarBackend, AvatarCapabilities, PulseResult, ResolvedCue, Resol
 import type { Rating } from "../avatar/contract";
 import { clamp, emotionDimensions } from "../avatar/emotionDims";
 import { KurisuController } from "../live2d/KurisuController";
+import { TouchResponse } from "./TouchResponse";
 import { appearance } from "./appearance";
 import { camera, type Mode } from "./view";
 
@@ -45,15 +46,6 @@ function motion(cue: ResolvedCue): string | undefined {
   switch (cue.group) {
     case "gesture": return gestures.get(cue.id);
     case "reaction": return cue.id === "legacy motion" ? legacy.get(cue.motionGroup ?? "") : reactions.get(cue.id);
-    case "touch":
-      if (cue.phase === "hold_release") return;
-      if (cue.zone === "head" || cue.zone === "hair") return "Pleased";
-      if (cue.zone === "cheek") return "wink";
-      if (cue.zone === "hand") return "hello";
-      if (cue.zone === "knee" || cue.zone === "leg") return "Brighten";
-      if (cue.zone === "arm") return "tilt";
-      if (cue.zone === "shoulder") return "notice";
-      return legacy.get(cue.motionGroup ?? "") ?? "nod";
     case "emotion":
       if (["flustered", "embarrassed", "bashful"].includes(cue.id)) return "Flustered";
       if (["laughing", "joyful", "amused"].includes(cue.id)) return "giggle";
@@ -72,6 +64,7 @@ function motion(cue: ResolvedCue): string | undefined {
 
 function supports(cue: ResolvedCue) {
   switch (cue.group) {
+    case "touch": return TouchResponse.supports(cue);
     case "speech": case "gaze": case "emotion": case "emotionDimensions": return true;
     case "physiology": return ["blush", "pupil size", "eyelid heaviness", "breath depth"].some(k => k in cue.signals);
     case "posture": return poses.has(cue.id);
@@ -95,6 +88,7 @@ function expressionFor(c: ResolvedState["channels"]): Face {
 }
 
 export class Kurisu04Backend implements AvatarBackend<Stage> {
+  private readonly touch = new TouchResponse();
   private controller?: KurisuController;
   private pending?: AbortController;
   private caps: AvatarCapabilities = { parameterIds: [], maxRating: "general", supports };
@@ -125,6 +119,10 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
         this.caps = { parameterIds: ids, maxRating: "general", supports };
       });
     controller.camera = camera[this.mode];
+    controller.afterPhysics = model => this.touch.apply(true, (id, value) => {
+      const i = this.indices.get(id);
+      if (i !== undefined) model.addParameterValueByIndex(i, value);
+    });
     this.controller = controller;
     try {
       const loaded = await Promise.all(faces.map(async name => {
@@ -155,7 +153,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     this.controller?.setLipSyncValue(voice?.speaking ? this.speechLevel ?? voice.level : 0);
     const level = state.preferences.liveliness;
     // The long weight shifts use the author's knee, boot and wrist curves.
-    if (level === "off" || voice?.speaking || this.controller?.motionPriority !== 1) {
+    if (this.touch.active || level === "off" || voice?.speaking || this.controller?.motionPriority !== 1) {
       this.postureTime = 0;
     } else if ((this.postureTime += dt) > (level === "lively" ? 11 : 31)) {
       this.postureTime = 0;
@@ -165,10 +163,13 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
 
   playReaction(cues: readonly ResolvedCue[], rating: Rating): PulseResult {
     if (rating !== "general") return "blocked";
-    const leg = cues.find(cue => cue.group === "touch" && cue.zone === "leg");
-    if (leg?.group === "touch" && leg.side) {
+    const contact = cues.find(cue => cue.group === "touch");
+    if (contact) {
+      if (!TouchResponse.supports(contact)) return "unsupported";
+      if (!this.controller || !this.indices.size) return "not-ready";
       this.postureTime = 0;
-      return this.controller?.playMotion("Posture", leg.side === "left" ? 1 : 3) ?? "not-ready";
+      this.touch.trigger(contact);
+      return "started";
     }
     const group = cues.map(motion).find(Boolean);
     if (!group) return "unsupported";
@@ -260,6 +261,13 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
         add("ParamBrow" + side + "Y", -0.056);
       }
     }
+    this.touch.advance(dt);
+    this.touch.apply(false, (id, value) => {
+      if (id === "ParamEyeLOpen" || id === "ParamEyeROpen") {
+        const i = this.indices.get(id);
+        if (i !== undefined) model.multiplyParameterValueByIndex(i, 1 - clamp(value), 1);
+      } else add(id, value);
+    });
     const shut = gaze?.target === "closed" || gaze?.eyeStyle?.startsWith("closed");
     const lids = shut ? 0 : (gaze?.eyeStyle === "narrowed" ? 0.65 : 1) * (1 - (signals?.["eyelid heaviness"] ?? 0) * 0.6);
     for (const id of ["ParamEyeLOpen", "ParamEyeROpen"]) {
@@ -278,6 +286,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   }
 
   reset(_epoch: number, reason: ResetReason) {
+    this.touch.reset();
     if (reason !== "scene") return;
     this.controller?.resetMotion();
     this.state = undefined;

@@ -9,6 +9,7 @@ import { nextDrawAt } from "./frameRate";
 export class KurisuController {
   private canvas: HTMLCanvasElement;
   private modelPath: string;
+  afterPhysics?: KurisuModel["afterPhysics"];
   // Height in viewport units, with a separate optical center for portrait crops.
   camera?: { zoom: number; offsetY: number };
 
@@ -66,6 +67,7 @@ export class KurisuController {
     );
 
     const model = new KurisuModel(gl);
+    model.afterPhysics = this.afterPhysics;
     this.model = model;
 
     try {

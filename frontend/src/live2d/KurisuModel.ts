@@ -31,6 +31,7 @@ export class KurisuModel extends CubismUserModel {
   private readonly motions = new MotionPlayer();
   private nativeRig = false;
   private wardrobe?: Wardrobe;
+  afterPhysics?: (model: CubismModel) => void;
   private readonly loading = new AbortController();
   private readonly textures: WebGLTexture[] = [];
   private readonly finalMatrix = new CubismMatrix44();
@@ -155,7 +156,11 @@ export class KurisuModel extends CubismUserModel {
     if (this.speaking && this.mouthOpenIndex >= 0 && this.mouthOpenIndex < model.getParameterCount()) {
       model.setParameterValueByIndex(this.mouthOpenIndex, this.lipSyncValue);
     }
-    if (this.nativeRig) this._physics.evaluate(model, deltaSeconds);
+    if (this.nativeRig) {
+      this._physics.evaluate(model, deltaSeconds);
+      // The native rig writes the loose hair and tie at full weight.
+      this.afterPhysics?.(model);
+    }
     model.update();
   }
 

@@ -9,6 +9,8 @@ import { nextDrawAt } from "./frameRate";
 export class KurisuController {
   private canvas: HTMLCanvasElement;
   private modelPath: string;
+  // Height in viewport units, with a separate optical center for portrait crops.
+  camera?: { zoom: number; offsetY: number };
 
   private gl: WebGLRenderingContext | null = null;
   private model: KurisuModel | null = null;
@@ -27,7 +29,7 @@ export class KurisuController {
     modelPath: string,
     private readonly beforeFrame: (dt: number) => void,
     private readonly overlay: ParameterOverlay,
-    private readonly onReady: (parameterIds: readonly string[]) => void,
+    private readonly onReady: (parameterIds: readonly string[], articulated: boolean) => void,
   ) {
     this.canvas = canvas;
     this.modelPath = modelPath;
@@ -76,7 +78,7 @@ export class KurisuController {
 
     if (this.destroyed) return;
     this.lastFrameTime = performance.now();
-    this.onReady(model.parameterIds());
+    this.onReady(model.parameterIds(), model.articulated);
     this.render();
   }
 
@@ -180,7 +182,10 @@ export class KurisuController {
 
     const characterScale = 1.5;
 
-    if (aspect > 1) {
+    if (this.camera) {
+      const zoom = this.camera.zoom * Math.min(1, aspect / 0.75);
+      matrix.scale(zoom / aspect, zoom);
+    } else if (aspect > 1) {
       matrix.scale(
         (1 / aspect) * characterScale,
         characterScale
@@ -194,7 +199,7 @@ export class KurisuController {
 
     matrix.translate(
       0,
-      -0.12
+      this.camera?.offsetY ?? -0.12
     );
 
     const viewport = this.viewport;
@@ -212,8 +217,8 @@ export class KurisuController {
       );
   };
 
-  playMotion(group: string): PlayMotionResult {
-    return this.destroyed ? "not-ready" : this.model?.playMotion(group) ?? "not-ready";
+  playMotion(group: string, index = 0): PlayMotionResult {
+    return this.destroyed ? "not-ready" : this.model?.playMotion(group, index) ?? "not-ready";
   }
 
   setSpeaking(speaking: boolean): void {

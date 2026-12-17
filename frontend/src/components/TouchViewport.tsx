@@ -4,7 +4,11 @@ import { canHold, interactions } from "../interactions";
 import type { InteractionName } from "../interactions";
 import { allowsNearestSpot, resolveTouchSpot, TOUCH_AIM_TUNABLES } from "../touchAim";
 
+import { spotPosition, type Mode } from "../kurisu04/view";
+
 type TouchViewportProps = {
+  figureMode?: Mode;
+  onBoot?: (side: "left" | "right") => void;
   children: ReactNode;
   disabled: boolean;
   feedback: boolean;
@@ -27,7 +31,7 @@ type AimedPress = {
 type Feedback = { id: number; spot: InteractionName; left: string; top: string };
 
 export function TouchViewport({
-  children, disabled, feedback, recorded, scope, onStart, onEnd, onCancel, onTap,
+  figureMode = "classic", onBoot, children, disabled, feedback, recorded, scope, onStart, onEnd, onCancel, onTap,
 }: TouchViewportProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const aimedPress = useRef<AimedPress | null>(null);
@@ -52,7 +56,7 @@ export function TouchViewport({
   }
 
   function startAimedPress(event: PointerEvent<HTMLDivElement>) {
-    if (disabled || !event.isPrimary || event.button !== 0 ||
+    if (figureMode !== "classic" || disabled || !event.isPrimary || event.button !== 0 ||
         !allowsNearestSpot(event.pointerType)) return;
     if (aimedPress.current?.scope === scope.current) return;
     // Exact buttons and the Live2D retry control keep their own handlers.
@@ -115,14 +119,27 @@ export function TouchViewport({
       }}
     >
       {children}
+      {figureMode === "full" && onBoot && (["right", "left"] as const).map(side => (
+        <button
+          key={side}
+          type="button"
+          aria-label={side === "left" ? "Lift left heel" : "Lift right heel"}
+          className="touch-button"
+          style={{ left: side === "left" ? "55%" : "45%", top: "90%", width: "8.5%", height: "14%" }}
+          disabled={disabled}
+          onClick={() => onBoot(side)}
+        />
+      ))}
       {(Object.keys(interactions) as InteractionName[]).map((spot) => {
         const interaction = interactions[spot];
+        const position = figureMode === "classic" ? interaction.position : spotPosition(figureMode, spot);
+        if (!position) return null;
         return (
           <button
             key={spot}
             type="button"
             className="touch-button"
-            style={interaction.position}
+            style={position}
             aria-label={interaction.label}
             disabled={disabled}
             onClick={() => onTap(spot)}

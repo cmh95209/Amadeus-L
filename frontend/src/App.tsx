@@ -10,6 +10,8 @@ import {
   replyStatusBeforeSend, SEND_TIMEOUT_MS, unansweredUserMessageId, waitForReply, withNotSentMessages,
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
+import { appearance, changeAppearance, observeAppearance } from "./kurisu04/appearance";
+import { MODE_KEY, readMode, type Mode } from "./kurisu04/view";
 import Live2DCharacter from "./components/Live2DCharacter";
 import { AdultContentDialog } from "./components/AdultContentDialog";
 import type { Cue, Liveliness } from "./avatar/contract";
@@ -722,6 +724,8 @@ export default function App() {
   const [shownCount, setShownCount] = useState(MESSAGE_WINDOW);
   const earlierScroll = useRef<{ height: number; top: number } | null>(null);
   const composerRef = useRef<ComposerBoxHandle>(null);
+  const [figureMode, setFigureMode] = useState(readMode);
+  const kurisuLook = useSyncExternalStore(observeAppearance, appearance, appearance);
   const characterRef = useRef<Live2DCharacterHandle>(null);
   const thinkingSource = useRef<AvatarSource | null>(null);
   useLayoutEffect(() => {
@@ -4293,6 +4297,8 @@ export default function App() {
           <div className="scanline" />
 
           <TouchViewport
+            figureMode={figureMode}
+            onBoot={(side) => pulseAvatar("touch", { group: "touch", zone: "leg", kind: "tap", phase: "quick", side })}
             disabled={touchesDisabled}
             feedback={touchFeedback}
             recorded={touchMode === "pre-recorded"}
@@ -4304,6 +4310,7 @@ export default function App() {
           >
             <Live2DCharacter
               ref={characterRef}
+              figureMode={figureMode}
               onSpeechError={setStatus}
               voicePlayback={voicePlayback}
               voiceVolume={voiceVolume}
@@ -6258,6 +6265,43 @@ export default function App() {
                     }}
                   />
                 </div>
+
+                <div className="settings-field">
+                  <label htmlFor="figure-mode">Character view</label>
+                  <select id="figure-mode" value={figureMode} onChange={event => {
+                    const view = event.target.value as Mode;
+                    setFigureMode(view);
+                    try { localStorage.setItem(MODE_KEY, view); } catch { /* session only */ }
+                  }}>
+                    <option value="full">Kurisu 04 · Full body</option>
+                    <option value="portrait">Kurisu 04 · Portrait</option>
+                    <option value="classic">Classic Live2D</option>
+                  </select>
+                  {figureMode !== "classic" && (
+                    <small>Kurisu 04 by @linaqruf_ × Astra · STEINS;GATE fan model</small>
+                  )}
+                </div>
+
+                {figureMode !== "classic" && (
+                  <>
+                    <div className="settings-field">
+                      <label htmlFor="kurisu-outfit">Outfit</label>
+                      <select id="kurisu-outfit" value={kurisuLook.outfit}
+                        onChange={event => changeAppearance({ outfit: event.target.value === "jacket" ? "jacket" : "coat" })}>
+                        <option value="coat">White lab coat</option>
+                        <option value="jacket">Brown jacket</option>
+                      </select>
+                    </div>
+                    <div className="settings-field">
+                      <label htmlFor="kurisu-finish">Expression and lighting</label>
+                      <select id="kurisu-finish" value={kurisuLook.finish}
+                        onChange={event => changeAppearance({ finish: event.target.value === "original" ? "original" : "reserved" })}>
+                        <option value="reserved">Reserved · Soft light</option>
+                        <option value="original">Original</option>
+                      </select>
+                    </div>
+                  </>
+                )}
 
                 <div className="settings-field">
                   <label htmlFor="avatar-liveliness">Avatar liveliness</label>

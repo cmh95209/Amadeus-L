@@ -4,11 +4,14 @@ import { CubismMatrix44 } from "@framework/math/cubismmatrix44";
 import { CubismUserModel } from "@framework/model/cubismusermodel";
 import type { CubismIdHandle } from "@framework/id/cubismid";
 import type { CubismModel } from "@framework/model/cubismmodel";
+import { Wardrobe } from "../kurisu04/Wardrobe";
 import { MotionPlayer } from "./MotionPlayer";
 import type { PlayMotionResult } from "./MotionPlayer";
 import { loadTexture } from "./textureLoader";
+import { KurisuMesh } from "./KurisuMesh";
+import type { PerformancePose } from "./PerformancePose";
 
-export type ParameterOverlay = (model: CubismModel, motionPriority: number, dt: number) => void;
+export type ParameterOverlay = (model: CubismModel, motionPriority: number, dt: number) => PerformancePose | void;
 
 export function findRealParameterIndex(model: CubismModel, id: CubismIdHandle): number {
   const count = model.getParameterCount();
@@ -26,6 +29,8 @@ export function realParameterIds(model: CubismModel): readonly string[] {
 export class KurisuModel extends CubismUserModel {
   private settings: CubismModelSettingJson | null = null;
   private readonly motions = new MotionPlayer();
+  private nativeRig = false;
+  private wardrobe?: Wardrobe;
   private readonly loading = new AbortController();
   private readonly textures: WebGLTexture[] = [];
   private readonly finalMatrix = new CubismMatrix44();
@@ -34,6 +39,10 @@ export class KurisuModel extends CubismUserModel {
   private speaking = false;
   private lipSyncValue = 0;
   private mouthOpenIndex = -1;
+  private mesh?: KurisuMesh;
+  private pose?: PerformancePose;
+
+  get articulated(): boolean { return !!this.mesh; }
 
   constructor(private readonly gl: WebGLRenderingContext) {
     super();
@@ -52,12 +61,21 @@ export class KurisuModel extends CubismUserModel {
     signal.throwIfAborted();
     this.loadModel(moc);
     if (!this.getModel()) throw new Error("Cubism could not create the model");
+    this.mesh = KurisuMesh.create(this.getModel());
     this.mouthOpenIndex = findRealParameterIndex(this.getModel(), CubismFramework.getIdManager().getId("ParamMouthOpenY"));
+    this.nativeRig = mocFile === "Kurisu04.moc3";
+    if (this.nativeRig) {
+      const physics = await this.fetchBuffer(directory + this.settings.getPhysicsFileName());
+      signal.throwIfAborted();
+      this.loadPhysics(physics, physics.byteLength);
+      this._physics.stabilization(this.getModel());
+    }
     // Seed the pose restored by the first animation frame.
     this.getModel().saveParameters();
 
     this.createRenderer(this.gl.canvas.width, this.gl.canvas.height);
     const renderer = this.getRenderer();
+    if (this.nativeRig) renderer.setClippingMaskBufferSize(1024);
     renderer.startUp(this.gl);
     for (let index = 0; index < this.settings.getTextureCount(); index++) {
       const file = this.settings.getTextureFileName(index);
@@ -72,6 +90,10 @@ export class KurisuModel extends CubismUserModel {
     }
     renderer.setIsPremultipliedAlpha(true);
 
+    if (this.nativeRig) {
+      this.getModel().update();
+      this.wardrobe = new Wardrobe(this.gl, renderer, this.getModel());
+    }
     await this.motions.load(this.settings, directory, signal);
     signal.throwIfAborted();
     this.ready = true;
@@ -83,8 +105,8 @@ export class KurisuModel extends CubismUserModel {
     return response.arrayBuffer();
   }
 
-  playMotion(group: string): PlayMotionResult {
-    return this.ready ? this.motions.playMotion(group) : "not-ready";
+  playMotion(group: string, index = 0): PlayMotionResult {
+    return this.ready ? this.motions.playMotion(group, index) : "not-ready";
   }
 
   setSpeaking(speaking: boolean): void {
@@ -126,12 +148,14 @@ export class KurisuModel extends CubismUserModel {
     const model = this.getModel();
     model.loadParameters();
     const priority = this.motions.update(model, deltaSeconds);
-    // Keep overlays and lip-sync out of the next motion frame.
-    model.saveParameters();
-    overlay?.(model, priority, deltaSeconds);
+    // The 04 idle only keys breath. Restore neutral between samples so a
+    // finished reaction never leaves residual head, hand or eyelid values.
+    if (!this.nativeRig) model.saveParameters();
+    this.pose = overlay?.(model, priority, deltaSeconds) || undefined;
     if (this.speaking && this.mouthOpenIndex >= 0 && this.mouthOpenIndex < model.getParameterCount()) {
       model.setParameterValueByIndex(this.mouthOpenIndex, this.lipSyncValue);
     }
+    if (this.nativeRig) this._physics.evaluate(model, deltaSeconds);
     model.update();
   }
 
@@ -141,10 +165,13 @@ export class KurisuModel extends CubismUserModel {
     finalMatrix.setMatrix(matrix.getArray());
     finalMatrix.multiplyByMatrix(this.getModelMatrix());
     const renderer = this.getRenderer();
+    this.wardrobe?.prepare();
     renderer.setMvpMatrix(finalMatrix);
     // WebGL uses null for the canvas framebuffer; the SDK declaration omits it.
     renderer.setRenderState(null!, viewport);
-    renderer.drawModel("/cubism-shaders/WebGL/");
+    const render = () => renderer.drawModel("/cubism-shaders/WebGL/");
+    if (this.mesh) this.mesh.draw(this.pose, render);
+    else render();
   }
 
   override release(): void {
@@ -153,7 +180,10 @@ export class KurisuModel extends CubismUserModel {
     this.ready = false;
     this.speaking = false;
     this.lipSyncValue = 0;
+    this.mesh = this.pose = undefined;
     this.loading.abort();
+    this.wardrobe?.release();
+    this.wardrobe = undefined;
     this.motions.release();
     super.release();
     for (const texture of this.textures) this.gl.deleteTexture(texture);

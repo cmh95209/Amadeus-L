@@ -1001,6 +1001,7 @@ class RawAnswerTests(_GoogleHome):
 
 import api as _api  # noqa: E402
 import test_greeting as tg  # noqa: E402
+from fake_models import GreetingLLM  # noqa: E402
 import touch_reactions  # noqa: E402
 import voice_gate  # noqa: E402
 
@@ -1085,7 +1086,7 @@ class GreetingThoughtsTests(_Saved):
     """generate_greeting keeps only the shipped line's thoughts."""
 
     def greet(self, script=(), said=("first",), verdicts=None):
-        fake = tg._FakeLLM(script=list(script))
+        fake = GreetingLLM(script=list(script))
         said = list(said)
         verdicts = list(verdicts or ())
 

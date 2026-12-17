@@ -2947,8 +2947,10 @@ def _unpark_links(text: str, parked) -> str:
     return text
 
 
-def _translate_sections(client, text, render, *, timeout=None, background=False):
-    """Keep a complete source. Split only at the receiving model's limits."""
+def _translate_sections(client, text, render, *, timeout=None, background=False, replies=None):
+    """Keep a complete source. Split only at the receiving model's limits.
+    replies: a list that receives (reply, seconds) for each piece (her
+    "Translation reasoning", thoughts.py)."""
     client, budget = helper_budget.short_call(client)
     core, options = context_window._binding(client)
     output = context_window.reply_allowance(core, options)
@@ -2960,12 +2962,15 @@ def _translate_sections(client, text, render, *, timeout=None, background=False)
         messages = render(part)
         if not budget.fits(messages):
             raise context_window.PromptTooLarge()
+        started = time.monotonic()
         if background:
             reply = client.invoke(messages)
         elif timeout is None:
             reply = _invoke_reply_model(client, messages)
         else:
             reply = _invoke_reply_model(client, messages, single_request=timeout)
+        if replies is not None:
+            replies.append((reply, time.monotonic() - started))
         reason = (getattr(reply, "response_metadata", None) or {}).get("finish_reason")
         if reason in ("length", "max_tokens"):
             raise ValueError("Translation stopped before the complete source was covered")
@@ -3674,12 +3679,14 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     reports_before = context_window.reply_reports_mark()
     started = time.monotonic()
     try:
-        reply = _invoke_reply_model(client, wire, abort_check=abort_check)
+        with thoughts.reply_call(her_reply) as call:
+            reply = _invoke_reply_model(client, wire, abort_check=abort_check)
     except Exception as exc:
         if context_window.learns_from_replies(encoding):
             context_window.reset_on_context_error(core, exc)
         raise
     owner.last_model_elapsed_s = time.monotonic() - started
+    thoughts.add(call, reply, owner.last_model_elapsed_s)
     if context_window.learns_from_replies(encoding):
         context_window.learn_from_reports(core, wire, options.get("tools") or options.get("response_format"),
                                           reports_before)
@@ -5578,9 +5585,14 @@ def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
         source = messages
         if guard is _tense_net and getattr(owner, "last_results", ()):
             source = [*messages, *owner.last_results]
+        point = thoughts.mark()
         corrected = guard(pack, llm, source)
-        if owner is not None and corrected is pack:
-            _restore_prompt_result(owner, previous_prompt)
+        if corrected is pack:
+            thoughts.rollback(point)   # a rewrite that was not used
+            if owner is not None:
+                _restore_prompt_result(owner, previous_prompt)
+        elif guard in _REPLACING_GUARDS:
+            thoughts.cut(thoughts.START, point)   # a new answer replaced the first one
         pack = corrected
         if guard is _weather_retry:
             pack = _made_up_weather_net(pack, messages)
@@ -7728,6 +7740,8 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         static_line = getattr(p, "_static_line", False)
         p = _finalize(p, llm)
         final = _web_off_honesty_net(p) if not web_on else p
+        if final is not p:
+            thoughts.discard()   # the honest line shown is not the model's
         final._static_line = static_line or final is not p
         return _with_prompt_ids(final, messages)
 
@@ -7969,6 +7983,8 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
         spoken = AmadeusPack(assistant_reply_JPS=_ensure_japanese_jps(jps, llm),
                              assistant_reply_ENG="")
         pack = _web_off_honesty_net(spoken)
+        if pack is not spoken:
+            thoughts.discard()   # the honest line spoken is not the model's
         final = AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG="")
         final._static_line = pack is not spoken
         return _with_prompt_ids(final, messages)
@@ -8534,9 +8550,10 @@ def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> s
         if line and line.strip():
             lines.append(line.strip()[:300])
     lines.append("Japanese line she spoke:")
+    pieces = []   # her "Translation reasoning" (thoughts.py), kept for a used translation only
     with call_log.tag("translation"):
         content = _translate_sections(llm, (jps or "").strip(), lambda part: [
-            {"role": "user", "content": "\n".join([*lines, part, f"{name} line:"])}])
+            {"role": "user", "content": "\n".join([*lines, part, f"{name} line:"])}], replies=pieces)
     en = _strip_thinking(content).strip().strip(chr(34)).strip()
     if not en:
         print(f"[Amadeus] Voice-first: English backfill unusable (empty) - raw: {content[:120]!r}")
@@ -8557,7 +8574,8 @@ def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> s
     if _is_verbatim_echo(en, (jps or "").strip()):
         print(f"[Amadeus] Voice-first: English backfill unusable (echoed the Japanese line) - raw: {en[:120]!r}")
         return ""
-    thoughts.add_translation(reply, translate_seconds)   # "Translation reasoning" (a used translation only)
+    for reply, seconds in pieces:
+        thoughts.add_translation(reply, seconds)
     return en
 
 
@@ -8730,6 +8748,11 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
             store.delete_message(user_id)
         raise
     try:
+        # Her display line is written later (_backfill_english), which saves its
+        # own thoughts; a translation already made here is kept too.
+        turn_thoughts, turn_translation = thoughts.take_all()
+        _save_thoughts(assistant_id, turn_thoughts, turn_translation, job="reply",
+                       reasoning=_reasoning_level("replies"))
         store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
         # CharacterMemory: mirror the line she actually spoke (same rule as the
         # single-call path: the Japanese line when present).

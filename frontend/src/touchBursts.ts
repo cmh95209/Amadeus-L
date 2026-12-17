@@ -41,23 +41,29 @@ const clock: Clock = {
 
 /** A hold is committed by release or pointer leave. Cancellation discards it. */
 export class TouchHold {
-  private active?: { spot: InteractionName; start: number; timer: Timer };
+  private active?: { spot: InteractionName; start: number; timer?: Timer; finish?: () => void };
   private suppress?: InteractionName;
 
   constructor(private readonly time: Clock = clock) {}
 
-  start(spot: InteractionName, motion: () => void) {
+  // A live pose starts on contact and must end even on cancellation.
+  // Classic clips keep their original delayed start.
+  start(spot: InteractionName, motion: () => void, finish?: () => void) {
     this.cancel();
     this.active = {
       spot, start: this.time.now(),
-      timer: this.time.set(motion, TOUCH_TUNABLES.holdMinMs),
+      timer: finish ? undefined : this.time.set(motion, TOUCH_TUNABLES.holdMinMs),
+      finish,
     };
+    if (finish) motion();
   }
 
   cancel(spot?: InteractionName) {
     if (this.active && (spot === undefined || this.active.spot === spot)) {
-      this.time.clear(this.active.timer);
+      const { timer, finish } = this.active;
       this.active = undefined;
+      if (timer !== undefined) this.time.clear(timer);
+      finish?.();
     }
     if (spot === undefined || this.suppress === spot) this.suppress = undefined;
   }

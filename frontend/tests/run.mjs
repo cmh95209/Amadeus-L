@@ -38,6 +38,7 @@ try {
     "touchAim.test.ts",
     "touchMenu.test.ts",
     "touchBursts.test.ts",
+    "kurisu04Touch.test.ts",
     "touchStream.test.ts",
     "touchRecovery.test.ts",
     "avatarDirector.test.ts",

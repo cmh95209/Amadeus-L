@@ -40,7 +40,7 @@
 #     --simulate-cuda X.Y       pretend nvidia-smi reports CUDA version X.Y
 #     --simulate-cc X.Y         pretend the card's generation (compute
 #                               capability, e.g. 7.5 or 12.0)
-#     --simulate-ram-gb N       pretend this PC has N GB of memory
+#     --simulate-ram-gb N       pretend this PC has N GB of memory (-1 for unknown)
 #     --hardware-check-only [--json]   only show which model this PC gets
 #     --skip-llm-download       all screens, but no model downloads
 #     --llm-screens-only        ONLY the model screens + its settings file
@@ -343,6 +343,7 @@ if grep -qi microsoft /proc/version 2>/dev/null; then IS_WSL=1; fi
 # the user's Amadeus folder), plus the test options (see the top).
 INSTALL_DIR=""
 SIM_RAM_GB=-1
+SIM_RAM_SET=0
 SIM_GPU=""
 SIM_VRAM_GB=-1
 SIM_DRIVER=""
@@ -358,7 +359,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --branch)          BRANCH="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
         --source)          SOURCE_DIR="${2:?Missing --source directory}"; shift 2 ;;
-        --simulate-ram-gb) SIM_RAM_GB="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
+        --simulate-ram-gb) SIM_RAM_SET=1; SIM_RAM_GB="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
         --simulate-gpu)    SIM_GPU="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
         --simulate-vram-gb) SIM_VRAM_GB="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
         --simulate-driver) SIM_DRIVER="${2:-}"; shift; [ $# -gt 0 ] && shift ;;
@@ -794,8 +795,13 @@ hardware_check() {
     if [ -n "$SIM_DRIVER" ]; then HW_SIMULATED=1; CARD_DRIVER="$SIM_DRIVER"; fi
     if [ -n "$SIM_CUDA" ]; then HW_SIMULATED=1; CARD_CUDA="$SIM_CUDA"; fi
     if [ -n "$SIM_CC" ]; then HW_SIMULATED=1; CARD_CAP="$SIM_CC"; fi
-    HW_RAM_GB="$(detect_ram_gb)"
-    if [ "$SIM_RAM_GB" -ge 0 ] 2>/dev/null; then HW_SIMULATED=1; HW_RAM_GB="$SIM_RAM_GB"; fi
+    # An explicit -1 simulates unknown RAM. Only probe this PC if the option was omitted.
+    if [ "$SIM_RAM_SET" = 1 ]; then
+        HW_SIMULATED=1
+        HW_RAM_GB="$SIM_RAM_GB"
+    else
+        HW_RAM_GB="$(detect_ram_gb)"
+    fi
     HW_DISK_GB="$(free_disk_gb "$INSTALL_DIR")"
     pc_choose "$CARD_VENDOR" "$CARD_VRAM_GB" "$HW_RAM_GB" "$CARD_DRIVER" "$HW_X64" "${CARD_CUDA:-}" "${CARD_CAP:-}"
     HW_DL_GB=0
@@ -3676,7 +3682,7 @@ mkdir -p "$INSTALL_DIR"
 if [ "$LLM_SCREENS_ONLY" = 1 ]; then : >"$INSTALL_LOG"; fi
 printf '%s\n' "Install started at $(date '+%Y-%m-%d %H:%M:%S')" "Install folder: $INSTALL_DIR" >>"$INSTALL_LOG"
 
-if [ "$BRANCH" != "main" ] || [ "$SIM_RAM_GB" != "-1" ] || [ -n "$SIM_GPU" ] || [ "$SIM_VRAM_GB" != "-1" ] \
+if [ "$BRANCH" != "main" ] || [ "$SIM_RAM_SET" = 1 ] || [ -n "$SIM_GPU" ] || [ "$SIM_VRAM_GB" != "-1" ] \
         || [ -n "$SIM_DRIVER" ] || [ -n "$SIM_CUDA" ] || [ -n "$SIM_CC" ] || [ "$SKIP_LLM_DOWNLOAD" = 1 ]; then
     log "TEST OPTIONS in use:"
     if [ "$BRANCH" != "main" ]; then log "  branch            : $BRANCH"; fi
@@ -3685,7 +3691,7 @@ if [ "$BRANCH" != "main" ] || [ "$SIM_RAM_GB" != "-1" ] || [ -n "$SIM_GPU" ] || 
     if [ -n "$SIM_DRIVER" ]; then log "  pretend driver    : $SIM_DRIVER"; fi
     if [ -n "$SIM_CUDA" ]; then log "  pretend CUDA      : $SIM_CUDA"; fi
     if [ -n "$SIM_CC" ]; then log "  pretend generation: $SIM_CC"; fi
-    if [ "$SIM_RAM_GB" != "-1" ]; then log "  pretend memory    : $SIM_RAM_GB GB"; fi
+    if [ "$SIM_RAM_SET" = 1 ]; then log "  pretend memory    : $SIM_RAM_GB GB"; fi
     if [ "$SKIP_LLM_DOWNLOAD" = 1 ]; then log "  no local-model downloads (screens + settings file only)"; fi
 fi
 if [ "$(uname -s)" != "Linux" ] && [ "$LLM_SCREENS_ONLY" != 1 ]; then

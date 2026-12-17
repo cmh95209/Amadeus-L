@@ -73,7 +73,8 @@ export class MotionPlayer {
     const motion = this.motions.get(group)?.[index];
     if (!motion) return "missing";
     const baseline = group === this.idleGroup || group === this.talkGroup;
-    const priority = baseline ? 1 : 2;
+    // A long standing weight shift can always yield to a greeting or a tap.
+    const priority = baseline || group === "Posture" ? 1 : 2;
     if (this.manager.getCurrentPriority() > 1) return "busy";
     this.manager.startMotionPriority(motion, false, priority);
     return "started";
@@ -84,7 +85,7 @@ export class MotionPlayer {
     this.speaking = speaking;
     if (!this.ready || this.released) return;
 
-    if (this.manager.getCurrentPriority() <= 1) this.startBaseline();
+    if (this.motions.has(this.talkGroup) && this.manager.getCurrentPriority() <= 1) this.startBaseline();
   }
 
   get priority(): number {

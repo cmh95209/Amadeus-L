@@ -760,6 +760,12 @@ def reset_unsupported_models() -> None:
         _native_reply_refused.clear()
 
 
+def reset_native_reply_refusals() -> None:
+    """A new connection or model (llm.reset_llm): try Google's own route again."""
+    with _lock:
+        _native_reply_refused.clear()
+
+
 def _is_unsupported_error(status_code: int, body_text: str) -> bool:
     if status_code not in (400, 404, 422, 501):
         return False
@@ -1225,7 +1231,7 @@ def _tool_round_in_flight(payload: dict) -> bool:
 
 
 def _native_reply_skipped(endpoint: "EndpointInfo") -> bool:
-    key = (endpoint.kind, endpoint.short_model)
+    key = endpoint.identity
     with _lock:
         until = _native_reply_refused.get(key)
         if until is None:
@@ -1238,22 +1244,37 @@ def _native_reply_skipped(endpoint: "EndpointInfo") -> bool:
 
 # A refusal that says the MODEL can't take the native route (not that this
 # one request was bad - a picture, a long prompt): only those are remembered.
-_NATIVE_REFUSAL_HINTS = ("not supported", "unsupported", "does not support", "not found",
+# A request carrying a picture, video, sound or file is never remembered: its
+# error is usually about that attachment ("Unsupported MIME type").
+_NATIVE_REFUSAL_HINTS = ("not supported", "unsupported", "does not support",
                          "unknown name", "thinking", "is not available")
+_NATIVE_REFUSAL_MEDIA_WORDS = ("mime", "image", "video", "audio", "file", "media")
 
 
-def _native_refusal_lasts(status_code: int, body_text: str) -> bool:
+def _native_refusal_lasts(status_code: int, body_text: str, has_media: bool = False) -> bool:
+    if has_media:
+        return False
     if status_code == 404:
         return True
     if status_code not in (400, 422, 501):
         return False
     lower = (body_text or "").lower()
+    if any(word in lower for word in _NATIVE_REFUSAL_MEDIA_WORDS):
+        return False
     return any(hint in lower for hint in _NATIVE_REFUSAL_HINTS)
+
+
+def _contents_have_media(contents) -> bool:
+    for content in contents or ():
+        for part in (content or {}).get("parts") or ():
+            if isinstance(part, dict) and ("inlineData" in part or "fileData" in part):
+                return True
+    return False
 
 
 def _note_native_reply_refused(endpoint: "EndpointInfo") -> None:
     with _lock:
-        _native_reply_refused[(endpoint.kind, endpoint.short_model)] = (
+        _native_reply_refused[endpoint.identity] = (
             time.monotonic() + NATIVE_REPLY_REFUSAL_COOLDOWN_S)
 
 
@@ -1278,6 +1299,8 @@ def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResu
     if _tool_round_in_flight(prep["payload"]) or prep["payload"].get("response_format"):
         return None
     endpoint: EndpointInfo = prep["endpoint"]
+    if not endpoint.short_model.lower().startswith("gemini"):
+        return None   # other makers' models hosted by Google: no native route
     if _native_reply_skipped(endpoint):
         return None
 
@@ -1339,7 +1362,8 @@ def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResu
         raise GeminiHttpError(resp.status_code, (resp.text or "")[:300], response=resp)
 
     if resp.status_code != 200:
-        if _native_refusal_lasts(resp.status_code, resp.text or ""):
+        if _native_refusal_lasts(resp.status_code, resp.text or "",
+                                 _contents_have_media(prep["merged_contents"])):
             # The model refuses this route: today's route for a while, so
             # each reply does not pay for a failing try first.
             _note_native_reply_refused(endpoint)

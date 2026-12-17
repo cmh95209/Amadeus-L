@@ -2868,9 +2868,10 @@ def _forced_without_reasoning(bound_llm, convo):
     except Exception as exc:
         print("[Amadeus] The thinking-off retry failed; keeping her plain text:",
               type(exc).__name__)
+        thoughts.rollback(plain_point)
         return reply
     if getattr(forced, "tool_calls", None):
-        thoughts.rollback(point)        # the plain-text answer was not used
+        thoughts.cut(point, plain_point)   # the plain-text answer was not used
         return forced
     thoughts.rollback(plain_point)      # the forced retry was not used
     return reply
@@ -4386,6 +4387,7 @@ def _claims_lookup(pack: "AmadeusPack") -> bool:
 
 
 def _honest_no_lookup_pack() -> "AmadeusPack":
+    thoughts.discard()   # the honest line shown is not the model's
     return AmadeusPack(
         assistant_reply_JPS=("ごめんなさい、今のは実際に調べた答えじゃなかったわ。"
                              "何を調べてほしいか言ってくれたら、ちゃんと検索するから。"),
@@ -4541,6 +4543,9 @@ def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
             print("[Amadeus] Web loop: search turn could not be completed - honest fallback:", repr(exc))
             return _honest_search_failure_pack(cause=exc)
     owner = context_window.prompt_owner(messages)
+    # Her thoughts (thoughts.py): these guards answer anew, so the line shown
+    # keeps only the new answer's thoughts; _tense_net only touches up a line.
+    _REPLACING_GUARDS = (_web_on_false_refusal_net, _weather_retry, _pretend_lookup_net)
     for guard in (_web_on_false_refusal_net, _weather_retry, _pretend_lookup_net, _tense_net):
         reply_jobs.check_cancelled()
         previous_history = owner.last_history if owner is not None else None
@@ -4550,6 +4555,8 @@ def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
             thoughts.rollback(point)   # a rewrite that was not used
             if owner is not None:
                 owner.last_history = previous_history
+        elif guard in _REPLACING_GUARDS:
+            thoughts.cut((0, 0.0), point)   # a new answer replaced the first one
         pack = corrected
         if guard is _weather_retry:
             pack = _made_up_weather_net(pack, messages)
@@ -4625,6 +4632,7 @@ def _made_up_weather_net(pack: "AmadeusPack", messages) -> "AmadeusPack":
     if not _made_up_weather(pack, messages):
         return pack
     print("[Amadeus] Web ON: weather figures with no lookup this turn - honest line.")
+    thoughts.discard()   # the honest line shown is not the model's
     return AmadeusPack(
         assistant_reply_JPS=("ごめんなさい、今は天気をちゃんと調べられていなかったの。"
                              "適当な数字は言いたくないわ。どこの天気か、街の名前を入れて"
@@ -5435,6 +5443,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         return _plain_web_pack(llm, convo, initial_reply=initial_reply)
 
     final_llm = llm.bind_tools([pack_tool], tool_choice="required")
+    final_point = thoughts.mark()   # a final call that is asked again keeps no thoughts
     if _append_only_server():
         # NInfer reads the tool list at the very start of the prompt: the
         # same list as the search step lets this call reuse that request
@@ -5445,6 +5454,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         if calls and calls[0].get("name") != "AmadeusPack":
             print("[Amadeus] Web loop: final step called", calls[0].get("name"),
                   "- asking again with only AmadeusPack.")
+            thoughts.rollback(final_point)
             reply = _invoke_forced(final_llm, convo)
     else:
         reply = _invoke_forced(final_llm, convo)
@@ -5470,6 +5480,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         else:
             print("[Amadeus] Web loop: final answer was empty - one bounded "
                   "retry.")
+        thoughts.rollback(final_point)
         try:
             reply = _invoke_forced(final_llm, convo)
             calls = getattr(reply, "tool_calls", None) or []
@@ -5519,6 +5530,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
         if len(candidate) < 40 or _repetition_cut(candidate) is not None:
             print("[Amadeus] Web loop: no clean text before the loop - one "
                   "bounded retry of the final call.")
+            thoughts.rollback(final_point)
             try:
                 reply2 = _invoke_forced(final_llm, convo)
                 calls2 = getattr(reply2, "tool_calls", None) or []
@@ -7180,8 +7192,9 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
                 attachments.release(user_id)
             store.delete_message(user_id)
         raise
+    turn_thoughts = thoughts.take()   # first: the reply is over even if a save below fails
     store.set_message_sources(assistant_id, take_turn_sources())
-    store.set_message_thoughts(assistant_id, thoughts.take())
+    store.set_message_thoughts(assistant_id, turn_thoughts)
     store.set_message_doc_reads(assistant_id, *attachments.take_turn_read_details())
     # CharacterMemory: mirror the line she actually spoke (prompt-history
     # rule: the japanese column when present, else the display text).
@@ -7657,12 +7670,13 @@ def regenerateReply(conversation_id=None):
         raise
     finally:
         _turn.skip_lookup_turn = None
+    turn_thoughts = thoughts.take()   # first: the reply is over even if a save below fails
     new_id = store.append_message(
         "assistant", pack.assistant_reply_ENG, japanese=pack.assistant_reply_JPS,
         created_at=stamp, conversation_id=conv, reply_to=answering_id
     )
     store.set_message_sources(new_id, take_turn_sources())
-    store.set_message_thoughts(new_id, thoughts.take())
+    store.set_message_thoughts(new_id, turn_thoughts)
     store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
     return pack, new_id
 

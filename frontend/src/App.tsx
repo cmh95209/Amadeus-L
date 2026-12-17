@@ -1485,9 +1485,9 @@ export default function App() {
     return () => { cancelled = true; };
   }, [settingsOpen]);
 
-  // Show her thinking: read at start and each time Settings opens.
+  // Show her thinking: read each time Settings opens (initialize() reads it at start).
   useEffect(() => {
-    refreshShowThoughts();
+    if (settingsOpen) refreshShowThoughts();
   }, [settingsOpen]);
 
   async function toggleCrossTab(key: "catch_up" | "search") {
@@ -3253,9 +3253,11 @@ export default function App() {
     setShowThoughtsBusy(true);
     try {
       const on = await setShowThoughts(next);
+      ++showThoughtsSeq.current;   // nor does one sent while the change was on its way
       setShowThoughtsState(on);
       if (on) await mergeShownThoughts();
     } catch (error) {
+      ++showThoughtsSeq.current;
       setShowThoughtsState(!next);
       setStatus(error instanceof Error ? error.message : "Could not change Show her thinking");
     } finally {

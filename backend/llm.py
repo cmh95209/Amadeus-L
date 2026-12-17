@@ -938,7 +938,8 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         # cloud "usage") to the stopwatch. Never lets a failure through.
         timing.note_server_report(response)
         result = super()._create_chat_result(response, generation_info)
-        _keep_reasoning_text(response, result, base_url=str(self.openai_api_base or ""))
+        _keep_reasoning_text(response, result, base_url=str(self.openai_api_base or ""),
+                             model=str(getattr(self, "model_name", "") or ""))
         _log_vertex_tier(self, response, generation_info, result)
         for gen in result.generations:
             message = getattr(gen, "message", None)
@@ -1149,12 +1150,12 @@ FULL_REASONING_MODEL_MARKERS = ("gpt-oss", "gemma")
 
 def _summary_only_model(base_url: str, model: str) -> bool:
     model = (model or "").lower()
-    return ("openrouter.ai" in (base_url or "")
+    return ("openrouter.ai" in (base_url or "").lower()
             and model.startswith(SUMMARY_REASONING_MODEL_PREFIXES)
             and not any(marker in model for marker in FULL_REASONING_MODEL_MARKERS))
 
 
-def _keep_reasoning_text(response, result, base_url: str = "") -> None:
+def _keep_reasoning_text(response, result, base_url: str = "", model: str = "") -> None:
     """langchain-openai drops the reasoning text some servers send next to
     the reply (OpenRouter "reasoning" / "reasoning_details", llama.cpp and
     DeepSeek "reasoning_content"). Keep it on the message
@@ -1183,7 +1184,7 @@ def _keep_reasoning_text(response, result, base_url: str = "") -> None:
                 # and some model families only ever send one; everything else
                 # here is the model's own raw thinking.
                 summary = (any(item.get("type") == "reasoning.summary" for item in details)
-                           or _summary_only_model(base_url, str(data.get("model") or "")))
+                           or _summary_only_model(base_url, str(data.get("model") or model or "")))
                 message.additional_kwargs["reasoning_kind"] = "summary" if summary else "full"
     except Exception:
         pass
@@ -1195,6 +1196,9 @@ _RESET_HOOKS = []
 def register_reset_hook(fn) -> None:
     if fn not in _RESET_HOOKS:
         _RESET_HOOKS.append(fn)
+
+
+register_reset_hook(gemini_cache.reset_native_reply_refusals)
 
 
 def reset_llm():

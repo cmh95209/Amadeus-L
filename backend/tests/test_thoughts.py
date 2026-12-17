@@ -300,7 +300,8 @@ class ReplyCallTests(_Home):
     def test_honest_lines_keep_no_thoughts(self):
         self.switch(True)
         for honest in (lambda: chat._honest_plain_failure_pack("repetition loop"),
-                       lambda: chat._honest_search_failure_pack(detail="empty")):
+                       lambda: chat._honest_search_failure_pack(detail="empty"),
+                       chat._honest_no_lookup_pack):
             thoughts.begin()
             _add(_answer("a bad attempt", tokens=4), 1.0)
             honest()
@@ -323,6 +324,43 @@ class ReplyCallTests(_Home):
              patch.object(chat, "FORCED_FORM_WITH_REASONING", "thinking_first"):
             self.assertIs(chat._forced_without_reasoning(bound, []), tool_reply)
         self.assertIsNone(thoughts.take())                  # the plain answer was not used
+
+    def test_cut_keeps_what_came_before_and_after(self):
+        self.switch(True)
+        thoughts.begin()
+        _add(_answer("first"), 1.0)
+        start = thoughts.mark()
+        _add(_answer("middle"), 2.0)
+        end = thoughts.mark()
+        _add(_answer("last"), 4.0)
+        thoughts.cut(start, end)
+        kept = thoughts.take()
+        self.assertIn("first", kept["text"])
+        self.assertIn("last", kept["text"])
+        self.assertNotIn("middle", kept["text"])
+        self.assertAlmostEqual(kept["seconds"], 5.0)
+
+    def test_a_used_forced_retry_keeps_its_own_thoughts(self):
+        self.switch(True)
+        forced = _answer("the forced call's own thinking")
+        forced.tool_calls = [{"name": "AmadeusPack", "args": {}, "id": "c"}]
+        answers = iter([_answer("plain attempt thinking"), forced])
+
+        def prompt(*_a, **_k):
+            message = next(answers)
+            _add(message, 2.0)
+            return message
+
+        bound = SimpleNamespace(bind=lambda **_k: bound)
+        thoughts.begin()
+        with patch.object(chat, "_invoke_prompt", side_effect=prompt), \
+             patch.object(chat, "_without_thinking", return_value=bound), \
+             patch.object(chat, "FORCED_FORM_WITH_REASONING", "thinking_first"):
+            self.assertIs(chat._forced_without_reasoning(bound, []), forced)
+        kept = thoughts.take()
+        self.assertIn("the forced call's own thinking", kept["text"])
+        self.assertNotIn("plain attempt", kept["text"])
+        self.assertAlmostEqual(kept["seconds"], 2.0)
 
     def test_plain_reply_drops_an_unusable_attempt(self):
         self.switch(True)
@@ -415,6 +453,11 @@ class KeepReasoningTests(unittest.TestCase):
                 {"message": {"content": "x", "reasoning": "thinking"}}]}, result, base_url=base)
             self.assertEqual(result.generations[0].message.additional_kwargs["reasoning_kind"], kind,
                              (base, model))
+        # no model name in the answer: the app's own model name decides
+        result = SimpleNamespace(generations=[SimpleNamespace(message=AIMessage(content="x"))])
+        llm._keep_reasoning_text({"choices": [{"message": {"content": "x", "reasoning": "thinking"}}]},
+                                 result, base_url=openrouter, model="anthropic/claude-x")
+        self.assertEqual(result.generations[0].message.additional_kwargs["reasoning_kind"], "summary")
 
 
 class StorageTests(_Home):
@@ -665,8 +708,37 @@ class NativeReplyTests(_GoogleHome):
         self.assertIsNone(self.call({"messages": USER}))      # skipped: no further request
         self.assertEqual(len(self.posts), 2)
         gemini_cache.reset_unsupported_models()
+        # an attachment's error is never the model's refusal, whatever it says
+        self.answers.append(tgc._fake_response(400, {"error": {"message": "Unsupported MIME type: image/heic"}}))
+        self.assertIsNone(self.call({"messages": USER}))
+        self.assertFalse(gemini_cache._native_refusal_lasts(400, "Unknown name thinkingLevel", has_media=True))
+        self.assertTrue(gemini_cache._contents_have_media(
+            [{"role": "user", "parts": [{"text": "x"}, {"inlineData": {"mimeType": "image/png", "data": ""}}]}]))
+        self.assertFalse(gemini_cache._contents_have_media([{"role": "user", "parts": [{"text": "x"}]}]))
+        self.answers.append(tgc._fake_response(200, NATIVE_ANSWER))
+        self.assertIsNotNone(self.call({"messages": USER}))   # not remembered: tried again
         self.answers.append(tgc._fake_response(200, NATIVE_ANSWER))
         self.assertIsNotNone(self.call({"messages": USER}))
+
+    def test_a_new_connection_forgets_refusals(self):
+        self.answers.append(tgc._fake_response(404, {"error": {"message": "model not found"}}))
+        self.assertIsNone(self.call({"messages": USER}))
+        self.assertIsNone(self.call({"messages": USER}))      # remembered
+        self.assertEqual(len(self.posts), 1)
+        llm.reset_llm()
+        self.answers.append(tgc._fake_response(200, NATIVE_ANSWER))
+        self.assertIsNotNone(self.call({"messages": USER}))
+
+    def test_other_makers_models_on_vertex_keep_the_old_route(self):
+        client = tgc._fake_client(base_url=VERTEX, model="meta/llama-5-maverick",
+                                  extra_body={}, payload={"messages": USER})
+        thoughts.begin()
+        try:
+            with thoughts.reply_call(True), call_log.tag("reply"):
+                self.assertIsNone(gemini_cache.try_generate_native_reply(client, [], timeout=60))
+        finally:
+            thoughts.end()
+        self.assertEqual(self.posts, [])
 
     def test_busy_raises_for_cloud_retry(self):
         self.answers.append(tgc._fake_response(429, {"error": {"message": "exhausted"}}))

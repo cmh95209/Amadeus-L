@@ -214,6 +214,21 @@ def rollback(point) -> None:
         pass
 
 
+def cut(start, end) -> None:
+    """Drop only what came between two marks (an attempt in the middle that
+    was not used), keeping what came before and after."""
+    parts = getattr(_turn, "parts", None)
+    if parts is None:
+        return
+    try:
+        (start_count, start_seconds), (end_count, end_seconds) = start, end
+        del parts[start_count:end_count]
+        _turn.seconds = max(0.0, float(getattr(_turn, "seconds", 0.0) or 0.0)
+                            - (end_seconds - start_seconds))
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def discard() -> None:
     """The reply shown is not the model's (a fixed honest line): keep no thoughts."""
     rollback((0, 0.0))

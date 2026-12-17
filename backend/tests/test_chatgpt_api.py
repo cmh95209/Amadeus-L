@@ -53,8 +53,39 @@ def test_context_budget_reports_active_cap_for_unknown_cloud_model(env, monkeypa
     result = env.client.get("/getContextBudget")
     assert result.status_code == 200
     assert result.json == {"budget": configured, "default": 65536, "model_limit": effective,
+                           "reply_reserve": 4096, "cap_ignored": False,
+                           "usable_input": window.input_ceiling(window.UNKNOWN_LIMITS, effective, 4096),
                            "model_input_limit": None, "estimated": True,
                            "uses_prompt_cap": True, "mode": "custom"}
+
+
+def test_budget_validation_and_model_switch_preserve_saved_cap(env, monkeypatch):
+    api = env.api
+    window = api.context_window
+    reply_client = SimpleNamespace(max_tokens=4096)
+    monkeypatch.setattr(api.chat, "_reply_llm", lambda: reply_client)
+    monkeypatch.setattr(api.builtin_llm, "active", lambda: False)
+    monkeypatch.setattr(api.llm, "context_budget_info",
+                        lambda *a, **kw: (4200, 16384, window.ModelLimits(8192)))
+    save = Mock(side_effect=lambda cap: cap)
+    monkeypatch.setattr(api.memory, "save_context_budget", save)
+    for cap in (False, "", "5000", 5000.3, 500, 4096, 4200, 1000001):
+        assert env.client.post("/setContextBudget", json={"budget": cap}).status_code == 400
+    info = env.client.get("/getContextBudget").json
+    assert info["budget"] == 4200 and info["cap_ignored"]
+    assert info["usable_input"] == window.input_ceiling(window.ModelLimits(8192), 16384, 4096)
+    save.assert_not_called()
+    for cap in (5000, None):
+        assert env.client.post("/setContextBudget", json={"budget": cap}).json["budget"] == cap
+        save.assert_called_with(cap)
+
+
+def test_attachment_admission_uses_requested_tab(env, monkeypatch):
+    fits = Mock(return_value=(True, 1))
+    monkeypatch.setattr(env.api.attachments, "pending", lambda ids: [{"kind": "picture"}])
+    monkeypatch.setattr(env.api.attachments, "fits", fits)
+    assert env.api._check_attachments_for_send([1], "", 9) is None
+    fits.assert_called_once_with([1], 9)
 
 
 def test_switching_keeps_custom_files(env):

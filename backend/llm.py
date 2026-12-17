@@ -315,9 +315,8 @@ def _cloud_patience(messages, effort, *, job=None, provider="", model="", tier="
 # change every reply - time, closeness, memories - sent AFTER the newest user
 # message, so everything before it stays identical between replies).
 # Must equal chat._RIGHT_NOW_LABEL (test_prompt_order checks it); the wording
-# was measured, see there.
-RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely; "
-                   "the user did not write this):\n\n")
+# was measured, see there (SELF_CARD declares the note in the instructions).
+RIGHT_NOW_LABEL = ("RIGHT NOW (what you know at this moment - use it freely):\n\n")
 
 
 def _right_now_note_as_user(messages):
@@ -385,7 +384,33 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
     _amadeus_managed: bool = PrivateAttr(default=False)
 
     def _get_request_payload(self, input_, *, stop=None, **kwargs):
+        preserve_video_meta = bool(kwargs.pop("_preserve_video_meta", False))
         payload = super()._get_request_payload(input_, stop=stop, **kwargs)
+        if not preserve_video_meta and isinstance(payload.get("messages"), list):
+            clean_msgs = []
+            mutated = False
+            for msg in payload["messages"]:
+                content = msg.get("content") if isinstance(msg, dict) else None
+                if isinstance(content, list) and any(
+                    isinstance(p, dict) and p.get("type") == "video_url"
+                    and any(k in p for k in ("video_metadata", "media_resolution", "processing_mode"))
+                    for p in content
+                ):
+                    new_content = [
+                        {
+                            k: v for k, v in part.items()
+                            if k not in ("video_metadata", "media_resolution", "processing_mode")
+                        }
+                        if (isinstance(part, dict) and part.get("type") == "video_url")
+                        else part
+                        for part in content
+                    ]
+                    clean_msgs.append({**msg, "content": new_content})
+                    mutated = True
+                else:
+                    clean_msgs.append(msg)
+            if mutated:
+                payload = {**payload, "messages": clean_msgs}
         extra = payload.get("extra_body")
         base_url = str(self.openai_api_base or "")
         if (self._amadeus_builtin or not isinstance(extra, dict)
@@ -804,6 +829,12 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 cached_result = gemini_cache.try_generate(self, messages, stop=stop, **kwargs)
                 if cached_result is not None:
                     return cached_result
+            if gemini_cache.has_video_url(messages) and gemini_cache.is_google_client(self):
+                video_result = gemini_cache.try_generate_native_video(
+                    self, messages, stop=stop, **kwargs
+                )
+                if video_result is not None:
+                    return video_result
             if (self._amadeus_tier == "flex"
                     and google_tier.is_vertex_url(self.openai_api_base)):
                 flex_result = gemini_cache.try_generate_native_flex(
@@ -1300,6 +1331,17 @@ def context_limits(client, options=None, *, wait=False):
     )
 
 
+MIN_USABLE_INPUT = 500  # after reply reservation and the planner's safety margin
+
+
+def usable_prompt_cap(configured, default, limits, reply_allowance):
+    """Keep an unusable saved cap for the old model, use Automatic on this one."""
+    if configured is not None and context_window.input_ceiling(
+            limits, configured, reply_allowance) >= MIN_USABLE_INPUT:
+        return configured
+    return default
+
+
 def context_budget_info(client, *, wait=False):
     core, options = context_window.client_options(client)
     builtin = bool(getattr(core, "_amadeus_builtin", False))
@@ -1397,7 +1439,7 @@ def _test_vertex(base_url: str, headers: dict, timeout: float) -> dict:
             "error": f"Server responded with HTTP {response.status_code}"}
 
 
-def _effective_sampling(base_url: str, enable_thinking: bool):
+def _effective_sampling(base_url: str):
     """(standard_kwargs, extra_body_kwargs, sent_param_names) for this server,
     from the user's Model Sampling settings.
 
@@ -1407,9 +1449,8 @@ def _effective_sampling(base_url: str, enable_thinking: bool):
       compat layers (notably Gemini's) answer HTTP 400 to unknown fields.
     - Parameters this host has proven it rejects (see
       maybe_strip_rejected_params) are skipped for the rest of the app session.
-    - The thinking client keeps a 4096 max_tokens floor: reasoning tokens count
-      against the output cap, so a smaller user cap would clip every
-      deep-thinking reply mid-reason.
+    - The thinking floor is applied in _build_client once the model and
+      reasoning level are known. A saved max_tokens includes reasoning.
     """
     local = _is_local_host(base_url)
     standard, extra = {}, {}
@@ -1422,8 +1463,6 @@ def _effective_sampling(base_url: str, enable_thinking: bool):
             continue
         value = entry["value"]
         if name == "max_tokens":
-            if enable_thinking and int(value) < 4096:
-                continue  # keep the built-in 4096 floor for reasoning
             standard["max_tokens"] = int(value)
         elif name in memory.SAMPLING_LOCAL_ONLY:
             extra[name] = value
@@ -1556,8 +1595,7 @@ def get_llm_for(base_url: str, api_key: str, model: str, *, reasoning: str = "of
         )
         return client
 
-    thinking = reasoning != "off"
-    sampling_standard, sampling_extra, _ = _effective_sampling(base_url, thinking)
+    sampling_standard, sampling_extra, _ = _effective_sampling(base_url)
     key = (model, base_url, reasoning,
            tuple(sorted(sampling_standard.items())),
            tuple(sorted(sampling_extra.items())),
@@ -1584,7 +1622,7 @@ def get_llm_for(base_url: str, api_key: str, model: str, *, reasoning: str = "of
 
 
 def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: str = None,
-            *, single_call_timeout=None, tier: str = None):
+            *, single_call_timeout=None, tier: str = None, preview=False):
     """Build (once per model + thinking + sampling settings) and return a
     client that talks
     to your local Unsloth model.
@@ -1605,7 +1643,9 @@ def get_llm(api_key: str, model: str, enable_thinking: bool = False, reasoning: 
     # this is a single fast localhost check; it only matters when the port
     # has changed. If the address moved since we built the client, rebuild it
     # so we never keep talking to a dead port.
-    base_url = _server_url()
+    # A tray preview can happen many times per file. Use the configured
+    # endpoint there. Real calls still rediscover a moved local server.
+    base_url = _configured_server_url() if preview else _server_url()
     builtin = builtin_llm.active()
     if builtin:
         model = builtin_llm.model_name()
@@ -1632,7 +1672,7 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
     Returns (client, sent sampling params).
     """
     thinking = reasoning != "off"
-    sampling_standard, sampling_extra, sent_params = _effective_sampling(base_url, thinking)
+    sampling_standard, sampling_extra, sent_params = _effective_sampling(base_url)
 
     thinking_budget = THINKING_BUDGETS[reasoning] if thinking else 0
     output_cap = reply_cap + thinking_budget
@@ -1680,6 +1720,10 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
         }
     kwargs["max_tokens"] = output_cap
     extra_body = dict(sampling_extra)
+    if builtin and "repetition_penalty" in extra_body:
+        # Her llama-server reads "repeat_penalty"; "repetition_penalty" (the
+        # Settings name, vLLM's field) was silently ignored (b11400, 2026-12-12).
+        extra_body["repeat_penalty"] = extra_body.pop("repetition_penalty")
     if local:
         # llama.cpp / Qwen3-style chat-template flag + a per-request thinking
         # budget (llama-server b11400 honours thinking_budget_tokens; the
@@ -1729,6 +1773,10 @@ def _build_client(base_url, api_key, model, reasoning, builtin, reply_cap,
 
     # User sampling settings (temperature / top_p / presence_penalty, and the
     # user's own output cap when set) override the built-in defaults above.
+    if thinking and sampling_standard.get("max_tokens", output_cap) < output_cap:
+        # Don't report an ignored override as a user parameter on rejection.
+        sampling_standard.pop("max_tokens")
+        sent_params.remove("max_tokens")
     kwargs.update(sampling_standard)
 
     # The Settings test client's short ceilings (timeout, output cap) override

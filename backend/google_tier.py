@@ -64,6 +64,7 @@ BACKGROUND_JOBS = frozenset({
     "sidecar_profile_refresh",
     "caption",
     "doc_summary",
+    "video_watch_memory",
     "voice_backfill",
     "concerns_seed",
 })

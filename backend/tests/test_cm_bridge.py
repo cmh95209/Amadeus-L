@@ -135,6 +135,7 @@ def _expected_messages(memory_block=None):
     return chat._merge_leading_system_messages(
         [_PERSONALITY]
         + [_VOICE]
+        + [{"role": "system", "content": chat.self_awareness.SELF_CARD}]
         + [chat._PACK_RULES]
         + [chat.NO_WEB_BLOCK]
         + [{"role": "system", "content": chat.cross_tab.RECALL_INSTRUCTION}]

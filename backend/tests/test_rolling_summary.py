@@ -100,31 +100,31 @@ class RollingSummaryTests(unittest.TestCase):
 
         store.set_summary_merger(merge)
         self._exchange("older fact " + "x" * 3200, "Older answer.")
-        self._exchange("My birthday is October 14.", "I will remember.")
+        birthday = self._exchange("My birthday is October 14.", "I will remember.")
         recent = self._exchange("newer note " + "z" * 2500, "Newer answer.")
         current = self._append("user", "What did I tell you?")
         low = self._plan(1520, current=current)
-        self.assertEqual(low.verbatim_message_ids, (current,))
-        self.assertIn("October 14", self._wait_for_cutoff(recent[-1]))
+        self.assertEqual(low.verbatim_message_ids, (*recent, current))
+        self.assertIn("October 14", self._wait_for_cutoff(birthday[-1]))
         small = self._plan(1520, current=current)
-        self.assertEqual(small.verbatim_message_ids, (current,))
+        self.assertEqual(small.verbatim_message_ids, (*recent, current))
         self.assertIn("October 14", small.messages[0]["content"])
 
         count = len(calls)
         with patch.object(store, "_enqueue_roll") as enqueue:
             grown = self._plan(2300, current=current)
-            self.assertEqual(grown.verbatim_message_ids, (current,))
+            self.assertEqual(grown.verbatim_message_ids, (*recent, current))
             self.assertEqual(grown.messages[0], small.messages[0])
             reply = self._append("assistant", "I remember.")
             next_user = self._append("user", "Thanks.")
             next_plan = self._plan(2300, current=next_user)
-            self.assertEqual(next_plan.verbatim_message_ids, (current, reply, next_user))
+            self.assertEqual(next_plan.verbatim_message_ids, (*recent, current, reply, next_user))
             self.assertEqual(next_plan.messages[0], small.messages[0])
             self.assertEqual(sum("October 14" in m["content"] for m in next_plan.messages), 1)
             self.assertIn("Earlier detail.", next_plan.messages[0]["content"])
             enqueue.assert_not_called()
         self.assertEqual(len(calls), count)
-        self.assertEqual(store._rolling_summary_state(1), ("Earlier detail. Birthday October 14.", recent[-1]))
+        self.assertEqual(store._rolling_summary_state(1), ("Earlier detail. Birthday October 14.", birthday[-1]))
 
     def test_migration_creates_only_the_single_summary_and_checkpoint(self):
         self._exchange("Fact.", "Answer.")
@@ -237,7 +237,12 @@ class RollingSummaryTests(unittest.TestCase):
             for message in (with_picture, with_long_text):
                 enqueue.reset_mock()
                 pressured = window.plan_history([fixed, *draft[:-1], message], draft, 3500)
-                self.assertEqual(pressured.verbatim_message_ids, (current,))
+                # A pending summary uses no wire space. The extra text still fits
+                # beside the second exchange, while the picture displaces it.
+                expected = (current,) if message is with_picture else (*second, current)
+                self.assertEqual(pressured.verbatim_message_ids, expected)
+                self.assertLessEqual(window.REQUEST_FRAMING + sum(
+                    window.message_cost(m) for m in pressured.messages), 3500)
                 displaced = enqueue.call_args.args[1]
                 self.assertEqual((first.cutoff, first.cap), (displaced.cutoff, displaced.cap))
         with patch.dict(store._roll_latest, {draft.summary.key: first}), \
@@ -516,6 +521,8 @@ class RollingSummaryTests(unittest.TestCase):
             self.assertIn("Saved oldest detail.", seed)
             return "Saved oldest detail. Saved closing detail."
 
+        # Constrain the actual helper to force a multi-burst restart.
+        stop_on_second.piece_budget = resume.piece_budget = lambda seed, cap: (700, None)
         stop_on_second._amadeus_live_merger = True
         resume._amadeus_live_merger = True
         cloud = ("https://cloud.example/v1", "fake")
@@ -565,6 +572,70 @@ class RollingSummaryTests(unittest.TestCase):
         self.assertEqual([shrink for shrink, _ in calls], [True, False])
         self.assertNotIn("First detail.", calls[-1][1])
         self.assertEqual(self._wait_for_cutoff(last), "First detail. Last detail.")
+
+    def test_fold_attempts_are_independent_by_conversation_and_bounded_across_wakes(self):
+        self._exchange("Hello.", "Hi.")
+        key = (self.db, 1)
+        self.assertEqual(summary_policy.LOCAL_FOLD_CALLS, 6)
+        self.assertEqual(summary_policy.CLOUD_FOLD_CALLS, 8)
+        for remaining in range(5, -1, -1):
+            self.assertEqual(store._claim_fold_call(key, True), remaining)
+        with self.assertRaises(store._FoldPaused):
+            store._claim_fold_call(key, True)
+        with patch.object(store, "save_active_conversation"):
+            other = store.create_conversation("Another chat")
+        self.assertEqual(store._claim_fold_call((self.db, other), False), 7)
+        self._append("user", "Hello again.")
+        self.assertEqual(store._claim_fold_call(key, True), 5)
+
+    def test_paused_fold_survives_resume_until_user_writes(self):
+        mids = [self._exchange(f"Part {n}. " + "x" * 160, "Yes.")[1] for n in range(4)]
+        seen = []
+
+        def fold(seed, chunk, cap):
+            seen.append(chunk)
+            return seed + " Saved."
+
+        fold._amadeus_live_merger = True
+        store.set_summary_merger(fold)
+        with patch.object(summary_policy, "current_provider_key", return_value=("https://example.invalid", "fake")), \
+             patch.object(summary_policy, "INPUT_CHUNK_TOKENS", 120), \
+             patch.object(summary_policy, "CLOUD_FOLD_CALLS", 2), \
+             patch.object(summary_policy, "IDLE_DEBOUNCE_CLOUD_S", 0.01):
+            self._schedule_through(mids[-1])
+            self._join_worker()
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(self._progress()[0], mids[1])
+            self._append("assistant", "A greeting.", is_greeting=True)
+            store.resume_summaries()
+            self._join_worker()
+            self.assertEqual(len(seen), 2)
+            self._append("user", "Another turn.")
+            self._schedule_through(mids[-1])
+            self._join_worker()
+        self.assertEqual(len(seen), 4, [text[:26] for text in seen])
+        for n, piece in enumerate(seen):
+            self.assertIn(f"Part {n}.", piece)
+        self.assertIsNone(self._progress())
+
+    def test_zero_verbatim_room_still_uses_helper_capacity(self):
+        mids = [self._exchange(f"Line {n}. " + "x" * 160, "Yes.")[1] for n in range(7)]
+        seen = []
+
+        def fold(seed, chunk, cap):
+            seen.append(chunk)
+            return "Saved."
+
+        fold._amadeus_live_merger = True
+        fold.piece_budget = lambda seed, cap: (2000, None)
+        store.set_summary_merger(fold)
+        with patch.object(summary_policy, "current_provider_key", return_value=("https://example.invalid", "fake")), \
+             patch.object(summary_policy, "IDLE_DEBOUNCE_CLOUD_S", 0.01):
+            snapshot = store.build_prompt_messages(conversation_id=1, proactive=True).summary
+            snapshot._schedule(mids[-1], 900, None, 0)
+            self._join_worker()
+        self.assertEqual(len(seen), 1)
+        self.assertIn("Line 6.", seen[0])
 
     def test_idle_timer_folds_every_piece_in_order_and_publishes_partials(self):
         coverages = [self._exchange(f"Piece {n}. " + "x" * 160, "Yes.")[1] for n in range(6)]
@@ -840,7 +911,7 @@ class RollingSummaryTests(unittest.TestCase):
             return "latest valid summary"
 
         store.set_summary_merger(merge)
-        initial = self._plan(1520, current=current)
+        initial = self._plan(1250, current=current)
         self.assertEqual(initial.verbatim_message_ids, (current,))
         self.assertTrue(started.wait(2))
         store.update_message_content(first[0], "Corrected detail " + "new " * 1000)

@@ -74,7 +74,7 @@ def test_bounded_plan_triage_uses_the_responses_endpoint_without_refresh(plan_mo
     reply = plan.reply_jobs.run_model_request(
         lambda: client.ainvoke_single(
             [{"role": "user", "content": "Hello"}], timeout=1,
-            tools=[tool], tool_choice="required",
+            tools=[tool], tool_choice="required", max_tokens=128,
         ), 1,
     )
     assert reply.tool_calls[0]["name"] == "WebTriagePack"
@@ -82,6 +82,7 @@ def test_bounded_plan_triage_uses_the_responses_endpoint_without_refresh(plan_mo
     url, supplied = requests_seen[0]
     assert url == plan.RESPONSES_URL
     assert supplied["tool_choice"] == "required"
+    assert {"max_tokens", "max_completion_tokens", "max_output_tokens"}.isdisjoint(supplied)
     chatgpt_auth.access_token.assert_not_called()
     plan_mode.assert_not_called()
 
@@ -505,3 +506,26 @@ def test_a_plan_that_refuses_the_summary_is_asked_again_without_it(plan_mode, mo
     finally:
         thoughts.end()
     assert "summary" not in plan_mode.call_args.kwargs["json"]["reasoning"]   # remembered
+
+
+def test_plan_ignores_unsendable_output_overrides_in_prompt_budget(plan_mode, monkeypatch):
+    import context_window as window
+    import helper_budget
+
+    client = plan.client()
+    limits = window.ModelLimits(8192)
+    monkeypatch.setattr(llm, "context_budget_info", lambda _: (None, 8192, limits))
+    monkeypatch.setattr(window, "encoding_for", lambda _: None)
+    expected = window.input_ceiling(limits, 8192, window.DEFAULT_REPLY_ALLOWANCE) - window.REQUEST_FRAMING
+    for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+        bound = client.bind(**{key: 128})
+        assert window.reply_allowance(*window.client_options(bound)) == window.DEFAULT_REPLY_ALLOWANCE
+        assert helper_budget.for_client(bound).ceiling == expected
+        assert helper_budget.for_client(bound, output_tokens=512).ceiling == expected
+    plan_mode.assert_not_called()
+
+
+def test_context_rejection_keeps_only_the_safe_reset_signal():
+    error = plan._response_error({"code": "context_length_exceeded", "message": "private text"}, 400)
+    assert error.code == "context_length_exceeded"
+    assert "private text" not in str(error)

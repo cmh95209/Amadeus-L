@@ -24,6 +24,7 @@ _SAFE_JOBS = frozenset({
     "caption",
     "caption_now",
     "doc_summary",
+    "video_watch_memory",
     "trust_feelings",
     "summary",
     "attach_reaction",

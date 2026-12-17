@@ -18,6 +18,7 @@ Database tests run on a throwaway database; memory.db is never touched.
 import io
 import json
 import sys
+import os
 import tempfile
 import unittest
 import urllib.error
@@ -432,6 +433,10 @@ DDG_RESULTS = [{"title": "D1", "body": "duck one", "href": "https://duck.example
 
 class RunWebSearchTests(unittest.TestCase):
     def setUp(self):
+        # Exercise the shipped defaults even on a PC with a custom search order.
+        key = "AMADEUS_SEARCH_ENGINES"
+        if key in os.environ:
+            self.addCleanup(os.environ.__setitem__, key, os.environ.pop(key))
         self.fc_calls = []
         self._sleep = patch.object(chat.time, "sleep")
         self._sleep.start()
@@ -486,9 +491,12 @@ class RunWebSearchTests(unittest.TestCase):
         self.assertEqual(self.ddgs.calls, [])
         self.assertEqual(self.kn.call_args_list[0].kwargs["freshness"], "w")   # then a top-up
 
-    def test_ddgs_answers_when_both_keyless_engines_fail(self):
-        with self._fc([]), self._ddgs(DDG_RESULTS):
+    def test_ddgs_answers_after_empty_firecrawl_and_unavailable_backups(self):
+        with self._fc([]), self._ddgs(DDG_RESULTS), patch.object(
+                chat, "_search_engine_batch", wraps=chat._search_engine_batch) as batch:
             out = chat._run_web_search("cat facts")
+        self.assertEqual([call.args[0] for call in batch.call_args_list],
+                         ["firecrawl", "exa", "keenable", "ddgs"])
         self.assertIn("D1", out)
         self.assertEqual(chat._turn.engine, "ddgs")
         self.kn.assert_called_once()
@@ -545,12 +553,7 @@ class RunWebSearchTests(unittest.TestCase):
             self.assertIn("may be old news", out)
             self.assertEqual(chat._turn.engine, "ddgs")
 
-    def test_ddgs_answers_when_firecrawl_finds_nothing(self):
-        with self._fc([]), self._ddgs(DDG_RESULTS):
-            out = chat._run_web_search("cat facts")
-        self.assertIn("D1", out)
-
-    def test_a_current_query_is_limited_on_both_engines(self):
+    def test_current_query_limits_firecrawl_and_ddgs(self):
         with self._fc(websearch.FirecrawlUnavailable("down")), self._ddgs(DDG_RESULTS):
             chat._run_web_search("top news today")
         self.assertEqual(self.fc_calls, ["d"])
@@ -602,14 +605,14 @@ class RunWebSearchTests(unittest.TestCase):
         self.assertNotIn("timelimit", self.ddgs.calls[1])
         self.assertIn("D1", out)
 
-    def test_both_engines_failing_is_honest(self):
+    def test_all_engines_failing_is_honest(self):
         with self._fc(websearch.FirecrawlUnavailable("down")), \
              self._ddgs(Exception("a"), Exception("b"), Exception("c")):
             out = chat._run_web_search("cat facts")
         self.assertIn("be honest that you could not verify it online", out)
         self.assertNotIn("URL:", out)
 
-    def test_both_engines_empty_is_honest(self):
+    def test_empty_firecrawl_and_ddgs_results_are_honest(self):
         with self._fc([]), self._ddgs([]):
             out = chat._run_web_search("cat facts")
         self.assertTrue(out.startswith("No web results were found"), out)

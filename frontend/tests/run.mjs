@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { runInThisContext } from "node:vm";
 import { fileURLToPath } from "node:url";
@@ -12,42 +12,49 @@ globalThis.Live2DCubismCore = runInThisContext(
 )(createRequire(import.meta.url), root);
 const server = await createServer({ root, server: { middlewareMode: true }, appType: "custom" });
 try {
-  // First: it does not depend on the Live2D core. (motions.test.ts failed
-  // here from 2026-10 to 2026-11-19 - its tap wait was shorter than the
-  // 5.5 s tap motion - and stopped the run before speech.test.ts.)
-  await server.ssrLoadModule("/tests/greeting.test.ts");
-  await server.ssrLoadModule("/tests/brainSwitchNotice.test.ts");
-  await server.ssrLoadModule("/tests/modelPicker.test.ts");
-  await server.ssrLoadModule("/tests/providers.test.ts");
-  await server.ssrLoadModule("/tests/geminiCache.test.ts");
-  await server.ssrLoadModule("/tests/phase2Settings.test.ts");
-  await server.ssrLoadModule("/tests/nameList.test.ts");
-  await server.ssrLoadModule("/tests/voiceFirst.test.ts");
-  await server.ssrLoadModule("/tests/replyRecovery.test.ts");
-  await server.ssrLoadModule("/tests/sources.test.ts");
-  await server.ssrLoadModule("/tests/thoughts.test.ts");
-  await server.ssrLoadModule("/tests/linkText.test.ts");
-  await server.ssrLoadModule("/tests/webStream.test.ts");
-  await server.ssrLoadModule("/tests/attachments.test.ts");
-  await server.ssrLoadModule("/tests/gallery.test.ts");
-  await server.ssrLoadModule("/tests/chatSearch.test.ts");
-  await server.ssrLoadModule("/tests/picker.test.ts");
-  await server.ssrLoadModule("/tests/systemStatus.test.ts");
-  await server.ssrLoadModule("/tests/updateCheck.test.ts");
-  await server.ssrLoadModule("/tests/voicePacing.test.ts");
-  await server.ssrLoadModule("/tests/pagePerf.test.ts");
-  await server.ssrLoadModule("/tests/touchAim.test.ts");
-  await server.ssrLoadModule("/tests/touchMenu.test.ts");
-  await server.ssrLoadModule("/tests/touchBursts.test.ts");
-  await server.ssrLoadModule("/tests/touchStream.test.ts");
-  await server.ssrLoadModule("/tests/touchRecovery.test.ts");
-  await server.ssrLoadModule("/tests/avatarDirector.test.ts");
-  await server.ssrLoadModule("/tests/motions.test.ts");
-  await server.ssrLoadModule("/tests/speech.test.ts");
-  await server.ssrLoadModule("/tests/voiceVolume.test.ts");
-  await server.ssrLoadModule("/tests/voiceWake.test.ts");
-  await server.ssrLoadModule("/tests/languageRetry.test.ts");
-  await server.ssrLoadModule("/tests/composerEnter.test.ts");
+  // Preserve order (especially greeting before motions) but fail if a file
+  // was forgotten or would silently run only once through Vite's cache.
+  const modules = [
+    "greeting.test.ts",
+    "brainSwitchNotice.test.ts",
+    "modelPicker.test.ts",
+    "providers.test.ts",
+    "geminiCache.test.ts",
+    "phase2Settings.test.ts",
+    "nameList.test.ts",
+    "voiceFirst.test.ts",
+    "replyRecovery.test.ts",
+    "sources.test.ts",
+    "thoughts.test.ts",
+    "linkText.test.ts",
+    "webStream.test.ts",
+    "attachments.test.ts",
+    "gallery.test.ts",
+    "chatSearch.test.ts",
+    "picker.test.ts",
+    "systemStatus.test.ts",
+    "updateCheck.test.ts",
+    "voicePacing.test.ts",
+    "pagePerf.test.ts",
+    "touchAim.test.ts",
+    "touchMenu.test.ts",
+    "touchBursts.test.ts",
+    "touchStream.test.ts",
+    "touchRecovery.test.ts",
+    "avatarDirector.test.ts",
+    "motions.test.ts",
+    "speech.test.ts",
+    "voiceVolume.test.ts",
+    "voiceWake.test.ts",
+    "languageRetry.test.ts",
+    "composerEnter.test.ts",
+  ];
+  const registered = new Set(modules);
+  const missing = (await readdir(new URL("./", import.meta.url)))
+    .filter(file => file.endsWith(".test.ts") && !registered.has(file));
+  if (missing.length) throw new Error("Register these tests in run.mjs: " + missing.join(", "));
+  if (registered.size !== modules.length) throw new Error("Duplicate test module in run.mjs");
+  for (const file of modules) await server.ssrLoadModule("/tests/" + file);
 } finally {
   await server.close();
 }

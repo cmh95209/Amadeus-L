@@ -1,9 +1,14 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.5.1  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.6.0  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
 #  This is the official installer for Amadeus-L. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.6.0 (December 2026):
+#   - App update: YouTube link watching and watch memory; self-awareness
+#     (version, update news, restarts, voice/memory/connection changes);
+#     steadier long chats. Installs yt-dlp 2026.10.21 for YouTube.
 #
 #  WHAT'S NEW IN v3.5.1 (December 2026):
 #   - App update: chat groups and archive; Avatar Director (livelier Live2D,
@@ -332,7 +337,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.5.1"
+$InstallerVersion = "v3.6.0"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{
@@ -4589,6 +4594,11 @@ try {
         Invoke-PipInEnv $EnvApp @("install", "Flask", "flask-cors", "requests", "tqdm", "langchain", "langchain-openai", "pydantic", "ddgs", "e2k", "pillow", "pypdf", "python-docx") "Installing the app packages"
         if ($LASTEXITCODE -ne 0) { throw ("Could not install the backend packages. The last lines were:" + [Environment]::NewLine + (Get-ToolTail)) }
     }
+    # YouTube link watching (yt-dlp, the newest build that supports the app env's Python 3.10).
+    # Runs in BOTH cases (normal update and "tools moved in", where the pip line above is
+    # skipped); pip does nothing when it is already there. Not fatal: she works without it.
+    Invoke-PipInEnv $EnvApp @("install", "yt-dlp==2026.10.21") "Installing yt-dlp (YouTube links)"
+    if ($LASTEXITCODE -ne 0) { Log "  WARNING: yt-dlp could not be installed - YouTube links will use the transcript only." "Yellow" }
     $appReady = $moved.app -or (Test-AppSmoke $amPy $proj)
     if ($appReady) { Log "  Backend ready (startup smoke test passed)." "Green" }
     elseif ($FromLauncher -or $failedMoves.app) { throw "The backend did not pass its startup smoke test. See the install log." }

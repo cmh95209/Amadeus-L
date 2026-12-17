@@ -73,10 +73,11 @@ ROLLOVER_TAIL_TOKENS = 8192
 # Maximum simultaneous live caches kept per backend process (oldest evicted).
 MAX_ACTIVE_CACHES = 3
 
-# Only interactive conversation jobs may create or extend explicit caches.
+# Greetings can reuse a matching prefix but may lack the reply's web tools.
+# Only replies may create or extend explicit caches.
 # Background/one-off jobs (summary, trust_feelings, attach_reaction, etc.)
 # must never pay cache-creation cost or evict the active reply cache.
-WARM_JOBS = frozenset({"reply", "greeting"})
+WARM_JOBS = frozenset({"reply"})
 
 # HTTP timeouts for control-plane cache calls (never block foreground chat).
 CREATE_TIMEOUT_S = 30.0
@@ -100,6 +101,16 @@ _VERTEX_BASE_RE = re.compile(
     re.IGNORECASE,
 )
 _DATA_URI_RE = re.compile(r"^data:([^;,\s]+);base64,(.+)$", re.DOTALL)
+_YOUTUBE_URI_RE = re.compile(r"^https://www\.youtube\.com/watch\?v=[A-Za-z0-9_-]{11}$")
+_MEDIA_RESOLUTION_LEVELS = {
+    "low": "MEDIA_RESOLUTION_LOW",
+    "medium": "MEDIA_RESOLUTION_MEDIUM",
+    "high": "MEDIA_RESOLUTION_HIGH",
+    "media_resolution_low": "MEDIA_RESOLUTION_LOW",
+    "media_resolution_medium": "MEDIA_RESOLUTION_MEDIUM",
+    "media_resolution_high": "MEDIA_RESOLUTION_HIGH",
+}
+_VIDEO_METADATA_KEYS = ("fps", "startOffset", "endOffset")
 
 
 class GeminiHttpError(RuntimeError):
@@ -298,12 +309,30 @@ def parse_endpoint(base_url: str, model: str, api_key: str = "") -> EndpointInfo
 def should_handle(client) -> bool:
     """Fast guard: True only when Prompt Cache is ON, the client is NOT the
     built-in local model, and its target host is Vertex AI or Gemini API."""
+    if not is_google_client(client):
+        return False
+    return is_on()
+
+
+def is_google_client(client) -> bool:
+    """True when `client` targets Google Vertex AI or Google Gemini API
+    (and is not the built-in local model)."""
     if getattr(client, "_amadeus_builtin", False):
         return False
     base_url = str(getattr(client, "openai_api_base", "") or "")
-    if VERTEX_HOST not in base_url and GEMINI_HOST not in base_url:
-        return False
-    return is_on()
+    return VERTEX_HOST in base_url or GEMINI_HOST in base_url
+
+
+def has_video_url(messages) -> bool:
+    """True if any message in `messages` contains a `video_url` content part."""
+    for msg in messages or []:
+        content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", None)
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "video_url":
+                return True
+    return False
 
 
 # ---------- OpenAI -> native Gemini translation -----------------------------
@@ -326,7 +355,8 @@ def _estimate_tokens_obj(obj: Any) -> int:
         # Inline binary payloads (images/PDFs/audio) are priced per item/frame,
         # not by base64 string length; count a conservative fixed floor so a
         # single photo does not trick the token threshold.
-        if "inlineData" in obj and isinstance(obj["inlineData"], dict):
+        if ("inlineData" in obj and isinstance(obj["inlineData"], dict)) or (
+                "fileData" in obj and isinstance(obj["fileData"], dict)):
             return 258
         return sum(_estimate_tokens_obj(v) for v in obj.values())
     if isinstance(obj, list):
@@ -459,7 +489,7 @@ def _convert_tools(payload: dict) -> tuple[list[dict] | None, dict | None]:
     return tools, tool_config
 
 
-def _convert_content_parts(content: Any) -> list[dict] | None:
+def _convert_content_parts(content: Any, *, endpoint_kind: str = "gemini") -> list[dict] | None:
     """Convert OpenAI message content (str or multimodal part list) to Gemini
     parts. Returns None if an unsupported external URL part is encountered."""
     if content is None:
@@ -502,12 +532,45 @@ def _convert_content_parts(content: Any) -> list[dict] | None:
             if not m:
                 return None
             parts.append({"inlineData": {"mimeType": m.group(1), "data": m.group(2)}})
+        elif kind == "video_url":
+            vobj = item.get("video_url") or {}
+            vurl = str(vobj.get("url") or "").strip()
+            m = _DATA_URI_RE.match(vurl)
+            if m:
+                vpart: dict[str, Any] = {"inlineData": {"mimeType": m.group(1), "data": m.group(2)}}
+            elif _YOUTUBE_URI_RE.match(vurl):
+                vpart = {"fileData": {"mimeType": "video/mp4", "fileUri": vurl}}
+            else:
+                return None
+            raw_vmeta = item.get("video_metadata") or getattr(item, "video_metadata", None)
+            if isinstance(raw_vmeta, dict):
+                vmeta = {k: raw_vmeta[k] for k in _VIDEO_METADATA_KEYS if raw_vmeta.get(k) is not None}
+                if vmeta:
+                    vpart["videoMetadata"] = vmeta
+            raw_res = item.get("media_resolution") or getattr(item, "media_resolution", None)
+            if isinstance(raw_res, dict) and raw_res.get("level"):
+                vpart["mediaResolution"] = {"level": str(raw_res["level"])}
+            elif isinstance(raw_res, str) and raw_res.strip():
+                mapped = _MEDIA_RESOLUTION_LEVELS.get(raw_res.strip().lower())
+                if mapped:
+                    vpart["mediaResolution"] = {"level": mapped}
+            proc_mode = item.get("processing_mode") or getattr(item, "processing_mode", None)
+            if isinstance(proc_mode, str) and proc_mode.strip().lower() == "agentic":
+                if endpoint_kind == "gemini":
+                    vpart["mediaProcessing"] = "AGENTIC"
+                else:
+                    # Vertex AI does not accept Gemini API's mediaProcessing="AGENTIC";
+                    # use static low-FPS sampling instead of defaulting to 1.0 FPS.
+                    vmeta_out = dict(vpart.get("videoMetadata") or {})
+                    vmeta_out.setdefault("fps", 0.25)
+                    vpart["videoMetadata"] = vmeta_out
+            parts.append(vpart)
         else:
             return None
     return parts
 
 
-def _convert_messages(raw_messages: list[dict]) -> tuple[dict | None, list[dict]] | None:
+def _convert_messages(raw_messages: list[dict], *, endpoint_kind: str = "gemini") -> tuple[dict | None, list[dict]] | None:
     """Split OpenAI messages into (systemInstruction, gemini_contents).
     Returns None if any message contains an unsupported payload."""
     system_texts: list[str] = []
@@ -535,13 +598,13 @@ def _convert_messages(raw_messages: list[dict]) -> tuple[dict | None, list[dict]
 
         seen_non_system = True
         if role in ("user", "system", "developer"):
-            parts = _convert_content_parts(msg.get("content"))
+            parts = _convert_content_parts(msg.get("content"), endpoint_kind=endpoint_kind)
             if parts is None:
                 return None
             if parts:
                 contents.append({"role": "user", "parts": parts})
         elif role == "assistant":
-            parts = _convert_content_parts(msg.get("content"))
+            parts = _convert_content_parts(msg.get("content"), endpoint_kind=endpoint_kind)
             if parts is None:
                 return None
             for tc in msg.get("tool_calls") or []:
@@ -1062,7 +1125,63 @@ def _finish_reason(reason, has_tool_calls: bool) -> str | None:
 
 # ---------- public hooks called by llm._ThoughtFreeChatOpenAI ---------------
 
-def _prepare_call(client, messages, stop=None, *, ignore_unsupported: bool = False, **kwargs):
+def _has_agentic_field(contents: list[dict]) -> bool:
+    for item in contents or []:
+        for part in item.get("parts") or []:
+            if isinstance(part, dict) and "mediaProcessing" in part:
+                return True
+    return False
+
+
+def _downgrade_agentic_to_low_fps(contents: list[dict]) -> list[dict]:
+    """Replace mediaProcessing='AGENTIC' with static low-FPS videoMetadata so a
+    rejected agentic request does not silently jump to 1.0 FPS."""
+    out: list[dict] = []
+    for item in contents or []:
+        new_parts = []
+        for part in item.get("parts") or []:
+            if isinstance(part, dict) and "mediaProcessing" in part:
+                updated = {k: v for k, v in part.items() if k != "mediaProcessing"}
+                vmeta = dict(updated.get("videoMetadata") or {})
+                vmeta.setdefault("fps", 0.25)
+                updated["videoMetadata"] = vmeta
+                new_parts.append(updated)
+            else:
+                new_parts.append(part)
+        out.append({**item, "parts": new_parts})
+    return out
+
+
+def _has_optional_video_fields(contents: list[dict]) -> bool:
+    for item in contents or []:
+        for part in item.get("parts") or []:
+            if isinstance(part, dict) and any(
+                k in part for k in ("videoMetadata", "mediaResolution", "mediaProcessing")
+            ):
+                return True
+    return False
+
+
+def _strip_optional_video_fields(contents: list[dict]) -> list[dict]:
+    stripped: list[dict] = []
+    for item in contents or []:
+        new_parts = []
+        for part in item.get("parts") or []:
+            if isinstance(part, dict) and any(
+                k in part for k in ("videoMetadata", "mediaResolution", "mediaProcessing")
+            ):
+                new_parts.append({
+                    k: v for k, v in part.items()
+                    if k not in ("videoMetadata", "mediaResolution", "mediaProcessing")
+                })
+            else:
+                new_parts.append(part)
+        stripped.append({**item, "parts": new_parts})
+    return stripped
+
+
+def _prepare_call(client, messages, stop=None, *, ignore_unsupported: bool = False,
+                  preserve_video_meta: bool = False, **kwargs):
     """Build native Gemini pieces from LangChain inputs, or None if ineligible."""
     base_url = str(getattr(client, "openai_api_base", "") or "")
     model = str(getattr(client, "model_name", "") or "")
@@ -1072,12 +1191,19 @@ def _prepare_call(client, messages, stop=None, *, ignore_unsupported: bool = Fal
     if not ignore_unsupported and (endpoint.kind, endpoint.short_model) in _unsupported_models:
         return None
     try:
-        payload = client._get_request_payload(messages, stop=stop, **kwargs)
+        call_kwargs = dict(kwargs)
+        if preserve_video_meta:
+            call_kwargs["_preserve_video_meta"] = True
+        try:
+            payload = client._get_request_payload(messages, stop=stop, **call_kwargs)
+        except TypeError:
+            call_kwargs.pop("_preserve_video_meta", None)
+            payload = client._get_request_payload(messages, stop=stop, **call_kwargs)
     except Exception:
         return None
     if payload.get("stream"):
         return None
-    converted = _convert_messages(payload.get("messages") or [])
+    converted = _convert_messages(payload.get("messages") or [], endpoint_kind=endpoint.kind)
     if converted is None:
         return None
     system_instruction, raw_contents = converted
@@ -1108,7 +1234,7 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
     Raises reply_jobs.Cancelled on cancellation, GeminiHttpError on 429/503
     (handled by cloud_retry), or llm.TouchBlocked on safety-filtered empty replies.
     """
-    prep = _prepare_call(client, messages, stop=stop, **kwargs)
+    prep = _prepare_call(client, messages, stop=stop, preserve_video_meta=True, **kwargs)
     if prep is None:
         return None
     entry = _find_matching_cache(prep["scope"], prep["content_hashes"])
@@ -1125,12 +1251,14 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
     # Top up TTL in the background when nearing expiry (no recreation fee).
     remaining_ttl = entry.expire_at - time.monotonic()
     if remaining_ttl < REFRESH_WINDOW_S:
-        _schedule_refresh_ttl(entry)
+        if call_log.current_job() in WARM_JOBS:
+            _schedule_refresh_ttl(entry)
 
     # If the uncached complete-exchange tail has grown large, roll forward in
     # the background and delete this entry once the new cache is ready.
+    # Never roll forward on a turn carrying a one-turn video_url payload.
     split_idx = _cacheable_split_index(prep["merged_contents"])
-    if split_idx > entry.prefix_len:
+    if call_log.current_job() in WARM_JOBS and split_idx > entry.prefix_len and not has_video_url(messages):
         uncached_history = prep["merged_contents"][entry.prefix_len:split_idx]
         if _estimate_tokens_obj(uncached_history) >= ROLLOVER_TAIL_TOKENS:
             _schedule_create_cache(
@@ -1168,10 +1296,11 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
         timeout = 120.0
 
     reply_jobs.check_cancelled()
+    headers = endpoint.headers(include_priority=True, tier=tier)
     try:
         resp = requests.post(
             endpoint.generate_url,
-            headers=endpoint.headers(include_priority=True, tier=tier),
+            headers=headers,
             json=body,
             timeout=timeout,
         )
@@ -1179,9 +1308,26 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
                 and google_tier.is_tier_rejection(resp.status_code, resp.text)):
             google_tier.note_rejected(endpoint.base_url, endpoint.short_model, tier)
             body.pop("serviceTier", None)
+            headers = endpoint.headers(include_priority=False)
             resp = requests.post(
                 endpoint.generate_url,
-                headers=endpoint.headers(include_priority=False),
+                headers=headers,
+                json=body,
+                timeout=timeout,
+            )
+        if resp.status_code == 400 and _has_agentic_field(body["contents"]):
+            body = {**body, "contents": _downgrade_agentic_to_low_fps(body["contents"])}
+            resp = requests.post(
+                endpoint.generate_url,
+                headers=headers,
+                json=body,
+                timeout=timeout,
+            )
+        if resp.status_code == 400 and _has_optional_video_fields(body["contents"]):
+            body = {**body, "contents": _strip_optional_video_fields(body["contents"])}
+            resp = requests.post(
+                endpoint.generate_url,
+                headers=headers,
                 json=body,
                 timeout=timeout,
             )
@@ -1198,11 +1344,12 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
     if resp.status_code != 200:
         # Expired/invalid cache or schema mismatch: evict and fall back cleanly
         # to the standard OpenAI-compatible request without breaking the reply.
+        # Avoid evicting a healthy cache when a video-specific 400 occurred.
         print(
             f"[Amadeus] Prompt cache call fallback (HTTP {resp.status_code}): "
             f"{(resp.text or '')[:160]}"
         )
-        if resp.status_code in (400, 404):
+        if resp.status_code == 404 or (resp.status_code == 400 and not has_video_url(messages)):
             _evict_entry(entry.name, delete_remote=False)
         return None
 
@@ -1475,10 +1622,123 @@ def try_generate_native_flex(client, messages, stop=None, **kwargs) -> ChatResul
     return result
 
 
+def try_generate_native_video(client, messages, stop=None, **kwargs) -> ChatResult | None:
+    """Execute a Vertex AI or Google Gemini API call containing a `video_url`
+    part (canonical YouTube URL -> `fileData`, or uploaded MP4 data URI ->
+    `inlineData`) via native `:generateContent`, even when explicit prompt
+    caching and Flex are both OFF.
+
+    Cleanly retries once with plain `fileData`/`inlineData` if a model rejects
+    optional `videoMetadata` or `mediaResolution` fields with HTTP 400.
+    Returns ChatResult on success, or None to fall back.
+    """
+    if not is_google_client(client):
+        return None
+    prep = _prepare_call(
+        client, messages, stop=stop, ignore_unsupported=True, preserve_video_meta=True, **kwargs
+    )
+    if prep is None:
+        return None
+    endpoint: EndpointInfo = prep["endpoint"]
+
+    body: dict[str, Any] = {"contents": prep["merged_contents"]}
+    if prep["system_instruction"]:
+        body["systemInstruction"] = prep["system_instruction"]
+    if prep["tools"]:
+        body["tools"] = prep["tools"]
+    if prep["tool_config"]:
+        body["toolConfig"] = prep["tool_config"]
+    gen_cfg = _build_generation_config(endpoint, prep["payload"], client)
+    if gen_cfg:
+        body["generationConfig"] = gen_cfg
+
+    job_name = call_log.current_job()
+    tier = google_tier.tier_for(endpoint.base_url, endpoint.short_model, job_name)
+    native_tier = google_tier.native_service_tier(endpoint.base_url, endpoint.short_model, job_name)
+    if native_tier:
+        body["serviceTier"] = native_tier
+
+    timeout = kwargs.get("timeout", getattr(client, "request_timeout", 120.0))
+    if tier == "flex":
+        timeout = max(float(timeout or 0.0), google_tier.FLEX_TIMEOUT_S)
+    left = reply_jobs.remaining()
+    if left is not None:
+        timeout = min(timeout, left) if isinstance(timeout, (int, float)) else left
+    if not isinstance(timeout, (int, float)) or timeout <= 0:
+        timeout = 120.0
+
+    reply_jobs.check_cancelled()
+    headers = endpoint.headers(include_priority=True, tier=tier)
+    try:
+        resp = requests.post(
+            endpoint.generate_url,
+            headers=headers,
+            json=body,
+            timeout=timeout,
+        )
+        if (resp.status_code in (400, 422) and tier != "standard"
+                and google_tier.is_tier_rejection(resp.status_code, resp.text)):
+            google_tier.note_rejected(endpoint.base_url, endpoint.short_model, tier)
+            body.pop("serviceTier", None)
+            headers = endpoint.headers(include_priority=False)
+            resp = requests.post(
+                endpoint.generate_url,
+                headers=headers,
+                json=body,
+                timeout=timeout,
+            )
+        if resp.status_code == 400 and _has_agentic_field(body["contents"]):
+            # Model rejected mediaProcessing="AGENTIC": downgrade to static low-FPS
+            # before falling back all the way to plain fileData/inlineData.
+            body = {**body, "contents": _downgrade_agentic_to_low_fps(body["contents"])}
+            resp = requests.post(
+                endpoint.generate_url,
+                headers=headers,
+                json=body,
+                timeout=timeout,
+            )
+        if resp.status_code == 400 and _has_optional_video_fields(body["contents"]):
+            # Model rejected videoMetadata or mediaResolution: retry once cleanly
+            # with plain fileData / inlineData.
+            body = {**body, "contents": _strip_optional_video_fields(body["contents"])}
+            resp = requests.post(
+                endpoint.generate_url,
+                headers=headers,
+                json=body,
+                timeout=timeout,
+            )
+    except requests.RequestException as exc:
+        reply_jobs.check_cancelled()
+        print(f"[Amadeus] Native video call network fallback: {type(exc).__name__}")
+        return None
+
+    reply_jobs.check_cancelled()
+
+    if resp.status_code in (429, 503):
+        raise GeminiHttpError(resp.status_code, (resp.text or "")[:300], response=resp)
+
+    if resp.status_code != 200:
+        print(
+            f"[Amadeus] Native video call fallback (HTTP {resp.status_code}): "
+            f"{(resp.text or '')[:200]}"
+        )
+        return None
+
+    try:
+        data = resp.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    return _parse_generate_response(data, endpoint)
+
+
 def maybe_warm(client, messages, stop=None, **kwargs) -> bool:
     """After a normal uncached call succeeds, warm an explicit cache in the
     background if the reusable prefix meets MIN_PREFIX_TOKENS."""
     if call_log.current_job() not in WARM_JOBS:
+        return False
+    if has_video_url(messages):
         return False
     prep = _prepare_call(client, messages, stop=stop, **kwargs)
     if prep is None:

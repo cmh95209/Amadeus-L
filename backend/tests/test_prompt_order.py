@@ -150,6 +150,7 @@ class PromptOrderTests(unittest.TestCase):
             for p in _voice_patches():
                 stack.enter_context(p)
             return "\n\n".join(["PERSONALITY", ja_voice.build_voice_rules()["content"],
+                                chat.self_awareness.SELF_CARD,
                                 rules["content"], chat.NO_WEB_BLOCK["content"],
                                 chat.cross_tab.RECALL_INSTRUCTION])
 
@@ -175,6 +176,100 @@ class PromptOrderTests(unittest.TestCase):
 
 class RightNowNoteTests(PromptOrderTests):
     right_now = True
+
+    def _awareness_prompt(self, history, note_text, *, right_now=True, brain_right_now=True,
+                          tail=""):
+        context = window.HistoryDraft(1, history, None)
+        optional = {"role": "system", "content": "OPTIONAL", "_window_optional": True}
+        timing = {"role": "system", "content": "TIMING 10:00"}
+        changing = [optional, timing]
+        if note_text is not None:
+            request = mock.Mock()
+            request.resolve.return_value = chat.self_awareness.PromptNote(note_text)
+            changing.insert(1, {"_window_awareness": request})
+        with mock.patch.object(chat.cross_tab, "catch_up_block", return_value=None), \
+                mock.patch.object(store, "load_default_personality_messages", return_value=[_PERSONALITY]), \
+                mock.patch.object(ja_voice, "build_voice_rules", return_value=_PERSONALITY), \
+                mock.patch.object(ja_voice, "build_closeness_context", return_value={
+                    "role": "system", "content": "CLOSENESS"}), \
+                mock.patch.object(stats, "load_stat", return_value=50), \
+                mock.patch.object(stats, "record_trust_peak", return_value=50), \
+                mock.patch.object(chat.feelings, "feelings_line", return_value=""), \
+                mock.patch.object(chat.concerns, "prompt_line", return_value=""), \
+                mock.patch.object(chat.reply_lang, "tail_line", return_value=tail), \
+                mock.patch.object(chat, "_right_now_note", return_value=brain_right_now), \
+                mock.patch.object(chat, "_append_only_server", return_value=False):
+            messages = chat._ordered_prompt(_PERSONALITY, _PERSONALITY, changing, context,
+                                            right_now=right_now, lang_tail=bool(tail))
+            slot = messages[0].get("_window_awareness")
+            if slot is None:
+                return messages, window.plan_history(messages, context, 12000)
+            recorded = {}
+            first = window.plan_history(chat._with_renderers(messages, chat._recorder(recorded)),
+                                        context, 12000)
+            with mock.patch.object(chat, "reply_timeout", return_value=400):
+                return messages, chat._plan_with_awareness(first, messages, context, 12000, None, None,
+                                                           False, slot, recorded)
+
+    def test_awareness_goes_last_in_the_right_now_note_before_the_language_tail(self):
+        history = [{"role": "user", "content": "hi"}]
+        messages, planned = self._awareness_prompt(history, "AWARENESS", tail="TAIL")
+        self.assertNotIn("AWARENESS", "".join(str(m.get("content")) for m in messages))
+        self.assertEqual(planned.messages[-1]["content"], chat._RIGHT_NOW_LABEL
+                         + "CLOSENESS\n\nOPTIONAL\n\nTIMING 10:00\n\nAWARENESS\n\nTAIL")
+        self.assertEqual(planned.messages[-2], {"role": "user", "content": "hi"})
+        _, plain = self._awareness_prompt(history, None, tail="TAIL")
+        self.assertEqual(planned.messages[:-1], plain.messages[:-1])
+
+    def test_order_a_server_gets_the_note_at_the_end_of_the_newest_user_message(self):
+        history = [{"role": "user", "content": "hi"}]
+        messages, planned = self._awareness_prompt(history, "AWARENESS", right_now=False,
+                                                   brain_right_now=False)
+        _, plain = self._awareness_prompt(history, None, right_now=False, brain_right_now=False)
+        self.assertEqual(planned.messages[0], plain.messages[0])
+        self.assertNotIn("AWARENESS", planned.messages[0]["content"])
+        self.assertEqual([m["role"] for m in planned.messages], ["system", "user"])
+        self.assertEqual(planned.messages[-1]["content"], "hi\n\n" + chat._RIGHT_NOW_LABEL + "AWARENESS")
+
+    def test_greeting_on_a_right_now_brain_gets_an_own_note_after_the_arrival_line(self):
+        history = [{"role": "user", "content": "ARRIVAL\n\nTAIL"}]
+        _, planned = self._awareness_prompt(history, "AWARENESS", right_now=False, tail="TAIL")
+        self.assertEqual(planned.messages[-2], {"role": "user", "content": "ARRIVAL"})
+        self.assertEqual(planned.messages[-1], {"role": "system",
+                                                "content": chat._RIGHT_NOW_LABEL + "AWARENESS\n\nTAIL"})
+
+    def test_awareness_goes_before_the_language_tail_after_a_web_turn_note(self):
+        # Web on + non-English display: the turn note used to land after the
+        # language reminder, and the notes were then placed after it as well.
+        note = chat._RIGHT_NOW_LABEL + "NOW\n\nTAIL"
+        convo = chat.live_lookup.add_turn_note([{"role": "user", "content": "hi"},
+                                                {"role": "system", "content": note}],
+                                               chat._RIGHT_NOW_LABEL, tail="TAIL")
+        self.assertTrue(convo[-1]["content"].endswith("\n\nTAIL"))
+        placed = chat._place_awareness(convo, "AWARENESS", ("right_now", "TAIL"))
+        self.assertEqual(placed[-1]["content"], chat._RIGHT_NOW_LABEL + "NOW\n\n"
+                         + chat.live_lookup.TURN_NOTE + "\n\nAWARENESS\n\nTAIL")
+        # Something else appended after the reminder: the notes still go before it.
+        late = [{"role": "user", "content": "hi"}, {"role": "system", "content": note + "\n\nLATE NOTE"}]
+        placed = chat._place_awareness(late, "AWARENESS", ("right_now", "TAIL"))
+        self.assertEqual(placed[-1]["content"], chat._RIGHT_NOW_LABEL
+                         + "NOW\n\nAWARENESS\n\nTAIL\n\nLATE NOTE")
+
+    def test_fixed_prefix_is_byte_identical_across_five_turns_with_and_without_notes(self):
+        for right_now in (True, False):
+            firsts = []
+            history = []
+            for turn in range(5):
+                history = history + [{"role": "user", "content": f"message {turn}"}]
+                note = f"NOTE {turn}" if turn % 2 else None
+                _, planned = self._awareness_prompt(list(history), note, right_now=right_now,
+                                                    brain_right_now=right_now)
+                firsts.append(planned.messages[0])
+                if note:
+                    self.assertTrue(any(note in str(m["content"]) for m in planned.messages[1:]))
+                history.append({"role": "assistant", "content": f"reply {turn}"})
+            with self.subTest(right_now=right_now):
+                self.assertTrue(all(first == firsts[0] for first in firsts))
 
     def _check(self, fn, rules):
         one, two = self._two_turns(fn)

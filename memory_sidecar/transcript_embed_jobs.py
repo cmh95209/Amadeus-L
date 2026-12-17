@@ -19,6 +19,7 @@ class EmbeddingAdmission:
         finally:
             with self._condition:
                 self._foreground -= 1
+                self._condition.notify_all()
 
     @contextmanager
     def encode(self, timeout=None):
@@ -39,6 +40,18 @@ class EmbeddingAdmission:
                 return False
             self._busy = self._background = True
             return True
+
+    def wait_background(self, timeout):
+        """Background admission that may wait up to `timeout` seconds for a
+        gap (for tiny requests such as the mention judge): taken only while
+        nothing holds the embedder and no foreground request is waiting, so
+        it slips in between transcript batches but still yields to replies."""
+        with self._condition:
+            admitted = self._condition.wait_for(
+                lambda: not self._busy and not self._foreground, max(0.0, timeout))
+            if admitted:
+                self._busy = self._background = True
+            return admitted
 
     def wait_for_background(self, timeout):
         """Called with a foreground request registered against new admissions."""

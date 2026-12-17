@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 
 import webfetch
 import websearch
+import youtube
 
 # --- TUNABLES ---------------------------------------------------------------
 MAX_LINKS = 3              # links opened per message
@@ -246,13 +247,51 @@ def refusal(url):
     return None
 
 
+def is_youtube_link(url) -> bool:
+    return youtube.is_youtube_video_url(str(url or "").strip())
+
+
 def fetch_link(url, timeout=LINK_TIMEOUT) -> dict:
     """Open one pasted link -> webfetch.fetch_page's dict plus "url" (as
-    pasted) and "via" ("page" | "x" | "keenable" | None)."""
+    pasted) and "via" ("page" | "x" | "keenable" | "youtube" | None)."""
     started = time.monotonic()
     refused = refusal(url)
     if refused:
         return refused
+    yt = youtube.parse_youtube_url(url)
+    if yt is not None:
+        try:
+            info = youtube.fetch_video_info(
+                yt["video_id"], timeout=max(float(timeout), youtube.FETCH_TIMEOUT_S)
+            )
+            text = youtube.format_transcript(info.get("transcript") or []) or info.get("description") or ""
+            return {
+                "status": "ok",
+                "text": text,
+                "title": info.get("title") or "",
+                "published": info.get("publish_date") or "",
+                "updated": "",
+                "title_month": "",
+                "reason": "",
+                "url": url,
+                "final_url": yt["canonical_url"],
+                "via": "youtube",
+                "youtube": info,
+                "start_s": yt["start_s"],
+            }
+        except youtube.YouTubeError as exc:
+            return {
+                "status": "error",
+                "text": "",
+                "title": "",
+                "published": "",
+                "updated": "",
+                "title_month": "",
+                "reason": str(exc),
+                "url": url,
+                "final_url": yt["canonical_url"],
+                "via": None,
+            }
     if x_post(url):
         page = fetch_x_post(url, timeout)
         page.update(url=url, via="x" if page["status"] == "ok" else None)

@@ -207,7 +207,12 @@ class PlainStreamTests(unittest.TestCase):
         with patch.object(chat.time, "sleep", side_effect=lambda _: self.assertTrue(first.closed)) as sleep:
             self.assertEqual(chat._plain_reply(self.client, self.MESSAGES, "Test", raise_unusable=True), JA)
         sleep.assert_called_once_with(chat._PLAIN_STREAM_RETRY_PAUSE_S)
-        self.assertEqual(self.payloads[0], self.payloads[1])
+        # The same request; only the newest turn gains the real-words note
+        # (live run 4: a retry without it looped again).
+        self.assertEqual({k: v for k, v in self.payloads[0].items() if k != "messages"},
+                         {k: v for k, v in self.payloads[1].items() if k != "messages"})
+        self.assertEqual(self.payloads[1]["messages"][:-1], self.MESSAGES[:-1])
+        self.assertTrue(self.payloads[1]["messages"][-1]["content"].endswith(chat._LOOP_RETRY_NOTE))
         self.assertEqual(self.payloads[0]["messages"], self.MESSAGES)
         self.assertTrue(self.payloads[0]["stream"])
         self.assertEqual(self.payloads[0]["stream_options"], {"include_usage": True})
@@ -252,6 +257,58 @@ class PlainStreamTests(unittest.TestCase):
             chat._plain_reply(self.client, self.MESSAGES, "Touch", raise_unusable=True,
                               strict=True, loop_rescue=True)
         self.assertEqual(len(self.payloads), 2)
+
+    # Live run 4 (2026-12-12, built-in 12B): "… … …" was saved as her reply.
+    def test_dots_only_reply_is_never_used_and_the_retry_asks_for_words(self):
+        self.streams.extend((_ReplyEvents(["… … …"]), _ReplyEvents(["ええ"])))
+        self.assertEqual(chat._plain_reply(self.client, self.MESSAGES, "Reply",
+                                           raise_unusable=True), "ええ")
+        self.assertEqual(len(self.payloads), 2)
+        self.assertTrue(self.payloads[1]["messages"][-1]["content"].endswith(chat._LOOP_RETRY_NOTE))
+
+    def test_short_real_replies_are_kept(self):
+        for line in ("ええ", "はい?", "何よ?", "ん……そうね。"):
+            with self.subTest(line=line):
+                self.streams.append(_ReplyEvents([line]))
+                self.assertEqual(chat._plain_jps(self.client, self.MESSAGES), line)
+
+    def test_two_dots_only_replies_fail(self):
+        self.streams.extend((_ReplyEvents(["……。"]), _ReplyEvents(["っ……！"])))
+        with self.assertRaisesRegex(ValueError, "no words, only dots"):
+            chat._plain_reply(self.client, self.MESSAGES, "Reply", raise_unusable=True)
+
+    def test_normal_reply_loop_retry_note_goes_inside_the_right_now_note(self):
+        right_now = {"role": "system", "content": chat._RIGHT_NOW_LABEL + "It is 21:00."}
+        messages = [*self.MESSAGES, right_now]
+        self.streams.extend((_ReplyEvents(["……。\n"] * 200), _ReplyEvents([JA])))
+        with patch.object(chat.time, "sleep"):
+            self.assertEqual(chat._plain_reply(self.client, messages, "Reply",
+                                               raise_unusable=True), JA)
+        sent = self.payloads[1]["messages"]
+        self.assertEqual(len(sent), len(messages))
+        self.assertEqual(sent[:-1], self.payloads[0]["messages"][:-1])
+        self.assertEqual(sent[-1]["role"], "system")
+        self.assertEqual(sent[-1]["content"],
+                         right_now["content"] + "\n\n" + chat._LOOP_RETRY_NOTE)
+
+    def test_builtin_reply_carries_the_dry_sampler(self):
+        self.client.extra_body = {"chat_template_kwargs": {"enable_thinking": False}, "min_p": 0.1}
+        self.streams.append(_ReplyEvents([JA]))
+        chat._plain_jps(self.client, self.MESSAGES)
+        sent = self.payloads[0]
+        for name, value in chat._BUILTIN_REPLY_SAMPLING.items():
+            if name != "min_p":
+                self.assertEqual(sent[name], value)
+        self.assertEqual(sent["min_p"], 0.1)          # the user's own setting wins
+        self.assertEqual(sent["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(self.client.extra_body["min_p"], 0.1)   # shared client untouched
+        self.assertNotIn("dry_multiplier", self.client.extra_body)
+
+    def test_other_local_server_gets_no_dry_sampler(self):
+        self.client._amadeus_builtin = False
+        self.streams.append(_ReplyEvents([JA]))
+        chat._plain_jps(self.client, self.MESSAGES)
+        self.assertNotIn("dry_multiplier", self.payloads[0])
 
     def test_finish_reason_and_job_timeout_are_preserved(self):
         self.streams.append(_ReplyEvents([JA], finish="length"))
@@ -328,12 +385,54 @@ class RepeatRetryTests(unittest.TestCase):
                 original, retry = fake.invoked
                 self.assertEqual(original, prompt)
                 if trailing:
-                    self.assertEqual(retry[:-1], original)
-                    self.assertEqual(retry[-1], {"role": "user", "content": chat._REPEAT_RETRY_NOTE})
+                    # Order B: inside the RIGHT NOW note, never a stray user
+                    # message after it (2026-12-12).
+                    self.assertEqual(retry[:-1], original[:-1])
+                    self.assertEqual(retry[-1], {"role": "system", "content": right_now["content"]
+                                                 + "\n\n" + chat._REPEAT_RETRY_NOTE})
+                    self.assertEqual(prompt[-1], right_now)
                 else:
                     self.assertEqual(retry[:-1], original[:-1])
                     self.assertEqual(retry[-1]["content"], "Tell me more.\n\n" + chat._REPEAT_RETRY_NOTE)
                     self.assertEqual(prompt[-1]["content"], "Tell me more.")
+
+    # Live run 6 (built-in 12B): one paragraph came back several replies apart,
+    # each time after a different opening line.
+    PARAGRAPH = ("私の手を握って、ずっと離さないで。あなたの手の温もりが伝わってくるのは、"
+                 "私にとっても……とても嬉しいことだから。今夜は、何も考えなくていいわ。")
+
+    def _chat_with_paragraph(self):
+        return [{"role": "system", "content": "Instructions"},
+                {"role": "assistant", "content": "ふふ、甘えたいなら、いいわよ。\n" + self.PARAGRAPH},
+                {"role": "user", "content": "ありがとう。"},
+                {"role": "assistant", "content": "どういたしまして。明日も早いの？"},
+                {"role": "user", "content": "うん、六時起き。"},
+                {"role": "assistant", "content": "それなら早く寝なさい。目覚ましは二つね。"},
+                {"role": "user", "content": "もう少しだけ話そう。"}]
+
+    def test_a_paragraph_from_an_older_reply_counts_as_a_repeat(self):
+        history = self._chat_with_paragraph()
+        again = "……ん、もう。そんなに……。\n" + self.PARAGRAPH.replace("……", "…") + "\nおやすみ。"
+        self.assertTrue(chat._repeats_last_line(again, history))
+        # A shared phrase is not a repeat.
+        self.assertFalse(chat._repeats_last_line(
+            "私の手を握って、少しだけ星の話をしましょうか。昨日の観測データ、面白かったのよ。", history))
+        # Only her newest replies in the prompt are compared.
+        with patch.object(chat, "_REPEAT_LOOKBACK", 2):
+            self.assertFalse(chat._repeats_last_line(again, history))
+
+    def test_older_paragraph_repeat_retries_with_the_note(self):
+        prompt = self._chat_with_paragraph()
+        fake = _LocalFake(plain_script=["ねえ……。\n" + self.PARAGRAPH, JA])
+        self.assertEqual(chat._plain_reply(fake, prompt, "Test", raise_unusable=True), JA)
+        self.assertTrue(fake.invoked[1][-1]["content"].endswith(chat._REPEAT_RETRY_NOTE))
+
+    def test_a_second_repeat_is_kept_rather_than_failing(self):
+        prompt = self._chat_with_paragraph()
+        second = "うん……。\n" + self.PARAGRAPH
+        fake = _LocalFake(plain_script=["ねえ……。\n" + self.PARAGRAPH, second])
+        self.assertEqual(chat._plain_reply(fake, prompt, "Test", raise_unusable=True), second)
+        self.assertEqual(len(fake.invoked), 2)
 
     def test_note_survives_a_refresh_and_keeps_the_history_owner(self):
         window = chat.context_window

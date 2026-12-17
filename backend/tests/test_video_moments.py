@@ -138,7 +138,9 @@ class WatchNoteTests(Base):
         self.assertEqual(video.notes_progress(row), {"state": "done", "done": 4, "total": 4})
         self.assertEqual(video.notes_lines(video.load_watch_notes(row)).splitlines()[0],
                          "- 0:00-0:23: note 1")
-        self.assertGreater(row["tokens"], v["tokens"])       # her room counts the notes
+        # Once NOTES_DONE, Turn-2+ desk sends Watch Memory only (smaller than 16 stills + speech).
+        self.assertEqual(row["tokens"], max(1, store.estimate_tokens(video.notes_lines(video.load_watch_notes(row)))))
+        self.assertLess(row["tokens"], v["tokens"])
 
     def test_long_video_gets_a_caption_from_its_notes(self):
         v = self.vid(name="canal.mp4", duration=100.0, frames=16)
@@ -259,7 +261,16 @@ class CloseLookTests(Base):
         self.her_msg()
         self.user_msg("nice")
         two = attachments.with_pictures(prompt(*self.history()), 1, see=True)
-        self.assertEqual(two[1], one[1])                      # the video's own message
+        attachments.take_turn_reads()
+        self.her_msg()
+        self.user_msg("cool")
+        three = attachments.with_pictures(prompt(*self.history()), 1, see=True)
+        # Once Watch Memory (NOTES_DONE) exists, desk turns (two, three) swap out the
+        # 16 stills for compact Watch Memory and stay byte-for-byte identical thereafter.
+        self.assertGreater(len(images(one[1])), 0)
+        self.assertEqual(images(two[1]), [])
+        self.assertIn("YOUR WATCH NOTES ON IT", "\n".join(self.texts(two[1])))
+        self.assertEqual(three[1], two[1])
         self.assertIsNotNone(self.close(one))
         self.assertIsNone(self.close(two))
 

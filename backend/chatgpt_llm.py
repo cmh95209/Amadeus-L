@@ -41,11 +41,23 @@ NO_MODELS = "There are no ChatGPT models available for this account."
 # error. A reply that timed out already waited the whole timeout: not repeated.
 NETWORK_RETRIES = 1
 # "Show her thinking" (thoughts.py, MH 2026-12-17): ask for OpenAI's reasoning
-# summary on every call (ChatGPT always reasons; the switch only shows or
+# summary while one of her messages is collected (the switch only shows or
 # hides it). "" never asks. A plan that refuses the field is asked once more
 # without it, and not again until the app restarts.
 REASONING_SUMMARY = "auto"
 _summary_refused = False
+# Her reply forms (chat.py) are asked as structured output (text.format,
+# json_schema) instead of a forced tool call, so she can think first: OpenAI
+# skips thinking when a tool call is forced (live check 2026-12-17: 0 reasoning
+# tokens at low/medium/high on gpt-6-luna and gpt-6.2-sol; structured output
+# 39-193), so the Reasoning setting had no effect on her ChatGPT replies (MH:
+# "lets fix this bug"). The answer is turned back into the same form call, so
+# chat.py is unchanged. Other forced tools (web triage) stay as they are. A
+# plan that refuses structured output is asked once more with the form forced,
+# and not again until the app restarts.
+REPLY_FORMS = ("AmadeusPack", "AmadeusReply")
+FORM_AS_STRUCTURED_OUTPUT = True
+_format_refused = False
 _model_levels = {}
 _model_generation = None
 _limit_pause = None
@@ -315,7 +327,63 @@ def _response_body(payload, model, effort, *, summary=True):
         body["tool_choice"] = {"type": "function", "name": choice["function"]["name"]}
     elif choice:
         body["tool_choice"] = choice
-    return body
+    return _form_as_output(body)
+
+
+def _forced_form(body):
+    """The reply form this request forces (see REPLY_FORMS), or None."""
+    tools = body.get("tools") or []
+    choice = body.get("tool_choice")
+    if not FORM_AS_STRUCTURED_OUTPUT or _format_refused or not tools:
+        return None
+    if isinstance(choice, dict):
+        names = {choice.get("name")}
+    elif choice == "required":
+        names = {tool.get("name") for tool in tools}
+    else:
+        return None
+    forms = [tool for tool in tools if tool.get("name") in REPLY_FORMS and tool.get("name") in names]
+    return forms[0] if len(forms) == 1 else None
+
+
+def _output_schema(parameters):
+    """(schema, strict): strict when every field is a required plain value."""
+    schema = json.loads(json.dumps(parameters or {}))
+    props = schema.get("properties")
+    strict = (schema.get("type") == "object" and isinstance(props, dict) and bool(props)
+              and set(schema.get("required") or ()) == set(props)
+              and all(isinstance(p, dict) and p.get("type") in ("string", "number", "integer", "boolean")
+                      for p in props.values()))
+    if strict:
+        schema["additionalProperties"] = False
+    return schema, strict
+
+
+def _form_as_output(body):
+    """A forced reply form asked as structured output instead (REPLY_FORMS):
+    the other tools (her web lookups) stay on offer with tool_choice auto."""
+    form = _forced_form(body)
+    if form is None:
+        return body
+    schema, strict = _output_schema(form.get("parameters"))
+    fmt = {"type": "json_schema", "name": form["name"], "schema": schema, "strict": strict}
+    if isinstance(form.get("description"), str) and form["description"]:
+        fmt["description"] = form["description"]
+    out = {key: value for key, value in body.items() if key not in ("tools", "tool_choice")}
+    out["text"] = {"format": fmt}
+    # Her lookups stay on offer only where she could already pick one
+    # ("required", the web loop); a form forced by name allowed nothing else.
+    rest = [tool for tool in body["tools"] if tool is not form] if body.get("tool_choice") == "required" else []
+    if rest:
+        out["tools"] = rest
+        out["tool_choice"] = "auto"
+    return out
+
+
+def _form_name(body):
+    """The reply form a request asks as structured output, or None."""
+    fmt = (body.get("text") or {}).get("format") or {}
+    return fmt.get("name") if fmt.get("type") == "json_schema" else None
 
 
 def _event_data(response):
@@ -335,6 +403,29 @@ def _event_data(response):
 
 class _SummaryRefused(Exception):
     """The plan refused the reasoning summary field (asked again without it)."""
+
+
+class _FormatRefused(Exception):
+    """The plan refused structured output (her form is forced again)."""
+
+
+def _refuses_format(error, status) -> bool:
+    if status not in (400, None) or not isinstance(error, dict):
+        return False
+    param, message = error.get("param"), error.get("message")
+    # Only "this plan does not take it" - not a bad schema (param text.format.schema).
+    return (isinstance(param, str) and re.fullmatch(r"text(?:[._]format)?|response_format", param, re.I) is not None
+            or not param and isinstance(message, str)
+            and re.search(r"\b(?:unsupported|not supported|not allowed|unknown)\b[^.]*"
+                          r"(?:\btext[._]format\b|\bjson_schema\b|\bstructured output)", message, re.I) is not None)
+
+
+def _with_form_forced(payload, model, effort, body):
+    """The same request with her form forced again; remembered."""
+    global _format_refused
+    _format_refused = True
+    print("[ChatGPT] This plan does not take structured output - forcing her reply form instead.")
+    return _response_body(payload, model, effort, summary="summary" in (body.get("reasoning") or {}))
 
 
 def _refuses_summary(error, status) -> bool:
@@ -361,6 +452,8 @@ def _response_error(error, status=None):
         error = {}
     if _refuses_summary(error, status):
         return _SummaryRefused()
+    if _refuses_format(error, status):
+        return _FormatRefused()
     code = error.get("code")
     mapped = _plan_error(code, status)
     if mapped and str(mapped) != UNSUPPORTED_CAPABILITY:
@@ -431,7 +524,7 @@ def _reasoning_summary(item) -> list:
     return found
 
 
-def _chat_result(response, access_token):
+def _chat_result(response, access_token, form=None):
     text = []
     calls = []
     summary = []
@@ -440,6 +533,13 @@ def _chat_result(response, access_token):
             summary.extend(_reasoning_summary(item))   # "Show her thinking" (thoughts.py)
         if item["type"] == "message":
             text.extend(part["text"] for part in item["content"] if part["type"] == "output_text")
+            # A refusal comes as its own part (structured output): kept as her
+            # plain words for chat.py's salvage, never mistaken for a clipped reply.
+            refusals = [part["refusal"] for part in item["content"]
+                        if part["type"] == "refusal" and isinstance(part.get("refusal"), str)]
+            if refusals:
+                print("[ChatGPT] The model declined this request (a refusal, not a cut-off reply).")
+                text.extend(refusals)
         if item["type"] == "function_call":
             try:
                 args = json.loads(item["arguments"])
@@ -447,6 +547,16 @@ def _chat_result(response, access_token):
                 continue
             if isinstance(args, dict):
                 calls.append({"name": item["name"], "args": args, "id": item["call_id"]})
+    if form and not calls:
+        # Her form asked as structured output (_form_as_output): the JSON
+        # answer becomes the same form call the rest of the app reads.
+        try:
+            args = json.loads("".join(text))
+        except (ValueError, RecursionError):
+            args = None
+        if isinstance(args, dict):
+            calls.append({"name": form, "args": args, "id": f"form_{response.get('id') or 'reply'}"})
+            text = []
     usage = response.get("usage")
     if usage:
         timing.note_server_report({"usage": {"prompt_tokens": usage.get("input_tokens"),
@@ -500,7 +610,7 @@ class ChatGPTClient(ChatOpenAI):
             async with httpx.AsyncClient(timeout=timeout) as client:
                 async with client.stream("POST", RESPONSES_URL, headers=headers, json=body) as response:
                     completed = await _read_async_response(response)
-        except _SummaryRefused:
+        except (_SummaryRefused, _FormatRefused):
             raise ChatGPTError("ChatGPT couldn't answer this request. Please try again.") from None
         except _RejectedToken:
             raise TimeoutError("ChatGPT session needs refresh") from None
@@ -513,7 +623,7 @@ class ChatGPTClient(ChatOpenAI):
                 raise _call_error(exc, generation) from None
             finally:
                 chatgpt_auth.session_lock.release()
-        return _chat_result(completed, token).generations[0].message
+        return _chat_result(completed, token, form=_form_name(body)).generations[0].message
 
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         _check_background()
@@ -547,11 +657,15 @@ class ChatGPTClient(ChatOpenAI):
                     with requests.post(RESPONSES_URL, json=body, stream=True, allow_redirects=False,
                                        headers={"Authorization": f"Bearer {token}", "Accept": "text/event-stream"},
                                        timeout=(min(5.0, timeout), timeout)) as response:
-                        result = _chat_result(_read_response(response), token)
+                        result = _chat_result(_read_response(response), token, form=_form_name(body))
                 except _SummaryRefused:
                     if "summary" not in body["reasoning"]:
                         raise ChatGPTError("ChatGPT couldn't answer this request. Please try again.") from None
                     body = _without_summary(body)
+                except _FormatRefused:
+                    if _form_name(body) is None:
+                        raise ChatGPTError("ChatGPT couldn't answer this request. Please try again.") from None
+                    body = _with_form_forced(payload, model, effort, body)
                 except (_RejectedToken, _WithdrawnScope) as exc:
                     reply_jobs.check_cancelled()
                     if refreshed or isinstance(exc, _WithdrawnScope):

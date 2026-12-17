@@ -349,6 +349,126 @@ def test_reply_timeout_is_not_repeated(plan_mode, capsys):
     assert "(ReadTimeout)" in capsys.readouterr().out
 
 
+PACK = {"type": "function", "function": {
+    "name": "AmadeusPack", "description": "Her reply",
+    "parameters": {"type": "object", "properties": {
+        "assistant_reply_JPS": {"type": "string", "description": "Japanese"},
+        "assistant_reply_ENG": {"type": "string"}},
+        "required": ["assistant_reply_JPS", "assistant_reply_ENG"]}}}
+SEARCH = {"type": "function", "function": {
+    "name": "web_search", "description": "Search",
+    "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}}
+FORM_JSON = '{"assistant_reply_JPS": "大丈夫だよ。", "assistant_reply_ENG": "It\'s okay."}'
+
+
+def _text_answer(text, reasoning_tokens=40):
+    return FakeResponse(body={"id": "resp_1", "output": [
+        {"type": "reasoning", "summary": []},
+        {"type": "message", "content": [{"type": "output_text", "text": text}]}],
+        "usage": {"input_tokens": 3, "output_tokens": 9,
+                  "output_tokens_details": {"reasoning_tokens": reasoning_tokens}}})
+
+
+def test_her_forced_form_is_asked_as_structured_output_so_she_can_think(plan_mode, monkeypatch):
+    monkeypatch.setattr(plan, "_format_refused", False)
+    plan_mode.return_value = _text_answer(FORM_JSON)
+    reply = llm.get_llm("saved-custom-key", "saved-custom-model").bind_tools(
+        [PACK], tool_choice="required").invoke("hi")
+    body = plan_mode.call_args.kwargs["json"]
+    assert "tools" not in body and "tool_choice" not in body
+    fmt = body["text"]["format"]
+    assert (fmt["type"], fmt["name"], fmt["strict"], fmt["description"]) == ("json_schema", "AmadeusPack", True, "Her reply")
+    assert fmt["schema"]["additionalProperties"] is False
+    assert fmt["schema"]["properties"]["assistant_reply_JPS"]["description"] == "Japanese"
+    assert reply.content == ""
+    assert reply.tool_calls[0]["name"] == "AmadeusPack"
+    assert reply.tool_calls[0]["args"] == {"assistant_reply_JPS": "大丈夫だよ。", "assistant_reply_ENG": "It's okay."}
+    assert reply.response_metadata["token_usage"]["completion_tokens_details"]["reasoning_tokens"] == 40
+
+
+def test_a_named_form_too_and_other_forced_tools_stay_forced(plan_mode, monkeypatch):
+    monkeypatch.setattr(plan, "_format_refused", False)
+    plan_mode.return_value = _text_answer(FORM_JSON)
+    client = llm.get_llm("saved-custom-key", "saved-custom-model")
+    client.bind_tools([PACK], tool_choice="AmadeusPack").invoke("hi")
+    assert plan_mode.call_args.kwargs["json"]["text"]["format"]["name"] == "AmadeusPack"
+    plan_mode.return_value = FakeResponse(body={"output": [
+        {"type": "function_call", "call_id": "c1", "name": "web_search", "arguments": '{"query": "x"}'}]})
+    client.bind_tools([SEARCH], tool_choice="required").invoke("hi")
+    body = plan_mode.call_args.kwargs["json"]
+    assert "text" not in body and body["tool_choice"] == "required"
+
+
+def test_web_round_keeps_her_lookups_on_offer(plan_mode, monkeypatch):
+    monkeypatch.setattr(plan, "_format_refused", False)
+    plan_mode.return_value = FakeResponse(body={"output": [
+        {"type": "function_call", "call_id": "c1", "name": "web_search", "arguments": '{"query": "weather"}'}]})
+    reply = llm.get_llm("saved-custom-key", "saved-custom-model").bind_tools(
+        [PACK, SEARCH], tool_choice="required").invoke("hi")
+    body = plan_mode.call_args.kwargs["json"]
+    assert [tool["name"] for tool in body["tools"]] == ["web_search"]
+    assert body["tool_choice"] == "auto"
+    assert body["text"]["format"]["name"] == "AmadeusPack"
+    assert reply.tool_calls[0]["name"] == "web_search"
+    plan_mode.return_value = _text_answer(FORM_JSON)     # or she answers straight away
+    reply = llm.get_llm("saved-custom-key", "saved-custom-model").bind_tools(
+        [PACK, SEARCH], tool_choice="required").invoke("hi")
+    assert reply.tool_calls[0]["name"] == "AmadeusPack"
+
+
+def test_a_form_forced_by_name_offers_nothing_else(plan_mode, monkeypatch):
+    monkeypatch.setattr(plan, "_format_refused", False)
+    plan_mode.return_value = _text_answer(FORM_JSON)
+    llm.get_llm("saved-custom-key", "saved-custom-model").bind_tools(
+        [PACK, SEARCH], tool_choice="AmadeusPack").invoke("hi")
+    body = plan_mode.call_args.kwargs["json"]
+    assert "tools" not in body and "tool_choice" not in body and body["text"]["format"]["name"] == "AmadeusPack"
+
+
+def test_a_refusal_is_kept_as_her_words(plan_mode, monkeypatch, capsys):
+    monkeypatch.setattr(plan, "_format_refused", False)
+    plan_mode.return_value = FakeResponse(body={"output": [{"type": "message", "content": [
+        {"type": "refusal", "refusal": "I can't help with that."}]}]})
+    reply = llm.get_llm("saved-custom-key", "saved-custom-model").bind_tools(
+        [PACK], tool_choice="required").invoke("hi")
+    assert reply.content == "I can't help with that." and reply.tool_calls == []
+    assert "declined this request" in capsys.readouterr().out
+
+
+def test_only_a_real_structured_output_refusal_switches_back():
+    assert plan._refuses_format({"param": "text.format", "message": "Unsupported parameter"}, 400)
+    assert plan._refuses_format({"message": "Unsupported parameter: text.format is not supported"}, 400)
+    assert not plan._refuses_format({"param": "text.format.schema", "message": "Invalid schema"}, 400)
+    assert not plan._refuses_format({"param": "reasoning.effort", "message": "Unsupported value"}, 400)
+    assert not plan._refuses_format({"param": "text.format", "message": "x"}, 500)
+
+
+def test_unreadable_structured_answer_stays_plain_text(plan_mode, monkeypatch):
+    monkeypatch.setattr(plan, "_format_refused", False)
+    plan_mode.return_value = _text_answer("not json")
+    reply = llm.get_llm("saved-custom-key", "saved-custom-model").bind_tools(
+        [PACK], tool_choice="required").invoke("hi")
+    assert reply.tool_calls == [] and reply.content == "not json"   # chat.py's own salvage handles it
+
+
+def test_a_plan_that_refuses_structured_output_gets_the_form_forced(plan_mode, monkeypatch):
+    monkeypatch.setattr(plan, "_format_refused", False)
+    refused = FakeResponse(status=400, body={"error": {
+        "message": "Unsupported parameter: 'text.format'", "param": "text.format"}})
+    forced = FakeResponse(body={"output": [{"type": "function_call", "call_id": "c1", "name": "AmadeusPack",
+                                            "arguments": FORM_JSON}]})
+    plan_mode.side_effect = [refused, forced]
+    client = llm.get_llm("saved-custom-key", "saved-custom-model").bind_tools([PACK], tool_choice="required")
+    reply = client.invoke("hi")
+    first, second = (call.kwargs["json"] for call in plan_mode.call_args_list)
+    assert "text" in first and "text" not in second and second["tool_choice"] == "required"
+    assert reply.tool_calls[0]["args"]["assistant_reply_ENG"] == "It's okay."
+    plan_mode.side_effect = None
+    plan_mode.return_value = forced
+    client.invoke("hi")
+    assert "text" not in plan_mode.call_args.kwargs["json"]   # remembered
+
+
 def test_summary_asked_only_while_one_of_her_messages_is_collected(plan_mode, monkeypatch):
     monkeypatch.setattr(plan, "_summary_refused", False)
     plan_mode.return_value = FakeResponse(body={"output": [

@@ -253,7 +253,7 @@ memory data in an issue, log paste or test fixture.
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
-| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels (with OpenAI's reasoning summary for Show her thinking), background usage limits and bounded cloud triage |
+| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels (with OpenAI's reasoning summary for Show her thinking; her forced reply forms are asked as structured output so she can think, turned back into the same form call), background usage limits and bounded cloud triage |
 | `origin_guard.py` | browser origin, host and route checks |
 | `prompt_reuse.py` | optional NInfer reuse of earlier requests by preserving prior notes (disabled) |
 | `providers.py` | the provider list in Settings, per-provider keys and connection tests using each provider's reply format |

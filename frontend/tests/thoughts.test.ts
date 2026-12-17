@@ -34,6 +34,8 @@ assert.deepEqual(thoughtLines("**My Assessment**\nShe is upset.\n\nTell the trut
   { heading: false, text: "Tell the truth." },
 ]);
 assert.deepEqual(thoughtLines("not **a** heading"), [{ heading: false, text: "not **a** heading" }]);
+assert.deepEqual(thoughtLines("**Part 1** and **Part 2**"),
+  [{ heading: false, text: "**Part 1** and **Part 2**" }]);
 assert.equal(thoughtItOverLabel(29.6), "She thought it over · 30 s");
 assert.equal(thoughtItOverLabel(0.2), "She thought it over · 1 s");
 assert.equal(thoughtItOverLabel(null), "She thought it over");
@@ -42,9 +44,10 @@ assert.equal(thoughtItOverLabel(null), "She thought it over");
 const folded = renderToStaticMarkup(createElement(ThoughtsBar, {
   thoughts: { text: "**Plan**\n<b>hi</b>", kind: "summary", seconds: 4, tokens: 10 },
 }));
-assert.match(folded, /Her thoughts/);
-assert.match(folded, /summary/);
+assert.match(folded, /Reasoning summary/);   // a provider's summary is labelled plainly
+assert.doesNotMatch(folded, /Her thoughts/);
 assert.match(folded, /aria-expanded="false"/);
+assert.doesNotMatch(folded, /aria-controls/);   // no panel to point at while folded
 assert.doesNotMatch(folded, /thoughts-panel/);
 
 const open = renderToStaticMarkup(createElement(ThoughtsBar, {
@@ -52,6 +55,7 @@ const open = renderToStaticMarkup(createElement(ThoughtsBar, {
   defaultOpen: true,
 }));
 assert.match(open, /thoughts-panel/);
+assert.match(open, /aria-controls=/);
 assert.match(open, /translate="no"/);
 assert.match(open, /class="thoughts-heading">Plan</);
 assert.match(open, /&lt;b&gt;hi&lt;\/b&gt;/);   // her text is text, never HTML
@@ -59,7 +63,8 @@ assert.match(open, /&lt;b&gt;hi&lt;\/b&gt;/);   // her text is text, never HTML
 const full = renderToStaticMarkup(createElement(ThoughtsBar, {
   thoughts: { text: "raw", kind: "full", seconds: null, tokens: null },
 }));
-assert.doesNotMatch(full, /thoughts-kind/);
+assert.match(full, /Her thoughts/);
+assert.doesNotMatch(full, /Reasoning summary/);
 
 const quiet = renderToStaticMarkup(createElement(ThoughtsBar, {
   thoughts: { text: null, kind: null, seconds: 24.3, tokens: 608 },

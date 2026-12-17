@@ -2854,11 +2854,13 @@ def _forced_without_reasoning(bound_llm, convo):
         return _invoke_prompt(no_think, convo)
     print("[Amadeus] Server won't force her reply form while thinking; "
           "asking with thinking on and the form not forced.")
+    point = thoughts.mark()
     reply = _invoke_prompt(bound_llm.bind(tool_choice="auto"), convo)
     if getattr(reply, "tool_calls", None) or no_think is None:
         return reply
     print("[Amadeus] She answered in plain text; asking again with the form "
           "forced and thinking off.")
+    plain_point = thoughts.mark()
     try:
         forced = _invoke_prompt(no_think, convo)
     except (reply_jobs.Cancelled, context_window.PromptTooLarge, chatgpt_llm.ChatGPTError):
@@ -2867,7 +2869,11 @@ def _forced_without_reasoning(bound_llm, convo):
         print("[Amadeus] The thinking-off retry failed; keeping her plain text:",
               type(exc).__name__)
         return reply
-    return forced if getattr(forced, "tool_calls", None) else reply
+    if getattr(forced, "tool_calls", None):
+        thoughts.rollback(point)        # the plain-text answer was not used
+        return forced
+    thoughts.rollback(plain_point)      # the forced retry was not used
+    return reply
 
 
 def _reasoning_level(kind):
@@ -2987,18 +2993,18 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
                    abort_check=None):
     reply_jobs.remaining()
     owner = context_window.prompt_owner(messages)
-    # Her thoughts (thoughts.py): only her main reply's calls count - the same
-    # rule _invoke_reply_model uses to tag a call "reply".
+    # Her main reply (thoughts.py): only these calls count - the same rule
+    # _invoke_reply_model uses to tag a call "reply" - and only between
+    # thoughts.begin() and take()/end() in this thread.
     her_reply = call_log.current_job() in ("other", "reply")
     if owner is None:
         if deadline is not None and time.monotonic() >= deadline:
             raise TimeoutError("Reply expired")
         started = time.monotonic()
-        with thoughts.catch_raw() as raw:
+        with thoughts.reply_call(her_reply) as call:
             reply = _invoke_reply_model(client, context_window.provider_messages(messages),
                                         abort_check=abort_check)
-        if her_reply:
-            thoughts.add(thoughts.answer_of(raw, reply), time.monotonic() - started)
+        thoughts.add(call, reply, time.monotonic() - started)
         reply_jobs.remaining()
         return reply
     core, options = context_window.client_options(client, base_client=base_client)
@@ -3033,10 +3039,9 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
             str(getattr(core, "openai_api_base", None) or ""), getattr(core, "model_name", None)):
         wire = prompt_reuse.apply(history.conversation_id, wire, ceiling=ceiling, encoding=encoding)
     started = time.monotonic()
-    with thoughts.catch_raw() as raw:
+    with thoughts.reply_call(her_reply) as call:
         reply = _invoke_reply_model(client, wire, abort_check=abort_check)
-    if her_reply:
-        thoughts.add(thoughts.answer_of(raw, reply), time.monotonic() - started)
+    thoughts.add(call, reply, time.monotonic() - started)
     reply_jobs.remaining()
     owner.last_history = history
     return reply
@@ -3219,6 +3224,7 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
         return None
 
     for attempt in (1, 2):
+        point = thoughts.mark()   # an unusable attempt's thoughts are dropped
         try:
             if on_attempt is not None:
                 reply_jobs.remaining()
@@ -3239,6 +3245,7 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
                 if kept:
                     print(f"[Amadeus] {label}: kept the part before the repetition loop")
                     return kept
+            thoughts.rollback(point)
             if raise_unusable and attempt == 2:
                 raise
             retry_note = (_REPEAT_RETRY_NOTE if isinstance(exc, _RepeatedPlainReply)
@@ -3249,6 +3256,7 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
             if reply_errors.is_timeout(exc):
                 raise
             print(f"[Amadeus] {label}: plain reply attempt {attempt} failed: {exc!r}")
+            thoughts.rollback(point)
             if attempt == 2:
                 raise
     return None
@@ -3863,6 +3871,7 @@ def _honest_search_failure_pack(weather: bool = False, cause=None, detail: str =
     then ends in a plain error message with the HTTP code instead of this
     line (chat._with_picture_retry); the line itself stays for the internal
     pipeline."""
+    thoughts.discard()   # a fixed honest line: the model's thoughts don't belong to it
     reply_errors.note_failure("weather" if weather else "search", cause, detail)
     if weather:
         return AmadeusPack(
@@ -3943,6 +3952,7 @@ def _honest_plain_failure_pack(detail: str = "") -> "AmadeusPack":
     model call - the failure may be model/state related, so spending another
     API call on the apology would be wrong. Same idiom as the search-failure
     line above. Also notes the failure (see _honest_search_failure_pack)."""
+    thoughts.discard()   # a fixed honest line: the model's thoughts don't belong to it
     reply_errors.note_failure("unusable", None, detail)
     return AmadeusPack(
         assistant_reply_JPS=_PLAIN_FAILURE_JPS,
@@ -4534,9 +4544,12 @@ def _getResponsePackedWithWebSearch(llm, messages) -> "AmadeusPack":
     for guard in (_web_on_false_refusal_net, _weather_retry, _pretend_lookup_net, _tense_net):
         reply_jobs.check_cancelled()
         previous_history = owner.last_history if owner is not None else None
+        point = thoughts.mark()
         corrected = guard(pack, llm, messages)
-        if owner is not None and corrected is pack:
-            owner.last_history = previous_history
+        if corrected is pack:
+            thoughts.rollback(point)   # a rewrite that was not used
+            if owner is not None:
+                owner.last_history = previous_history
         pack = corrected
         if guard is _weather_retry:
             pack = _made_up_weather_net(pack, messages)
@@ -6310,8 +6323,9 @@ def generate_greeting(mode: str = "startup",
             # correction to it.
             corrected = None
             try:
-                corrected = _out(_greeting_call(
-                    llm, arrival + " " + _greeting_correction_line(situation)))
+                with call_log.tag("greeting"):
+                    corrected = _out(_greeting_call(
+                        llm, arrival + " " + _greeting_correction_line(situation)))
             except (reply_jobs.Cancelled, TimeoutError, chatgpt_llm.ChatGPTError):
                 raise
             except Exception as e3:
@@ -6574,7 +6588,12 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         # Every reply goes through the output guards; the web-off honesty net
         # applies only when the search tool really is off this turn.
         p = _finalize(p, llm)
-        return _with_prompt_ids(_web_off_honesty_net(p) if not web_on else p, messages)
+        if web_on:
+            return _with_prompt_ids(p, messages)
+        netted = _web_off_honesty_net(p)
+        if netted is not p:
+            thoughts.discard()   # the honest line shown is not the model's
+        return _with_prompt_ids(netted, messages)
 
     def _attempt(client):
         if web_on:
@@ -6590,6 +6609,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         if plain:
             return _out(_two_step_pack(llm, messages, message_context, "Reply"))
 
+        attempt_mark = thoughts.mark()
         try:
             out: AmadeusPack = _attempt(llm)
             if out is None:
@@ -6614,6 +6634,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
         except Exception as e:
             if getattr(e, "amadeus_retried", False) or cloud_retry.is_daily_quota(e):
                 raise
+            thoughts.rollback(attempt_mark)   # that attempt was thrown away
             # The server may REJECT a sampling parameter (strict cloud compat
             # layers answer 400 to unknown fields). Remember it for this host,
             # rebuild the client without it, and give the normal path ONE clean
@@ -6630,6 +6651,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                         raise
                     pass  # the retry also failed; the ladder below handles it
             # Fallback: if structured output fails, degrade gracefully
+            thoughts.rollback(attempt_mark)
             print("[Amadeus] Packed response parse failed:", repr(e))
             # A local server can drop the connection (Unsloth hiccup/restart). The
             # cached client would keep reusing that dead socket, so force a fresh
@@ -6688,6 +6710,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                       "one bounded follow-up.")
                 owner = context_window.prompt_owner(messages)
                 previous_history = owner.last_history if owner is not None else None
+                follow_up_point = thoughts.mark()
                 finish_convo = list(messages) + [
                     {"role": "assistant",
                      "content": _strip_thinking(raw).strip()},
@@ -6720,6 +6743,7 @@ def getResponsePacked(message_context, internal_context=None) -> AmadeusPack:
                 except Exception as e3:
                     print("[Amadeus] Check-promise follow-up failed; serving the "
                           "original line:", repr(e3))
+                thoughts.rollback(follow_up_point)   # the original line is served
                 if owner is not None:
                     owner.last_history = previous_history
             print("[Amadeus] Forced pack call returned no AmadeusPack; salvaging plain text.")
@@ -6803,9 +6827,11 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
         # the spoken line. The English field stays empty either way - the
         # backfill translates the line she actually speaks, so UI and history
         # always agree.
-        pack = _web_off_honesty_net(
-            AmadeusPack(assistant_reply_JPS=_ensure_japanese_jps(jps, llm),
-                        assistant_reply_ENG=""))
+        checked = AmadeusPack(assistant_reply_JPS=_ensure_japanese_jps(jps, llm),
+                              assistant_reply_ENG="")
+        pack = _web_off_honesty_net(checked)
+        if pack is not checked:
+            thoughts.discard()   # the honest line spoken is not the model's
         return _with_prompt_ids(
             AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG=""),
             messages)
@@ -6818,6 +6844,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                 return AmadeusPack(assistant_reply_JPS=honest.assistant_reply_JPS, assistant_reply_ENG="")
             return _out(jps)
 
+        attempt_mark = thoughts.mark()
         try:
             out = _attempt(llm)
             if out is None:
@@ -6834,6 +6861,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
         except Exception as e:
             if getattr(e, "amadeus_retried", False) or cloud_retry.is_daily_quota(e):
                 raise
+            thoughts.rollback(attempt_mark)   # that attempt was thrown away
             # Same ladder as the single-call path, with the JA-only twins: one
             # clean retry after a rejected sampling parameter, one forced
             # AmadeusReply retry, then salvage / honest fallback.
@@ -6849,6 +6877,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                     if getattr(retry_exc, "amadeus_retried", False) or cloud_retry.is_daily_quota(retry_exc):
                         raise
                     pass  # the retry also failed; the ladder below handles it
+            thoughts.rollback(attempt_mark)
             print("[Amadeus] Voice-first: packed response parse failed:", repr(e))
             # A local server can drop the connection; force a fresh client before
             # the fallback attempts (single-call path, same reasoning).
@@ -6890,6 +6919,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                 print("[Amadeus] Voice-first: reply stalled on a check promise - finishing with one bounded follow-up.")
                 owner = context_window.prompt_owner(messages)
                 previous_history = owner.last_history if owner is not None else None
+                follow_up_point = thoughts.mark()
                 finish_convo = list(messages) + [
                     {"role": "assistant", "content": _strip_thinking(raw).strip()},
                     {"role": "user",
@@ -6917,6 +6947,7 @@ def getResponsePackedVoiceFirst(message_context, internal_context=None) -> Amade
                     raise
                 except Exception as e3:
                     print("[Amadeus] Voice-first: check-promise follow-up failed; serving the original line:", repr(e3))
+                thoughts.rollback(follow_up_point)   # the original line is served
                 if owner is not None:
                     owner.last_history = previous_history
             print("[Amadeus] Voice-first: forced call returned no AmadeusReply; salvaging plain text.")
@@ -7137,8 +7168,10 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
         ))
     except reply_jobs.Cancelled:
         close_aside()
+        thoughts.end()
         raise
     except Exception:
+        thoughts.end()
         _drop_aside()
         if aside_id is not None:
             store.delete_message(aside_id)
@@ -7508,8 +7541,10 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
         ))
         reply_jobs.report("preparing_voice")
     except reply_jobs.Cancelled:
+        thoughts.end()
         raise
     except Exception:
+        thoughts.end()
         if existing_user_id is None and not _recoverable_reply():
             if attachment_ids:
                 attachments.release(user_id)
@@ -7613,6 +7648,7 @@ def regenerateReply(conversation_id=None):
             lambda: getResponsePacked(context, internal_context=internal_context))
         reply_jobs.remaining()
     except Exception:
+        thoughts.end()
         # The fresh version never got stored - restore the previous versions to
         # viewed state so nothing the user had is lost.
         if excluded:

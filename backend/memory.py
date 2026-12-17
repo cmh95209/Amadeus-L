@@ -3245,6 +3245,8 @@ def _message_item(row) -> Dict[str, str]:
 def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=None) -> List[Dict[str, str]]:
     # conversation_id None means "the active session"
     conv = _active_conv_id(None) if conversation_id is None else int(conversation_id)
+    # Her thoughts go to the page only while "Show her thinking" is on.
+    show_thoughts = not for_learning and _thoughts_shown()
     conn = _connect_db()
     c = conn.cursor()
 
@@ -3297,7 +3299,7 @@ def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=
             if incidental and not row[8]:
                 continue
         item = _message_item(row)
-        if not for_learning and row[1] == "assistant" and len(row) > 21 and row[21]:
+        if show_thoughts and row[1] == "assistant" and len(row) > 21 and row[21]:
             # Her thoughts (thoughts.py): for the page only, never for learning.
             shown_thoughts = _thoughts_for_ui(row[21])
             if shown_thoughts:
@@ -4360,6 +4362,11 @@ def load_message_thoughts(message_id: int):
     finally:
         conn.close()
     return _thoughts_for_ui(row[0]) if row and row[0] else None
+
+
+def _thoughts_shown() -> bool:
+    import thoughts   # thoughts.py imports this module
+    return thoughts.is_on()
 
 
 def _thoughts_for_ui(raw):

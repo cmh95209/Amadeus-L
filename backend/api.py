@@ -1243,8 +1243,9 @@ def _reply_payload(conv, user_id, assistant_id, display, spoken):
 
 
 def _thoughts_field(assistant_id):
-    """{"thoughts": ...} when her reply has saved thoughts (thoughts.py), else {}."""
-    if assistant_id is None:
+    """{"thoughts": ...} when her reply has saved thoughts (thoughts.py) and
+    "Show her thinking" is on, else {} (no database read while it is off)."""
+    if assistant_id is None or not thoughts.is_on():
         return {}
     shown = memory.load_message_thoughts(assistant_id)
     return {"thoughts": shown} if shown else {}
@@ -2025,7 +2026,9 @@ def set_reasoning():
 @application.route("/show_thoughts", methods=["GET"])
 def get_show_thoughts():
     """Settings -> Show her thinking (thoughts.py): {"on": bool}."""
-    return jsonify({"on": thoughts.is_on()})
+    response = jsonify({"on": thoughts.is_on()})
+    response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @application.route("/show_thoughts", methods=["POST"])

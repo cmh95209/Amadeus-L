@@ -89,6 +89,9 @@ VERTEX_HOST = "aiplatform.googleapis.com"
 GEMINI_HOST = "generativelanguage.googleapis.com"
 VERTEX_API_VERSION = "v1beta1"
 GEMINI_API_VERSION = "v1beta"
+# Her main reply through Google's own API (try_generate_native_reply, MH 2026-12-17):
+NATIVE_REPLY_CONNECT_TIMEOUT_S = 10.0    # reaching Google; the read keeps the reply's full time
+NATIVE_REPLY_REFUSAL_COOLDOWN_S = 30 * 60  # a model that refused the route skips it this long
 
 # =============================================================================
 
@@ -171,6 +174,7 @@ _in_flight: set[str] = set()                # full prefix keys currently creatin
 _refreshing: set[str] = set()               # cache names currently PATCHing TTL
 _cooldowns: dict[str, float] = {}           # full prefix key -> monotonic retry-after
 _unsupported_models: set[tuple[str, str]] = set()  # (kind, short_model)
+_native_reply_refused: dict[tuple[str, str], float] = {}  # (kind, short_model) -> monotonic retry-after
 
 
 # ---------- settings persistence --------------------------------------------
@@ -646,14 +650,13 @@ def _build_generation_config(endpoint: EndpointInfo, payload: dict, client) -> d
     level = _thinking_level_for(endpoint, payload, client)
     # Thought summaries only for her main reply while "Show her thinking" is
     # on (thoughts.py); every other call keeps asking for none.
-    include = thoughts.wants_native_thoughts()
+    # No thinking level = a model without one, or reasoning stripped after a
+    # refusal: no thinkingConfig at all (asking for thoughts there can be refused).
     if level is not None:
         cfg["thinkingConfig"] = {
             "thinkingLevel": level,
-            "includeThoughts": include,
+            "includeThoughts": thoughts.wants_native_thoughts(),
         }
-    elif include:
-        cfg["thinkingConfig"] = {"includeThoughts": True}
     return cfg
 
 
@@ -754,6 +757,7 @@ def reset_unsupported_models() -> None:
     """Clear remembered unsupported-model flags (used in tests or provider changes)."""
     with _lock:
         _unsupported_models.clear()
+        _native_reply_refused.clear()
 
 
 def _is_unsupported_error(status_code: int, body_text: str) -> bool:
@@ -1018,8 +1022,36 @@ def _parse_generate_response(data: dict, endpoint: EndpointInfo) -> ChatResult:
     if isinstance(usage, dict) and usage:
         additional["gemini_usage"] = usage
 
-    message = AIMessage(content=text, tool_calls=tool_calls, additional_kwargs=additional)
+    meta: dict[str, Any] = {}
+    finish = _finish_reason(cand.get("finishReason"), bool(tool_calls))
+    if finish:
+        meta["finish_reason"] = finish
+    message = AIMessage(content=text, tool_calls=tool_calls, additional_kwargs=additional,
+                        response_metadata=meta)
     return ChatResult(generations=[ChatGeneration(message=message)])
+
+
+_FINISH_REASONS = {
+    "STOP": "stop",
+    "MAX_TOKENS": "length",
+    "SAFETY": "content_filter",
+    "PROHIBITED_CONTENT": "content_filter",
+    "BLOCKLIST": "content_filter",
+    "SPII": "content_filter",
+    "RECITATION": "content_filter",
+    "IMAGE_SAFETY": "content_filter",
+}
+
+
+def _finish_reason(reason, has_tool_calls: bool) -> str | None:
+    """Google's finishReason in the OpenAI words the reply code checks
+    ("length" = cut short, "content_filter" = blocked, "tool_calls")."""
+    if not isinstance(reason, str) or not reason:
+        return "tool_calls" if has_tool_calls else None
+    mapped = _FINISH_REASONS.get(reason.upper(), reason.lower())
+    if mapped == "stop" and has_tool_calls:
+        return "tool_calls"
+    return mapped
 
 
 # ---------- public hooks called by llm._ThoughtFreeChatOpenAI ---------------
@@ -1178,14 +1210,13 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
 
 
 def _tool_round_in_flight(payload: dict) -> bool:
-    """True when the request continues a tool round of THIS turn: an assistant
-    tool call or a tool result after the last user message. Gemini 3+ wants
-    the thoughtSignature of such a functionCall sent back, which this
-    converter does not carry - so those calls stay on the normal route."""
-    raw = payload.get("messages") or []
-    last_user = max((i for i, m in enumerate(raw) if isinstance(m, dict) and m.get("role") == "user"),
-                    default=-1)
-    for msg in raw[last_user + 1:]:
+    """True when the request carries a tool round: an assistant tool call or
+    a tool result anywhere (saved chat history never holds either, and her
+    "right now" note is sent as a user message after them, so the whole list
+    is checked). Gemini 3+ wants the thoughtSignature of such a functionCall
+    sent back, which this converter does not carry - so those calls stay on
+    the normal route."""
+    for msg in payload.get("messages") or []:
         if not isinstance(msg, dict):
             continue
         if msg.get("role") == "tool" or (msg.get("role") == "assistant" and msg.get("tool_calls")):
@@ -1193,24 +1224,62 @@ def _tool_round_in_flight(payload: dict) -> bool:
     return False
 
 
+def _native_reply_skipped(endpoint: "EndpointInfo") -> bool:
+    key = (endpoint.kind, endpoint.short_model)
+    with _lock:
+        until = _native_reply_refused.get(key)
+        if until is None:
+            return False
+        if time.monotonic() >= until:
+            _native_reply_refused.pop(key, None)
+            return False
+        return True
+
+
+# A refusal that says the MODEL can't take the native route (not that this
+# one request was bad - a picture, a long prompt): only those are remembered.
+_NATIVE_REFUSAL_HINTS = ("not supported", "unsupported", "does not support", "not found",
+                         "unknown name", "thinking", "is not available")
+
+
+def _native_refusal_lasts(status_code: int, body_text: str) -> bool:
+    if status_code == 404:
+        return True
+    if status_code not in (400, 422, 501):
+        return False
+    lower = (body_text or "").lower()
+    return any(hint in lower for hint in _NATIVE_REFUSAL_HINTS)
+
+
+def _note_native_reply_refused(endpoint: "EndpointInfo") -> None:
+    with _lock:
+        _native_reply_refused[(endpoint.kind, endpoint.short_model)] = (
+            time.monotonic() + NATIVE_REPLY_REFUSAL_COOLDOWN_S)
+
+
 def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResult | None:
-    """Her main reply through native `:generateContent` so Google sends its
-    thought summary (Vertex's OpenAI-style endpoint drops it - live check
-    2026-12-16). Only while "Show her thinking" is on and only for the
-    "reply" job (thoughts.wants_native_thoughts). Returns None - the caller
-    then sends today's OpenAI-style request - on anything it cannot do
-    cleanly: not a Google host, the built-in model, a tool round in flight,
-    a network error, a non-200 answer or unreadable JSON. Raises
-    GeminiHttpError on 429/503 (cloud_retry backs off as for any cloud call)
-    and reply_jobs.Cancelled on cancellation."""
-    if getattr(client, "_amadeus_builtin", False) or not thoughts.wants_native_thoughts():
+    """Her main reply on Vertex / Gemini through Google's own `:generateContent`
+    (MH 2026-12-17: the default for her main reply, thoughts.wants_native_reply).
+    Google's thought summary comes back while "Show her thinking" is on
+    (Vertex's OpenAI-style endpoint drops it - live check 2026-12-16), and
+    Google's own stop reason always does. Returns None - the caller then sends
+    today's OpenAI-style request with the time that is left - on anything it
+    cannot do cleanly: not a Google host, the built-in model, a tool round or
+    a reply format in the request, a network error, a non-200 answer (a model
+    that refuses is skipped for a while), unreadable JSON, or an answer with
+    no reply in it (empty, blocked, or thoughts only). Raises GeminiHttpError
+    on 429/503 (cloud_retry backs off as for any cloud call) and
+    reply_jobs.Cancelled on cancellation."""
+    if getattr(client, "_amadeus_builtin", False) or not thoughts.wants_native_reply():
         return None
     prep = _prepare_call(client, messages, stop=stop, ignore_unsupported=True, **kwargs)
     if prep is None:
         return None
-    if _tool_round_in_flight(prep["payload"]):
+    if _tool_round_in_flight(prep["payload"]) or prep["payload"].get("response_format"):
         return None
     endpoint: EndpointInfo = prep["endpoint"]
+    if _native_reply_skipped(endpoint):
+        return None
 
     body: dict[str, Any] = {"contents": prep["merged_contents"]}
     if prep["system_instruction"]:
@@ -1237,6 +1306,9 @@ def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResu
         timeout = min(timeout, left) if isinstance(timeout, (int, float)) else left
     if not isinstance(timeout, (int, float)) or timeout <= 0:
         timeout = 120.0
+    # A short limit for reaching Google; the answer itself keeps the reply's
+    # full time (live Vertex replies at high reasoning took up to ~130 s).
+    timeouts = (min(NATIVE_REPLY_CONNECT_TIMEOUT_S, timeout), timeout)
 
     reply_jobs.check_cancelled()
     try:
@@ -1244,7 +1316,7 @@ def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResu
             endpoint.generate_url,
             headers=endpoint.headers(include_priority=True, tier=tier),
             json=body,
-            timeout=timeout,
+            timeout=timeouts,
         )
         if (resp.status_code in (400, 422) and tier != "standard"
                 and google_tier.is_tier_rejection(resp.status_code, resp.text)):
@@ -1254,7 +1326,7 @@ def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResu
                 endpoint.generate_url,
                 headers=endpoint.headers(include_priority=False),
                 json=body,
-                timeout=timeout,
+                timeout=timeouts,
             )
     except requests.RequestException as exc:
         reply_jobs.check_cancelled()
@@ -1267,6 +1339,10 @@ def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResu
         raise GeminiHttpError(resp.status_code, (resp.text or "")[:300], response=resp)
 
     if resp.status_code != 200:
+        if _native_refusal_lasts(resp.status_code, resp.text or ""):
+            # The model refuses this route: today's route for a while, so
+            # each reply does not pay for a failing try first.
+            _note_native_reply_refused(endpoint)
         print(f"[Amadeus] Native reply fallback (HTTP {resp.status_code}): {(resp.text or '')[:160]}")
         return None
 
@@ -1276,7 +1352,20 @@ def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResu
         return None
     if not isinstance(data, dict):
         return None
-    return _parse_generate_response(data, endpoint)
+    import llm as llm_mod
+    try:
+        result = _parse_generate_response(data, endpoint)
+    except llm_mod.TouchBlocked as exc:
+        # Empty or blocked: today's route gets its own try (it raises the
+        # same way when the model really refuses).
+        print(f"[Amadeus] Native reply fallback (no answer: {exc})")
+        return None
+    message = result.generations[0].message if result.generations else None
+    if message is None or (not (message.content or "").strip() and not message.tool_calls):
+        # Thoughts only (cut short while thinking, or blocked after it).
+        print("[Amadeus] Native reply fallback (no reply text)")
+        return None
+    return result
 
 
 def try_generate_native_flex(client, messages, stop=None, **kwargs) -> ChatResult | None:

@@ -423,7 +423,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         error = None
         timings = usage = finish_reason = None
         text = ""
-        thoughts = []
+        thought_bits = []
         has_tool_call = False
         try:
             payload = self._get_request_payload(messages, **{**kwargs, "stream": True})
@@ -447,7 +447,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                         reasoning = (getattr(delta, "reasoning_content", None)
                                      or getattr(delta, "reasoning", None))
                         if isinstance(reasoning, str) and reasoning:
-                            thoughts.append(reasoning)
+                            thought_bits.append(reasoning)
                         if getattr(delta, "tool_calls", None) or getattr(delta, "function_call", None):
                             # A plain line never takes a tool call: stop now, not after the cap.
                             has_tool_call = True
@@ -462,7 +462,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             if has_tool_call:
                 metadata["unexpected_tool_call"] = True
             extra = {}
-            thought_text = "".join(thoughts).strip()
+            thought_text = "".join(thought_bits).strip()
             if thought_text:
                 # Kept for "Her thoughts" (thoughts.py), like _keep_reasoning_text.
                 extra["reasoning"] = thought_text
@@ -480,7 +480,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 timing.note_server_report({
                     "timings": timings,
                     "usage": usage.model_dump() if hasattr(usage, "model_dump") else usage,
-                    "choices": [{"message": {"reasoning_content": "".join(thoughts)}}],
+                    "choices": [{"message": {"reasoning_content": "".join(thought_bits)}}],
                 })
             call_log.emit(
                 job=call_log.current_job(), provider=provider,
@@ -654,6 +654,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                     error_kind=err_kind,
                 )
             self._apply_extra_body(committed)
+            thoughts.note_raw(result, time.monotonic() - t0)   # her main reply's answer
             return result
 
         def _spawn(number):
@@ -661,12 +662,14 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             committed = {}
 
             def worker():
+                started = time.monotonic()
                 try:
                     box["result"] = self._generate_once(messages, stop, run_manager,
                                                         committed, **kwargs)
                 except Exception as exc:
                     box["error"] = exc
                 finally:
+                    box["seconds"] = time.monotonic() - started
                     box["committed"] = committed
                     box["reports"] = timing.take_reports()
                     box["done"] = True
@@ -713,6 +716,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             )
             if err is not None:
                 raise err
+            thoughts.note_raw(first_box["result"], first_box.get("seconds"))
             return first_box["result"]
 
         # It has not answered in time: send the same request again.
@@ -779,20 +783,26 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             resent=True,
             sends=2,
         )
+        # Her thoughts come from the attempt that won, with its own time.
+        thoughts.note_raw(winner["result"], winner.get("seconds"))
         return winner["result"]
 
-    def _timed_generate(self, messages, stop, run_manager, **kwargs):
+    def _with_time_left(self, kwargs):
+        """The request timeout, capped to what is left of the reply's time."""
         left = reply_jobs.remaining()
         if left is not None:
             timeout = kwargs.get("timeout", self.request_timeout)
             # The SDK honors a per-request timeout. Allow for its configured retry.
             budget = left / (1 + (self.max_retries or 0))
             kwargs["timeout"] = min(timeout, budget) if isinstance(timeout, (int, float)) else budget
+        return kwargs
+
+    def _timed_generate(self, messages, stop, run_manager, **kwargs):
+        kwargs = self._with_time_left(kwargs)
         try:
             if self._busy_retry and gemini_cache.should_handle(self):
                 cached_result = gemini_cache.try_generate(self, messages, stop=stop, **kwargs)
                 if cached_result is not None:
-                    thoughts.note_raw(cached_result)
                     return cached_result
             if (self._amadeus_tier == "flex"
                     and google_tier.is_vertex_url(self.openai_api_base)):
@@ -800,17 +810,20 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                     self, messages, stop=stop, **kwargs
                 )
                 if flex_result is not None:
-                    thoughts.note_raw(flex_result)
                     return flex_result
-            if self._busy_retry and thoughts.wants_native_thoughts():
-                # "Show her thinking" on: her reply on Google goes the native
-                # way so the thought summary comes back; None = today's route.
+            if self._busy_retry and thoughts.wants_native_reply():
+                # Her main reply on Vertex / Gemini goes through Google's own
+                # API (MH 2026-12-17): the thought summary can come back, and
+                # Google's own stop reason. None = today's OpenAI-style route.
                 native_result = gemini_cache.try_generate_native_reply(
                     self, messages, stop=stop, **kwargs
                 )
                 if native_result is not None:
-                    thoughts.note_raw(native_result)
+                    if gemini_cache.should_handle(self):
+                        gemini_cache.maybe_warm(self, messages, stop=stop, **kwargs)
                     return native_result
+                # The native try may have used time: the fallback gets what is left.
+                kwargs = self._with_time_left(kwargs)
             result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
             if self._busy_retry and gemini_cache.should_handle(self):
                 gemini_cache.maybe_warm(self, messages, stop=stop, **kwargs)
@@ -925,8 +938,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         # cloud "usage") to the stopwatch. Never lets a failure through.
         timing.note_server_report(response)
         result = super()._create_chat_result(response, generation_info)
-        _keep_reasoning_text(response, result)
-        thoughts.note_raw(result)   # "Her thoughts": the raw answer (thoughts.catch_raw)
+        _keep_reasoning_text(response, result, base_url=str(self.openai_api_base or ""))
         _log_vertex_tier(self, response, generation_info, result)
         for gen in result.generations:
             message = getattr(gen, "message", None)
@@ -1126,7 +1138,23 @@ def _log_vertex_tier(client, response, generation_info, result) -> None:
         pass
 
 
-def _keep_reasoning_text(response, result) -> None:
+# Closed model families whose makers only ever hand out a SUMMARY of the
+# hidden thinking: through OpenRouter their reasoning text is a summary even
+# when not marked "reasoning.summary", so it shows as "Reasoning summary", not
+# as her thoughts. Only on OpenRouter (a local server may use the same names
+# for open models), and never for the open-weight families below.
+SUMMARY_REASONING_MODEL_PREFIXES = ("openai/", "google/", "anthropic/")
+FULL_REASONING_MODEL_MARKERS = ("gpt-oss", "gemma")
+
+
+def _summary_only_model(base_url: str, model: str) -> bool:
+    model = (model or "").lower()
+    return ("openrouter.ai" in (base_url or "")
+            and model.startswith(SUMMARY_REASONING_MODEL_PREFIXES)
+            and not any(marker in model for marker in FULL_REASONING_MODEL_MARKERS))
+
+
+def _keep_reasoning_text(response, result, base_url: str = "") -> None:
     """langchain-openai drops the reasoning text some servers send next to
     the reply (OpenRouter "reasoning" / "reasoning_details", llama.cpp and
     DeepSeek "reasoning_content"). Keep it on the message
@@ -1151,9 +1179,11 @@ def _keep_reasoning_text(response, result) -> None:
             if message is not None and isinstance(text, str) and text.strip():
                 message.additional_kwargs["reasoning"] = text.strip()
                 # "Her thoughts" (thoughts.py) labels a summary as one:
-                # OpenRouter marks it in reasoning_details ("reasoning.summary");
-                # everything else here is the model's own raw thinking.
-                summary = any(item.get("type") == "reasoning.summary" for item in details)
+                # OpenRouter marks it in reasoning_details ("reasoning.summary"),
+                # and some model families only ever send one; everything else
+                # here is the model's own raw thinking.
+                summary = (any(item.get("type") == "reasoning.summary" for item in details)
+                           or _summary_only_model(base_url, str(data.get("model") or "")))
                 message.additional_kwargs["reasoning_kind"] = "summary" if summary else "full"
     except Exception:
         pass

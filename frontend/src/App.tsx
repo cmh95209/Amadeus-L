@@ -421,12 +421,37 @@ export default function App() {
   // Settings -> Show her thinking (backend thoughts.py); null = not read yet.
   const [showThoughts, setShowThoughtsState] = useState<boolean | null>(null);
   const [showThoughtsBusy, setShowThoughtsBusy] = useState(false);
-  useEffect(() => {
-    let alive = true;
-    getShowThoughts().then((on) => { if (alive) setShowThoughtsState(on); })
-      .catch(() => { if (alive) setShowThoughtsState(false); });
-    return () => { alive = false; };
-  }, []);
+  // Read again at start, after the backend comes back (initialize) and each
+  // time Settings opens: the switch is saved on the PC and can change from
+  // another device. Only the newest read or change counts (a slow read can
+  // never undo a change made after it).
+  const showThoughtsSeq = useRef(0);
+  const showThoughtsRef = useRef<boolean | null>(null);
+  useEffect(() => { showThoughtsRef.current = showThoughts; }, [showThoughts]);
+  function refreshShowThoughts() {
+    const seq = ++showThoughtsSeq.current;
+    getShowThoughts().then((on) => {
+      if (seq !== showThoughtsSeq.current) return;
+      const was = showThoughtsRef.current;
+      setShowThoughtsState(on);
+      if (on && was === false) void mergeShownThoughts();
+    }).catch(() => {
+      if (seq === showThoughtsSeq.current) setShowThoughtsState((current) => current ?? false);
+    });
+  }
+  // The history only carries thoughts while the switch is on: when it turns
+  // on, fetch them for the replies already on screen.
+  async function mergeShownThoughts() {
+    const conv = displayedConvIdRef.current;
+    const fresh = await getMemory(conv).catch(() => null);
+    if (!fresh || conv !== displayedConvIdRef.current) return;
+    const byId = new Map(fresh.filter((m) => m.id != null && m.thoughts)
+      .map((m) => [m.id, m.thoughts]));
+    setMessages((current) => current.map((m) => {
+      const found = m.id != null ? byId.get(m.id) : undefined;
+      return found ? { ...m, thoughts: found } : m;
+    }));
+  }
 
   // Display-only, so it lives in this browser (no backend setting file).
   const [showJapanese, setShowJapanese] = useState<boolean>(() => {
@@ -1460,6 +1485,11 @@ export default function App() {
     return () => { cancelled = true; };
   }, [settingsOpen]);
 
+  // Show her thinking: read at start and each time Settings opens.
+  useEffect(() => {
+    refreshShowThoughts();
+  }, [settingsOpen]);
+
   async function toggleCrossTab(key: "catch_up" | "search") {
     if (!crossTab) return;
     try {
@@ -2362,6 +2392,7 @@ export default function App() {
   }
 
   async function initialize() {
+    refreshShowThoughts();
     try {
       const convs = await listConversations();
       const savedConv = readDisplayedConversation();
@@ -3217,10 +3248,13 @@ export default function App() {
   async function toggleShowThoughts() {
     if (showThoughtsBusy || showThoughts === null) return;
     const next = !showThoughts;
+    ++showThoughtsSeq.current;   // a read already on its way no longer counts
     setShowThoughtsState(next);
     setShowThoughtsBusy(true);
     try {
-      setShowThoughtsState(await setShowThoughts(next));
+      const on = await setShowThoughts(next);
+      setShowThoughtsState(on);
+      if (on) await mergeShownThoughts();
     } catch (error) {
       setShowThoughtsState(!next);
       setStatus(error instanceof Error ? error.message : "Could not change Show her thinking");
@@ -5815,13 +5849,16 @@ export default function App() {
                         ))}
                       </select>
                     </label>
-                    <div className="settings-toggle-row" aria-label="Show her thinking">
+                  </>
+                )}
+                {/* Shown in every mode, so old replies' thoughts can always be hidden. */}
+                <div className="settings-toggle-row">
                       <div className="settings-toggle-text">
                         <div className="settings-label-line">
-                          <span className="settings-label">Show her thinking</span>
+                          <span className="settings-label" id="show-thoughts-label">Show her thinking</span>
                           <InfoIcon>Shows what she was thinking under her reply. Local models show their full thinking; Google and some cloud models only send a summary, or just that she thought.</InfoIcon>
                         </div>
-                        {showThoughts && reasoning &&
+                        {showThoughts && !chatgptMode && reasoning &&
                           reasoning[builtinMode ? "replies_builtin" : "replies_custom"] === "off" && (
                           <span className="settings-help">Turn on Reasoning so she has thoughts to show.</span>
                         )}
@@ -5831,14 +5868,13 @@ export default function App() {
                         className={`settings-toggle${showThoughts ? " on" : ""}`}
                         onClick={() => void toggleShowThoughts()}
                         aria-pressed={showThoughts === true}
+                        aria-labelledby="show-thoughts-label"
                         disabled={showThoughts === null || showThoughtsBusy}
                       >
                         <span className="settings-toggle-knob" aria-hidden="true" />
                         <span>{showThoughts ? "On" : "Off"}</span>
                       </button>
-                    </div>
-                  </>
-                )}
+                </div>
               </div>
 
               {!userName.trim() && (

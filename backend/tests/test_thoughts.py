@@ -1,12 +1,15 @@
 """Her thoughts in the chat (thoughts.py, 2026-12-17).
 
-Covers: the switch (off by default, saved next to memory.db), the per-reply
-collector (does nothing while off; joins, sums, labels and caps), reading
-one model answer (each usage shape), only her main reply's calls counting,
-the local stream keeping its reasoning on the message, the reasoning keeper
-labelling OpenRouter summaries, saving / loading with the reply row, the
-history list (existing columns unchanged, never for learning), the reply
-payloads and the /show_thoughts routes. A temp database; no network.
+Covers: the switch (off by default, saved whole next to memory.db), which
+calls are her main reply (Google's own API for it, switch on or off; the
+thought summary only while on), the per-reply collector (does nothing while
+off; joins, sums, labels, caps, rolls back thrown-away attempts), reading one
+model answer (each usage shape), the local stream keeping its reasoning on
+the message, the reasoning keeper labelling summaries, saving / loading with
+the reply row (sent to the page only while on, never for learning), the reply
+payloads and the /show_thoughts routes, and the native Google reply route
+(stop reasons, fallbacks, remembered refusals, routing, end to end through
+the cloud reply form). A temp database; no network.
 """
 import json
 import sqlite3
@@ -72,6 +75,19 @@ class _Home(unittest.TestCase):
         thoughts.save(on)
 
 
+    def in_reply(self):
+        """Her main reply has begun in this thread (chat.getResponsePacked)."""
+        thoughts.begin()
+        self.addCleanup(thoughts.end)
+
+
+def _add(message, seconds=0.0):
+    """One of her reply's calls answered with `message` (chat._invoke_prompt)."""
+    with thoughts.reply_call(True) as call:
+        pass
+    thoughts.add(call, message, seconds)
+
+
 class SwitchTests(_Home):
     def test_off_by_default_and_saved_next_to_memory(self):
         self.assertFalse(thoughts.is_on())
@@ -81,6 +97,9 @@ class SwitchTests(_Home):
         self.assertEqual(json.loads(Path(thoughts.setting_path()).read_text()), {"on": True})
         thoughts.save(False)
         self.assertFalse(thoughts.is_on())
+        # saved whole: no temp file left next to it
+        self.assertEqual(sorted(p.name for p in Path(self.db).parent.iterdir()
+                                if p.name.startswith(".show_thoughts")), [])
 
     def test_bad_values(self):
         with self.assertRaises(ValueError):
@@ -90,16 +109,44 @@ class SwitchTests(_Home):
         Path(thoughts.setting_path()).write_text('{"on": "true"}')
         self.assertFalse(thoughts.is_on())
 
-    def test_native_thoughts_only_for_her_reply_while_on(self):
+
+class MainReplyTests(_Home):
+    """wants_native_reply: her main reply, switch on or off; wants_native_thoughts:
+    the same call, only while the switch is on."""
+
+    def check(self, job="reply", her_reply=True):
+        with thoughts.reply_call(her_reply), call_log.tag(job):
+            return thoughts.wants_native_reply(), thoughts.wants_native_thoughts()
+
+    def test_outside_a_reply_nothing(self):
         self.switch(True)
         with call_log.tag("reply"):
-            self.assertTrue(thoughts.wants_native_thoughts())
+            self.assertEqual((thoughts.wants_native_reply(), thoughts.wants_native_thoughts()),
+                             (False, False))
+        self.assertEqual(self.check(), (False, False))       # no begin(): not her reply
+
+    def test_main_reply_switch_off_and_on(self):
+        self.in_reply()
+        self.assertEqual(self.check(), (True, False))
+        self.switch(True)
+        self.in_reply()
+        self.assertEqual(self.check(), (True, True))
+
+    def test_helpers_and_other_jobs_never(self):
+        self.switch(True)
+        self.in_reply()
+        self.assertEqual(self.check(her_reply=False), (False, False))
         for job in ("translation", "web_triage", "greeting", "other"):
-            with call_log.tag(job):
-                self.assertFalse(thoughts.wants_native_thoughts(), job)
-        self.switch(False)
-        with call_log.tag("reply"):
-            self.assertFalse(thoughts.wants_native_thoughts())
+            self.assertEqual(self.check(job=job), (False, False), job)
+
+    def test_end_and_take_close_the_reply(self):
+        self.switch(True)
+        thoughts.begin()
+        thoughts.end()
+        self.assertEqual(self.check(), (False, False))
+        thoughts.begin()
+        thoughts.take()
+        self.assertEqual(self.check(), (False, False))
 
 
 class ReadAnswerTests(unittest.TestCase):
@@ -109,6 +156,12 @@ class ReadAnswerTests(unittest.TestCase):
         self.assertEqual(thoughts.thinking_tokens(_answer(tokens=40, usage_shape="langchain")), 40)
         self.assertIsNone(thoughts.thinking_tokens(_answer()))
         self.assertIsNone(thoughts.thinking_tokens(SimpleNamespace()))
+
+    def test_a_zero_does_not_hide_a_later_count(self):
+        message = _answer(tokens=0)
+        message.additional_kwargs["gemini_usage"] = {"thoughtsTokenCount": 77}
+        self.assertEqual(thoughts.thinking_tokens(message), 77)
+        self.assertEqual(thoughts.thinking_tokens(_answer(tokens=0)), 0)
 
     def test_from_message(self):
         self.assertEqual(thoughts.from_message(_answer(" hmm ", tokens=5)),
@@ -125,35 +178,71 @@ class ReadAnswerTests(unittest.TestCase):
 class CollectorTests(_Home):
     def test_does_nothing_while_off(self):
         thoughts.begin()
-        thoughts.add(_answer("secret", tokens=9), 3.0)
+        _add(_answer("secret", tokens=9), 3.0)
         self.assertIsNone(thoughts.take())
 
     def test_joins_sums_and_labels(self):
         self.switch(True)
         thoughts.begin()
-        thoughts.add(_answer("look it up?", tokens=10), 1.25)
-        thoughts.add(_answer(tokens=5), 0.5)                    # no text, still counts
-        thoughts.add(_answer("**Plan**\nanswer warmly", kind="summary", tokens=20), 2.0)
+        _add(_answer("look it up?", tokens=10), 1.25)
+        _add(_answer(tokens=5), 0.5)                    # no text, still counts
+        _add(_answer("**Plan**\nanswer warmly", kind="summary", tokens=20), 2.0)
         self.assertEqual(thoughts.take(), {
             "text": "look it up?\n\n**Plan**\nanswer warmly", "kind": "summary",
             "seconds": 3.8, "tokens": 35})
         self.assertIsNone(thoughts.take())                       # take ends the turn
-        thoughts.add(_answer("late"), 1.0)                       # not armed any more
+        _add(_answer("late"), 1.0)                               # not armed any more
         self.assertIsNone(thoughts.take())
 
     def test_only_tokens_and_nothing(self):
         self.switch(True)
         thoughts.begin()
-        thoughts.add(_answer(tokens=608), 24.0)
+        _add(_answer(tokens=608), 24.0)
         self.assertEqual(thoughts.take(), {"text": None, "kind": None, "seconds": 24.0, "tokens": 608})
         thoughts.begin()
-        thoughts.add(_answer(), 2.0)
+        _add(_answer(), 2.0)
         self.assertIsNone(thoughts.take())
+
+    def test_a_call_without_thinking_adds_no_time(self):
+        self.switch(True)
+        thoughts.begin()
+        _add(_answer("why", tokens=3), 2.0)
+        _add(_answer(), 30.0)                              # a translation-like call: no thoughts
+        self.assertEqual(thoughts.take()["seconds"], 2.0)
+
+    def test_the_clients_answer_and_time_win(self):
+        self.switch(True)
+        thoughts.begin()
+        with thoughts.reply_call(True) as call:
+            thoughts.note_raw(ChatResult(generations=[ChatGeneration(message=_answer("raw", tokens=4))]),
+                              1.5)
+        thoughts.add(call, "parsed reply fields", 9.0)    # 9 s includes waits; 1.5 s was the model
+        self.assertEqual(thoughts.take(), {"text": "raw", "kind": "full", "seconds": 1.5, "tokens": 4})
+
+    def test_rollback_discard_and_end(self):
+        self.switch(True)
+        thoughts.begin()
+        _add(_answer("search first", tokens=2), 1.0)
+        point = thoughts.mark()
+        _add(_answer("unusable attempt", tokens=50), 9.0)
+        thoughts.rollback(point)
+        _add(_answer("final", tokens=3), 2.0)
+        self.assertEqual(thoughts.take(), {"text": "search first\n\nfinal", "kind": "full",
+                                           "seconds": 3.0, "tokens": 5})
+        thoughts.begin()
+        _add(_answer("claimed a search", tokens=3), 1.0)
+        thoughts.discard()                                  # the honest line replaced it
+        self.assertIsNone(thoughts.take())
+        thoughts.begin()
+        _add(_answer("failed reply", tokens=3), 1.0)
+        thoughts.end()
+        self.assertIsNone(thoughts.take())
+        thoughts.rollback(point)                            # nothing armed: no error
 
     def test_cap(self):
         self.switch(True)
         thoughts.begin()
-        thoughts.add(_answer("x" * (thoughts.MAX_THOUGHT_CHARS + 500)), 1.0)
+        _add(_answer("x" * (thoughts.MAX_THOUGHT_CHARS + 500)), 1.0)
         entry = thoughts.take()
         self.assertEqual(len(entry["text"]), thoughts.MAX_THOUGHT_CHARS + len(thoughts.CUT_MARK))
         self.assertTrue(entry["text"].endswith(thoughts.CUT_MARK))
@@ -165,14 +254,22 @@ class CollectorTests(_Home):
                          {"text": "t", "kind": "full", "seconds": None, "tokens": None})
         self.assertEqual(thoughts.for_ui({"text": None, "kind": "summary", "seconds": 2, "tokens": 7}),
                          {"text": None, "kind": None, "seconds": 2.0, "tokens": 7})
+        self.assertIsNone(thoughts.for_ui({"text": "t", "seconds": float("inf")})["seconds"])
 
 
 class ReplyCallTests(_Home):
     """chat._invoke_prompt counts only her main reply's calls."""
 
-    def run_prompt(self, job):
+    def run_prompt(self, job, seen=None):
         answer = _answer("why", tokens=3)
-        with patch.object(chat, "_invoke_reply_model", return_value=answer):
+
+        def model(*_a, **_k):
+            if seen is not None:
+                with call_log.tag("reply") if call_log.current_job() == "other" else ExitStack():
+                    seen.append(thoughts.wants_native_reply())
+            return answer
+
+        with patch.object(chat, "_invoke_reply_model", side_effect=model):
             if job is None:
                 return chat._invoke_prompt(object(), [{"role": "user", "content": "hi"}])
             with call_log.tag(job):
@@ -190,10 +287,58 @@ class ReplyCallTests(_Home):
             else:
                 self.assertIsNone(entry, job)
 
-    def test_off_changes_nothing(self):
+    def test_off_changes_nothing_but_still_marks_her_reply(self):
+        seen = []
         thoughts.begin()
-        self.assertEqual(self.run_prompt(None).content, "reply")
+        self.assertEqual(self.run_prompt(None, seen).content, "reply")
         self.assertIsNone(thoughts.take())
+        self.assertEqual(seen, [True])                       # her reply goes Google's own way
+        seen.clear()
+        self.run_prompt(None, seen)                           # no begin(): not her main reply
+        self.assertEqual(seen, [False])
+
+    def test_honest_lines_keep_no_thoughts(self):
+        self.switch(True)
+        for honest in (lambda: chat._honest_plain_failure_pack("repetition loop"),
+                       lambda: chat._honest_search_failure_pack(detail="empty")):
+            thoughts.begin()
+            _add(_answer("a bad attempt", tokens=4), 1.0)
+            honest()
+            self.assertIsNone(thoughts.take())
+
+    def test_unused_rewrite_and_unused_forced_retry(self):
+        self.switch(True)
+        tool_reply = AIMessage(content="", tool_calls=[{"name": "AmadeusPack", "args": {}, "id": "c"}])
+        answers = iter([(_answer("plain answer", tokens=2), "plain"), (tool_reply, "forced")])
+
+        def prompt(*_a, **_k):
+            message, _label = next(answers)
+            _add(message, 1.0)
+            return message
+
+        bound = SimpleNamespace(bind=lambda **_k: bound)
+        thoughts.begin()
+        with patch.object(chat, "_invoke_prompt", side_effect=prompt), \
+             patch.object(chat, "_without_thinking", return_value=bound), \
+             patch.object(chat, "FORCED_FORM_WITH_REASONING", "thinking_first"):
+            self.assertIs(chat._forced_without_reasoning(bound, []), tool_reply)
+        self.assertIsNone(thoughts.take())                  # the plain answer was not used
+
+    def test_plain_reply_drops_an_unusable_attempt(self):
+        self.switch(True)
+        tries = iter([("bad try", ValueError("unusable")), ("good try", None)])
+
+        def plain(*_a, **_k):
+            text, error = next(tries)
+            _add(_answer(text, tokens=1), 1.0)
+            if error:
+                raise error
+            return "line"
+
+        thoughts.begin()
+        with patch.object(chat, "_plain_jps", side_effect=plain):
+            self.assertEqual(chat._plain_reply(object(), [], "Reply"), "line")
+        self.assertEqual(thoughts.take()["text"], "good try")
 
 
 class LocalStreamTests(_Home):
@@ -254,6 +399,23 @@ class KeepReasoningTests(unittest.TestCase):
         kinds = [g.message.additional_kwargs.get("reasoning_kind") for g in result.generations]
         self.assertEqual(kinds, ["full", "summary", "full"])
 
+    def test_summary_only_model_families(self):
+        openrouter = "https://openrouter.ai/api/v1"
+        local = "http://127.0.0.1:1234/v1"
+        for base, model, kind in ((openrouter, "anthropic/claude-x", "summary"),
+                                  (openrouter, "google/gemini-x", "summary"),
+                                  (openrouter, "openai/gpt-x", "summary"),
+                                  (openrouter, "openai/gpt-oss-120b", "full"),   # open weights
+                                  (openrouter, "google/gemma-5-27b", "full"),
+                                  (openrouter, "deepseek/deepseek-r9", "full"),
+                                  (local, "openai/gpt-oss-20b", "full"),         # a local server's name
+                                  (local, "google/gemini-x", "full")):
+            result = SimpleNamespace(generations=[SimpleNamespace(message=AIMessage(content="x"))])
+            llm._keep_reasoning_text({"model": model, "choices": [
+                {"message": {"content": "x", "reasoning": "thinking"}}]}, result, base_url=base)
+            self.assertEqual(result.generations[0].message.additional_kwargs["reasoning_kind"], kind,
+                             (base, model))
+
 
 class StorageTests(_Home):
     def make_turn(self):
@@ -271,6 +433,10 @@ class StorageTests(_Home):
                                          "seconds": 4.2, "tokens": 30})
         self.assertEqual(store.load_message_thoughts(her),
                          {"text": "**Plan**\nbe kind", "kind": "summary", "seconds": 4.2, "tokens": 30})
+        # switch off: the history carries no thoughts at all
+        rows = store.load_memory_raw(conv)
+        self.assertNotIn("thoughts", [m for m in rows if m["id"] == her][0])
+        self.switch(True)
         rows = store.load_memory_raw(conv)
         mine = [m for m in rows if m["id"] == her][0]
         self.assertEqual(mine["thoughts"]["kind"], "summary")
@@ -283,6 +449,7 @@ class StorageTests(_Home):
         self.assertNotIn("thoughts", [m for m in learning if m["id"] == her][0])
 
     def test_prompt_history_never_has_thoughts(self):
+        self.switch(True)
         conv, _user, her = self.make_turn()
         store.set_message_thoughts(her, {"text": "SECRET-THOUGHT", "kind": "full",
                                          "seconds": 1.0, "tokens": 3})
@@ -304,20 +471,25 @@ class ApiTests(_Home):
         self.client = api.application.test_client()
 
     def test_switch_routes(self):
-        self.assertEqual(self.client.get("/show_thoughts").get_json(), {"on": False})
+        got = self.client.get("/show_thoughts")
+        self.assertEqual(got.get_json(), {"on": False})
+        self.assertEqual(got.headers.get("Cache-Control"), "no-store")
         self.assertEqual(self.client.post("/show_thoughts", json={"on": True}).get_json(), {"on": True})
         self.assertTrue(thoughts.is_on())
         self.assertEqual(self.client.post("/show_thoughts", json={"on": "yes"}).status_code, 400)
         self.assertEqual(self.client.post("/show_thoughts", data="x").status_code, 400)
         self.assertTrue(thoughts.is_on())
 
-    def test_reply_payload_field(self):
+    def test_reply_payload_field_only_while_on(self):
         conv = store.load_active_conversation()
         user = store.append_message("user", "hello", conversation_id=conv)
         her = store.append_message("assistant", "hi", conversation_id=conv, reply_to=user)
+        store.set_message_thoughts(her, {"text": None, "kind": None, "seconds": 30.0, "tokens": 1182})
         with patch.object(api, "_mint_speech_id_text", return_value=None):
-            self.assertNotIn("thoughts", api._reply_payload(conv, user, her, "hi", ""))
-            store.set_message_thoughts(her, {"text": None, "kind": None, "seconds": 30.0, "tokens": 1182})
+            with patch.object(store, "load_message_thoughts") as read:
+                self.assertNotIn("thoughts", api._reply_payload(conv, user, her, "hi", ""))
+            read.assert_not_called()                          # no database read while off
+            self.switch(True)
             self.assertEqual(api._reply_payload(conv, user, her, "hi", "")["thoughts"],
                              {"text": None, "kind": None, "seconds": 30.0, "tokens": 1182})
 
@@ -348,11 +520,21 @@ FORM_ANSWER = {
 USER = [{"role": "system", "content": "You are her."}, {"role": "user", "content": "am I overreacting?"}]
 
 
-class NativeConfigTests(_Home):
-    def cfg(self, job, effort="high"):
+class _GoogleHome(_Home):
+    def setUp(self):
+        super().setUp()
+        gemini_cache.reset_unsupported_models()
+        self.addCleanup(gemini_cache.reset_unsupported_models)
+
+
+class NativeConfigTests(_GoogleHome):
+    def cfg(self, job, effort="high", main_reply=True):
         endpoint = gemini_cache.parse_endpoint(VERTEX, "google/gemini-4-argon", "tok")
-        client = tgc._fake_client(base_url=VERTEX, extra_body={"reasoning_effort": effort})
-        with call_log.tag(job):
+        client = tgc._fake_client(base_url=VERTEX,
+                                  extra_body={"reasoning_effort": effort} if effort else {})
+        thoughts.begin()
+        self.addCleanup(thoughts.end)
+        with thoughts.reply_call(main_reply), call_log.tag(job):
             return gemini_cache._build_generation_config(endpoint, {}, client)
 
     def test_include_thoughts_only_for_her_reply_while_on(self):
@@ -361,10 +543,15 @@ class NativeConfigTests(_Home):
         self.switch(True)
         self.assertEqual(self.cfg("reply")["thinkingConfig"],
                          {"thinkingLevel": "HIGH", "includeThoughts": True})
+        self.assertFalse(self.cfg("reply", main_reply=False)["thinkingConfig"]["includeThoughts"])
         for job in ("translation", "web_triage", "summary", "touch_reaction"):
             self.assertFalse(self.cfg(job)["thinkingConfig"]["includeThoughts"], job)
 
-    def test_parse_marks_summary(self):
+    def test_no_thinking_level_no_thinking_config(self):
+        self.switch(True)
+        self.assertNotIn("thinkingConfig", self.cfg("reply", effort=None))
+
+    def test_parse_marks_summary_and_stop_reason(self):
         endpoint = gemini_cache.parse_endpoint(VERTEX, "google/gemini-4-argon", "tok")
         with patch.object(gemini_cache.timing, "note_server_report"):
             msg = gemini_cache._parse_generate_response(NATIVE_ANSWER, endpoint).generations[0].message
@@ -373,12 +560,22 @@ class NativeConfigTests(_Home):
         self.assertEqual(thoughts.from_message(msg),
                          {"text": "**My Assessment**\nHe is hurt. Be on his side.", "kind": "summary",
                           "tokens": 752})
+        self.assertNotIn("finish_reason", msg.response_metadata)   # Google gave none here
+
+    def test_stop_reasons_in_openai_words(self):
+        f = gemini_cache._finish_reason
+        self.assertEqual(f("STOP", False), "stop")
+        self.assertEqual(f("STOP", True), "tool_calls")
+        self.assertEqual(f("MAX_TOKENS", False), "length")
+        for blocked in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"):
+            self.assertEqual(f(blocked, False), "content_filter", blocked)
+        self.assertEqual(f("OTHER", False), "other")
+        self.assertIsNone(f(None, False))
 
 
-class NativeReplyTests(_Home):
+class NativeReplyTests(_GoogleHome):
     def setUp(self):
         super().setUp()
-        self.switch(True)
         self.posts = []
         self.answers = []
         p = patch.object(gemini_cache.requests, "post", side_effect=self.post)
@@ -389,49 +586,87 @@ class NativeReplyTests(_Home):
         self.addCleanup(q.stop)
 
     def post(self, url, headers=None, json=None, timeout=None):
-        self.posts.append({"url": url, "body": json, "headers": headers})
+        self.posts.append({"url": url, "body": json, "headers": headers, "timeout": timeout})
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
         return answer
 
-    def call(self, payload, job="reply", **client_kw):
+    def call(self, payload, job="reply", main_reply=True, **client_kw):
         client = tgc._fake_client(base_url=VERTEX, model="google/gemini-4-argon",
                                   extra_body={"reasoning_effort": "high"}, payload=payload, **client_kw)
-        with call_log.tag(job):
-            return gemini_cache.try_generate_native_reply(client, [], timeout=60)
+        thoughts.begin()
+        try:
+            with thoughts.reply_call(main_reply), call_log.tag(job):
+                return gemini_cache.try_generate_native_reply(client, [], timeout=60)
+        finally:
+            thoughts.end()
+
+    def test_her_reply_switch_off_goes_native_without_thoughts(self):
+        self.answers.append(tgc._fake_response(200, NATIVE_ANSWER))
+        msg = self.call({"messages": USER}).generations[0].message
+        self.assertEqual(msg.content, "You're not overreacting.")
+        self.assertEqual(self.posts[0]["body"]["generationConfig"]["thinkingConfig"],
+                         {"thinkingLevel": "HIGH", "includeThoughts": False})
 
     def test_reply_with_thought_summary(self):
-        self.answers.append(tgc._fake_response(200, NATIVE_ANSWER))
+        self.switch(True)
+        answer = json.loads(json.dumps(NATIVE_ANSWER))
+        answer["candidates"][0]["finishReason"] = "STOP"
+        self.answers.append(tgc._fake_response(200, answer))
         result = self.call({"messages": USER})
         msg = result.generations[0].message
         self.assertEqual(msg.content, "You're not overreacting.")
         self.assertEqual(msg.additional_kwargs["reasoning_kind"], "summary")
+        self.assertEqual(msg.response_metadata["finish_reason"], "stop")
         sent = self.posts[0]
         self.assertTrue(sent["url"].endswith("/publishers/google/models/gemini-4-argon:generateContent"))
         self.assertEqual(sent["body"]["generationConfig"]["thinkingConfig"],
                          {"thinkingLevel": "HIGH", "includeThoughts": True})
         self.assertEqual(sent["body"]["systemInstruction"], {"parts": [{"text": "You are her."}]})
         self.assertEqual(sent["headers"]["Authorization"], "Bearer vertex-token-1")
+        # a short limit to reach Google, the reply's full time to answer
+        self.assertEqual(sent["timeout"], (gemini_cache.NATIVE_REPLY_CONNECT_TIMEOUT_S, 60))
 
     def test_forced_reply_form(self):
         self.answers.append(tgc._fake_response(200, FORM_ANSWER))
         payload = {"messages": USER, "tools": [tgc._amadeus_reply_tool()],
                    "tool_choice": {"type": "function", "function": {"name": "AmadeusReply"}}}
         msg = self.call(payload).generations[0].message
-        self.assertEqual(msg.tool_calls[0]["name"], "reply_form")
+        self.assertEqual(msg.tool_calls[0]["name"], "reply_form")   # parsed as Google sent it
         self.assertEqual(msg.tool_calls[0]["args"]["english"], "It's fine.")
         self.assertEqual(msg.additional_kwargs["reasoning"], "Plan the answer.")
         cfg = self.posts[0]["body"]["toolConfig"]["functionCallingConfig"]
         self.assertEqual(cfg["mode"], "ANY")
 
     def test_falls_back_cleanly(self):
-        for answer in (tgc._fake_response(400, {"error": {"message": "bad"}}),
-                       tgc._fake_response(500, {"error": {"message": "oops"}}),
+        thought_only = {"candidates": [{"finishReason": "MAX_TOKENS", "content": {"role": "model", "parts": [
+            {"text": "still thinking", "thought": True}]}}]}
+        empty = {"candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]}
+        for answer in (tgc._fake_response(500, {"error": {"message": "oops"}}),
                        tgc._fake_response(200, None, text="<html>"),
+                       tgc._fake_response(200, thought_only),
+                       tgc._fake_response(200, empty),
+                       tgc._fake_response(200, {"candidates": []}),
                        requests_error()):
             self.answers.append(answer)
             self.assertIsNone(self.call({"messages": USER}))
+        self.assertEqual(len(self.posts), 6)                   # none of these is remembered
+
+    def test_a_refusal_is_remembered(self):
+        # one bad request (say, a picture Google can't read) is not remembered
+        self.answers.append(tgc._fake_response(400, {"error": {"message": "Unable to process input image."}}))
+        self.assertIsNone(self.call({"messages": USER}))
+        self.assertEqual(len(self.posts), 1)
+        # the model refusing the route is
+        self.answers.append(tgc._fake_response(
+            400, {"error": {"message": 'Invalid JSON payload received. Unknown name "thinkingLevel"'}}))
+        self.assertIsNone(self.call({"messages": USER}))
+        self.assertIsNone(self.call({"messages": USER}))      # skipped: no further request
+        self.assertEqual(len(self.posts), 2)
+        gemini_cache.reset_unsupported_models()
+        self.answers.append(tgc._fake_response(200, NATIVE_ANSWER))
+        self.assertIsNotNone(self.call({"messages": USER}))
 
     def test_busy_raises_for_cloud_retry(self):
         self.answers.append(tgc._fake_response(429, {"error": {"message": "exhausted"}}))
@@ -439,20 +674,26 @@ class NativeReplyTests(_Home):
             self.call({"messages": USER})
 
     def test_never_when_it_should_not(self):
-        # switch off / other job / built-in / not Google / tool round in flight: no request at all
-        self.switch(False)
-        self.assertIsNone(self.call({"messages": USER}))
+        # not her main reply / other job / built-in / not Google / tool round /
+        # reply format: no request at all
         self.switch(True)
+        self.assertIsNone(self.call({"messages": USER}, main_reply=False))
         self.assertIsNone(self.call({"messages": USER}, job="translation"))
         self.assertIsNone(self.call({"messages": USER}, builtin=True))
         client = tgc._fake_client(base_url="https://openrouter.ai/api/v1", payload={"messages": USER})
-        with call_log.tag("reply"):
+        thoughts.begin()
+        with thoughts.reply_call(True), call_log.tag("reply"):
             self.assertIsNone(gemini_cache.try_generate_native_reply(client, []))
+        thoughts.end()
         in_flight = USER + [
             {"role": "assistant", "content": "", "tool_calls": [
                 {"id": "c1", "type": "function", "function": {"name": "web_search", "arguments": "{}"}}]},
             {"role": "tool", "tool_call_id": "c1", "content": "results"}]
         self.assertIsNone(self.call({"messages": in_flight}))
+        # her "right now" note goes out as a user message after the tool round
+        self.assertIsNone(self.call({"messages": in_flight + [
+            {"role": "user", "content": "RIGHT NOW: evening"}]}))
+        self.assertIsNone(self.call({"messages": USER, "response_format": {"type": "json_schema"}}))
         self.assertEqual(self.posts, [])
 
 
@@ -460,8 +701,8 @@ def requests_error():
     return gemini_cache.requests.ConnectionError("down")
 
 
-class NativeRoutingTests(_Home):
-    """llm._timed_generate: the native reply route only while on, for her reply."""
+class NativeRoutingTests(_GoogleHome):
+    """llm._timed_generate: her main reply goes Google's own way, switch on or off."""
 
     def setUp(self):
         super().setUp()
@@ -470,61 +711,100 @@ class NativeRoutingTests(_Home):
         self.normal = ChatResult(generations=[ChatGeneration(message=AIMessage(content="normal"))])
         self.native = ChatResult(generations=[ChatGeneration(message=AIMessage(content="native"))])
 
-    def run_call(self, job, native):
+    def run_call(self, job, native, main_reply=True):
+        thoughts.begin()
+        self.addCleanup(thoughts.end)
         with patch.object(gemini_cache, "try_generate_native_reply", return_value=native) as route, \
              patch.object(llm.ChatOpenAI, "_generate", return_value=self.normal) as normal, \
-             call_log.tag(job):
+             patch.object(gemini_cache, "should_handle", return_value=True), \
+             patch.object(gemini_cache, "try_generate", return_value=None), \
+             patch.object(gemini_cache, "maybe_warm") as warm, \
+             thoughts.reply_call(main_reply), call_log.tag(job):
             out = self.client._timed_generate([], None, None)
+        self.warmed = warm.called
         return out.generations[0].message.content, route.called, normal.called
 
-    def test_off_is_todays_path(self):
-        self.assertEqual(self.run_call("reply", self.native), ("normal", False, True))
-
-    def test_on_uses_native_and_falls_back(self):
+    def test_her_reply_native_switch_off_and_on(self):
+        self.assertEqual(self.run_call("reply", self.native), ("native", True, False))
+        self.assertTrue(self.warmed)                          # the prompt cache still warms
         self.switch(True)
         self.assertEqual(self.run_call("reply", self.native), ("native", True, False))
+
+    def test_falls_back_to_todays_route(self):
         self.assertEqual(self.run_call("reply", None), ("normal", True, True))
         self.assertEqual(self.run_call("translation", self.native), ("normal", False, True))
+        self.assertEqual(self.run_call("reply", self.native, main_reply=False), ("normal", False, True))
+
+    def test_fallback_gets_the_time_that_is_left(self):
+        left = iter([50.0, 20.0, 20.0, 20.0])
+        with patch.object(llm.reply_jobs, "remaining", side_effect=lambda *a: next(left, 20.0)), \
+             patch.object(llm.ChatOpenAI, "_generate", return_value=self.normal) as normal, \
+             patch.object(gemini_cache, "try_generate_native_reply", return_value=None), \
+             patch.object(gemini_cache, "should_handle", return_value=False):
+            thoughts.begin()
+            self.addCleanup(thoughts.end)
+            with thoughts.reply_call(True), call_log.tag("reply"):
+                self.client._timed_generate([], None, None)
+        budget = 20.0 / (1 + (self.client.max_retries or 0))
+        self.assertAlmostEqual(normal.call_args.kwargs["timeout"], budget)
 
 
-class RawAnswerTests(_Home):
+class RawAnswerTests(_GoogleHome):
     """The cloud reply form drops the reasoning when it turns the answer into
-    her reply fields; catch_raw keeps the model's own answer (live check
+    her reply fields; the client notes the answer that won (live check
     2026-12-17: native thoughts came back but were not saved before this)."""
 
-    def test_catch_raw_only_while_armed(self):
-        with thoughts.catch_raw() as raw:
-            thoughts.note_raw(_answer("x"))
-        self.assertEqual(raw, [])
+    def test_note_raw_only_while_collecting(self):
+        call_box = []
+        thoughts.begin()                                       # switch off
+        with thoughts.reply_call(True) as call:
+            thoughts.note_raw(_answer("x"), 1.0)
+            call_box.append(call)
+        self.assertIsNone(call_box[0].answer)
+        thoughts.end()
         self.switch(True)
         thoughts.begin()
-        with thoughts.catch_raw() as raw:
-            thoughts.note_raw(ChatResult(generations=[ChatGeneration(message=_answer("first"))]))
-            thoughts.note_raw(_answer("second"))
+        with thoughts.reply_call(True) as call:
+            thoughts.note_raw(ChatResult(generations=[ChatGeneration(message=_answer("first"))]), 2.0)
+            thoughts.note_raw(_answer("second"), float("nan"))
         thoughts.note_raw(_answer("outside"))          # after the call: ignored
-        self.assertEqual([m.additional_kwargs["reasoning"] for m in raw], ["first", "second"])
-        self.assertEqual(thoughts.answer_of(raw, "parsed").additional_kwargs["reasoning"], "second")
-        self.assertEqual(thoughts.answer_of([], "parsed"), "parsed")
+        self.assertEqual(call.answer.additional_kwargs["reasoning"], "second")
+        self.assertEqual(call.seconds, 2.0)            # a bad time is not kept
+        thoughts.end()
 
-    def test_cloud_reply_form_end_to_end(self):
+    def form_answer(self):
         import reply_lang
-        self.switch(True)
         name = reply_lang.pack_schema(chat.AmadeusPack).__name__
         answer = json.loads(json.dumps(FORM_ANSWER))
         answer["candidates"][0]["content"]["parts"][1]["functionCall"] = {
             "name": name, "args": {"assistant_reply_JPS": "大丈夫よ。", "assistant_reply_ENG": "It's fine."}}
+        return answer
+
+    def run_reply(self):
         client = llm._ThoughtFreeChatOpenAI(model="google/gemini-4-argon", base_url=VERTEX,
                                             api_key="tok", timeout=60,
                                             extra_body={"reasoning_effort": "high"})
-        with patch.object(gemini_cache.requests, "post", return_value=tgc._fake_response(200, answer)), \
-             patch.object(gemini_cache.timing, "note_server_report"):
+        with patch.object(gemini_cache.requests, "post",
+                          return_value=tgc._fake_response(200, self.form_answer())) as post, \
+             patch.object(gemini_cache.timing, "note_server_report"), \
+             patch.object(llm.ChatOpenAI, "_generate", side_effect=AssertionError("old route")):
             thoughts.begin()
             pack = chat._structured(client, chat.AmadeusPack, USER)
         self.assertEqual(pack.assistant_reply_JPS, "大丈夫よ。")
-        entry = thoughts.take()
+        return post, thoughts.take()
+
+    def test_cloud_reply_form_end_to_end(self):
+        self.switch(True)
+        post, entry = self.run_reply()
         self.assertEqual(entry["text"], "Plan the answer.")
         self.assertEqual(entry["kind"], "summary")
         self.assertEqual(entry["tokens"], 40)
+        self.assertTrue(post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"]["includeThoughts"])
+
+    def test_switch_off_end_to_end_native_and_nothing_saved(self):
+        post, entry = self.run_reply()
+        self.assertIsNone(entry)
+        self.assertFalse(post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"]["includeThoughts"])
 
 
 if __name__ == "__main__":

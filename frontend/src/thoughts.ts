@@ -40,7 +40,8 @@ export type ThoughtLine = { heading: boolean; text: string };
 
 export function thoughtLines(text: string): ThoughtLine[] {
   return text.split(/\r?\n/).map((line) => {
-    const heading = /^\s*\*\*(.+?)\*\*\s*$/.exec(line);
+    // One bold span alone on the line (not "**a** and **b**").
+    const heading = /^\s*\*\*((?:(?!\*\*).)+)\*\*\s*$/.exec(line);
     return heading ? { heading: true, text: heading[1].trim() } : { heading: false, text: line };
   });
 }

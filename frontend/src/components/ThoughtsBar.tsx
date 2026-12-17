@@ -1,10 +1,12 @@
 import { useId, useState } from "react";
 import { thoughtItOverLabel, thoughtLines, type Thoughts } from "../thoughts";
 
-// "Her thoughts" under her reply (backend thoughts.py), shown only while
+// Her thinking under her reply (backend thoughts.py), shown only while
 // Settings -> Show her thinking is on. With text: a folded chip like the
-// sources bar; without text (the server only reported that she thought): a
-// quiet "She thought it over · N s" line.
+// sources bar - "Her thoughts" for the model's full thinking, "Reasoning
+// summary" for a summary the provider wrote (MH 2026-12-17: a summary is not
+// her own voice, so it is labelled plainly); without text (the server only
+// reported that she thought): a quiet "She thought it over · N s" line.
 export function ThoughtsBar({ thoughts, defaultOpen = false }: {
   thoughts: Thoughts;
   /** Start with the panel open (tests / previews). */
@@ -16,18 +18,20 @@ export function ThoughtsBar({ thoughts, defaultOpen = false }: {
     if (!thoughts.tokens) return null;
     return <p className="thoughts-quiet">{thoughtItOverLabel(thoughts.seconds)}</p>;
   }
+  const summary = thoughts.kind === "summary";
+  const hideLabel = summary ? "Hide the reasoning summary" : "Hide her thoughts";
+  const showLabel = summary ? "Show the reasoning summary" : "Show what she was thinking";
   return (
-    <div className={`thoughts${open ? " open" : ""}`}>
+    <div className={`thoughts${open ? " open" : ""}${summary ? " summary" : ""}`}>
       <button
         type="button"
         className="thoughts-chip"
         aria-expanded={open}
-        aria-controls={panelId}
-        title={open ? "Hide her thoughts" : "Show what she was thinking"}
+        aria-controls={open ? panelId : undefined}
+        title={open ? hideLabel : showLabel}
         onClick={() => setOpen((v) => !v)}
       >
-        <span className="thoughts-chip-label">Her thoughts</span>
-        {thoughts.kind === "summary" && <span className="thoughts-kind">summary</span>}
+        <span className="thoughts-chip-label">{summary ? "Reasoning summary" : "Her thoughts"}</span>
         <span className="thoughts-chevron" aria-hidden="true">{open ? "▴" : "▾"}</span>
       </button>
       {open && (

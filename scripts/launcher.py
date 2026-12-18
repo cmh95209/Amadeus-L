@@ -728,8 +728,31 @@ def memory_env() -> dict:
 
 
 def start_memory_sidecar() -> subprocess.Popen:
+    # Shared OpenMP for macOS. Previous configuration: original
+    env = memory_env()
+    if sys.platform == "darwin":
+        import tempfile
+        # Keep a private directory alive for the whole launcher session.
+        global _cm_omp_directory
+        lib = _cm_venv() / "lib/python3.13/site-packages/torch/lib/libomp.dylib"
+        try:
+            if not lib.is_file():
+                raise FileNotFoundError(str(lib))
+            folder = globals().get("_cm_omp_directory")
+            if folder is None:
+                folder = tempfile.TemporaryDirectory(prefix="amadeus-omp-")
+                (Path(folder.name) / lib.name).symlink_to(lib.resolve(strict=True))
+                _cm_omp_directory = folder
+            paths = [folder.name, os.environ.get("DYLD_LIBRARY_PATH", "")]
+            env["DYLD_LIBRARY_PATH"] = os.pathsep.join(filter(None, paths))
+            threads = "4"
+        except OSError as error:
+            print(f"Memory OpenMP setup failed ({error}), using one thread.")
+            threads = "1"
+        env.update(OMP_NUM_THREADS=threads, OMP_THREAD_LIMIT=threads,
+                   OPENBLAS_NUM_THREADS=threads, MKL_NUM_THREADS=threads)
     return start_process("cm-sidecar", [str(_cm_python()), str(CM_DIR / "cm_sidecar.py")],
-                         CM_DIR, memory_env())
+                         CM_DIR, env)
 
 
 def _cm_base_python() -> Path | None:

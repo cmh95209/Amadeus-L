@@ -13,7 +13,8 @@ export function readMode(): Mode {
 
 export const camera = {
   full: { zoom: 0.985, offsetY: 0 },
-  portrait: { zoom: 2.04, offsetY: -1.04 },
+  // Fit the crown and both hand targets with room for the idle sway.
+  portrait: { zoom: 1.72, offsetY: -0.74 },
 };
 
 // Rig coordinates, in units of one canvas width. Positive x is her left.

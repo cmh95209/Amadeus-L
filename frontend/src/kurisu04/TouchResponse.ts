@@ -10,7 +10,7 @@ type Pose = Partial<Record<
   "CurlL" | "CurlR" | "KneeL" | "KneeR" | "HeelL" | "HeelR" |
   "HairTip" | "HairSide" | "HairFront" | "HairBack" | "Breeze" | "Tie", number>>;
 
-type Profile = { rest: Pose; accent: Pose; tap: number };
+type Profile = { rest: Pose; accent: Pose; tap: number; releaseScale?: number };
 function pose(rest: Pose, accent: Pose, tap = 0.35): Profile { return { rest, accent, tap }; }
 
 // EyeOpen offsets describe fractions of closure. They multiply the existing
@@ -30,6 +30,9 @@ const cheek = pose(
   { AngleX: -10, AngleZ: 8, BodyAngleX: -2.6, EyeBallX: 0.61, EyeBallY: -0.1, EyeLOpen: 0.38,
     EyeROpen: 0.06, BrowLY: -0.22, BrowRY: 0.19, ShoulderL: 0.22 },
   { AngleX: -7, AngleZ: 4, EyeLOpen: 0.63, EyeROpen: 0.28, HairTip: 0.34 }, 0.32);
+// A pointer press arrives as "hold", a keyboard or menu poke as "poke".
+// Preserve the quick recoil, then linger before easing back to the current pose.
+const cheekPoke: Profile = { ...cheek, tap: 1.1, releaseScale: 1.6 };
 const cup = pose(
   { AngleZ: -8, AngleX: 5, EyeBallX: 0.22, MouthForm: 0.54, EyeLOpen: 0.3, EyeROpen: 0.21 },
   { EyeLOpen: 0.36, EyeROpen: 0.29, HairSide: 0.34 }, 0.5);
@@ -90,7 +93,11 @@ const profiles: Partial<Record<Touch["zone"], Profile>> = {
 
 function profile(cue: Touch) {
   if (!Object.hasOwn(profiles, cue.zone)) return;
-  return cue.zone === "cheek" && cue.kind === "cup" ? cup : profiles[cue.zone];
+  if (cue.zone === "cheek") {
+    if (cue.kind === "poke" || cue.kind === "hold") return cheekPoke;
+    if (cue.kind === "cup") return cup;
+  }
+  return profiles[cue.zone];
 }
 
 const lateral = new Set(["AngleX", "AngleZ", "EyeBallX", "BodyAngleX", "BodyAngleZ", "Weight",
@@ -120,6 +127,7 @@ export class TouchResponse {
   private contact?: Touch;
   private time = 0;
   private releaseAt = 0;
+  private releaseScale = 1;
 
   get active() { return !!this.contact; }
   static supports(cue: Touch) { return !!profile(cue); }
@@ -156,6 +164,7 @@ export class TouchResponse {
     this.contact = cue;
     this.tracks = [...next.values()];
     this.time = 0;
+    this.releaseScale = p.releaseScale ?? 1;
     this.releaseAt = p.tap;
     if (cue.phase === "hold_start") {
       if (cue.durationMs === undefined) this.releaseAt = Infinity;
@@ -166,7 +175,7 @@ export class TouchResponse {
   advance(dt: number) {
     if (!this.contact || !(dt > 0) || !Number.isFinite(dt)) return;
     this.time += dt;
-    const elapsed = this.time - this.releaseAt;
+    const elapsed = (this.time - this.releaseAt) / this.releaseScale;
     if (elapsed >= 0.62) { this.reset(); return; }
     for (const { id, start, target, accent, lag, rise, fall } of this.tracks) {
       const t = this.time - lag;

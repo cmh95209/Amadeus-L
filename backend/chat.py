@@ -141,6 +141,7 @@ class AmadeusPack(BaseModel):
     # worker that wrote it to the code that saves it (thoughts.py).
     _thoughts: Optional[dict] = PrivateAttr(default=None)
     _translation_thoughts: Optional[dict] = PrivateAttr(default=None)
+    _thoughts_fixed: bool = PrivateAttr(default=False)
     _awareness_token: str | None = PrivateAttr(default=None)
     _static_line: bool = PrivateAttr(default=False)
     _model_elapsed_s: float | None = PrivateAttr(default=None)
@@ -3479,11 +3480,14 @@ def _thoughts_end(token):
         thoughts.end()
 
 
-def _save_thoughts(message_id, own, translation, *, job, reasoning):
+def _save_thoughts(message_id, own, translation, *, job, reasoning, fixed=None):
     """Save both parts with her row (one log line each; see thoughts.save_for).
     The translation part is logged only when one came back: many of her lines
     have no separate translation call at all."""
-    thoughts.save_for(message_id, own, job=job, reasoning=reasoning)
+    # A fixed line (thoughts.fixed_line) is not the model's: no "replied
+    # instantly" line and no "none received" log for it.
+    fixed = thoughts.shown_line_fixed() if fixed is None else fixed
+    thoughts.save_for(message_id, own, job=job, reasoning=None if own is None and fixed else reasoning)
     if translation:
         thoughts.save_for(message_id, translation, job=job, part="translation",
                           reasoning=_reasoning_level("translations"))
@@ -3505,7 +3509,9 @@ def _message_thoughts(job, reasoning=None):
                 raise
             own, translation = _thoughts_take(token)
             message_id = result[1] if isinstance(result, tuple) and len(result) > 1 else None
-            if message_id is not None:
+            # Inside another message's collection (token): its thoughts stay
+            # with that message, so this row gets nothing, not even NONE_REPORTED.
+            if message_id is not None and token is None:
                 _save_thoughts(message_id, own, translation, job=job,
                                reasoning=reasoning if reasoning is not None
                                else _reasoning_level("replies"))
@@ -7488,6 +7494,7 @@ def generate_greeting(mode: str = "startup",
                 pack = _greeting_fallback_pack(situation)
                 net_result = "fallback-line"
                 thoughts.rollback(base)   # a fixed line: the model's thoughts don't belong to it
+                thoughts.fixed_line()
     kind = (store.GREETING_KIND_SWITCH if switch
             else store.GREETING_KIND_WAKE if wake
             else store.GREETING_KIND_POKE if poke
@@ -8922,6 +8929,7 @@ def generate_touch_pack(conversation_id, read_event, deadline, block_retries=0, 
         _thoughts_end(token)
         raise
     pack._thoughts, pack._translation_thoughts = _thoughts_take(token)
+    pack._thoughts_fixed = thoughts.shown_line_fixed()
     return pack, event
 
 
@@ -8931,7 +8939,8 @@ def save_pack_thoughts(message_id, pack, *, job) -> None:
         return
     _save_thoughts(message_id, getattr(pack, "_thoughts", None),
                    getattr(pack, "_translation_thoughts", None), job=job,
-                   reasoning=_reasoning_level("replies"))
+                   reasoning=_reasoning_level("replies"),
+                   fixed=bool(getattr(pack, "_thoughts_fixed", False)))
 
 
 def _touch_pack(conversation_id, read_event, deadline, block_retries=0, *, client=None):

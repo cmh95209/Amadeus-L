@@ -1,12 +1,14 @@
 import { useId, useState } from "react";
-import { thoughtItOverLabel, thoughtLines, translationThoughtLabel, type Thoughts } from "../thoughts";
+import { NO_THINKING_LABEL, thoughtItOverLabel, thoughtLines, translationThoughtLabel, type Thoughts } from "../thoughts";
 
 // Her thinking under her reply (backend thoughts.py), shown only while
 // Settings -> Show her thinking is on. With text: a folded chip like the
 // sources bar - "Her thoughts" for the model's full thinking, "Reasoning
 // summary" for a summary the provider wrote (MH 2026-12-17: a summary is not
 // her own voice, so it is labelled plainly); without text (the server only
-// reported that she thought): a quiet "She thought it over · N s" line.
+// reported that she thought): a quiet "She thought it over · N s" line; when
+// she ran with Reasoning on and no thinking was reported: a quiet
+// "replied instantly (no thinking reported)" line (MH 2026-12-18).
 export function ThoughtsBar({ thoughts, part = "thoughts", defaultOpen = false }: {
   thoughts: Thoughts;
   /** "translation" = how the translation of her line was thought out. */
@@ -17,7 +19,9 @@ export function ThoughtsBar({ thoughts, part = "thoughts", defaultOpen = false }
   const [open, setOpen] = useState(defaultOpen);
   const panelId = useId();
   if (!thoughts.text) {
-    if (!thoughts.tokens) return null;
+    if (!thoughts.tokens) {
+      return thoughts.none && part === "thoughts" ? <p className="thoughts-quiet">{NO_THINKING_LABEL}</p> : null;
+    }
     return <p className="thoughts-quiet">{part === "translation"
       ? translationThoughtLabel(thoughts.seconds) : thoughtItOverLabel(thoughts.seconds)}</p>;
   }

@@ -89,4 +89,15 @@ const translationQuiet = renderToStaticMarkup(createElement(ThoughtsBar, {
 }));
 assert.match(translationQuiet, /Thought about the translation · 3 s/);
 
+// --- Reasoning on, no thinking reported (MH 2026-12-18): a grey line for her own part only
+assert.deepEqual(normalizeThoughts({ none: true }), { text: null, kind: null, seconds: null, tokens: null, none: true });
+assert.equal(normalizeThoughts({ none: "yes" }), undefined);
+assert.equal(normalizeThoughts({ none: true, tokens: 12 })?.none, undefined);   // a count wins
+const instant = renderToStaticMarkup(createElement(ThoughtsBar, { thoughts: normalizeThoughts({ none: true })! }));
+assert.match(instant, /thoughts-quiet/);
+assert.match(instant, /replied instantly \(no thinking reported\)/);
+assert.equal(renderToStaticMarkup(createElement(ThoughtsBar, {
+  thoughts: normalizeThoughts({ none: true })!, part: "translation",
+})), "");
+
 console.log("thoughts.test.ts: ok");

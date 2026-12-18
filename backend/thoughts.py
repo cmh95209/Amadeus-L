@@ -204,6 +204,7 @@ def begin() -> None:
     _turn.seconds = 0.0
     _turn.translation = []
     _turn.translation_seconds = 0.0
+    _turn.fixed = False
 
 
 def end() -> None:
@@ -214,6 +215,7 @@ def end() -> None:
     _turn.seconds = 0.0
     _turn.translation = None
     _turn.translation_seconds = 0.0
+    _turn.fixed = False
 
 
 def active() -> bool:
@@ -280,6 +282,18 @@ def discard() -> None:
     """The message shown is not the model's (a fixed honest line): keep no
     thoughts, nor its translation's."""
     rollback(START)
+    fixed_line()
+
+
+def fixed_line() -> None:
+    """The line shown was written by the app, not the model: it gets no
+    "replied instantly" line either (NONE_REPORTED). Until the next begin()."""
+    _turn.fixed = True
+
+
+def shown_line_fixed() -> bool:
+    """Was the line of the message last collected in this thread a fixed one?"""
+    return bool(getattr(_turn, "fixed", False))
 
 
 class _ReplyCall:
@@ -434,14 +448,28 @@ def _log_line(job: str, part: str, entry, message_id, reasoning) -> str | None:
             f"shown={'on' if is_on() else 'off'}")
 
 
+# Saved when one of her messages ran with Reasoning on but the model reported
+# no thinking: the page shows "replied instantly (no thinking reported)"
+# (MH 2026-12-18), so a quiet reply is told apart from a message from before
+# this feature (nothing saved) and from a broken display.
+NONE_REPORTED = {"none": True}
+
+
+def _reasoning_on(reasoning) -> bool:
+    level = "".join(ch for ch in str(reasoning or "").lower() if ch.isalnum() or ch in "_-")
+    return bool(level) and level != "off"
+
+
 def save_for(message_id, entry, *, job: str = "reply", part: str = "thoughts",
              reasoning=None) -> None:
     """Save an interaction's thoughts with its message row and write the log
-    line. `reasoning` is the Reasoning level the interaction ran with (only
-    for the "none received" line). Never raises: thoughts must never break
-    a reply."""
+    line. `reasoning` is the Reasoning level the interaction ran with (the
+    "none received" line, and NONE_REPORTED for her own part). Never raises:
+    thoughts must never break a reply."""
     try:
         line = _log_line(job, part, entry, message_id, reasoning)
+        if not entry and part == "thoughts" and _reasoning_on(reasoning):
+            entry = dict(NONE_REPORTED)
         if entry and message_id is not None:
             store.set_message_thoughts(message_id, entry, part=part)
         if line:
@@ -455,7 +483,8 @@ def save_for(message_id, entry, *, job: str = "reply", part: str = "thoughts",
 def for_ui(entry) -> dict | None:
     """A saved entry, checked and JSON-safe for the page, or None when there is
     nothing to show: {"text": str|None, "kind": "full"|"summary"|None,
-    "seconds": float|None, "tokens": int|None}."""
+    "seconds": float|None, "tokens": int|None}, plus "none": True when she
+    ran with Reasoning on and no thinking was reported (NONE_REPORTED)."""
     if not isinstance(entry, dict):
         return None
     text = entry.get("text")
@@ -468,5 +497,7 @@ def for_ui(entry) -> dict | None:
         and math.isfinite(seconds) and seconds > 0 else None
     tokens = _count(entry.get("tokens"))
     if not text and not tokens:
+        if entry.get("none") is True:
+            return {"text": None, "kind": None, "seconds": None, "tokens": None, "none": True}
         return None
     return {"text": text, "kind": kind if text else None, "seconds": seconds, "tokens": tokens}

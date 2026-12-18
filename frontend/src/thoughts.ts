@@ -14,6 +14,8 @@ export type Thoughts = {
   /** Seconds her reply's model calls took (thinking + writing). */
   seconds: number | null;
   tokens: number | null;
+  /** She ran with Reasoning on but no thinking was reported (MH 2026-12-18). */
+  none?: true;
 };
 
 /** The server's field, checked; undefined when there is nothing to show. */
@@ -27,7 +29,9 @@ export function normalizeThoughts(raw: unknown): Thoughts | undefined {
     ? value.seconds : null;
   const tokens = typeof value.tokens === "number" && Number.isInteger(value.tokens) && value.tokens > 0
     ? value.tokens : null;
-  if (!text && !tokens) return undefined;
+  if (!text && !tokens) {
+    return value.none === true ? { text: null, kind: null, seconds: null, tokens: null, none: true } : undefined;
+  }
   return { text, kind: text ? kind : null, seconds, tokens };
 }
 
@@ -41,6 +45,9 @@ export function thoughtLines(text: string): ThoughtLine[] {
     return heading ? { heading: true, text: heading[1].trim() } : { heading: false, text: line };
   });
 }
+
+/** Her message ran with Reasoning on, but the model reported no thinking. */
+export const NO_THINKING_LABEL = "replied instantly (no thinking reported)";
 
 /** "She thought it over · 12 s" (or without seconds when unknown). */
 export function thoughtItOverLabel(seconds: number | null): string {

@@ -262,6 +262,10 @@ class CollectorTests(_Home):
         self.assertEqual(thoughts.for_ui({"text": None, "kind": "summary", "seconds": 2, "tokens": 7}),
                          {"text": None, "kind": None, "seconds": 2.0, "tokens": 7})
         self.assertIsNone(thoughts.for_ui({"text": "t", "seconds": float("inf")})["seconds"])
+        self.assertEqual(thoughts.for_ui({"none": True}),
+                         {"text": None, "kind": None, "seconds": None, "tokens": None, "none": True})
+        self.assertIsNone(thoughts.for_ui({"none": "yes"}))
+        self.assertNotIn("none", thoughts.for_ui({"none": True, "tokens": 5}))   # a count wins
 
 
 class ReplyCallTests(_Home):
@@ -1031,7 +1035,8 @@ class _Saved(_Home):
                                (message_id,)).fetchone()
         finally:
             conn.close()
-        return tuple(json.loads(raw)["text"] if raw else None for raw in row)
+        return tuple(("NONE REPORTED" if json.loads(raw) == thoughts.NONE_REPORTED else json.loads(raw)["text"])
+                     if raw else None for raw in row)
 
 
 class MessageThoughtsTests(_Saved):
@@ -1067,6 +1072,45 @@ class MessageThoughtsTests(_Saved):
         self.assertTrue(thoughts.active())
         self.assertEqual(thoughts.take()["text"], "outer")
         self.assertEqual(self.saved(her), (None, None))
+
+    def test_reasoning_on_and_no_thinking_reported_saves_the_mark(self):
+        # MH 2026-12-18: the page then shows "replied instantly (no thinking reported)"
+        @chat._message_thoughts("greeting", reasoning="low")
+        def line():
+            return "pack", self.her_row(), self.conv
+        _pack, her, _conv = line()
+        self.assertEqual(self.saved(her), ("NONE REPORTED", None))
+        self.assertEqual(store.load_message_thoughts(her)["thoughts"]["none"], True)
+
+    def test_reasoning_off_or_a_fixed_line_saves_no_mark(self):
+        @chat._message_thoughts("attach_reaction", reasoning="off")
+        def off():
+            return "pack", self.her_row(), self.conv
+
+        @chat._message_thoughts("greeting", reasoning="high")
+        def fixed():
+            _add(_answer("thought about a line that was not used"))
+            thoughts.discard()
+            return "pack", self.her_row(), self.conv
+        self.assertEqual(self.saved(off()[1]), (None, None))
+        self.assertEqual(self.saved(fixed()[1]), (None, None))
+
+    def test_a_touch_pack_carries_its_fixed_line_to_the_save(self):
+        her = self.her_row()
+        pack = chat.AmadeusPack(assistant_reply_JPS="x", assistant_reply_ENG="x")
+        pack._thoughts_fixed = True
+        with patch.object(chat, "_reasoning_level", return_value="high"):
+            chat.save_pack_thoughts(her, pack, job="touch_reaction")
+            self.assertEqual(self.saved(her), (None, None))
+            pack._thoughts_fixed = False
+            chat.save_pack_thoughts(her, pack, job="touch_reaction")
+        self.assertEqual(self.saved(her), ("NONE REPORTED", None))
+
+    def test_a_later_thought_replaces_the_mark(self):
+        her = self.her_row()
+        thoughts.save_for(her, None, reasoning="low")
+        thoughts.save_for(her, {"text": "on second thought", "tokens": 4}, reasoning="low")
+        self.assertEqual(self.saved(her), ("on second thought", None))
 
     def test_the_log_line_names_the_job_and_part_never_the_text(self):
         @chat._message_thoughts("attach_reaction", reasoning="off")

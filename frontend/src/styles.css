@@ -330,6 +330,23 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   user-select: none;
 }
 
+/* Keep the 3:4 touch frame over the upper body. Trim the transparent
+   sides first, then let the canvas show more of the model below it. */
+.character-viewport[data-view="portrait"] {
+  /* At 1.72x, the full figure takes about 175% of the touch frame.
+     Center the visible canvas if even the boots fit on screen. */
+  --portrait-height: min(100cqh, 175%);
+  transform: translate(-50%, calc(-0.5 * var(--portrait-height)));
+  width: min(75cqh, 140cqw);
+  /* The outer hand target reaches 26.5% of the frame from center.
+     Keep it clear of the 42px touch menu and its 12px inset. */
+  max-width: max(100cqw, (50cqw - 56px) / 0.27);
+}
+
+.character-viewport[data-view="portrait"] .live2d-canvas {
+  height: var(--portrait-height);
+}
+
 .live2d-canvas {
   position: absolute;
   inset: 0;

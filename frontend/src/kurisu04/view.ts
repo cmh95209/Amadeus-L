@@ -6,9 +6,9 @@ export const MODE_KEY = "amadeus.kurisu04.view.v1";
 export function readMode(): Mode {
   try {
     const choice = localStorage.getItem(MODE_KEY);
-    if (choice === "portrait" || choice === "classic") return choice;
+    if (choice === "full" || choice === "classic") return choice;
   } catch { /* storage can be disabled */ }
-  return "full";
+  return "portrait";
 }
 
 export const camera = {

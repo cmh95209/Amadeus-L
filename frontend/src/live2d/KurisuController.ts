@@ -183,9 +183,14 @@ export class KurisuController {
       this.canvas.height;
 
     const characterScale = 1.5;
+    let offsetY = this.camera?.offsetY ?? -0.12;
 
     if (this.camera) {
-      const zoom = this.camera.zoom * Math.min(1, aspect / 0.75);
+      const frameFraction = Math.min(1, aspect / 0.75);
+      const zoom = this.camera.zoom * frameFraction;
+      // Extra portrait height reveals the legs below the touch frame.
+      // Measure the camera center from the top so the hands stay aligned.
+      offsetY = 1 - (1 - offsetY) * frameFraction;
       matrix.scale(zoom / aspect, zoom);
     } else if (aspect > 1) {
       matrix.scale(
@@ -199,10 +204,7 @@ export class KurisuController {
       );
     }
 
-    matrix.translate(
-      0,
-      this.camera?.offsetY ?? -0.12
-    );
+    matrix.translate(0, offsetY);
 
     const viewport = this.viewport;
     viewport[2] = this.canvas.width;

@@ -127,6 +127,7 @@ export function TouchViewport({
   return (
     <div
       className="character-viewport"
+      data-view={figureMode}
       ref={viewport}
       onPointerDown={startAimedPress}
       onPointerMove={(event) => {

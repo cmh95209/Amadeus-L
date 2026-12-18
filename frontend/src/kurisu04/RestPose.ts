@@ -26,18 +26,33 @@ export function fitSleeve(xy: Float32Array, side: number, keepWaist = false) {
 
 // Coordinates on either hand in thousandths of a canvas width. Positive u
 // points in toward the hip, positive v goes down along the fingers.
-function shape(id: string, u: number, v: number) {
+function shape(id: string, u: number, v: number, side: number) {
+  const left = side > 0;
   const ramp = (a: number, b: number) => clamp((v - a) / (b - a));
   if (id === "Palm" || id === "Index") {
     // Part of the index is painted on the palm. Give both the same arc.
     u += 4 * ramp(47, 75) + 5 * ramp(73, 94) - 9.5 * ramp(95, 143);
+    u += 3.4 * ramp(57, 90) + (left ? 1.1 : 2.8) * ramp(97, 123);
+    // Align the two painted contours at the knuckle and tuck the inside
+    // edge beneath the thumb. Leave the wrist attachment untouched.
+    if (id === "Index") {
+      const inside = clamp((u + 22) / 17);
+      u += (6.6 * inside - 1.2) * (1 - ramp(70, 92));
+    } else {
+      u += 4.2 * ramp(49, 66) * (1 - ramp(67, 86));
+    }
+    v -= 3 * ramp(110, 145);
   } else if (id === "Thumb") {
     u += 0.19 * Math.max(0, v - 40) - 2 * (1 - ramp(28, 46));
-    v += 8 * (1 - ramp(23, 53)) - 9 * ramp(55, 108);
+    u -= (left ? 6 : 4) * ramp(42, 92);
+    v += 8 * (1 - ramp(23, 53)) - 10.5 * ramp(55, 108);
   } else if (id === "Little") {
     const x = u + 20, y = v - 94;
     u = 7 - 0.22 * x - 0.94 * y;
     v = 73 + 1.15 * x - 0.16 * y;
+    // Nest the little finger behind the ring finger.
+    u -= 1.5 * ramp(78, 105) + (left ? 1.7 : 0.8) * ramp(100, 116);
+    v += 9 * ramp(78, 116);
   } else if (id === "Middle" || id === "Ring") {
     const middle = id === "Middle";
     const x = u + (middle ? 21 : 11);
@@ -46,6 +61,16 @@ function shape(id: string, u: number, v: number) {
     const c = Math.cos(angle), s = Math.sin(angle);
     u = (middle ? -5.5 : 6) + c * x - s * y;
     v = 108 + (s * x + c * y) * (middle ? 0.90 : 0.98) - (middle ? 5 * ramp(68, 145) : 0);
+    // The two ring meshes have different grids. Match their resting
+    // contours separately, keeping the middle fingertip lowest.
+    if (middle) {
+      u += (left ? 3.3 : 1.8) * ramp(76, 110);
+      v -= 2.5 * ramp(115, 152);
+    } else {
+      if (left) u -= 1.9 * ramp(85, 111) + 4.2 * ramp(109, 140);
+      else u -= 0.5 * ramp(113, 141);
+      v -= 2 * ramp(103, 142);
+    }
   }
   return [u, v];
 }
@@ -104,7 +129,7 @@ class Wrist {
       const dx = this.side * neutral[k] - wristX, dy = neutral[k + 1] - wristY;
       const u = -840 * (this.cos * dx + this.sin * dy);
       const v = 960 * (this.sin * dx - this.cos * dy);
-      const [a, b] = shape(id, u, v);
+      const [a, b] = shape(id, u, v, this.side);
       delta[k] = (a - u) / 840;
       delta[k + 1] = (b - v) / 960;
     }

@@ -21,6 +21,7 @@ try {
     "providers.test.ts",
     "geminiCache.test.ts",
     "phase2Settings.test.ts",
+    "decisionStatus.test.ts",
     "nameList.test.ts",
     "voiceFirst.test.ts",
     "replyRecovery.test.ts",

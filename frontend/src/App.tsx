@@ -147,6 +147,9 @@ import {
   getWebVideoMode,
   setWebVideoMode,
   type WebVideoMode,
+  getDecisionModel,
+  setDecisionModel,
+  type DecisionModelStatus,
   getReasoning,
   setReasoning,
   getTouchMode,
@@ -238,6 +241,15 @@ import type {
   ReasoningLevel,
 } from "./api";
 import { connectionUnsaved, probeStatus, providerForAddress, shouldAutoProbe } from "./providers";
+import {
+  DECISION_OPTIONS,
+  choiceToSave,
+  decisionPollMs,
+  decisionStatusLines,
+  optionLabel,
+  shownOption,
+  type DecisionOption,
+} from "./decisionStatus";
 
 // Settings -> Connection: the key box's show/hide eye (inline, two states:
 // the open eye = the key is visible, the slashed one = it is hidden).
@@ -539,6 +551,10 @@ export default function App() {
   const [webReading, setWebReadingState] = useState<{ mode: "thorough" | "quick"; reason: string } | null>(null);
   // Settings -> Preferences -> "Web video links behaviour" (saved at once).
   const [webVideoMode, setWebVideoModeState] = useState<WebVideoMode | null>(null);
+  // Settings -> Preferences -> "File recall check" (saved at once; the row
+  // hides while the decision model is not installed or the backend is older).
+  const [decisionModel, setDecisionModelState] = useState<DecisionModelStatus | null>(null);
+  const [decisionBusy, setDecisionBusy] = useState(false);
   // Settings -> Preferences -> cross-tab memory (saved at once).
   const [crossTab, setCrossTabState] = useState<{ catch_up: boolean; search: boolean } | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
@@ -1495,6 +1511,46 @@ export default function App() {
     } catch (error) {
       setWebVideoModeState(prev);
       setStatus(error instanceof Error ? error.message : "Could not save the web video links setting");
+    }
+  }
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    let cancelled = false;
+    getDecisionModel()
+      .then((s) => { if (!cancelled) setDecisionModelState(s); })
+      .catch(() => { if (!cancelled) setDecisionModelState(null); });
+    return () => { cancelled = true; };
+  }, [settingsOpen]);
+
+  // While the decision model loads, ask again every few seconds; while it
+  // is paused with her model, every few more (it comes back with her); stop
+  // once it is settled (ready, off, failed) or Settings closes.
+  const decisionPoll = settingsOpen ? decisionPollMs(decisionModel) : null;
+  useEffect(() => {
+    if (decisionPoll === null) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      getDecisionModel()
+        .then((s) => { if (!cancelled) setDecisionModelState(s); })
+        .catch(() => {});
+    }, decisionPoll);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [decisionPoll]);
+
+  async function changeDecisionModel(option: DecisionOption) {
+    if (!decisionModel) return;
+    const prev = decisionModel;
+    const choice = choiceToSave(option, decisionModel);
+    setDecisionModelState({ ...decisionModel, choice });
+    setDecisionBusy(true);
+    try {
+      setDecisionModelState(await setDecisionModel(choice));
+    } catch (error) {
+      setDecisionModelState(prev);
+      setStatus(error instanceof Error ? error.message : "Could not save the file recall setting");
+    } finally {
+      setDecisionBusy(false);
     }
   }
 
@@ -6275,6 +6331,26 @@ export default function App() {
                     <span>{crossTab?.search ? "On" : "Off"}</span>
                   </button>
                 </div>
+
+                {decisionModel?.installed && (
+                  <div className="settings-field">
+                    <SettingsLabel htmlFor="file-recall-check" tip="Embedder only is lighter, but may bring up a file you were not talking about.">File recall check</SettingsLabel>
+                    <select
+                      id="file-recall-check"
+                      value={shownOption(decisionModel)}
+                      disabled={decisionBusy}
+                      onChange={(event) => void changeDecisionModel(event.target.value as DecisionOption)}
+                    >
+                      {DECISION_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>{optionLabel(option.value, decisionModel)}</option>
+                      ))}
+                    </select>
+                    <span className="settings-help">Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.</span>
+                    {decisionStatusLines(decisionModel).map((line) => (
+                      <span key={line} className="settings-help" role="status">{line}</span>
+                    ))}
+                  </div>
+                )}
 
                 <div className="settings-toggle-row" aria-label="Read pages thoroughly">
                   <div className="settings-toggle-text">

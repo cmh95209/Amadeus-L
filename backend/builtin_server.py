@@ -382,6 +382,7 @@ def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
             _set("failed", target, f"port {port} is used by another program - close it "
                                    "(or restart Amadeus, which frees the port), then load again."
                                    + _help_footer())
+            _tell_decision_model("failed")
             return dict(_state)
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         log = open(LOG_FILE, "w", encoding="utf-8")
@@ -404,8 +405,10 @@ def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
         except OSError as e:
             log.close()
             _set("failed", target, f"could not start llama-server: {e}" + _help_footer())
+            _tell_decision_model("failed")
             return dict(_state)
         _set("loading", target)
+        _tell_decision_model("loading")
         _state.update({"context_window": int(cfg.get("context") or builtin_llm.DEFAULT_CONTEXT),
                        "pictures": bool(vision_path),
                        "pictures_where": ("card" if on_card else "processor") if vision_path else "",
@@ -557,7 +560,19 @@ def unload() -> dict:
         _state.update({"pictures": False, "pictures_where": "", "pictures_note": "",
                        "pictures_file": ""})
         _forget_picture_check()
+        _tell_decision_model("unloaded")
         return dict(_state)
+
+
+def _tell_decision_model(event: str) -> None:
+    """The decision model (decision_server.py) on the graphics card pauses
+    while her model is unloaded and starts again when she loads (or when
+    her load failed before it started: "failed")."""
+    try:
+        import decision_server   # late import: keeps this module light
+        decision_server.her_model_changed(event)
+    except Exception:
+        pass
 
 
 def _forget_picture_check() -> None:

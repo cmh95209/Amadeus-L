@@ -33,6 +33,7 @@ import transcribe
 import video
 import builtin_llm
 import builtin_server
+import decision_server
 import ceremony
 import client_context
 import chatgpt_auth
@@ -1954,6 +1955,41 @@ def set_web_video_mode():
     except ValueError as exc:
         return jsonify({"message": str(exc)}), 400
     return jsonify({"status": "ok", "mode": mode, "modes": list(youtube.MODES)})
+
+
+# The page sees these status fields only (not the server log or its port).
+_DECISION_FIELDS = ("state", "device", "note", "choice", "recommended", "installed")
+
+
+def _decision_status(info: dict) -> dict:
+    return {key: info.get(key) for key in _DECISION_FIELDS}
+
+
+# Settings -> Preferences -> File recall check (decision_server.py):
+# state ("not_installed" | "off" | "loading" | "ready" | "failed"), device
+# ("card" | "processor" | ""), note (why, in English words), the saved
+# choice ("auto" | "card" | "processor" | "off"), what auto means on this
+# PC, and whether the decision model's files are in place.
+@application.route("/decisionModel", methods=["GET"])
+def get_decision_model():
+    return jsonify(_decision_status(decision_server.status()))
+
+
+# pre: body {"choice": "auto" | "card" | "processor" | "off"}
+# post: the choice is saved and the decision model is stopped / started on
+#       it in the background (recall uses the embedder meanwhile)
+@application.route("/decisionModel", methods=["POST"])
+def set_decision_model():
+    data = request.get_json(silent=True)
+    choice = data.get("choice") if isinstance(data, dict) else None
+    if not isinstance(choice, str) or choice.strip().lower() not in decision_server.CHOICES:
+        return jsonify({"message": "choice must be one of: "
+                        + ", ".join(decision_server.CHOICES)}), 400
+    try:
+        info = decision_server.set_choice(choice)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify({"status": "ok", **_decision_status(info)})
 
 
 @application.route("/language", methods=["GET"])

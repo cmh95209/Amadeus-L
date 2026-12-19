@@ -956,6 +956,49 @@ export async function setWebVideoMode(mode: WebVideoMode): Promise<WebVideoMode>
   return data.mode;
 }
 
+/** Settings -> Preferences -> File recall check (backend decision_server.py):
+ *  the decision model that picks which earlier file a message is about. */
+export type DecisionChoice = "auto" | "card" | "processor" | "off";
+export type DecisionModelStatus = {
+  state: "not_installed" | "off" | "loading" | "ready" | "failed";
+  device: "card" | "processor" | "";
+  note: string;
+  choice: DecisionChoice;
+  recommended: "card" | "processor" | "off";
+  installed: boolean;
+};
+
+const DECISION_STATES = ["not_installed", "off", "loading", "ready", "failed"];
+const DECISION_CHOICES = ["auto", "card", "processor", "off"];
+
+export function toDecisionModelStatus(data: Record<string, unknown>): DecisionModelStatus {
+  if (!DECISION_STATES.includes(data.state as string)) {
+    throw new Error("Backend returned an invalid file recall status");
+  }
+  const device = data.device === "card" || data.device === "processor" ? data.device : "";
+  const recommended = data.recommended === "card" || data.recommended === "processor" ? data.recommended : "off";
+  return {
+    state: data.state as DecisionModelStatus["state"],
+    device,
+    note: typeof data.note === "string" ? data.note : "",
+    choice: DECISION_CHOICES.includes(data.choice as string) ? data.choice as DecisionChoice : "auto",
+    recommended,
+    installed: data.installed === true,
+  };
+}
+
+export async function getDecisionModel(): Promise<DecisionModelStatus> {
+  return toDecisionModelStatus(await parseResponse(await fetch(`${API_BASE}/decisionModel`, { cache: "no-store" })));
+}
+
+export async function setDecisionModel(choice: DecisionChoice): Promise<DecisionModelStatus> {
+  return toDecisionModelStatus(await parseResponse(await fetch(`${API_BASE}/decisionModel`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ choice }),
+  })));
+}
+
 /** Settings -> Preferences: cross-tab memory (backend cross_tab.py). */
 export type CrossTab = { catch_up: boolean; search: boolean };
 

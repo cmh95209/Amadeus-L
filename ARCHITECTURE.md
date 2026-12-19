@@ -20,6 +20,7 @@ file updates this map in the same commit.
 | Voice engine (GPT-SoVITS) | `127.0.0.1:9880` | launcher | `backend/start_gptsovits.py`; the engine is cloned into `GPT-SoVITS/` (not in git) |
 | Long-term memory sidecar (CharacterMemory) | `127.0.0.1:9870` | launcher (own Python venv) | `memory_sidecar/` |
 | Built-in local model (llama-server, optional) | `127.0.0.1:8091` | the backend (`builtin_server.py`) | - |
+| Decision model (llama-server with d1-2B, optional: File recall check) | `127.0.0.1:8092`+ (first free port) | the backend (`decision_server.py`) | files in `decision_model/` (not in git) |
 | The user's own model server or cloud provider | any | the user, outside the app | - |
 
 The launcher (`scripts/launcher.py`) starts the parts, waits for each, writes
@@ -259,6 +260,7 @@ for the summary client's low reasoning level.
 | Personality | `backend/data/personality.txt` (default: `personality.default.txt`) | user-editable; `defaults_refresh.py` updates untouched old defaults |
 | API keys, Vertex sign-in, chosen provider | `backend/data/api_key.txt`, `api_keys.json`, `vertex_key.json`, `llm_provider.txt` | **secret, git-ignored** |
 | Built-in model choice | `backend/data/local_llm.json` | written by the installer |
+| File recall check (decision model device) | `backend/data/decision_device.txt` | `auto` / `card` / `processor` / `off` (`decision_server.py`) |
 | Display language, voice language | `backend/language.txt`, `backend/voice_language.txt` | read fresh each time |
 | Other switches (web access, sampling, cross-tab, greeting cooldown, ...) | small files in `backend/data/` | read live by the running app; `memory.py` holds most readers |
 | **Chats, tabs, attachments, voice files** | `backend/data/memory.db`, `backend/data/attachments/` | user data |
@@ -301,6 +303,9 @@ memory data in an issue, log paste or test fixture.
 | `reply_errors.py` | plain error messages when a reply cannot be completed |
 | `builtin_llm.py` | talking to the built-in model (mode, file choice, fixed alias) |
 | `builtin_server.py` | starting/stopping the built-in llama-server on :8091 |
+| `decision_server.py` | the decision model's llama-server (d1-2B) on :8092+: graphics card or processor (auto rule, card room check, fallback to the processor), one crash restart, pauses on the card while her model is unloaded; the File recall check choice (`data/decision_device.txt`) |
+| `decision_engine.py` | the decision model's client (`/v1/systemone`): `ask` / `choose` / `yes_no` / `available`; never raises (None = use the old path), device-based timeout, small answer cache, log lines without message text |
+| `recall_judge.py` | file recall checked by the decision model (TUNABLES): the embedder shortlists this chat's and other chats' files, one judgement per turn picks one or "none", verifies word-rule matches, hints and follow-ups; `attachments._by_meaning` / `_follow_up` and `cross_files.pick` ask it first and run their old code when it has no answer |
 | `cm_bridge.py` | backend calls to the memory sidecar: `save_turn`, `learn_now`, `fetch_memory_block` |
 | `recall_diag.py` | privacy-safe per-reply recall diagnostics line (sidecar + chat-search IDs, scores, outcomes) |
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
@@ -521,6 +526,7 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
 | web search / weather | `chat.py` web sections, `websearch.py`, `webreader.py`, `weather.py` |
 | reading web PDFs | `webfetch.py`, `webpdf.py`, `webreader.py` |
 | attachments / videos / YouTube | `attachments.py`, `video.py`, `youtube.py`, `frontend/src/attachments.ts` |
+| file recall check (decision model) | `recall_judge.py`, `decision_engine.py`, `decision_server.py`, routes `/decisionModel` in `api.py`, row in `App.tsx` + `frontend/src/decisionStatus.ts` (shown option, recommended = auto, status lines) |
 | emoji, GIF and sticker picker | `frontend/src/picker/`, `picker.py`, `gifs.py`, `picker_store.py`, `stickers.py` |
 | start-up, ports, logs | `scripts/launcher.py` |
 

@@ -17,8 +17,7 @@ import type { VoicePlayback } from "../audio/voicePacing";
 import { AvatarDirector, type AvatarSource, type SceneScope } from "../avatar/director";
 import { MoodSource } from "../avatar/moodSource";
 import { readAvatarPreferences } from "../avatar/preferences";
-import { AvatarSwitch } from "../kurisu04/AvatarSwitch";
-import type { Mode } from "../kurisu04/view";
+import { Live2DBackend } from "../live2d/Live2DBackend";
 
 import type { PulseResult } from "../avatar/backend";
 
@@ -47,7 +46,6 @@ const REDRAW_LIMIT = 3;
 const REDRAW_WINDOW_MS = 60_000;
 
 type Live2DCharacterProps = {
-  figureMode?: Mode;
   onSpeechError?: (message: string) => void;
   /** Settings -> Preferences -> Voice playback. */
   voicePlayback?: VoicePlayback;
@@ -72,7 +70,6 @@ function openSpeechSource(director: AvatarDirector): AvatarSource {
 const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
   function Live2DCharacter(
     {
-      figureMode = "full",
       onSpeechError,
       voicePlayback = "smooth",
       voiceVolume = 100,
@@ -99,7 +96,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     voiceEnabledRef.current = voiceEnabled;
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [{ backend, director, mood }] = useState(() => {
-      const backend = new AvatarSwitch(figureMode);
+      const backend = new Live2DBackend();
       const director = new AvatarDirector(backend);
       director.setPreferences(readAvatarPreferences());
       return { backend, director, mood: new MoodSource(director) };
@@ -248,7 +245,6 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       document.addEventListener("visibilitychange", onBack);
       window.addEventListener("pageshow", onBack);
 
-      backend.choose(figureMode);
       void backend.init({ canvas, frame: (dt) => director.frame(dt) }).then(() => {
         if (gone) return;
         setBroken(false);
@@ -264,12 +260,12 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         window.removeEventListener("pageshow", onBack);
         backend.destroy();
       };
-    }, [backend, director, drawing, figureMode]);
+    }, [backend, director, drawing]);
 
     return (
       <>
         <canvas
-          key={figureMode + drawing}
+          key={drawing}
           ref={canvasRef}
           className="live2d-canvas"
           // A lost canvas shows the browser's white "sad page" box.

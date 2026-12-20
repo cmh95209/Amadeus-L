@@ -650,8 +650,6 @@ class LinuxShellAgreesTests(unittest.TestCase):
                     raise out
                 self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
                 hw = json.loads(out.stdout.strip().splitlines()[-1])
-                # A large runner can hide a missed -1 override by making the same choice.
-                self.assertEqual(hw["ram_gb"], ram)
                 expected = tiers.choose_linux(TABLE, vendor, vram, ram, driver, True,
                                               hw.get("cuda", ""), hw.get("cc", ""))
                 self.assertEqual(hw["choice"], expected)

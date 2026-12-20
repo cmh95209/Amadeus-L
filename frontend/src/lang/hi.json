@@ -379,6 +379,7 @@
   "Enter the server URL your provider shows.": "प्रदाता का दिया सर्वर URL दर्ज करें।",
   "Fewer busy errors from Google.": "Google की व्यस्तता वाली त्रुटियाँ कम आती हैं।",
   "Find related past messages.": "संबंधित पुराने संदेश खोजें।",
+  "Download failed. Check your connection and free disk space.": "डाउनलोड विफल रहा। कनेक्शन और डिस्क पर खाली जगह जाँचें।",
   "File recall check": "फ़ाइल याद जाँच",
   "Embedder only is lighter, but may bring up a file you were not talking about.": "सिर्फ़ एम्बेडिंग मॉडल हल्का है, पर वह ऐसी फ़ाइल ला सकता है जिसके बारे में आप बात नहीं कर रहे थे।",
   "Decision model on the graphics card": "ग्राफ़िक्स कार्ड पर निर्णय मॉडल",

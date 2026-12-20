@@ -379,6 +379,7 @@
   "Enter the server URL your provider shows.": "Введите URL сервера, указанный поставщиком.",
   "Fewer busy errors from Google.": "Меньше ошибок перегрузки у Google.",
   "Find related past messages.": "Найти связанные прошлые сообщения.",
+  "Download failed. Check your connection and free disk space.": "Не удалось скачать. Проверьте подключение и свободное место на диске.",
   "File recall check": "Проверка вспоминания файлов",
   "Embedder only is lighter, but may bring up a file you were not talking about.": "Только модель эмбеддингов легче, но может вспомнить файл, о котором вы не говорили.",
   "Decision model on the graphics card": "Модель решений на видеокарте",

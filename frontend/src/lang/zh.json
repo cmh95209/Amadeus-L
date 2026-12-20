@@ -379,6 +379,7 @@
   "Enter the server URL your provider shows.": "输入服务商提供的服务器 URL。",
   "Fewer busy errors from Google.": "减少 Google 服务繁忙错误。",
   "Find related past messages.": "查找相关的历史消息。",
+  "Download failed. Check your connection and free disk space.": "下载失败。请检查网络连接和磁盘可用空间。",
   "File recall check": "文件回想检查",
   "Embedder only is lighter, but may bring up a file you were not talking about.": "仅用嵌入模型更轻量，但可能会提起你并没有在说的文件。",
   "Decision model on the graphics card": "决策模型在显卡上",

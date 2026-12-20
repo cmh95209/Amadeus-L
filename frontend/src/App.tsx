@@ -1,3 +1,4 @@
+import { DecisionDownload } from "./DecisionDownload";
 import { FormEvent, Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
 import { ArchivedConversation, ConversationActions, ConversationSection, GroupEditor } from "./components/ChatOrganization";
@@ -6332,6 +6333,9 @@ export default function App() {
                   </button>
                 </div>
 
+                {settingsOpen && decisionModel && !decisionModel.installed && (
+                  <DecisionDownload onInstalled={setDecisionModelState} />
+                )}
                 {decisionModel?.installed && (
                   <div className="settings-field">
                     <SettingsLabel htmlFor="file-recall-check" tip="Embedder only is lighter, but may bring up a file you were not talking about.">File recall check</SettingsLabel>

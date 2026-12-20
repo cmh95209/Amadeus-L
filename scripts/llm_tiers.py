@@ -33,7 +33,7 @@ def driver_major(driver: str) -> int:
 
 
 def build_cuda(name: str) -> tuple[int, int] | None:
-    """The CUDA version a build needs ('cuda-13.4' -> (13, 4)); None for
+    """The CUDA version a build needs ('cuda-13.5' -> (13, 4)); None for
     non-CUDA builds (vulkan, metal)."""
     m = re.fullmatch(r"cuda-(\d+)(?:\.(\d+))?", name or "")
     if not m:
@@ -42,7 +42,7 @@ def build_cuda(name: str) -> tuple[int, int] | None:
 
 
 def parse_cuda_version(value: str) -> tuple[int, int] | None:
-    """The CUDA version a driver supports ('13.4' -> (13, 4)); None when the
+    """The CUDA version a driver supports ('13.5' -> (13, 4)); None when the
     value is missing or unreadable."""
     v = (value or "").strip()
     if not v:
@@ -59,7 +59,7 @@ def pick_build(table: dict, vendor: str | None, driver: str = "",
     A CUDA build is picked only when the driver runs it: the driver number
     check (min_nvidia_driver) applies, and EITHER
       (a) the CUDA version the driver supports - the "CUDA Version" line of
-          nvidia-smi's header (a CUDA 13.4 build on a driver that stops at
+          nvidia-smi's header (a CUDA 13.5 build on a driver that stops at
           13.0 crashes at first GPU use) - is >= the build's CUDA version,
       or (b) the card's compute capability is one of the build's NATIVE
           architectures (builds["<name>"]["native_cc"]: real GPU code for
@@ -157,7 +157,7 @@ def choose(table: dict, vendor: str | None, vram_gb: int, ram_gb: int,
     ram_gb: normal memory in whole GB, or a negative number when unknown
     (then the memory rule is not applied).
     driver: the NVIDIA driver version nvidia-smi reported ("610.88").
-    cuda: the CUDA version nvidia-smi's header reported ("13.4" = the newest
+    cuda: the CUDA version nvidia-smi's header reported ("13.5" = the newest
     CUDA the driver can run, "" = unreadable).
     cc: the card's compute capability ("7.5"; "" = unknown) - a build with
     native code for it can run even on a driver with an older CUDA version.

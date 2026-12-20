@@ -124,6 +124,10 @@ def vision_on_card(cfg: dict, memory=None, model_file=None) -> tuple[bool, str]:
         # A Mac's Apple chip: one memory for processor and graphics - the
         # graphics side reads pictures, nothing to measure.
         return True, "Apple chip (shared memory)"
+    # b13368 Vulkan misreads solid blue as black on NVIDIA. The same
+    # runtime decodes correctly when the projector runs on the CPU.
+    if cfg.get("build") == "vulkan" and cfg.get("llama_release") == "b13368":
+        return False, "Vulkan image processing compatibility"
     if tier in VISION_ON_PROCESSOR_TIERS:
         return False, "part of her model already runs on the processor"
     mem = memory if memory is not None else timing.gpu_memory()

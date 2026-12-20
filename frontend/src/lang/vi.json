@@ -379,6 +379,7 @@
   "Enter the server URL your provider shows.": "Nhập URL máy chủ do nhà cung cấp hiển thị.",
   "Fewer busy errors from Google.": "Ít lỗi quá tải từ Google hơn.",
   "Find related past messages.": "Tìm tin nhắn cũ liên quan.",
+  "Download failed. Check your connection and free disk space.": "Tải xuống thất bại. Hãy kiểm tra kết nối và dung lượng đĩa trống.",
   "File recall check": "Kiểm tra nhớ lại tệp",
   "Embedder only is lighter, but may bring up a file you were not talking about.": "Chỉ dùng mô hình nhúng thì nhẹ hơn, nhưng có thể nhắc đến tệp mà bạn không hề nói tới.",
   "Decision model on the graphics card": "Mô hình quyết định trên card đồ họa",

@@ -162,6 +162,14 @@ def test_cache_hit_costs_one_call():
     assert _Fake.hits == 2
 
 
+def test_off_disables_a_cached_decision(monkeypatch):
+    assert engine.ask(SECRET_STATE, _pick()) is not None
+    monkeypatch.setattr(decision_server, "url", lambda: None)
+    monkeypatch.setattr(decision_server, "state", lambda: "off")
+    assert engine.ask(SECRET_STATE, _pick()) is None
+    assert _Fake.hits == 1
+
+
 def test_cache_is_bounded(monkeypatch):
     monkeypatch.setattr(engine, "CACHE_SIZE", 3)
     for i in range(6):

@@ -379,6 +379,7 @@
   "Enter the server URL your provider shows.": "ป้อน URL เซิร์ฟเวอร์ที่ผู้ให้บริการของคุณแสดง",
   "Fewer busy errors from Google.": "ข้อผิดพลาดจากระบบ Google ไม่ว่างลดลง",
   "Find related past messages.": "ค้นหาข้อความเก่าที่เกี่ยวข้อง",
+  "Download failed. Check your connection and free disk space.": "ดาวน์โหลดไม่สำเร็จ ตรวจสอบการเชื่อมต่อและพื้นที่ว่างในดิสก์",
   "File recall check": "การตรวจการนึกถึงไฟล์",
   "Embedder only is lighter, but may bring up a file you were not talking about.": "ใช้แค่โมเดลเอ็มเบดดิงจะเบากว่า แต่อาจหยิบไฟล์ที่คุณไม่ได้พูดถึงขึ้นมา",
   "Decision model on the graphics card": "โมเดลตัดสินใจบนการ์ดจอ",

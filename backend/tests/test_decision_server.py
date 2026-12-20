@@ -488,7 +488,7 @@ def test_command_lines(world, monkeypatch):
     assert "-t" not in card
     cpu = ds.server_command("processor", 8092)
     assert cpu[0].endswith(str(Path("cpu") / ds._exe_name()))
-    for flag, value in (("-ngl", "0"), ("-t", "8"), ("-tb", "8"), ("-c", "4096"), ("-np", "1")):
+    for flag, value in (("--device", "none"), ("-ngl", "0"), ("-t", "8"), ("-tb", "8"), ("-c", "4096"), ("-np", "1")):
         assert cpu[cpu.index(flag) + 1] == value
     monkeypatch.setattr(ds.os, "cpu_count", lambda: 2)
     cpu = ds.server_command("processor", 8092)

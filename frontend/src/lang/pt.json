@@ -379,6 +379,7 @@
   "Enter the server URL your provider shows.": "Insira a URL do servidor indicada pelo seu provedor.",
   "Fewer busy errors from Google.": "Menos erros de sobrecarga do Google.",
   "Find related past messages.": "Busque mensagens antigas relacionadas.",
+  "Download failed. Check your connection and free disk space.": "Falha no download. Verifique a conexão e o espaço livre em disco.",
   "File recall check": "Verificação de lembrança de arquivos",
   "Embedder only is lighter, but may bring up a file you were not talking about.": "Só o modelo de embeddings é mais leve, mas pode trazer um arquivo de que você não estava falando.",
   "Decision model on the graphics card": "Modelo de decisão na placa de vídeo",

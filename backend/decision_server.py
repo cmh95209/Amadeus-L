@@ -3,13 +3,13 @@
 The decision model answers typed questions ("which of these files is the
 user's message about?") with probabilities; decision_engine.py is its
 client. This module starts and stops its llama-server, on the graphics card
-(the Vulkan build) or on the processor (the CPU build), while Amadeus keeps
+(shared runtime) or on the processor (GPU layers disabled), while Amadeus keeps
 running: Settings -> Preferences -> "File recall check" switches it on Save,
 with no backend restart. Whenever it is not "ready" (loading, switching,
 failed, off), the client answers None and recall uses the embedder alone.
 
-Files: <project>/decision_model/ holding cpu/llama-server.exe,
-vulkan/llama-server.exe and model/d1-2B-Q8_0.gguf (AMADEUS_DECISION_HOME
+Files: the installed chat runtime or a verified fallback in decision_model/runtime/
+and decision_model/model/d1-2B-Q8_0.gguf (AMADEUS_DECISION_HOME
 points elsewhere for development). Missing files = "not_installed".
 
 States: "not_installed" / "off" / "loading" / "ready" / "failed", plus the
@@ -35,6 +35,7 @@ import urllib.request
 from pathlib import Path
 
 import timing
+import decision_install
 
 # ---- TUNABLES ----------------------------------------------------------------
 PORT_START = 8092          # the first port tried (her model is on 8091)
@@ -100,6 +101,12 @@ def _exe_name() -> str:
 
 
 def exe_path(device: str) -> Path:
+    if not os.environ.get("AMADEUS_DECISION_HOME", "").strip():
+        shared = decision_install.shared_exe(_builtin_config())
+        return shared or decision_install.local_exe(home())
+    local = decision_install.local_exe(home())
+    if local.is_file():
+        return local
     return home() / ("vulkan" if device == "card" else "cpu") / _exe_name()
 
 
@@ -224,7 +231,9 @@ def server_command(device: str, port: int) -> list[str]:
         cmd += ["-ngl", "99"]
     else:
         n = str(threads())
-        cmd += ["-ngl", "0", "-t", n, "-tb", n]
+        # Zero layers alone still reserves GPU buffers in a shared GPU build.
+        cmd += ["-ngl", "0", "--device", "none", "--no-op-offload",
+                "--no-kv-offload", "-t", n, "-tb", n]
     return cmd
 
 

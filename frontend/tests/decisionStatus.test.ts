@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { toDecisionModelStatus, type DecisionModelStatus } from "../src/api";
+import { decisionDownload, toDecisionModelStatus, type DecisionModelStatus } from "../src/api";
 import {
   DECISION_PAUSED_POLL_MS,
   DECISION_POLL_MS,
@@ -100,5 +100,26 @@ assert.deepEqual(toDecisionModelStatus({
 assert.deepEqual(toDecisionModelStatus({ state: "off", device: "gpu", choice: "max", recommended: "?" }),
   { state: "off", device: "", note: "", choice: "auto", recommended: "off", installed: false });
 assert.throws(() => toDecisionModelStatus({ state: "weird" }));
+
+// Opening Settings checks status only. A click starts one local download.
+const originalFetch = globalThis.fetch;
+try {
+  const requests: RequestInit[] = [];
+  const progress = { state: "downloading", percent: 31, supported: true };
+  globalThis.fetch = async (url, init) => {
+    assert.match(String(url), /\/decisionModel\/download$/);
+    requests.push(init!);
+    return Response.json(progress);
+  };
+  assert.deepEqual(await decisionDownload(false), progress);
+  assert.equal(requests[0].method, undefined);
+  assert.deepEqual(await decisionDownload(true), progress);
+  assert.equal(requests[1].method, "POST");
+  assert.deepEqual(JSON.parse(String(requests[1].body)), { action: "install" });
+  progress.percent = 101;
+  await assert.rejects(decisionDownload(false), /Invalid download status/);
+} finally {
+  globalThis.fetch = originalFetch;
+}
 
 console.log("decisionStatus.test.ts: ok");

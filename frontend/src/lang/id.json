@@ -379,6 +379,7 @@
   "Enter the server URL your provider shows.": "Masukkan URL server yang ditampilkan penyedia.",
   "Fewer busy errors from Google.": "Lebih sedikit kesalahan server sibuk dari Google.",
   "Find related past messages.": "Cari pesan lama yang terkait.",
+  "Download failed. Check your connection and free disk space.": "Unduhan gagal. Periksa koneksi dan ruang penyimpanan yang tersedia.",
   "File recall check": "Pemeriksaan ingatan file",
   "Embedder only is lighter, but may bring up a file you were not talking about.": "Hanya model embedding lebih ringan, tetapi bisa mengungkit file yang tidak sedang Anda bicarakan.",
   "Decision model on the graphics card": "Model keputusan di kartu grafis",

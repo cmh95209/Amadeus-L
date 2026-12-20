@@ -34,6 +34,7 @@ import video
 import builtin_llm
 import builtin_server
 import decision_server
+import decision_install
 import ceremony
 import client_context
 import chatgpt_auth
@@ -1970,6 +1971,19 @@ def _decision_status(info: dict) -> dict:
 # ("card" | "processor" | ""), note (why, in English words), the saved
 # choice ("auto" | "card" | "processor" | "off"), what auto means on this
 # PC, and whether the decision model's files are in place.
+@application.route("/decisionModel/download", methods=["GET", "POST"])
+def decision_download():
+    if not _from_this_pc():
+        return jsonify({"message": "Local access required"}), 403
+    if request.method == "POST":
+        if not origin_guard.is_local_page_origin(request.headers.get("Origin", "")):
+            return jsonify({"message": "Local page required"}), 403
+        if request.get_json(silent=True) != {"action": "install"}:
+            return jsonify({"message": "Invalid action"}), 400
+        decision_install.start()
+    return jsonify(decision_install.status())
+
+
 @application.route("/decisionModel", methods=["GET"])
 def get_decision_model():
     return jsonify(_decision_status(decision_server.status()))

@@ -304,6 +304,9 @@ memory data in an issue, log paste or test fixture.
 | `builtin_llm.py` | talking to the built-in model (mode, file choice, fixed alias) |
 | `builtin_server.py` | starting/stopping the built-in llama-server on :8091 |
 | `decision_server.py` | the decision model's llama-server (d1-2B) on :8092+: graphics card or processor (auto rule, card room check, fallback to the processor), one crash restart, pauses on the card while her model is unloaded; the File recall check choice (`data/decision_device.txt`) |
+| `backend/tests/test_decision_install.py` | runtime reuse, download verification, local route and retry tests |
+| `decision_install.py` | Settings download and verification of pinned Liquid weights, shared installer runtime lookup, standalone fallback for cloud users |
+| `frontend/src/DecisionDownload.tsx` | local optional model download, license, progress and retry in Preferences |
 | `decision_engine.py` | the decision model's client (`/v1/systemone`): `ask` / `choose` / `yes_no` / `available`; never raises (None = use the old path), device-based timeout, small answer cache, log lines without message text |
 | `recall_judge.py` | file recall checked by the decision model (TUNABLES): the embedder shortlists this chat's and other chats' files, one judgement per turn picks one or "none", verifies word-rule matches, hints and follow-ups; `attachments._by_meaning` / `_follow_up` and `cross_files.pick` ask it first and run their old code when it has no answer |
 | `cm_bridge.py` | backend calls to the memory sidecar: `save_turn`, `learn_now`, `fetch_memory_block` |

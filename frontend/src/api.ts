@@ -958,6 +958,27 @@ export async function setWebVideoMode(mode: WebVideoMode): Promise<WebVideoMode>
 
 /** Settings -> Preferences -> File recall check (backend decision_server.py):
  *  the decision model that picks which earlier file a message is about. */
+export type DownloadInfo = {
+  state: "idle" | "downloading" | "failed" | "done";
+  percent: number;
+  supported: boolean;
+};
+
+export async function decisionDownload(start: boolean): Promise<DownloadInfo> {
+  const response = await fetch(`${API_BASE}/decisionModel/download`, start ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "install" }),
+  } : { cache: "no-store" });
+  const info = await parseResponse(response);
+  if (!["idle", "downloading", "failed", "done"].includes(info?.state) ||
+      typeof info.supported !== "boolean" || !Number.isInteger(info.percent) ||
+      info.percent < 0 || info.percent > 100) {
+    throw new Error("Invalid download status");
+  }
+  return { state: info.state, percent: info.percent, supported: info.supported };
+}
+
 export type DecisionChoice = "auto" | "card" | "processor" | "off";
 export type DecisionModelStatus = {
   state: "not_installed" | "off" | "loading" | "ready" | "failed";

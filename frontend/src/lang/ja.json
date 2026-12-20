@@ -379,6 +379,7 @@
   "Enter the server URL your provider shows.": "プロバイダーに表示されたサーバー URL を入力します。",
   "Fewer busy errors from Google.": "Google の混雑エラーが減ります。",
   "Find related past messages.": "関連する過去のメッセージを検索。",
+  "Download failed. Check your connection and free disk space.": "ダウンロードに失敗しました。接続とディスクの空き容量を確認してください。",
   "File recall check": "ファイル想起チェック",
   "Embedder only is lighter, but may bring up a file you were not talking about.": "埋め込みモデルのみは軽いですが、話していないファイルを持ち出すことがあります。",
   "Decision model on the graphics card": "判断モデルをグラフィックカードで",

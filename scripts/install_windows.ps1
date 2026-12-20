@@ -1742,7 +1742,7 @@ function Invoke-PipInEnv($name, $pipArgs, $label = "pip", $extraLog = ""){
 $TierTableJson = @'
 {
   "version": 5,
-  "about": "Built-in local model: which Gemma 4 model and settings each PC gets (v5, 2026-10-21: 12B QAT for 12 GB+, 12B Q3_K_M for 8-11 GB; 6-7 GB cards may choose the same 12B Q3_K_M after a NOTICE (part of it runs on the processor - slow); no built-in model under 6 GB - the smaller files did not sound like her; 2026-10-22: 12-15 GB cards run her voice on the card too - 12B 7.4 + voice 1.8 GiB measured). scripts/install_windows.ps1 carries an exact copy (between its TIER TABLE markers) because it runs before the project is downloaded; tests/test_llm_tiers.py keeps the two identical. history_default = the conversation memory she starts with (tokens; the context must hold it + about 10,000 for her character and reply). vram_need_gb = graphics memory the tier needs (model + conversation memory + working buffers, + about 2 GB when her voice runs on the card), used by the launcher's free-memory check. mmproj = the model's own vision file, downloaded next to it and loaded with the model so she can see pictures (2026-10-26: under 16 GB it runs on the processor; vram_need_gb includes the picture working space: +0.1 GB under 16 GB, +0.5 GB on 16 GB+). native_cc (per CUDA build) = the card compute capabilities for which that build contains native (SASS) machine code, measured from the official b11400 archives; a CUDA build may also be picked when the driver reports a lower CUDA version than the build needs, as long as the card's compute capability is in its native_cc list (CUDA minor-version compatibility).",
+  "about": "Built-in local model: which Gemma 4 model and settings each PC gets (v5, 2026-10-21: 12B QAT for 12 GB+, 12B Q3_K_M for 8-11 GB; 6-7 GB cards may choose the same 12B Q3_K_M after a NOTICE (part of it runs on the processor - slow); no built-in model under 6 GB - the smaller files did not sound like her; 2026-10-22: 12-15 GB cards run her voice on the card too - 12B 7.4 + voice 1.8 GiB measured). scripts/install_windows.ps1 carries an exact copy (between its TIER TABLE markers) because it runs before the project is downloaded; tests/test_llm_tiers.py keeps the two identical. history_default = the conversation memory she starts with (tokens; the context must hold it + about 10,000 for her character and reply). vram_need_gb = graphics memory the tier needs (model + conversation memory + working buffers, + about 2 GB when her voice runs on the card), used by the launcher's free-memory check. mmproj = the model's own vision file, downloaded next to it and loaded with the model so she can see pictures (2026-10-26: under 16 GB it runs on the processor; vram_need_gb includes the picture working space: +0.1 GB under 16 GB, +0.5 GB on 16 GB+). native_cc (per CUDA build) = the card compute capabilities for which that build contains native (SASS) machine code, measured from the official b13368 archives; a CUDA build may also be picked when the driver reports a lower CUDA version than the build needs, as long as the card's compute capability is in its native_cc list (CUDA minor-version compatibility).",
   "dedicated_card_min_gb": 2,
   "voice_on_cpu_min_ram_gb": 16,
   "disk_headroom_gb": 2,
@@ -1767,32 +1767,32 @@ $TierTableJson = @'
     }
   },
   "llama_cpp": {
-    "release": "b11400",
+    "release": "b13368",
     "builds": {
-      "cuda-13.4": {
+      "cuda-13.5": {
         "min_nvidia_driver": 580,
-        "native_cc": ["8.6", "8.9", "12.0", "12.1"],
+        "native_cc": ["8.6", "8.9", "10.3", "12.0", "12.1"],
         "files": [
-          {"name": "llama-b11400-bin-win-cuda-13.4-x64.zip", "bytes": 153112447, "sha256": "872175bf23819d3a72a2bfc54aa21d750f0e020a586d1a6eed79cae585d1d23a"},
-          {"name": "cudart-llama-bin-win-cuda-13.4-x64.zip", "bytes": 423535356, "sha256": "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668"}
+          {"name": "llama-b13368-bin-win-cuda-13.5-x64.zip", "bytes": 229711961, "sha256": "587ec596e095bfdfa796197e47a8cd7116e580bf654d853f46fa5dd6e4efe70e"},
+          {"name": "cudart-llama-bin-win-cuda-13.5-x64.zip", "bytes": 426314199, "sha256": "c2bf4cc202bfbaaa7a0b75f5082457c3811326947bb216059b72839d844e9cba"}
         ]
       },
       "cuda-12.4": {
         "min_nvidia_driver": 525,
-        "native_cc": ["5.0", "6.1", "7.0", "7.5", "8.0", "9.0"],
+        "native_cc": ["8.6", "8.9"],
         "files": [
-          {"name": "llama-b11400-bin-win-cuda-12.4-x64.zip", "bytes": 264160281, "sha256": "b5c185b6b0a87c875a468ff920e20bfcdb82c0a9a7b219cd52c937d461f35d53"},
+          {"name": "llama-b13368-bin-win-cuda-12.4-x64.zip", "bytes": 389543210, "sha256": "3295675782a69300436556f588fc56c3bd09200c6c9a259aca1114c0bcd56654"},
           {"name": "cudart-llama-bin-win-cuda-12.4-x64.zip", "bytes": 391443627, "sha256": "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"}
         ]
       },
       "vulkan": {
         "files": [
-          {"name": "llama-b11400-bin-win-vulkan-x64.zip", "bytes": 33307867, "sha256": "77a5b9ad8f3ab34c9f600e60a04136574e5510ac7f93912e6600d616bbaf8ac1"}
+          {"name": "llama-b13368-bin-win-vulkan-x64.zip", "bytes": 30696248, "sha256": "77549767d85ad0fa04d8c5823394baad7b24ee032e2f444b065c65d51e125a07"}
         ]
       },
       "metal-arm64": {
         "files": [
-          {"name": "llama-b11400-bin-macos-arm64.tar.gz", "bytes": 11920419, "sha256": "91effd009b38c8f3feb60c2256ff10e8b560f0b40915e104ad23d3daa469e9b1"}
+          {"name": "llama-b13368-bin-macos-arm64.tar.gz", "bytes": 17629551, "sha256": "615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c"}
         ]
       }
     }
@@ -1812,25 +1812,25 @@ $TierTableJson = @'
   "linux": {
     "about": "Linux PCs (2026-11-08, MH: install_linux.sh v1.0). The PC tiers above apply (the same rules as Windows: chosen by the graphics card's memory; her voice on NVIDIA cards only). Only llama.cpp's builds differ: the Linux (ubuntu) builds of the same release, the newest CUDA build the NVIDIA driver can run (CUDA 13.x needs driver 580+, 12.8 needs 570+; a build that contains native code for the card's compute capability - its native_cc list - may also run on a driver whose reported CUDA version is lower, CUDA minor-version compatibility), else Vulkan (AMD / Intel / older NVIDIA drivers). An NVIDIA build is two archives: llama.cpp + NVIDIA's runtime files, unpacked into one folder. scripts/install_linux.sh carries an exact copy (between its LINUX TIER TABLE markers); tests/test_llm_tiers.py keeps the two equal.",
     "builds": {
-      "cuda-13.4": {
+      "cuda-13.5": {
         "min_nvidia_driver": 580,
-        "native_cc": ["8.6", "8.9", "12.0", "12.1"],
+        "native_cc": ["8.6", "8.9", "10.3", "12.0", "12.1"],
         "files": [
-          {"name": "llama-b11400-bin-ubuntu-cuda-13.4-x64.tar.gz", "bytes": 152449896, "sha256": "2e297621e5def65c0f19aa8ee6967b98ee83b359bad7ca000ae3c7908507c81d"},
-          {"name": "cudart-llama-b11400-bin-ubuntu-cuda-13.4-x64.tar.gz", "bytes": 440236489, "sha256": "9d040ad50388ca51b4c43dedf6410b5a37ed01634e14ca9a6cc7131749807b39"}
+          {"name": "llama-b13368-bin-ubuntu-cuda-13.5-x64.tar.gz", "bytes": 227579048, "sha256": "5e02a5c20816617e12a1a80bccb28adb796effd60a277280bedece458d7f3ebd"},
+          {"name": "cudart-llama-b13368-bin-ubuntu-cuda-13.5-x64.tar.gz", "bytes": 444080035, "sha256": "23b3f4a151e762dc15690450a4504b6d0e32cce441a6b6fbe9ae9c5cb3cb875d"}
         ]
       },
       "cuda-12.8": {
         "min_nvidia_driver": 570,
-        "native_cc": ["12.0"],
+        "native_cc": ["8.6", "8.9", "12.0"],
         "files": [
-          {"name": "llama-b11400-bin-ubuntu-cuda-12.8-x64.tar.gz", "bytes": 171555633, "sha256": "7cc6d9ae0ff51ab91f2ca5a0d57bd79f018258c5c2892947548dc2dc146be101"},
-          {"name": "cudart-llama-b11400-bin-ubuntu-cuda-12.8-x64.tar.gz", "bytes": 594377603, "sha256": "efd4bd1e61d0100e837e129ece19fc0953bd519fde77702ca31a6d54f6afd63a"}
+          {"name": "llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz", "bytes": 242645820, "sha256": "ded84158a9ea5af84349398dee449a17ab266584a2aa77ddfd1cf8dd7729cf82"},
+          {"name": "cudart-llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz", "bytes": 594379620, "sha256": "c9bd3c9415eecbd5295e160845264d153e6715977be83b3469130d2900f5bc22"}
         ]
       },
       "vulkan": {
         "files": [
-          {"name": "llama-b11400-bin-ubuntu-vulkan-x64.tar.gz", "bytes": 31617783, "sha256": "5912d3ac7eb6ac4a46503309c701213c2a162a71e57a137c6c7f1d295f08a7c4"}
+          {"name": "llama-b13368-bin-ubuntu-vulkan-x64.tar.gz", "bytes": 29003767, "sha256": "cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5"}
         ]
       }
     }
@@ -1861,7 +1861,7 @@ function Round-Gb([double]$gb){ return [int][math]::Floor($gb + 0.5) }
 # The newest CUDA version this PC's NVIDIA driver can run: nvidia-smi's own
 # header line "CUDA Version: X.Y" (newer drivers write "CUDA UMD Version").
 # That is what decides whether a CUDA 13.x build will actually run (a CUDA
-# 13.4 build on a driver that stops at 13.0 crashes at first GPU use).
+# 13.5 build on a driver that stops at 13.0 crashes at first GPU use).
 # "" when nvidia-smi is missing or can't say (then the driver number alone
 # decides - and no 13.x build is picked).
 function Get-NvidiaCudaVersion {
@@ -1999,7 +1999,7 @@ function Select-LlamaBuild($vendor, $driver, $cudaVersion = "", $cc = ""){
     # when the driver runs it: the driver-number check (min_nvidia_driver)
     # applies, and EITHER
     #   (a) the CUDA version the driver supports - the "CUDA (UMD) Version"
-    #       line of nvidia-smi's header (a CUDA 13.4 build on a driver that
+    #       line of nvidia-smi's header (a CUDA 13.5 build on a driver that
     #       stops at 13.0 crashes at first GPU use) - is >= the build's
     #       CUDA version,
     #   or (b) the card's compute capability ($cc) is one of the build's

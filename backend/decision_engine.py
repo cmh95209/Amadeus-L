@@ -128,6 +128,12 @@ def ask(state, questions, timeout: float | None = None, *, log_as: str = LOG_NAM
         if not _valid_questions(qs):
             _log("skipped (error)", log_as)
             return None
+        # Turning the model off also disables previously cached judgments.
+        base = decision_server.url()
+        if base is None:
+            if decision_server.state() in ("loading", "failed"):
+                _log("skipped (not ready)", log_as)
+            return None
         text = state if isinstance(state, str) else json.dumps(state, ensure_ascii=False)
         text = text[-MAX_STATE_CHARS:]
         key = (text, json.dumps(qs, sort_keys=True, ensure_ascii=False))
@@ -136,11 +142,6 @@ def ask(state, questions, timeout: float | None = None, *, log_as: str = LOG_NAM
             if hit is not None:
                 _cache.move_to_end(key)
         if hit is None:
-            base = decision_server.url()
-            if base is None:
-                if decision_server.state() in ("loading", "failed"):
-                    _log("skipped (not ready)", log_as)
-                return None
             hit = _post(base, text, qs, _timeout() if timeout is None else timeout, log_as)
             if hit is None:
                 return None

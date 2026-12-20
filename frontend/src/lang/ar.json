@@ -379,6 +379,7 @@
   "Enter the server URL your provider shows.": "أدخل عنوان الخادم الذي يعرضه المزوّد.",
   "Fewer busy errors from Google.": "أخطاء انشغال أقل من Google.",
   "Find related past messages.": "البحث عن رسائل سابقة ذات صلة.",
+  "Download failed. Check your connection and free disk space.": "تعذّر التنزيل. تحقق من اتصالك ومساحة القرص المتاحة.",
   "File recall check": "فحص استرجاع الملفات",
   "Embedder only is lighter, but may bring up a file you were not talking about.": "نموذج التضمين وحده أخف، لكنه قد يذكر ملفًا لم تكن تتحدث عنه.",
   "Decision model on the graphics card": "نموذج القرار على بطاقة الرسوميات",

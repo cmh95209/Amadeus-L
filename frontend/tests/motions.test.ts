@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import { CubismFramework } from "@framework/live2dcubismframework";
 import { CubismModelSettingJson } from "@framework/cubismmodelsettingjson";
 import { CubismMoc } from "@framework/model/cubismmoc";
+import { KurisuMesh } from "../src/live2d/KurisuMesh";
 import { MotionPlayer } from "../src/live2d/MotionPlayer";
 import { findRealParameterIndex, KurisuModel, realParameterIds } from "../src/live2d/KurisuModel";
 import { Live2DBackend, Live2DOverlay, live2dCapabilities } from "../src/live2d/Live2DBackend";
@@ -183,6 +184,78 @@ try {
   model.loadParameters();
   assert.deepEqual(pose(), baked, "procedural values never change the saved motion pose");
   console.log("PASS: real parameter capabilities, baked idle, reaction protection and isolated pose overlays");
+
+  // Drive the actual mesh, including the mask sources, through the public overlay.
+  {
+    const rig = KurisuMesh.create(model);
+    assert.ok(rig);
+    const tilt = { group: "posture", id: "head tilt" } as const;
+    const nod = { group: "gesture", id: "nod" } as const;
+    const caps = live2dCapabilities(ids, true);
+    assert.ok(caps.supports(tilt) && caps.supports(nod));
+    assert.ok(!caps.supports({ group: "gesture", id: "wave" }));
+    assert.ok(!live2dCapabilities(ids).supports(tilt), "unknown exports keep the stock renderer");
+    const dynamic = new Live2DOverlay(true);
+    const state: ResolvedState = {
+      ...procedural, micro: REST_POSE, preferences: { adult: false, liveliness: "lively" },
+      channels: { activity: { group: "activity", id: "thinking" } },
+    };
+    const advancePose = (seconds: number, priority = 1, fps = 60) => {
+      let result: ReturnType<Live2DOverlay["apply"]>;
+      for (let i = 0; i < Math.round(seconds * fps); i++) {
+        model.loadParameters();
+        result = dynamic.apply(model, priority, 1 / fps, state);
+        model.update();
+      }
+      return result;
+    };
+    const short = advancePose(1)!;
+    assert.ok(short.roll > 0.45 && short.left > short.right);
+    assert.equal(value("Param6"), baked[ids.indexOf("Param6")], "brief thoughts stay hands-free");
+    const long = advancePose(1)!;
+    assert.ok(value("Param6") >= 3.99, "Lively settles into the authored chin pose");
+    const vertices = model.getDrawableVertices;
+    const dirty = model.getDrawableDynamicFlagVertexPositionsDidChange;
+    const snapshot = Array.from({ length: model.getDrawableCount() }, (_, i) => model.getDrawableVertices(i).slice());
+    const draw = () => {
+      let count = 0;
+      rig.draw(long, () => {
+        for (let i = 0; i < snapshot.length; i++) {
+          const transformed = model.getDrawableVertices(i);
+          assert.equal(transformed.length, snapshot[i].length);
+          assert.ok(transformed.every(Number.isFinite));
+          if (transformed.some((v, j) => v !== snapshot[i][j])) count++;
+          assert.ok(model.getDrawableDynamicFlagVertexPositionsDidChange(i));
+        }
+        assert.ok(count > 40);
+        const index = model.getModel().drawables.ids.indexOf("nose");
+        assert.notDeepEqual(model.getDrawableVertices(index), snapshot[index]);
+      });
+    };
+    draw();
+    draw();
+    assert.throws(() => rig.draw(long, () => { throw new Error("draw interrupted"); }), /draw interrupted/);
+    assert.equal(model.getDrawableVertices, vertices);
+    assert.equal(model.getDrawableDynamicFlagVertexPositionsDidChange, dirty);
+    snapshot.forEach((data, i) => assert.deepEqual(model.getDrawableVertices(i), data, "no Core vertex drift"));
+    state.channels = { gesture: nod };
+    assert.ok(advancePose(0.4)!.pitch < -0.55);
+    assert.ok(Math.abs(advancePose(1)!.pitch) < 0.05, "held nod finishes once");
+    state.channels = { posture: tilt, gaze: { group: "gaze", target: "away L" } };
+    dynamic.reset();
+    const at30 = { ...advancePose(0.8, 1, 30)! };
+    dynamic.reset();
+    const at60 = advancePose(0.8)!;
+    assert.ok(at60.yaw < -0.35 && at60.roll > 0.65);
+    assert.ok(Math.abs(at30.yaw - at60.yaw) < 0.025 && Math.abs(at30.roll - at60.roll) < 0.025);
+    assert.equal(advancePose(0.3, 2), undefined, "touch clips take full control");
+    assert.deepEqual(pose(), baked);
+    advancePose(0.6);
+    state.preferences = overlayState.preferences;
+    assert.equal(advancePose(0.3), undefined, "Off hands the renderer unmodified buffers");
+    assert.deepEqual(pose(), baked);
+    console.log("PASS: articulated model, hand timing, gesture lifetime, mask refresh, frame rates and draw recovery");
+  }
 
   // Use the real preloaded model and player behind the controller seam, without WebGL.
   const live = new Live2DBackend();

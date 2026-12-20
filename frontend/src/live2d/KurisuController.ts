@@ -9,6 +9,9 @@ import { nextDrawAt } from "./frameRate";
 export class KurisuController {
   private canvas: HTMLCanvasElement;
   private modelPath: string;
+  afterPhysics?: KurisuModel["afterPhysics"];
+  // Height in viewport units, with a separate optical center for portrait crops.
+  camera?: { zoom: number; offsetY: number };
 
   private gl: WebGLRenderingContext | null = null;
   private model: KurisuModel | null = null;
@@ -27,7 +30,7 @@ export class KurisuController {
     modelPath: string,
     private readonly beforeFrame: (dt: number) => void,
     private readonly overlay: ParameterOverlay,
-    private readonly onReady: (parameterIds: readonly string[]) => void,
+    private readonly onReady: (parameterIds: readonly string[], articulated: boolean) => void,
   ) {
     this.canvas = canvas;
     this.modelPath = modelPath;
@@ -64,6 +67,7 @@ export class KurisuController {
     );
 
     const model = new KurisuModel(gl);
+    model.afterPhysics = this.afterPhysics;
     this.model = model;
 
     try {
@@ -76,7 +80,7 @@ export class KurisuController {
 
     if (this.destroyed) return;
     this.lastFrameTime = performance.now();
-    this.onReady(model.parameterIds());
+    this.onReady(model.parameterIds(), model.articulated);
     this.render();
   }
 
@@ -179,8 +183,16 @@ export class KurisuController {
       this.canvas.height;
 
     const characterScale = 1.5;
+    let offsetY = this.camera?.offsetY ?? -0.12;
 
-    if (aspect > 1) {
+    if (this.camera) {
+      const frameFraction = Math.min(1, aspect / 0.75);
+      const zoom = this.camera.zoom * frameFraction;
+      // Extra portrait height reveals the legs below the touch frame.
+      // Measure the camera center from the top so the hands stay aligned.
+      offsetY = 1 - (1 - offsetY) * frameFraction;
+      matrix.scale(zoom / aspect, zoom);
+    } else if (aspect > 1) {
       matrix.scale(
         (1 / aspect) * characterScale,
         characterScale
@@ -192,10 +204,7 @@ export class KurisuController {
       );
     }
 
-    matrix.translate(
-      0,
-      -0.12
-    );
+    matrix.translate(0, offsetY);
 
     const viewport = this.viewport;
     viewport[2] = this.canvas.width;
@@ -212,8 +221,8 @@ export class KurisuController {
       );
   };
 
-  playMotion(group: string): PlayMotionResult {
-    return this.destroyed ? "not-ready" : this.model?.playMotion(group) ?? "not-ready";
+  playMotion(group: string, index = 0): PlayMotionResult {
+    return this.destroyed ? "not-ready" : this.model?.playMotion(group, index) ?? "not-ready";
   }
 
   setSpeaking(speaking: boolean): void {

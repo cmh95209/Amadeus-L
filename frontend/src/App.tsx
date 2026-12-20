@@ -1,3 +1,9 @@
+const version_name = "121726";
+const is_developer_build = true;
+
+const build = is_developer_build ? "Developer Build" : "Release Build";
+
+
 import { FormEvent, Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
 import { ArchivedConversation, ConversationActions, ConversationSection, GroupEditor } from "./components/ChatOrganization";
@@ -10,6 +16,8 @@ import {
   replyStatusBeforeSend, SEND_TIMEOUT_MS, unansweredUserMessageId, waitForReply, withNotSentMessages,
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
+import { appearance, changeAppearance, observeAppearance } from "./kurisu04/appearance";
+import { MODE_KEY, readMode, type Mode } from "./kurisu04/view";
 import Live2DCharacter from "./components/Live2DCharacter";
 import { AdultContentDialog } from "./components/AdultContentDialog";
 import type { Cue, Liveliness } from "./avatar/contract";
@@ -738,6 +746,8 @@ export default function App() {
   const [shownCount, setShownCount] = useState(MESSAGE_WINDOW);
   const earlierScroll = useRef<{ height: number; top: number } | null>(null);
   const composerRef = useRef<ComposerBoxHandle>(null);
+  const [figureMode, setFigureMode] = useState(readMode);
+  const kurisuLook = useSyncExternalStore(observeAppearance, appearance, appearance);
   const characterRef = useRef<Live2DCharacterHandle>(null);
   const thinkingSource = useRef<AvatarSource | null>(null);
   useLayoutEffect(() => {
@@ -3267,12 +3277,23 @@ export default function App() {
   }
 
   // A press shorter than holdMinMs stays a tap. Longer presses commit on release.
-  function startTouchHold(spot: InteractionName) {
+  function startTouchHold(spot: InteractionName, detail?: "hair" | "forehead", side?: "left" | "right") {
     if (!canHold(spot) || touchMode === null) return;
     if (touchMode === "natural" && (displayedConvIdRef.current == null ||
         sessionsBusyRef.current || touchSettingBusy || ceremonyPendingRef.current)) return;
     touchPressInterrupt.current = interruptTouchSpeech(touchMode, loadingRef.current, characterRef.current)
       ? spot : null;
+    if (figureMode !== "classic") {
+      if (touchMode === "pre-recorded" && hasRecording(spot) && loadingRef.current) return;
+      const contact = makeTouchCue(spot, "hold_start", HOLD_MOTION);
+      if (spot === "head" && detail) {
+        contact.zone = detail;
+        contact.side = side;
+      }
+      touchHold.start(spot, () => pulseAvatar("touch", contact),
+        () => pulseAvatar("touch", { ...contact, phase: "hold_release" }));
+      return;
+    }
     touchHold.start(spot, () => {
       if (touchMode === "pre-recorded" && hasRecording(spot) && loadingRef.current) return;
       if (!touchBursts.canStartMotion(spot)) return;
@@ -3284,21 +3305,26 @@ export default function App() {
 
   function endTouchHold(spot: InteractionName, pointerLeft = false) {
     const held = touchHold.release(spot);
-    if (held !== undefined) handleInteraction(spot, Math.round(held), takeTouchPressInterrupt(spot));
-    else if (pointerLeft) takeTouchPressInterrupt(spot);
+    if (held !== undefined) {
+      handleInteraction(spot, Math.round(held), takeTouchPressInterrupt(spot), undefined, figureMode !== "classic");
+    } else if (pointerLeft) takeTouchPressInterrupt(spot);
   }
 
-  function cancelTouchHold(spot: InteractionName) {
+  function cancelTouchHold(spot?: InteractionName) {
     touchHold.cancel(spot);
-    takeTouchPressInterrupt(spot);
+    if (spot) takeTouchPressInterrupt(spot);
+    else touchPressInterrupt.current = null;
   }
 
-  function clickTouch(spot: InteractionName) {
-    if (!touchHold.consumeClick(spot)) handleInteraction(spot, undefined, takeTouchPressInterrupt(spot));
+  function clickTouch(spot: InteractionName, animated = false) {
+    if (!touchHold.consumeClick(spot)) {
+      handleInteraction(spot, undefined, takeTouchPressInterrupt(spot), undefined, animated);
+    }
   }
 
   function handleInteraction(
     pickedSpot: TouchSpot, holdMs?: number, pressInterrupted = false, menuMetadata?: TouchMenuMetadata,
+    animated = false,
   ) {
     const convId = displayedConvIdRef.current;
     const mode = touchMode;
@@ -3320,15 +3346,22 @@ export default function App() {
       : recorded && spot.endsWith("_shoulder")
       ? "PokeReaction" : menu ? menuItemForSpot(spot)?.motion : interactions[spot].motion;
     if (!motion) return;
-    if ((recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
-      const result = pulseAvatar("touch", { ...cue, motionGroup: motion });
-      if (result === "started") touchBursts.motionStarted(spot);
-      else if (result === "blocked" && menu) {
-        handleInteraction(generalTouchSpot(cue), holdMs, pressInterrupted);
-        return;
-      } else if (recorded && !motionOnly && !holdMs) return;
-    } else if (holdMs) {
-      pulseAvatar("touch", cue);
+    // Direct 04 presses already started and released their visual layer.
+    // Keyboard and menu picks have no pointer lifecycle. Keep a timed hold
+    // on the avatar only, retaining the original hold_ms for the chat.
+    if (!animated) {
+      const procedural = figureMode !== "classic" && cueRating(cue) === "general";
+      if (procedural || (recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
+        const visual = procedural && holdMs ? { ...cue, phase: "hold_start" as const, durationMs: holdMs } : cue;
+        const result = pulseAvatar("touch", { ...visual, motionGroup: motion });
+        if (result === "started") touchBursts.motionStarted(spot);
+        else if (result === "blocked" && menu) {
+          handleInteraction(generalTouchSpot(cue), holdMs, pressInterrupted);
+          return;
+        } else if (recorded && !motionOnly && !holdMs) return;
+      } else if (holdMs) {
+        pulseAvatar("touch", cue);
+      }
     }
     if (motionOnly) return;
 
@@ -4337,6 +4370,8 @@ export default function App() {
           <div className="scanline" />
 
           <TouchViewport
+            figureMode={figureMode}
+            onBoot={(side, phase) => pulseAvatar("touch", { group: "touch", zone: "leg", kind: "tap", phase, side })}
             disabled={touchesDisabled}
             feedback={touchFeedback}
             recorded={touchMode === "pre-recorded"}
@@ -4348,6 +4383,7 @@ export default function App() {
           >
             <Live2DCharacter
               ref={characterRef}
+              figureMode={figureMode}
               onSpeechError={setStatus}
               voicePlayback={voicePlayback}
               voiceVolume={voiceVolume}
@@ -5051,7 +5087,7 @@ export default function App() {
         )}
         <div className="build-label">
           <span className="build-dot" aria-hidden="true" />
-          DEVELOPER BUILD
+          {build} - {version_name}
         </div>
       </section>
 
@@ -6334,6 +6370,43 @@ export default function App() {
                     }}
                   />
                 </div>
+
+                <div className="settings-field">
+                  <label htmlFor="figure-mode">Character view</label>
+                  <select id="figure-mode" value={figureMode} onChange={event => {
+                    const view = event.target.value as Mode;
+                    setFigureMode(view);
+                    try { localStorage.setItem(MODE_KEY, view); } catch { /* session only */ }
+                  }}>
+                    <option value="full">Kurisu 04 · Full body</option>
+                    <option value="portrait">Kurisu 04 · Portrait</option>
+                    <option value="classic">Classic Live2D</option>
+                  </select>
+                  {figureMode !== "classic" && (
+                    <small>Kurisu 04 by @linaqruf_ × Astra · STEINS;GATE fan model</small>
+                  )}
+                </div>
+
+                {figureMode !== "classic" && (
+                  <>
+                    <div className="settings-field">
+                      <label htmlFor="kurisu-outfit">Outfit</label>
+                      <select id="kurisu-outfit" value={kurisuLook.outfit}
+                        onChange={event => changeAppearance({ outfit: event.target.value === "jacket" ? "jacket" : "coat" })}>
+                        <option value="coat">White lab coat</option>
+                        <option value="jacket">Brown jacket</option>
+                      </select>
+                    </div>
+                    <div className="settings-field">
+                      <label htmlFor="kurisu-finish">Expression and lighting</label>
+                      <select id="kurisu-finish" value={kurisuLook.finish}
+                        onChange={event => changeAppearance({ finish: event.target.value === "original" ? "original" : "reserved" })}>
+                        <option value="reserved">Reserved · Soft light</option>
+                        <option value="original">Original</option>
+                      </select>
+                    </div>
+                  </>
+                )}
 
                 <div className="settings-field">
                   <label htmlFor="avatar-liveliness">Avatar liveliness</label>

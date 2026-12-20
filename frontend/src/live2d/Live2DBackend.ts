@@ -6,6 +6,7 @@ import { clamp, emotionDimensions } from "../avatar/emotionDims";
 import { REST_POSE } from "../avatar/microLife";
 import { isKnownCueId } from "../avatar/ratings";
 import { KurisuController } from "./KurisuController";
+import { Performance, activities, gestures, postures, type MotionAccent, type PerformancePose } from "./PerformancePose";
 
 // TUNABLES
 const TUNABLES = {
@@ -39,7 +40,7 @@ const TUNABLES = {
   },
 } as const;
 
-type FacePulse = {
+type FacePulse = MotionAccent & {
   emotion?: Emotion;
   dimensions?: EmotionDimensions;
   gaze?: Gaze;
@@ -66,14 +67,19 @@ function motionFor(cue: ResolvedCue): string | undefined {
   }
 }
 
-export function live2dCapabilities(parameterIds: readonly string[]): AvatarCapabilities {
+export function live2dCapabilities(parameterIds: readonly string[], articulated = false): AvatarCapabilities {
   const ids = new Set(parameterIds);
   return {
     parameterIds,
     maxRating: "adult",
     supports(cue) {
       switch (cue.group) {
+        case "gesture":
+          return articulated && gestures.has(cue.id);
+        case "posture":
+          return articulated && postures.has(cue.id);
         case "activity":
+          if (articulated && activities.has(cue.id)) return true;
           return (cue.id === "thinking" || cue.id === "looking at your picture") && ids.has("Param8");
         case "emotion":
           return cue.id !== "tsundere denial" && ids.has("Param9") &&
@@ -144,6 +150,11 @@ class PoseParameters {
 
 /** Draws over a saved Cubism motion pose. */
 export class Live2DOverlay {
+  constructor(private readonly articulated = false) {}
+
+  private readonly performance = new Performance();
+  private gazeX = 0;
+  private gazeY = 0;
   private weight = 0;
   private lookWeight = 0;
   private thinkingWeight = 0;
@@ -154,6 +165,8 @@ export class Live2DOverlay {
   private readonly dimensions = new WeakMap<Emotion, EmotionDimensions>();
 
   reset(): void {
+    this.performance.reset();
+    this.gazeX = this.gazeY = 0;
     this.weight = 0;
     this.lookWeight = 0;
     this.thinkingWeight = 0;
@@ -170,7 +183,9 @@ export class Live2DOverlay {
     return dimensions;
   }
 
-  apply(model: CubismModel, motionPriority: number, dt: number, state: ResolvedState, pulse?: FacePulse): void {
+  apply(model: CubismModel, motionPriority: number, dt: number, state: ResolvedState, pulse?: FacePulse,
+    speechLevel?: number): PerformancePose | undefined {
+    let pose: PerformancePose | undefined;
     const { channels, preferences } = state;
     let parameters = this.parameters.get(model);
     if (!parameters) {
@@ -185,7 +200,10 @@ export class Live2DOverlay {
     this.thinkingWeight = ease(this.thinkingWeight, channels.activity?.id === "thinking", dt, TUNABLES.poseEaseSeconds);
 
     const weight = this.weight;
-    if (weight) {
+    if (!weight) {
+      this.gazeX = this.gazeY = 0;
+      this.performance.reset();
+    } else {
       const emotion = pulse?.emotion ?? channels.emotion;
       const dims = pulse?.dimensions ?? (emotion ? this.dimensionsFor(emotion) : channels.emotionDimensions?.dimensions);
       const gaze = pulse?.gaze ?? channels.gaze;
@@ -214,8 +232,20 @@ export class Live2DOverlay {
       const target = lookup(TUNABLES.gazeTargets, gaze?.target) ?? (gaze?.mode === "avoiding" ? TUNABLES.avoidance : undefined);
       const wandering = gaze?.mode === "wandering" || gaze?.mode === "glance";
       const gazeScale = wandering ? 1.5 : 1;
-      parameters.toward("ParamEyeBallX", point ? clamp(point.x, -1) : target?.[0] ?? micro.gazeX * gazeScale, weight, true);
-      parameters.toward("ParamEyeBallY", point ? clamp(point.y, -1) : target?.[1] ?? micro.gazeY * gazeScale, weight, true);
+      const activity = (pulse?.activity ?? channels.activity)?.id;
+      const reading = activity === "writing diary" || activity === "working" || activity === "searching";
+      const x = point ? clamp(point.x, -1) : target?.[0] ?? micro.gazeX * gazeScale;
+      const y = point ? clamp(point.y, -1) : target?.[1] ?? (reading ? -0.36 : micro.gazeY * gazeScale);
+      const fast = -Math.expm1(-dt / 0.038);
+      this.gazeX += (x - this.gazeX) * fast;
+      this.gazeY += (y - this.gazeY) * fast;
+      parameters.toward("ParamEyeBallX", this.gazeX, weight, true);
+      parameters.toward("ParamEyeBallY", this.gazeY, weight, true);
+      if (this.articulated) {
+        pose = this.performance.sample(state, dt, weight, this.gazeX, this.gazeY, dims,
+          speechLevel ?? channels.speech?.level ?? 0, pulse, impulse);
+        if (pose.chin) parameters.toward("Param6", pose.chin, 1);
+      }
       parameters.unit("ParamEyeROpen", eyeOpen, weight);
       const closing = eyeOpen < this.lastEyeOpen || (eyes > 0 && micro.closing && eyeOpen <= this.lastEyeOpen);
       const smile = gaze?.eyeStyle === "closed smile" ? 1
@@ -252,6 +282,7 @@ export class Live2DOverlay {
       parameters.toward("Param6", picture.Param6, this.lookWeight);
       parameters.toward("Param8", picture.Param8, this.lookWeight);
     }
+    return pose;
   }
 }
 
@@ -267,8 +298,11 @@ export class Live2DBackend implements AvatarBackend<Surface> {
   async init({ canvas, frame }: Surface): Promise<void> {
     this.destroy();
     const controller = new KurisuController(canvas, TUNABLES.modelPath, frame, (model, priority, dt) => {
-      if (this.state) this.overlay.apply(model, priority, dt, this.state, this.pulse);
-    }, (ids) => { this.caps = live2dCapabilities(ids); });
+      if (this.state) return this.overlay.apply(model, priority, dt, this.state, this.pulse, this.speechLevel);
+    }, (ids, articulated) => {
+      this.overlay = new Live2DOverlay(articulated);
+      this.caps = live2dCapabilities(ids, articulated);
+    });
     this.controller = controller;
     await controller.initialize();
   }
@@ -315,6 +349,9 @@ export class Live2DBackend implements AvatarBackend<Surface> {
     if (this.state?.preferences.liveliness === "off") return "unsupported";
     if (this.pulse || (this.controller?.motionPriority ?? 0) > TUNABLES.baselinePriority) return "busy";
     this.pulse = {
+      gesture: cues.find((cue) => cue.group === "gesture"),
+      posture: cues.find((cue) => cue.group === "posture"),
+      activity: cues.find((cue) => cue.group === "activity"),
       emotion: cues.find((cue) => cue.group === "emotion"),
       dimensions: cues.find((cue) => cue.group === "emotionDimensions")?.dimensions,
       gaze: cues.find((cue) => cue.group === "gaze"),
@@ -336,8 +373,9 @@ export class Live2DBackend implements AvatarBackend<Surface> {
       this.motionRating = undefined;
       this.state = undefined;
       this.overlay.reset();
-    } else if (this.pulse?.rating === "adult") {
-      this.pulse = undefined;
+    } else {
+      this.overlay.reset();
+      if (this.pulse?.rating === "adult") this.pulse = undefined;
     }
   }
 

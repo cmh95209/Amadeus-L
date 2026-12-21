@@ -42,6 +42,24 @@ def _enabled_file(data_dir: Path | None = None) -> Path:
 
 
 def is_enabled(data_dir: Path | None = None) -> bool:
+    folder = launcher_dir()
+    if data_dir is None and folder:
+        try:
+            return (folder / "voice.session").read_text(encoding="utf8") == "1"
+        except OSError:
+            pass
+    return startup_enabled(data_dir)
+
+
+def _session(enabled):
+    folder = launcher_dir()
+    if folder:
+        tmp = folder / "voice.session.tmp"
+        tmp.write_text("1" if enabled else "0", encoding="utf8")
+        os.replace(tmp, folder / "voice.session")
+
+
+def startup_enabled(data_dir: Path | None = None) -> bool:
     """True when the voice engine is enabled (default when file is absent)."""
     path = _enabled_file(data_dir)
     try:
@@ -153,6 +171,7 @@ def request_action(
     data_dir: Path | None = None,
     probe=None,
     now: float | None = None,
+    temporary: bool = False,
 ) -> dict:
     """Ask the launcher to start or stop GPT-SoVITS and save the preference.
 
@@ -191,7 +210,10 @@ def request_action(
         os.replace(tmp_req, target / REQUEST_NAME)
 
         # Persist preference only after the launcher command is queued atomically.
-        set_enabled(action == "start", data_dir=data_dir)
+        if data_dir is None and folder is None:
+            _session(action == "start")
+        if not temporary:
+            set_enabled(action == "start", data_dir=data_dir)
 
         return {
             "ok": True,

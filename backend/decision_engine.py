@@ -26,7 +26,7 @@ import decision_server
 
 # ---- TUNABLES ----------------------------------------------------------------
 TIMEOUT_CARD_S = 0.5        # one call with the judge on the graphics card
-TIMEOUT_PROCESSOR_S = 4.0   # one call with the judge on the processor
+TIMEOUT_PROCESSOR_S = 5.8   # one call with the judge on the processor
 CACHE_SIZE = 64             # answers kept, keyed on (state, questions)
 LOG_DECISIONS = True        # one app-log line per call (no message text)
 LOG_NAME = "Recall judge"   # the log line's name
@@ -37,6 +37,11 @@ TYPES = ("choice", "noul", "score")
 
 _cache: OrderedDict = OrderedDict()
 _cache_lock = threading.Lock()
+_result = threading.local()
+
+
+def last_failure():
+    return getattr(_result, "reason", "error")
 
 
 def available() -> bool:
@@ -104,6 +109,7 @@ def _valid_answers(answers, questions: dict) -> bool:
             probs = a.get("probabilities")
             if (not isinstance(probs, dict) or not probs
                     or not all(_num(v) for v in probs.values())
+                    or not probs.keys() <= q["criteria"].keys()
                     or a.get("choice") not in probs):
                 return False
         elif q["type"] == "noul":
@@ -121,6 +127,7 @@ def ask(state, questions, timeout: float | None = None, *, log_as: str = LOG_NAM
     "criteria": ...}} -> the answers {id: answer} as the server gives them;
     or a list of such questions -> a list of answers in the same order.
     None when off, not ready, slow, failing or malformed."""
+    _result.reason = "error"
     try:
         as_list = isinstance(questions, list)
         qs = ({f"q{i}": q for i, q in enumerate(questions)} if as_list
@@ -131,6 +138,7 @@ def ask(state, questions, timeout: float | None = None, *, log_as: str = LOG_NAM
         # Turning the model off also disables previously cached judgments.
         base = decision_server.url()
         if base is None:
+            _result.reason = "unavailable"
             if decision_server.state() in ("loading", "failed"):
                 _log("skipped (not ready)", log_as)
             return None
@@ -167,11 +175,20 @@ def _post(base: str, text: str, qs: dict, timeout: float, log_as: str):
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             data = json.loads(r.read())
+    except urllib.error.HTTPError as exc:
+        with exc:
+            detail = exc.read(4096).lower()
+        if b"physical batch" in detail or b"too large" in detail or b"context size" in detail:
+            _result.reason = "input"
+        _log("skipped (error)", log_as)
+        return None
     except (socket.timeout, TimeoutError):
+        _result.reason = "timeout"
         _log("skipped (timeout)", log_as)
         return None
     except urllib.error.URLError as e:
         if isinstance(e.reason, (socket.timeout, TimeoutError)):
+            _result.reason = "timeout"
             _log("skipped (timeout)", log_as)
         else:
             _log("skipped (error)", log_as)

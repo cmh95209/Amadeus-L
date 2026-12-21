@@ -34,6 +34,7 @@ import video
 import builtin_llm
 import builtin_server
 import decision_server
+import service_control
 import decision_install
 import ceremony
 import client_context
@@ -173,7 +174,24 @@ def presence():
 # latest restart (restart_control.py).
 @application.route("/system/status", methods=["GET"])
 def system_status_route():
-    return jsonify(restart_control.system_status())
+    report = restart_control.system_status()
+    report["services"] = service_control.status(report)
+    return jsonify(report)
+
+
+@application.route("/system/service", methods=["POST"])
+def system_service_route():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"message": "Expected a service and action."}), 400
+    try:
+        if service_control.request(data.get("part"), data.get("action")):
+            return jsonify({"ok": True})
+    except ValueError:
+        return jsonify({"message": "Invalid service request."}), 400
+    except (OSError, LookupError):
+        return jsonify({"message": "Service unavailable."}), 409
+    return jsonify({"message": "Service busy or unavailable."}), 409
 
 
 # pre: Amadeus was started by its launcher (AMADEUS_LAUNCHER_DIR is set)
@@ -183,7 +201,7 @@ def system_status_route():
 @application.route("/system/restart", methods=["POST"])
 def system_restart_route():
     try:
-        result = restart_control.request_restart()
+        result = service_control.restart()
     except OSError as exc:
         print("[Flask] Restart request failed:", repr(exc))
         return jsonify({"message": "Could not ask for a restart."}), 500

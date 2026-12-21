@@ -324,7 +324,9 @@ class RuntimePathTests(unittest.TestCase):
         self.assertEqual(pip.kwargs["extra_env"], env)
         with patch.object(self.launcher, "start_process") as start:
             self.launcher.start_memory_sidecar()
-        self.assertEqual(start.call_args.args[3], env)
+        self.assertEqual(start.call_args.args[3], {
+            **env, "AMADEUS_MEMORY_CONTROL": str(self.launcher.RUNTIME_DIR),
+        })
         self.record("hf_home.txt", cache / "stale")
         self.assertEqual(self.launcher.memory_env(), {})
 

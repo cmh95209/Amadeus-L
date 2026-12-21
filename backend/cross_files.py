@@ -25,6 +25,7 @@ import cross_tab
 import meaning
 import memory as store
 import recall_judge
+import recall_activity
 
 # =============================================================================
 # TUNABLES
@@ -171,6 +172,7 @@ def pick(text, conv, now=None, context=(), newest_id=None):
         while len(_hinted) > 64:
             _hinted.pop(next(iter(_hinted)))
         attachments._log_recall(row, f"memory hint from another chat \"{title}\" (fit {best:.2f})")
+        recall_activity.fallback(newest_id, row, best, "hint")
         return row, "hint"
     row["_note"] = FILE_NOTE.format(title=title, day=day)
     if not file_talk:
@@ -180,6 +182,7 @@ def pick(text, conv, now=None, context=(), newest_id=None):
         if row.get("kind") == "picture" or int(row.get("tokens") or 0) <= FILE_DOC_MAX_TOKENS:
             mode = "file"
     attachments._log_recall(row, f"from another chat \"{title}\" ({mode}, fit {best:.2f}{how})")
+    recall_activity.fallback(newest_id, row, best, mode)
     return row, mode
 
 

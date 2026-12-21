@@ -1348,7 +1348,7 @@ export default function App() {
     void poll();
     const onFocus = () => void poll();
     window.addEventListener("focus", onFocus);
-    const id = (voiceEngineTransitioning || (settingsOpen && settingsSection === "preferences"))
+    const id = (voiceEngineTransitioning || (settingsOpen && (settingsSection === "preferences" || settingsSection === "system")))
       ? window.setInterval(() => void poll(), voiceEngineTransitioning ? 1500 : 5000)
       : null;
     return () => {
@@ -1522,7 +1522,7 @@ export default function App() {
       .then((s) => { if (!cancelled) setDecisionModelState(s); })
       .catch(() => { if (!cancelled) setDecisionModelState(null); });
     return () => { cancelled = true; };
-  }, [settingsOpen]);
+  }, [settingsOpen, settingsSection]);
 
   // While the decision model loads, ask again every few seconds; while it
   // is paused with her model, every few more (it comes back with her); stop

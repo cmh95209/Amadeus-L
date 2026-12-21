@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
+import { SystemPanel } from "../src/components/SystemPanel";
+import type { SystemStatusHook } from "../src/useSystemStatus";
+import type { UpdatesHook } from "../src/useUpdates";
+import type { Services } from "../src/api";
 import type { RestartStatus, SystemStatus } from "../src/api";
 import { deriveFooter } from "../src/greetingFlow";
-import { describePart, formatElapsed, partStates, restartFinished } from "../src/systemStatus";
+import { modelRoles, type ModelRoles, describePart, formatElapsed, partStates, restartFinished } from "../src/systemStatus";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QuitPanel, stillOpenMessage } from "../src/components/QuitPanel";
@@ -70,3 +74,58 @@ assert.match(stillOpenMessage(true, false), /Close the tab yourself/);
 assert.match(stillOpenMessage(true, true), /shut down/);
 
 console.log("systemStatus.test.ts: ok");
+
+// Status stays simple. An available model can fall back on an individual check.
+const services: Services = {
+  control: true, decision: { state: "ready", device: "card", check: "fallback" },
+  builtin: "unloaded", inUse: false, memoryInstalled: true,
+};
+function panelHtml(memory: "ready" | "disabled" = "ready", models: ModelRoles | null = null) {
+  return renderToStaticMarkup(createElement(SystemPanel, {
+    sys: { models, status: { launcher: true, parts: { brain: "ready", memory, voice: "ready" },
+      services, restart: null } } as SystemStatusHook,
+    updates: {} as UpdatesHook,
+  }));
+}
+const degraded = panelHtml();
+assert.match(degraded, /Using basic file recall/);
+assert.match(degraded, /tone-warning/);
+assert.doesNotMatch(degraded, /Start automatically|Successful checks|<select|checkbox|<details/);
+assert.equal(degraded.match(/>Unload</g)?.length, 3);
+services.decision.check = "ok";
+assert.doesNotMatch(panelHtml(), /Using basic file recall/);
+assert.match(panelHtml(), /GPU/);
+services.inUse = true;
+assert.match(panelHtml(), />Load</);
+assert.match(panelHtml("disabled"), /Semantic search is off/);
+services.control = false;
+assert.doesNotMatch(panelHtml(), />Unload</);
+
+const cloud = { mode: "custom" as const, model_label: "Local Q8" };
+const listing = { active: "vertex", providers: [
+  { id: "vertex", label: "Google Vertex AI (JSON key)", kind: "vertex" as const, url: "", has_key: true },
+  { id: "ollama", label: "Ollama", kind: "local" as const, url: "http://localhost:11434/v1", has_key: false },
+] };
+const other = { mode: "provider_model" as const, model: "fast-model", server_url: "" };
+const separate = modelRoles(cloud, listing, "chat-model", other);
+const cloudPanel = panelHtml("ready", separate);
+assert.match(cloudPanel, /Amadeus backend/);
+assert.doesNotMatch(cloudPanel, /Her brain|JSON key|localhost/);
+assert.match(cloudPanel, /Main model.*Google Vertex AI.*chat-model.*Helper model.*Google Vertex AI.*fast-model/);
+const custom = modelRoles(cloud, listing, "chat-model", { ...other, mode: "custom_server",
+  server_url: "https://private.invalid/v1" });
+assert.match(panelHtml("ready", custom), /Different server/);
+assert.doesNotMatch(panelHtml("ready", custom), /private.invalid/);
+assert.equal(modelRoles(cloud, listing, "chat-model", { ...other, mode: "custom_server",
+  server_url: "http://localhost:11434/v1/" }).helper?.provider, "Ollama");
+assert.equal(modelRoles({ ...cloud, mode: "chatgpt" }, listing, "gpt", other).helper?.provider, "ChatGPT");
+services.control = true;
+services.builtin = "loaded";
+const built = modelRoles({ ...cloud, mode: "builtin" }, listing, "old-model", other);
+const localPanel = panelHtml("ready", built);
+assert.match(localPanel, /Same as main/);
+assert.doesNotMatch(localPanel, /old-model|fast-model/);
+assert.equal(localPanel.match(/>Unload</g)?.length, 4);
+const mixed = panelHtml("ready", modelRoles(cloud, listing, "chat-model", { ...other, mode: "builtin" }));
+assert.match(mixed, /Helper model.*llama\.cpp.*Local Q8/);
+assert.equal(mixed.match(/>Unload</g)?.length, 4);

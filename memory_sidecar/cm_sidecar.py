@@ -1400,7 +1400,9 @@ def _build_engine():
                 except ValueError as e:
                     log(f"dropping queued turn for chat {item.chat_id} ({e})")
             _engine_state.update(status="ready", ready=True, seconds=time.time()-t0)
-            threading.Thread(target=_run_learning_worker, daemon=True, name="cm-learning").start()
+            global _learning_thread
+            _learning_thread = threading.Thread(target=_run_learning_worker, daemon=True, name="cm-learning")
+            _learning_thread.start()
             log(f"== memory engine ready in {time.time()-t0:.0f}s ==")
         except Exception as e:
             error = type(e).__name__
@@ -1457,9 +1459,14 @@ def _start_background_extract(chat_id: str, *, urgent: bool = False) -> bool:
         _extract_condition.notify()
         return True
 
+_learning_thread = None
+_draining = threading.Event()
+
+
 def _run_learning_worker():
     initialized = False
-    while True:
+    draining = globals().get("_draining")
+    while not draining or not draining.is_set():
         chat_id = None
         try:
             if not initialized:
@@ -1509,13 +1516,16 @@ def _run_learning_worker():
                 continue
 
             with _extract_condition:
-                if not _extract_requests:
+                if not _extract_requests and not (draining and draining.is_set()):
                     _extract_condition.wait(_learning_jobs.seconds_until_due())
         except Exception as exc:
             log(f"learning worker error={type(exc).__name__}")
             if chat_id is not None:
                 _start_background_extract(chat_id)
-            time.sleep(UNAVAILABLE_DELAY)
+            if draining:
+                draining.wait(UNAVAILABLE_DELAY)
+            else:
+                time.sleep(UNAVAILABLE_DELAY)
 
 
 # --------------------------------------------------------------------------- #
@@ -2101,6 +2111,23 @@ def memories_endpoint():
     return out
 
 
+def watch_unload(server, stop_dir):
+    # No network shutdown endpoint. Only honor a request for this child.
+    signal = os.path.join(stop_dir, f"memory.stop.{os.getpid()}")
+    while not os.path.isfile(signal):
+        time.sleep(0.4)
+    # Drain queued saves before closing admission. Uvicorn waits for
+    # active HTTP handlers, then the worker finishes its current job.
+    while not _engine_state["ready"]:
+        if _engine_state["status"] == "failed":
+            with _queue_lock:
+                if not _pending_saves:
+                    break
+            return
+        time.sleep(0.4)
+    server.should_exit = True
+
+
 if __name__ == "__main__":
     import uvicorn
     log(f"== sidecar service up in {time.time()-t_start:.0f}s; serving on "
@@ -2118,4 +2145,14 @@ if __name__ == "__main__":
         _timer.start()
     else:
         _engine_thread.start()
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level="warning"))
+    stop_dir = os.getenv("AMADEUS_MEMORY_CONTROL")
+    if stop_dir:
+        threading.Thread(target=watch_unload, args=(server, stop_dir), daemon=True,
+                         name="cm-unload").start()
+    server.run()
+    if stop_dir and _learning_thread:
+        _draining.set()
+        with _extract_condition:
+            _extract_condition.notify_all()
+        _learning_thread.join()

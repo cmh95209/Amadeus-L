@@ -363,6 +363,9 @@ memory data in an issue, log paste or test fixture.
 | `display_lang.py` | the "Your language" setting |
 | `reply_lang.py` | cloud reply form + one end-of-prompt reminder in the reader's language, so the first call writes the translation line right (English/Japanese readers unchanged) |
 | `start_gptsovits.py` | starts the voice engine with Windows audio fixes |
+| `service_control.py` | /system/service and /system/status service details. Session-only load/unload for voice, memory, decision and configured built-in model. Only the launcher controls its own voice and memory children. |
+| `recall_activity.py` | bounded per-session decision checks, fallback IDs and timings. No prompt or file contents. |
+| `backend/tests/test_service_control.py` | offline lifecycle, input limits, diagnostics and launcher tests |
 | `restart_control.py` | restart from Settings and the parts' live status (via the launcher) |
 | `runtime_paths.py` | existing paths recorded by the installers and per-tool lookups; on Linux/Mac points a moved Python at its own certificate list (SSL_CERT_FILE, set by the launcher and main.py) |
 | `update_check.py` | installed version, anonymous GitHub release check, short release intros and shared update state |
@@ -393,7 +396,7 @@ memory data in an issue, log paste or test fixture.
 | `providers.ts`, `components/ModelPicker.tsx`, `components/HelperModelSettings.tsx` | Settings: model provider, main model, and optional background helper model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
-| `components/SystemPanel.tsx`, `components/UpdatePanel.tsx`, `components/ReleaseMarkdown.tsx`, `useUpdates.ts` | Settings → System live status and version, update controls, release intro and shared update indicator |
+| `components/SystemPanel.tsx`, `components/UpdatePanel.tsx`, `components/ReleaseMarkdown.tsx`, `useUpdates.ts` | Settings → System service controls, backend status, main and helper model roles, basic decision status, live status and version, update controls, release intro and shared update indicator |
 | `interactions.ts`, `touchBursts.ts`, `touchMessages.ts` | Live2D hit areas, motions, hold cancellation, Natural tap bursts, pending and saved localized touch bubbles |
 | `touchAim.ts`, `components/TouchViewport.tsx` | always-on nearest-spot aiming in viewport pixels for finger and pen, pointer routing, visual feedback and its browser-local switch |
 | `touchMenu.ts`, `components/TouchMenu.tsx` | stage touch menu rows, visibility, gesture choice and browser-local preferences |
@@ -415,7 +418,7 @@ memory data in an issue, log paste or test fixture.
 
 | File | Owns |
 |---|---|
-| `memory_sidecar/cm_sidecar.py` | the service on :9870: `/health`, `/save`, `/context`, `/extract` (learning via the selected provider), `/embed` (Qwen3-Embedding-0.6B), `/memories` |
+| `memory_sidecar/cm_sidecar.py` | the service on :9870 with launcher-requested graceful unloading: `/health`, `/save`, `/context`, `/extract` (learning via the selected provider), `/embed` (Qwen3-Embedding-0.6B), `/memories` |
 | `memory_sidecar/transcript_embed_jobs.py` | the single background job slot for transcript embeddings, and embedder admission (replies first; a tiny background request may wait for the gap between transcript batches) |
 
 `lib/` is the vendored CharacterMemory engine (GPL-3.0, kept in its own
@@ -429,7 +432,7 @@ ChatGPT bridge when the user has signed in and enabled background use.
 
 | File | Owns |
 |---|---|
-| `scripts/launcher.py` | starts, watches and stops every part; builds the page; sidecar venv |
+| `scripts/launcher.py` | starts, watches and stops every part, reports decision self-test and fallback, requests graceful memory unload; builds the page; sidecar venv |
 | `scripts/launcher_update.py` | startup prompt, installer download and handoff markers |
 | `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers, checkout verification, journaled runtime migration and final startup checks |
 | `scripts/installer_cleanup.py` | verified copying of the memory model, legacy component dating, and journaled cleanup outside the install |

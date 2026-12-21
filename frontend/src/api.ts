@@ -661,7 +661,25 @@ export type RestartStatus = {
   parts: Record<"brain" | "voice" | "memory", PartState>;
 };
 
+export type ServiceName = "decision" | "builtin" | "memory" | "voice";
+export type ServiceAction = "load" | "unload";
+export type Services = {
+  control: boolean;
+  decision: Pick<DecisionModelStatus, "device" | "state"> & { check: "idle" | "ok" | "fallback" };
+  builtin: BuiltinServerState;
+  inUse: boolean;
+  memoryInstalled: boolean;
+};
+
+export async function serviceAction(part: ServiceName, action: ServiceAction) {
+  await parseResponse(await fetch(API_BASE + "/system/service", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ part, action }),
+  }));
+}
+
 export type SystemStatus = {
+  services?: Services;
   launcher: boolean;
   /** The launcher can shut everything down (Quit on the PC). */
   shutdown?: boolean;

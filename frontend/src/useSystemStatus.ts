@@ -1,6 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { getSystemStatus, requestRestart, type SystemStatus } from "./api";
-import { RESTART_GIVE_UP_MS, restartFinished } from "./systemStatus";
+import {
+  getBrainMode, getChatGPTStatus, getCurrentModel, getHelperSettings, getProviders,
+  getSystemStatus, requestRestart, type SystemStatus,
+} from "./api";
+import { RESTART_GIVE_UP_MS, restartFinished, modelRoles, type ModelRoles } from "./systemStatus";
 
 /** Restart from Settings, page side (2026-11-01). Lives in App (always
  *  mounted), so closing Settings mid-restart still ends in the reload.
@@ -41,6 +44,34 @@ export function useSystemStatus(active: boolean) {
   const [error, setError] = useState("");
   const [requesting, setRequesting] = useState(false);
   const reloading = useRef(false);
+  const [revision, refresh] = useState(0);
+  const [models, setModels] = useState<ModelRoles | null>(null);
+
+  // Refresh on entering System and after a service action. These local
+  // settings reads never probe providers or delay the live status poll.
+  useEffect(() => {
+    if (!active) {
+      setModels(null);
+      return;
+    }
+    let current = true;
+    async function read() {
+      const brain = await getBrainMode();
+      if (!current) return;
+      if (brain.mode === "builtin") {
+        setModels(modelRoles(brain, null, "", null));
+        return;
+      }
+      const [helper, providers, model] = await Promise.all([
+        getHelperSettings().catch(() => null),
+        getProviders().catch(() => null),
+        brain.mode === "chatgpt" ? getChatGPTStatus().then(info => info.model) : getCurrentModel(),
+      ]);
+      if (current) setModels(modelRoles(brain, providers, model, helper));
+    }
+    void read().catch(() => { if (current) setModels(null); });
+    return () => { current = false; };
+  }, [active, revision]);
 
   const otherRestart = !pending && !!status?.restart &&
     (status.restart.state === "requested" || status.restart.state === "running");
@@ -77,7 +108,7 @@ export function useSystemStatus(active: boolean) {
       alive = false;
       window.clearInterval(id);
     };
-  }, [active, restarting, pending]);
+  }, [active, restarting, pending, revision]);
 
   useEffect(() => {
     if (!restarting) return;
@@ -104,9 +135,9 @@ export function useSystemStatus(active: boolean) {
   }
 
   return {
-    status, unreachable, restarting, otherRestart, gaveUp, requesting, error,
+    status, models, unreachable, restarting, otherRestart, gaveUp, requesting, error,
     elapsedMs: pending ? now - pending.since : 0,
-    restart,
+    restart, refresh: () => refresh((value) => value + 1),
   };
 }
 

@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 
 import action_lines
 import decision_engine
+import recall_activity
 import meaning
 import memory as store
 
@@ -130,7 +131,7 @@ def file_label(row, conv) -> str:
     return f"{kind} {where} on {str(row.get('created_at'))[:10]}: {desc}"
 
 
-def shortlist(turn, conv, newest_id, now) -> list:
+def shortlist(turn, conv, newest_id, now, budget=None) -> list | None:
     """[(row, fit)]: the files of this chat (IN_CHAT_DAYS) and of other chats
     (cross_files, while cross-chat search is on) the message fits best."""
     import attachments
@@ -145,8 +146,13 @@ def shortlist(turn, conv, newest_id, now) -> list:
     if not rows:
         return []
     descs = [attachments.describe(r) for r in rows]
-    a = meaning.fits(turn["text"], descs) or [0.0] * len(rows)
     joined = " ".join(turn["before"] + [turn["text"]])
+    if budget and not meaning.prime_queries([turn["text"], joined], budget.left()):
+        recall_activity.record(newest_id, "shortlist", 0,
+                               reason="budget" if budget.left() <= 0 else "embedder",
+                               prep=budget.total - budget.left())
+        return None
+    a = meaning.fits(turn["text"], descs) or [0.0] * len(rows)
     b = (meaning.fits(joined, descs) or [0.0] * len(rows)) if turn["before"] else [0.0] * len(rows)
     scored = sorted(((max(x, y), i) for i, (x, y) in enumerate(zip(a, b))), reverse=True)
     return [(rows[i], s) for s, i in scored[:SHORTLIST_K] if s >= SHORTLIST_MIN]
@@ -216,6 +222,7 @@ def decide(conv, newest_id, text, now=None):
                     return None
                 work = _inflight[key] = fresh
         done, budget = work
+        budget.turn = newest_id
         if not mine:
             done.wait(max(0.0, budget.left()) + WAIT_SLACK_S)
             with _lock:
@@ -258,6 +265,7 @@ class _Budget:
         except Exception:
             dev = ""
         self.total = TURN_BUDGET_CARD_S if dev == "card" else TURN_BUDGET_PROCESSOR_S
+        self.turn = 0
         self.spent = 0.0
         self._since = None
 
@@ -280,13 +288,26 @@ def _ask(state, questions, budget):
     if budget is None:
         return decision_engine.ask(state, questions)
     left = budget.left()
-    if left <= 0:
-        print("[Amadeus] Recall judge: skipped (turn budget)")
-        return None
-    a = decision_engine.ask(state, questions, min(decision_engine._timeout(), left))
-    if a is not None and budget.left() <= 0:
-        print("[Amadeus] Recall judge: skipped (turn budget)")
-        return None
+    start = time.monotonic()
+    a = decision_engine.ask(state, questions, min(decision_engine._timeout(), left)) if left > 0 else None
+    reason = ""
+    if budget.left() <= 0 or left <= 0:
+        reason = "budget"
+        a = None
+    elif a is None:
+        reason = decision_engine.last_failure()
+    outcome = next(iter(questions))
+    if a and "pick" in a:
+        probs = a["pick"]["probabilities"]
+        key = max(probs, key=probs.get)
+        outcome = key if probs[key] >= PICK_P else "none"
+    candidate, fit = None, None
+    if hasattr(budget, "short") and budget.short:
+        index = int(outcome.split("_")[1]) - 1 if outcome.startswith("file_") else 0
+        row, fit = budget.short[index]
+        candidate = row.get("id")
+    recall_activity.record(budget.turn, outcome, time.monotonic() - start, reason=reason,
+                           candidate=candidate, fit=fit, prep=budget.total - left)
     return a
 
 
@@ -316,8 +337,12 @@ def _decide(turn, conv, newest_id, now, budget=None):
     own = store.attachments_where("message_id = ?", (int(newest_id),)) if newest_id else []
     if own:                            # the message brings files of its own
         return {"kind": "own", "state": state}
-    short = shortlist(turn, conv, newest_id, now)
+    short = shortlist(turn, conv, newest_id, now, budget)
+    if short is None:
+        return None
     if short:
+        if budget:
+            budget.short = short
         crit = {f"file_{i + 1}": file_label(r, conv) for i, (r, _) in enumerate(short)}
         crit["none"] = NONE_MANY
         a = _ask(state, {"pick": {"type": "choice", "instructions": Q_PICK, "criteria": crit},

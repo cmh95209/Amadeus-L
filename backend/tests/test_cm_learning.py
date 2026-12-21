@@ -724,3 +724,29 @@ def test_run_context_serves_profile_on_new_tab_and_returns_query_vector(cm, tmp_
         assert "October 9" not in json.dumps(post_resp["meta"])
     finally:
         store.close()
+
+
+def test_sidecar_unload_waits_for_queued_saves(tmp_path):
+    import os
+    import threading
+    from types import SimpleNamespace
+    server = SimpleNamespace(should_exit=False)
+    state = {"ready": False, "status": "loading"}
+    queue = ["pending"]
+    signal = tmp_path / f"memory.stop.{os.getpid()}"
+    signal.touch()
+
+    def drained(_):
+        assert not server.should_exit
+        queue.clear()
+        state.update(ready=True, status="ready")
+
+    scope = sidecar_functions(("watch_unload",), os=os, time=SimpleNamespace(sleep=drained),
+                              _engine_state=state, _queue_lock=threading.Lock(), _pending_saves=queue)
+    scope["watch_unload"](server, tmp_path)
+    assert server.should_exit and not queue
+    server.should_exit = False
+    queue.append("pending")
+    state.update(ready=False, status="failed")
+    scope["watch_unload"](server, tmp_path)
+    assert not server.should_exit and queue

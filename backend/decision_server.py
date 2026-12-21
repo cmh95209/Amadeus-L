@@ -41,7 +41,7 @@ import decision_install
 PORT_START = 8092          # the first port tried (her model is on 8091)
 PORT_TRIES = 40            # ports tried after it
 CTX = 4096                 # -c
-CARD_NEED_GB = 2.4         # the judge on the card (model + working space, measured)
+CARD_NEED_GB = 2.9         # the judge on the card (model + working space, measured)
 CARD_MARGIN_GB = 0.5       # extra free card memory required on top
 RAM_FLOOR_GB = 16          # under this much memory, auto = off (Embedder only)
 RAM_FLOOR_REPORTED_GB = 13.5   # what a "16 GB" PC may report (about 13.9 GB with 2 GB kept for
@@ -73,6 +73,7 @@ PAUSED_NOTE = "paused while her model is unloaded"
 _lock = threading.RLock()
 _state = {"state": "off", "device": "", "note": "", "since": 0.0, "log": "", "port": 0}
 _proc: subprocess.Popen | None = None
+_session_choice = None
 _gen = 0              # bumped by every apply / pause / stop; an older worker quits
 _paused = False       # a card judge stopped while her model is unloaded
 _started = False      # start_at_launch ran (her model's events count from then on)
@@ -226,7 +227,9 @@ def threads() -> int:
 def server_command(device: str, port: int) -> list[str]:
     cmd = [str(exe_path(device)), "-m", str(model_path()),
            "--host", "127.0.0.1", "--port", str(port), "--alias", ALIAS,
-           "-c", str(CTX), "-np", "1"]
+           "-c", str(CTX), "-np", "1",
+           # System One evaluates the entire input in a single physical batch.
+           "-b", str(CTX), "-ub", str(CTX)]
     if device == "card":
         cmd += ["-ngl", "99"]
     else:
@@ -307,12 +310,13 @@ def set_choice(choice) -> dict:
 
 def apply(choice: str | None = None) -> None:
     """Stop the running server and start the chosen one, in the background."""
-    global _gen, _proc, _paused, _started
+    global _gen, _proc, _paused, _started, _session_choice
     choice = choice if choice in CHOICES else load_choice()
     with _lock:
         if _shutting_down:
             return
         _started = True
+        _session_choice = choice
         _gen += 1
         gen = _gen
         old, _proc = _proc, None
@@ -410,7 +414,9 @@ def her_model_changed(event: str) -> None:
             print("[Amadeus] File recall check: the decision model on the graphics card "
                   "paused while her model is unloaded.")
         if resume:
-            apply(load_choice())
+            with _lock:
+                if _paused:
+                    apply(_session_choice or load_choice())
     except Exception:
         pass
 
@@ -641,8 +647,8 @@ def _health(port: int) -> int:
 
 
 def _warm_up(port: int) -> bool:
-    """One small question: the first answer is the slow one."""
-    body = json.dumps({"state": "User: hello",
+    """Exercise a realistic input above the default 512-token batch."""
+    body = json.dumps({"state": "Earlier: " + "a file " * 300 + "\nUser: hello",
                        "questions": {"q": {"type": "noul",
                                            "instructions": "Is the user greeting someone?"}}}).encode()
     req = urllib.request.Request(f"http://127.0.0.1:{port}/v1/systemone", data=body,

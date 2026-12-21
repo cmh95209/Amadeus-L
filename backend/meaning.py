@@ -808,6 +808,23 @@ def _remember(text, vec) -> None:
             _recent_vecs.pop(next(iter(_recent_vecs)))
 
 
+def prime_queries(texts, timeout):
+    """Share one sidecar round trip for the current and contextual queries."""
+    if not available():
+        return True  # fits() handles unavailable vectors
+    if timeout <= 0:
+        return False
+    with _lock:
+        missing = [t for t in dict.fromkeys(s.strip() for s in texts) if t and t not in _recent_vecs]
+    if missing:
+        vectors = _embed(missing, min(TIMEOUT, timeout))
+        if not vectors or len(vectors) != len(missing):
+            return False
+        for text, vector in zip(missing, vectors):
+            _remember(text, vector)
+    return True
+
+
 def _vec(text: str):
     text = (text or "").strip()
     if not text or not available():

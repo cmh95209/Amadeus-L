@@ -205,7 +205,7 @@ def test_ready_on_card_and_url(world):
 
 
 def test_card_room_check_falls_back_to_processor(world):
-    world.memory = (30.0, 32.0)          # 2 GB free < 2.4 + 0.5
+    world.memory = (30.0, 32.0)          # 2 GB free < 2.9 + 0.5
     ds.apply("card")
     assert wait_for(_is("ready", "processor"))
     assert "moved to the processor" in ds.status()["note"]

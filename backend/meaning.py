@@ -467,9 +467,11 @@ def _self_examples() -> list:
     return list(dict.fromkeys(out + SENSITIVE_MOMENT))
 
 
-def _http_embed(texts, timeout, *, with_fingerprint=False, background=False):
+def _http_embed(texts, timeout, *, with_fingerprint=False, background=False, recall_turn=None):
     wait_seconds = max(0.0, float(timeout) - EMBED_WAIT_MARGIN)
     payload = {"texts": list(texts), "wait_seconds": wait_seconds}
+    if recall_turn is not None:
+        payload["recall_turn"] = int(recall_turn)
     if background:
         payload["background"] = True
     req = urllib.request.Request(
@@ -808,21 +810,39 @@ def _remember(text, vec) -> None:
             _recent_vecs.pop(next(iter(_recent_vecs)))
 
 
-def prime_queries(texts, timeout):
+def prime_queries(texts, timeout, *, turn=None, stage="latest"):
     """Share one sidecar round trip for the current and contextual queries."""
     if not available():
         return True  # fits() handles unavailable vectors
     if timeout <= 0:
         return False
+    queries = list(dict.fromkeys(t.strip() for t in texts if t.strip()))
     with _lock:
-        missing = [t for t in dict.fromkeys(s.strip() for s in texts) if t and t not in _recent_vecs]
-    if missing:
-        vectors = _embed(missing, min(TIMEOUT, timeout))
-        if not vectors or len(vectors) != len(missing):
-            return False
-        for text, vector in zip(missing, vectors):
-            _remember(text, vector)
-    return True
+        missing = [t for t in queries if t not in _recent_vecs]
+    start = time.monotonic()
+    ok = False
+    try:
+        if missing:
+            wait = min(TIMEOUT, timeout)
+            if turn is not None and _embed_fn is None:
+                try:
+                    vectors = _http_embed(missing, wait, recall_turn=turn)
+                except Exception:
+                    return False
+            else:
+                vectors = _embed(missing, wait)
+            if not vectors or len(vectors) != len(missing):
+                return False
+            for text, vector in zip(missing, vectors):
+                _remember(text, vector)
+        ok = True
+        return True
+    finally:
+        if turn is not None:
+            phase = "context" if stage == "context" else "latest"
+            print(f"[Amadeus] Recall search: turn={int(turn)} stage={phase} "
+                  f"chars={sum(map(len, queries))} hits={len(queries)-len(missing)} "
+                  f"ms={round((time.monotonic()-start)*1000)} ok={int(ok)}", flush=True)
 
 
 def _vec(text: str):
@@ -1291,13 +1311,15 @@ def _use_nonblocking(block) -> bool:
     return bool(DESC_NONBLOCKING and _embed_fn is None)
 
 
-def fits(text: str, descriptions, *, block=None):
+def fits(text: str, descriptions, *, block=None, cached_only=False):
     """[how close the message is to each description (0..1)], or None.
     On live HTTP calls (block=False), never stalls a reply on uncached file
     descriptions: queues background chunked warming and returns None until
     every non-empty candidate description is cached (avoiding partial-set
     margin inflation)."""
-    v = _vec(text)
+    if cached_only and not available():
+        return None
+    v = cached_vector(text) if cached_only else _vec(text)
     if v is None:
         return None
     descs = [(d or "").strip() for d in descriptions]

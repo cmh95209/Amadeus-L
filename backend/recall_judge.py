@@ -54,6 +54,13 @@ HISTORY_ROWS = 200          # messages read back for the state
 DECISIONS_KEPT = 16         # turns remembered (one turn asks from several places)
 TURN_BUDGET_CARD_S = 1.5    # the judge's time in one turn, at most (graphics card); then today's path
 TURN_BUDGET_PROCESSOR_S = 6.0   # the same with the judge on the processor
+JUDGE_RESERVE_CARD_S = 0.35
+JUDGE_RESERVE_PROCESSOR_S = 1.0
+QUERY_CHARS = 224           # a cold semantic search, never the reply or the judge's state
+CONTEXT_CHARS = 160         # contextual search, newest message gets at least half
+CONTEXT_MIN_S = 0.15        # avoid starting work with almost no time left
+DIRECT_FIT = 0.55
+DIRECT_MARGIN = 0.10
 WAIT_SLACK_S = 0.2          # a second asker of the same turn waits this much past the budget
 
 Q_PICK = ("Which earlier shared file is the user's newest message about? Answer 'none' unless the newest "
@@ -131,6 +138,35 @@ def file_label(row, conv) -> str:
     return f"{kind} {where} on {str(row.get('created_at'))[:10]}: {desc}"
 
 
+def _excerpt(text, limit):
+    """Keep both the initial subject and a trailing request."""
+    if len(text) <= limit:
+        return text
+    head = limit // 3
+    return text[:head] + " " + text[-(limit - head - 1):]
+
+
+def _context_query(turn):
+    before = [t.strip() for t in turn["before"] if t.strip()][-CONTEXT_MESSAGES:]
+    if not before:
+        return ""
+    newest = _excerpt(turn["text"].strip(), CONTEXT_CHARS // 2)
+    each = (CONTEXT_CHARS - len(newest)) // len(before) - 1
+    return " ".join([t[-each:] for t in before] + [newest])
+
+
+def _search_scores(query, descs, budget, stage):
+    if budget is None:
+        return meaning.fits(query, descs)
+    left = budget.prep_left()
+    if left <= 0 or (stage == "context" and left < CONTEXT_MIN_S):
+        return None
+    if not meaning.prime_queries([query], left, turn=budget.turn, stage=stage):
+        return None
+    # Never retry an evicted vector or synchronously encode file descriptions.
+    return meaning.fits(query, descs, block=False, cached_only=True)
+
+
 def shortlist(turn, conv, newest_id, now, budget=None) -> list | None:
     """[(row, fit)]: the files of this chat (IN_CHAT_DAYS) and of other chats
     (cross_files, while cross-chat search is on) the message fits best."""
@@ -146,14 +182,29 @@ def shortlist(turn, conv, newest_id, now, budget=None) -> list | None:
     if not rows:
         return []
     descs = [attachments.describe(r) for r in rows]
-    joined = " ".join(turn["before"] + [turn["text"]])
-    if budget and not meaning.prime_queries([turn["text"], joined], budget.left()):
-        recall_activity.record(newest_id, "shortlist", 0,
-                               reason="budget" if budget.left() <= 0 else "embedder",
-                               prep=budget.total - budget.left())
+    newest = turn["text"].strip()
+    query = newest if meaning.cached_vector(newest) is not None else _excerpt(newest, QUERY_CHARS)
+    a = _search_scores(query, descs, budget, "latest")
+    if a is None:
+        if budget:
+            recall_activity.record(newest_id, "shortlist", 0,
+                                   reason="budget" if budget.prep_left() <= 0 else "embedder",
+                                   prep=budget.total - budget.left())
         return None
-    a = meaning.fits(turn["text"], descs) or [0.0] * len(rows)
-    b = (meaning.fits(joined, descs) or [0.0] * len(rows)) if turn["before"] else [0.0] * len(rows)
+    b = [0.0] * len(rows)
+    best, runner = sorted(a + [0.0], reverse=True)[:2]
+    if len(newest) <= CONTEXT_CHARS // 2 or best < DIRECT_FIT or best - runner < DIRECT_MARGIN:
+        joined = _context_query(turn)
+        if joined:
+            contextual = _search_scores(joined, descs, budget, "context")
+            if contextual is not None:
+                b = contextual
+            elif best < SHORTLIST_MIN:
+                if budget:
+                    recall_activity.record(newest_id, "shortlist", 0,
+                                           reason="budget" if budget.prep_left() < CONTEXT_MIN_S else "embedder",
+                                           prep=budget.total - budget.left())
+                return None  # incomplete search cannot establish a confident "none"
     scored = sorted(((max(x, y), i) for i, (x, y) in enumerate(zip(a, b))), reverse=True)
     return [(rows[i], s) for s, i in scored[:SHORTLIST_K] if s >= SHORTLIST_MIN]
 
@@ -265,9 +316,14 @@ class _Budget:
         except Exception:
             dev = ""
         self.total = TURN_BUDGET_CARD_S if dev == "card" else TURN_BUDGET_PROCESSOR_S
+        reserve = JUDGE_RESERVE_CARD_S if dev == "card" else JUDGE_RESERVE_PROCESSOR_S
+        self.reserve = min(reserve, self.total / 4)
         self.turn = 0
         self.spent = 0.0
         self._since = None
+
+    def prep_left(self):
+        return self.left() - self.reserve
 
     def begin(self) -> None:
         self._since = time.monotonic()

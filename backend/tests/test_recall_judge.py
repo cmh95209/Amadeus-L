@@ -12,6 +12,7 @@ today's result. Also: other turns never wait for a slow one, the same turn
 waits and shares the answer, the turn's time budget, and all word-rule
 matches checked in one call.
 """
+import ast
 import contextlib
 import io
 import json
@@ -25,6 +26,7 @@ import time
 import unittest
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -163,6 +165,104 @@ class OffByDefaultTests(unittest.TestCase):
         """Existing tests run with no decision server: the judge is off."""
         self.assertFalse(decision_engine.available())
         self.assertIsNone(recall_judge.decide(1, 5, "anything"))
+
+
+class SearchBudgetTests(JudgeBase):
+    def test_long_turn_and_ambiguous_follow_up(self):
+        for topic, request, follow in [
+            ("black kitten", "show the photo", "Where was it?"),
+            ("黒い子猫", "写真を見せて", "どこにいたの？"),
+            ("黑色小猫", "给我看照片", "它在哪里？"),
+        ]:
+            with self.subTest(topic=topic):
+                seen = []
+                def scores(text, descs, **kwargs):
+                    seen.append(text)
+                    return [0.8 if topic in text else 0.1 for _ in descs]
+                budget = recall_judge._Budget()
+                before = ["x" * 800, "y" * 500 + topic]
+                turn = dict(before=before, text=topic + "z" * 900 + request)
+                with patch.object(meaning, "fits", scores), patch.object(meaning, "available", return_value=False):
+                    short = recall_judge.shortlist(turn, 1, 999, datetime.now(), budget)
+                    self.assertEqual(short[0][0]["id"], self.cat["id"])
+                    self.assertEqual(len(seen), 1)
+                    self.assertLessEqual(len(seen[0]), recall_judge.QUERY_CHARS)
+                    self.assertTrue(seen[0].endswith(request))
+                    turn["text"] = follow
+                    short = recall_judge.shortlist(turn, 1, 999, datetime.now(), budget)
+                    self.assertEqual(short[0][0]["id"], self.cat["id"])
+                    self.assertEqual(seen[1], follow)
+                    self.assertLessEqual(len(seen[2]), recall_judge.CONTEXT_CHARS)
+                    self.assertTrue(seen[2].endswith(follow))
+
+    def test_context_timeout_preserves_direct_candidate_and_judge_time(self):
+        for device in ("card", "processor"):
+            with patch.object(decision_engine.decision_server, "device", return_value=device):
+                budget = recall_judge._Budget()
+            def prime(texts, timeout, **kwargs):
+                self.assertLessEqual(timeout, budget.left() - budget.reserve)
+                if kwargs["stage"] == "context":
+                    budget.spent += timeout
+                    return False
+                return True
+            with patch.object(meaning, "prime_queries", prime):
+                short = recall_judge.shortlist(dict(before=["earlier"], text="it"), 1,
+                                               999, datetime.now(), budget)
+            self.assertEqual(short[0][0]["id"], self.cat["id"])
+            self.assertAlmostEqual(budget.left(), budget.reserve)
+
+    def test_latest_failure_does_not_retry_or_veto(self):
+        with patch.object(meaning, "prime_queries", return_value=False), patch.object(meaning, "fits") as fits:
+            self.assertIsNone(recall_judge.shortlist(dict(before=[], text=TEXT), 1,
+                                                     999, datetime.now(), recall_judge._Budget()))
+            fits.assert_not_called()
+
+
+class QueryCacheTests(unittest.TestCase):
+    def test_sidecar_trace_only_reports_numbers_and_status(self):
+        # Load just the endpoint. No engine, live service or sidecar data.
+        source = Path(__file__).resolve().parents[2] / "memory_sidecar" / "cm_sidecar.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef)
+                     and node.name == "embed_endpoint"]
+        tree.body[0].decorator_list.clear()
+        messages = []
+        emb = SimpleNamespace(get_cached=lambda texts: None, wire_fingerprint="test")
+        admission = SimpleNamespace(encode=lambda wait: contextlib.nullcontext(True))
+        env = dict(time=time, EmbedIn=object, EMBED_MAX_TEXTS=2, EMBED_MAX_CHARS=2000,
+                   EMBED_ADMISSION_MAX_SECONDS=2, _engine_state={"ready": True},
+                   _emb=emb, _embed_admission=admission, log=messages.append,
+                   _encode_wire=lambda texts: {"vectors": [[1]]})
+        exec(compile(tree, str(source), "exec"), env)
+        req = SimpleNamespace(texts=[TEXT], background=False, wait_seconds=1, recall_turn=7)
+        endpoint = env["embed_endpoint"]
+        self.assertTrue(endpoint(req)["ok"])
+        admission.encode = lambda wait: contextlib.nullcontext(False)
+        self.assertFalse(endpoint(req)["ok"])
+        emb.get_cached = lambda texts: [[1]]
+        self.assertTrue(endpoint(req)["ok"])
+        for line, status in zip(messages, ["ok", "busy", "hit"], strict=True):
+            self.assertIn("status=" + status, line)
+            self.assertIn("queue_ms=", line)
+            self.assertIn("process_ms=", line)
+            self.assertNotIn("SECRETWORDS", line)
+        req.recall_turn = None
+        self.assertTrue(endpoint(req)["ok"])
+        self.assertEqual(len(messages), 3)
+
+    def test_exact_cache_and_private_timing(self):
+        output = io.StringIO()
+        with patch.object(meaning, "_recent_vecs", {}), patch.object(meaning, "_embed_fn", None), \
+                patch.object(meaning, "available", return_value=True), \
+                patch.object(meaning, "_http_embed", return_value=[[1]]) as http, \
+                contextlib.redirect_stdout(output):
+            for _ in range(2):
+                self.assertTrue(meaning.prime_queries([TEXT], 0.2, turn=9))
+            http.assert_called_once_with([TEXT], 0.2, recall_turn=9)
+            self.assertIsNone(meaning.fits("evicted", ["x"], cached_only=True))
+            self.assertEqual(http.call_count, 1)
+        self.assertIn("hits=1", output.getvalue())
+        self.assertNotIn("SECRETWORDS", output.getvalue())
 
 
 class PickTests(JudgeBase):

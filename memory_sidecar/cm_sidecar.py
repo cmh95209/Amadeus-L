@@ -2020,6 +2020,7 @@ def extract_now(chat_id: Optional[str] = None, min_new: int = 0):
 
 class EmbedIn(BaseModel):
     texts: list
+    recall_turn: int | None = None
     wait_seconds: float = EMBED_ADMISSION_MAX_SECONDS
     background: bool = False
 
@@ -2062,9 +2063,14 @@ def embed_endpoint(req: EmbedIn):
     texts = [str(t or "")[:EMBED_MAX_CHARS] for t in (req.texts or [])][:EMBED_MAX_TEXTS]
     if not texts:
         return {"ok": True, "vectors": []}
+    trace = getattr(req, "recall_turn", None)
+    started = time.monotonic()
+    queued = processing = 0.0
+    status = "error"
     try:
         cached = _emb.get_cached(texts)
         if cached is not None:
+            status = "hit"
             return {
                 "ok": True,
                 "embedding_fingerprint": _emb.wire_fingerprint,
@@ -2085,13 +2091,28 @@ def embed_endpoint(req: EmbedIn):
             finally:
                 _embed_admission.release()
         wait = min(EMBED_ADMISSION_MAX_SECONDS, max(0.0, req.wait_seconds))
+        waiting = time.monotonic()
         with _embed_admission.encode(wait) as admitted:
+            queued = time.monotonic() - waiting
             if not admitted:
+                status = "busy"
                 return {"ok": False, "note": "embedder busy"}
-            return {"ok": True, **_encode_wire(texts)}
+            encoding = time.monotonic()
+            try:
+                result = _encode_wire(texts)
+                status = "ok"
+                return {"ok": True, **result}
+            finally:
+                processing = time.monotonic() - encoding
     except Exception as e:
-        log(f"embed failed: {e!r}")
+        if trace is None:
+            log(f"embed failed: {e!r}")
         return {"ok": False, "note": "embed failed"}
+    finally:
+        if trace is not None:
+            log(f"recall embed turn={int(trace)} chars={sum(map(len, texts))} status={status} "
+                f"queue_ms={round(queued*1000)} process_ms={round(processing*1000)} "
+                f"total_ms={round((time.monotonic()-started)*1000)}")
 
 
 @app.get("/memories")

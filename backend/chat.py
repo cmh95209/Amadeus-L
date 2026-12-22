@@ -3,6 +3,7 @@ import builtin_llm
 import chatgpt_llm
 import providers
 import context_window
+import local_reasoning
 import helper_budget
 from llm import get_llm, reset_llm, maybe_strip_rejected_params
 import llm as _llm_module
@@ -3372,8 +3373,8 @@ def _without_thinking(bound_llm):
     if not isinstance(switch, dict) or switch.get("enable_thinking") is not True:
         return None
     extra["chat_template_kwargs"] = {**switch, "enable_thinking": False}
-    extra.pop("thinking_budget_tokens", None)
-    extra.pop("thinking_budget", None)
+    for field in (*local_reasoning.BUDGET_FIELDS, "reasoning_effort"):
+        extra.pop(field, None)
     return bound_llm.bind(extra_body=extra)
 
 
@@ -3785,6 +3786,8 @@ def _plain_jps(client, messages, *, deadline=None, refresh=None, initial_reply=N
         if repaired:
             print("[Amadeus] Plain reply was English - translated into her Japanese line")
             return repaired
+    if strict and meta.get("finish_reason") == "length":
+        raise NoModelReply("connection test reached the output limit")
     if not text:
         if not why:
             raise NoModelReply("plain reply was empty")
@@ -3893,6 +3896,8 @@ def _plain_reply(client, messages, label, *, deadline=None, refresh=None, initia
         except (reply_jobs.Cancelled, TimeoutError, context_window.PromptTooLarge):
             raise
         except ValueError as exc:
+            if isinstance(exc, getattr(_llm_module, "LocalModelMismatch", ())):
+                raise  # the server lacks the chosen model: asking again cannot help
             print(f"[Amadeus] {label}: plain reply attempt {attempt} unusable - {exc}")
             looped = ((isinstance(exc, _EarlyPlainReplyStop) and bool(exc.loop_text))
                       or isinstance(exc, _DotOnlyPlainReply))

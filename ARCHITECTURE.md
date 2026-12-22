@@ -283,6 +283,8 @@ memory data in an issue, log paste or test fixture.
 | `memory.py` | SQLite storage for messages, tabs, chat groups and archive status, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
 | `dot_lines.py` | her old lines' runs of dots collapsed to one "…" in the prompt and summary text (stored lines unchanged), and the "has real words" check that keeps a dots-only reply from being saved |
+| `local_server_caps.py` | local engine identification, model catalogue, launcher capabilities and Muse output framing (stdlib only: the memory sidecar loads it too) |
+| `local_reasoning.py` | per-request reasoning controls for local engines, preserving built-in llama.cpp tuning (stdlib only: the memory sidecar loads it too) |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
 | `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `token_ratios.json` beside the active memory database (normally `data/`) |
@@ -562,6 +564,7 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
   `python -m pytest tests -q` or add `-n 2 --dist worksteal` for parallel
   workers. Use pytest in both modes so standalone tests and shared setup
   in `tests/conftest.py` run too. For one file use `python -m pytest tests/test_x.py -q`.
+- `backend/tests/test_local_inference.py` covers local routing, model capabilities, reasoning and output isolation.
 - `backend/tests/fake_models.py` supplies offline greeting and search
   responses. `backend/tests/installer_modes.py` shares saved-mode checks across the three
   installers. `backend/tests/installer_powershell.py` caches extracted definitions per worker,

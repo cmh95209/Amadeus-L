@@ -512,6 +512,11 @@ def _classify_http(exc, model: str, started: float, kind: str,
         return _test_result(False, "no_credit",
                             "The provider says this account has no credit or quota left.",
                             model, started)
+    if status in (429, 503) and kind in ("local", "custom") and (
+            "queue" in text or "paused" in text or "loading" in text):
+        return _test_result(False, "error",
+                            "The server is loading the model." if "loading" in text else
+                            "The server is busy or paused. Try again when it is ready.", model, started)
     if status == 429:
         if chat._is_daily_quota_exhausted(exc) or \
                 any(word in text for word in ("quota", "billing", "credit")):
@@ -640,6 +645,11 @@ def test_model(pid: str, address: str = "", model: str = "") -> dict:
         if _is_network_error(exc):
             return _test_result(False, "unreachable", "Could not reach the server.", model, started)
         if local:
+            if isinstance(exc, getattr(llm, "LocalModelMismatch", ())):
+                return _test_result(False, "model_missing", str(exc), model, started)
+            if isinstance(exc, chat.NoModelReply) and "output limit" in str(exc):
+                return _test_result(False, "error", "The model ran out of tokens before finishing its reply.",
+                                    model, started)
             if isinstance(exc, chat.NoModelReply):
                 return _test_result(False, "error", "The test failed: the model did not answer.", model, started)
             if isinstance(exc, ValueError):

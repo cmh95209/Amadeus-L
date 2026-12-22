@@ -237,6 +237,7 @@ import type {
   ReasoningKey,
   ReasoningLevel,
 } from "./api";
+import { localControls } from "./providers";
 import { connectionUnsaved, probeStatus, providerForAddress, shouldAutoProbe } from "./providers";
 
 // Settings -> Connection: the key box's show/hide eye (inline, two states:
@@ -591,6 +592,8 @@ export default function App() {
   const providerIdRef = useRef("");
   providerIdRef.current = providerId;
   const selectedProvider = providerListing?.providers.find((r) => r.id === providerId) ?? null;
+  const { model: localModel, minimum: minimumReasoning, unavailable: levelUnavailable } =
+    localControls(providerProbe, model, builtinMode, providerId === "custom" ? serverAddress : "");
   // Custom Model: her built-in model only needs a word when it still holds
   // memory (loaded / loading). "Not loaded" is the normal state for a cloud
   // or own-server user and only confused them (2026-11-14 new-user test).
@@ -1561,7 +1564,7 @@ export default function App() {
         }
         const address = id === "custom" ? listing.address : id === "auto" ? "" : row.url;
         if (id !== "vertex") setServerAddressState(address);
-        if (shouldAutoProbe(row, listing.vertex)) {
+        if (shouldAutoProbe(row, listing.vertex, id === "custom" ? address : "")) {
           void runProbe(row.id, id === "custom" ? address : "");
         } else {
           providerSeq.current += 1;
@@ -1941,7 +1944,7 @@ export default function App() {
     try {
       const probe = await probeProvider(id, address);
       if (seq !== providerSeq.current) return;
-      setProviderProbe(probe);
+      setProviderProbe({ ...probe, address });
       setProviderTest(null);
       setTestModel("");
     } catch (error) {
@@ -2006,7 +2009,10 @@ export default function App() {
           ? ""
           : row.url;
     if (id !== "vertex") setServerAddressState(nextAddress);
-    if (shouldAutoProbe(row, listing.vertex)) {
+    // An address still being typed is not checked: only the saved one is.
+    const saved = id === "custom" && listing.active === "custom" && nextAddress === listing.address
+      ? nextAddress : "";
+    if (shouldAutoProbe(row, listing.vertex, saved)) {
       void runProbe(row.id, id === "custom" ? nextAddress : "");
     } else {
       providerSeq.current += 1;
@@ -2079,12 +2085,13 @@ export default function App() {
     const row = selectedProvider;
     if (!row || row.kind === "vertex" || providerBusy || settingsBusy) return false;
     const key = apiKey.trim();
+    const address = row.kind === "custom" ? serverAddress.trim() : "";
     setProviderBusy(true);
     setKeyHelpError("");
     setSettingsError("");
     try {
       const result = await saveProviderKey(
-        row.id, key, row.kind === "custom" ? serverAddress.trim() : "", model.trim());
+        row.id, key, address, model.trim());
       // The switch is done on the backend: mirror who is active now, the
       // address it uses, and the chosen row's key state in the table.
       setProviderListing((current) => current
@@ -2103,6 +2110,8 @@ export default function App() {
         error: result.error,
         key_checked: result.key_checked,
         has_key: result.has_key,
+        address,
+        local_models: result.local_models,
       });
       setProviderTest(null);
       setTestModel("");
@@ -3026,7 +3035,8 @@ export default function App() {
             ? ""
             : activeRow?.url ?? "";
         if (listing.active !== "vertex") setServerAddressState(activeAddress);
-        if (activeRow && shouldAutoProbe(activeRow, listing.vertex)) {
+        if (activeRow && shouldAutoProbe(activeRow, listing.vertex,
+          listing.active === "custom" ? activeAddress : "")) {
           void runProbe(listing.active, listing.active === "custom" ? activeAddress : "");
         } else {
           providerSeq.current += 1;
@@ -5673,6 +5683,23 @@ export default function App() {
                       emptyText="Press Save above to load the model list"
                     />
                   </div>
+                  {localModel && (
+                    <p className="settings-help" role="status">
+                      {/* One element per part: the page translates whole lines (i18n.ts). */}
+                      {[
+                        localModel.engine === "basalt" ? "Basalt" : "Strata",
+                        localModel.state === "starting" ? "Loading..." :
+                          localModel.state === "unloaded" ? "Loads on demand" :
+                          localModel.state === "failed" ? "Model failed to load" :
+                          localModel.state ? "Ready" : "",
+                        localModel.context && `Context window: ${localModel.context.toLocaleString()} tokens`,
+                        localModel.media.includes("image") && "Images",
+                        localModel.media.includes("video") && "Video",
+                      ].filter(Boolean).map((part, i) => (
+                        <Fragment key={i}>{i > 0 && " · "}<span>{part}</span></Fragment>
+                      ))}
+                    </p>
+                  )}
                 </>)}
               </div>
 
@@ -5821,10 +5848,15 @@ export default function App() {
                           event.target.value as ReasoningLevel)}
                       >
                         {REASONING_CHOICES.map(([value, label]) => (
-                          <option key={value} value={value}>{label}</option>
+                          <option key={value} value={value} disabled={levelUnavailable(value)}>
+                            {minimumReasoning && value === "off" ? "Minimum" : label}
+                          </option>
                         ))}
                       </select>
                     </label>
+                    {minimumReasoning && (
+                      <p className="settings-help">Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.</p>
+                    )}
                     <label>
                       Reasoning: translations
                       <select
@@ -5834,7 +5866,9 @@ export default function App() {
                           "translations", event.target.value as ReasoningLevel)}
                       >
                         {REASONING_CHOICES.map(([value, label]) => (
-                          <option key={value} value={value}>{label}</option>
+                          <option key={value} value={value} disabled={helperMode === "same" && levelUnavailable(value)}>
+                            {minimumReasoning && helperMode === "same" && value === "off" ? "Minimum" : label}
+                          </option>
                         ))}
                       </select>
                     </label>

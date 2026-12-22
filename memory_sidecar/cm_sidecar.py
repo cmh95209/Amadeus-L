@@ -57,12 +57,14 @@ Endpoints:
 Run: started by the launcher (first run creates venv/ and pip-installs
 requirements.txt); or directly: venv/Scripts/python.exe cm_sidecar.py
 """
+import importlib.util
 import json, math, os, random, re, shutil, sys, threading, time, urllib.request
 from collections import OrderedDict
 from contextvars import ContextVar
 from datetime import datetime
 from typing import Optional
 from urllib.error import HTTPError
+from urllib.parse import quote
 
 # ============================== TUNABLES =====================================
 EMBED_MAX_TEXTS = 64
@@ -102,6 +104,21 @@ PROMPT_SECTION_ORDER = (
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(HERE, "lib"))   # vendored character_memory 0.1.2
+
+def _backend_module(name):
+    """One stdlib-only backend module by path. The backend folder itself stays
+    off sys.path: its other modules need the app's own Python packages."""
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(PROJECT_ROOT, "backend", name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module   # local_reasoning imports local_server_caps
+    spec.loader.exec_module(module)
+    return module
+
+
+# The same rules as the app for Basalt, Strata, NInfer and Muse Glimmer.
+local_server_caps = _backend_module("local_server_caps")
+local_reasoning = _backend_module("local_reasoning")
 
 # Detached-process home defaults (WORKING_BRIEF 2026-09-30 gotcha b):
 # processes spawned outside a full user session lack USERPROFILE/HOME, which
@@ -928,31 +945,65 @@ class NonThinkingLLM(OpenAICompatibleLLM):
         # max_retries=0: the SDK retries nothing; the 429 backoff above is
         # Amadeus's (a shallow copy - the base class' client is untouched).
         self._client = self._client.with_options(max_retries=0)
-        self._budget_field = "thinking_budget_tokens"
-        self._budget_field_expires = 0.0
+        self._budget_field = "thinking_budget_tokens"   # names NInfer in the call log
+        self._profile = local_server_caps.profile(self.config.model, None)
+        self._profile_expires = 0.0
 
-    def _local_budget_field(self) -> str:
-        if time.monotonic() < self._budget_field_expires:
-            return self._budget_field
+    def _local_profile(self) -> dict:
+        """What this local server and model understand. A failed check keeps the
+        last answer and asks again soon."""
+        if time.monotonic() < self._profile_expires:
+            return self._profile
+        model = self.config.model
         root = self.config.base_url.rstrip("/").removesuffix("/v1")
-        try:
+
+        def read(url, key=None):
             # The same local-only, no-redirect transport used by the bridge.
-            # /props contains the build identifier and needs no credentials.
-            with _bridge_http.open(root + "/props", timeout=_LOCAL_PROPS_TIMEOUT) as response:
-                props = json.load(response)
-        except Exception as exc:
-            if isinstance(exc, HTTPError) and exc.code in (401, 403, 404, 405):
-                props = {}
-            else:
-                self._budget_field_expires = time.monotonic() + _LOCAL_PROPS_RETRY
-                return self._budget_field
-        build = props.get("build_info") if isinstance(props, dict) else None
-        if isinstance(build, str) and build.lower().startswith("ninfer "):
-            self._budget_field = "thinking_budget"
-        else:
-            self._budget_field = "thinking_budget_tokens"
-        self._budget_field_expires = time.monotonic() + _LOCAL_PROPS_TTL
-        return self._budget_field
+            if key:
+                url = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+            with _bridge_http.open(url, timeout=_LOCAL_PROPS_TIMEOUT) as response:
+                data = json.load(response)
+            return data if isinstance(data, dict) else {}
+
+        def read_props(query=""):
+            # The build identifier needs no credentials on most servers.
+            try:
+                return read(root + "/props" + query)
+            except HTTPError as exc:
+                if exc.code not in (401, 403) or not self.config.api_key:
+                    raise
+            return read(root + "/props" + query, self.config.api_key)
+
+        def listing():
+            # Names the engine when /props cannot, and the reasoning levels.
+            try:
+                return local_server_caps.catalog(read(
+                    root + "/v1/models", self.config.api_key).get("data")).get(model)
+            except Exception:
+                return None
+
+        props = {}
+        try:
+            try:
+                props = read_props()
+                if (local_server_caps.engine_of(props) == "basalt"
+                        and props.get("model_alias") != model):
+                    # Basalt shows its current model by default.
+                    props = {"build_info": "basalt"}
+                    props = read_props("?model=" + quote(model, safe=""))
+            except HTTPError as exc:
+                if exc.code not in (401, 403, 404, 405):
+                    raise
+                props = props or None   # unreadable: a fresh listing may stand in
+        except Exception:
+            self._profile_expires = time.monotonic() + _LOCAL_PROPS_RETRY
+            return self._profile
+        known = props is None or local_server_caps.engine_of(props) in local_server_caps.ENGINES
+        self._profile = local_server_caps.profile(model, props, listed=listing() if known else None)
+        self._budget_field = ("thinking_budget" if self._profile["engine"] == "ninfer"
+                              else "thinking_budget_tokens")
+        self._profile_expires = time.monotonic() + _LOCAL_PROPS_TTL
+        return self._profile
 
     def chat(self, messages, *, temperature=None, max_tokens=None):
         level = _learning_reasoning()
@@ -983,11 +1034,15 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 raise LearningUnavailable()
 
         def attempt():
-            if ("thinking_budget_tokens" in body and _is_local_host(server)
-                    and _learning_mode()[0] == "custom"):
-                field = self._local_budget_field()
-                if field != "thinking_budget_tokens":
-                    body[field] = body.pop("thinking_budget_tokens")
+            if _is_local_host(server) and _learning_mode()[0] == "custom":
+                profile = self._local_profile()
+                adapted = local_reasoning.adapt(body, level, profile)
+                if level == "off" and profile["minimum"] and kw["max_tokens"]:
+                    # It thinks a little even when off: keep the extraction's own room.
+                    kw["max_tokens"] += local_reasoning.MINIMUM_BUDGET
+                if adapted is not body:
+                    body.clear()
+                    body.update(adapted)
             # A connection can change while the capability probe is waiting.
             ensure_current_provider()
             # Vertex AI rejects Flex on /chat/completions; use native :generateContent instead.
@@ -1047,7 +1102,10 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 text_out, report_dict = resp
                 resp = report_dict
                 return text_out or ""
-            return resp.choices[0].message.content or ""
+            text = resp.choices[0].message.content or ""
+            framed = (_is_local_host(server) and _learning_mode()[0] == "custom"
+                      and self._profile["frames"])
+            return local_server_caps.visible_text(text) if framed else text
         except Exception as exc:
             err_kind = type(exc).__name__
             raise

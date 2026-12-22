@@ -14,6 +14,7 @@ from urllib.parse import quote, urlsplit
 
 import requests
 
+import local_server_caps
 import client_context
 import timing
 import token_calibration
@@ -37,6 +38,7 @@ VERBATIM_HEADROOM = 0.10
 METADATA_TTL = 3600
 METADATA_TIMEOUT = (1, 2)
 LOCAL_METADATA_RETRY = 5
+STALE_WAIT = 0.5   # a reply waits this long for fresh details before using the last known ones
 TOKENIZE_TIMEOUT = 0.2
 TOKENIZE_BUDGET_SECONDS = 1.0
 TOKEN_COUNT_CACHE_SIZE = 8192  # exact counts kept across replies (about 1 MB)
@@ -182,12 +184,39 @@ _metadata = {}
 _metadata_lock = threading.Lock()
 
 
-def _cached_metadata(key, fetch, *, wait=False, retry_after=METADATA_TTL):
-    """Refresh outside the reply path. A settings read may wait briefly."""
+def _cached_metadata(key, fetch, *, wait=False, retry_after=METADATA_TTL, ttl_seconds=METADATA_TTL,
+                     keep_stale=False, patience=sum(METADATA_TIMEOUT)):
+    """Refresh outside the reply path. A settings read may wait briefly.
+    `keep_stale`: an expired answer stays usable while it is refreshed and
+    after a refresh that failed. Only a new model listing forgets it."""
+    # A waiter woken by such a listing asks the new server once.
+    for _ in range(2):
+        value, pending = _metadata_entry(key, fetch, retry_after, ttl_seconds, keep_stale)
+        if pending is None:
+            return value
+        if not wait:
+            break
+        usable = keep_stale and value is not None and not _model_missing(value)
+        finished = pending.wait(STALE_WAIT if usable else patience)
+        with _metadata_lock:
+            entry = _metadata.get(key)
+        if entry is not None and entry[2] is None:
+            return entry[1]
+        if not finished:
+            break
+    return value if keep_stale else None
+
+
+def _model_missing(value):
+    return isinstance(value, dict) and bool(value.get("model_missing"))
+
+
+def _metadata_entry(key, fetch, retry_after, ttl_seconds, keep_stale):
+    """(value, None) while fresh, else (last value, the running refresh)."""
     with _metadata_lock:
         expiry, value, pending = _metadata.get(key, (0, None, None))
         if expiry > time.monotonic():
-            return value
+            return value, None
         if pending is None:
             pending = threading.Event()
             _metadata[key] = expiry, value, pending
@@ -198,15 +227,17 @@ def _cached_metadata(key, fetch, *, wait=False, retry_after=METADATA_TTL):
                 except Exception:
                     result = None
                 with _metadata_lock:
-                    ttl = retry_after if result is None else METADATA_TTL
-                    _metadata[key] = time.monotonic() + ttl, result, None
+                    # A missing model may be loading: ask again soon.
+                    ttl = retry_after if result is None or _model_missing(result) else ttl_seconds
+                    if result is None and keep_stale and not _model_missing(value):
+                        result = value
+                    # A new model listing may have invalidated this exact fetch.
+                    if _metadata.get(key, (0, None, None))[2] is pending:
+                        _metadata[key] = time.monotonic() + ttl, result, None
                 pending.set()
 
             threading.Thread(target=refresh, daemon=True, name="context-metadata").start()
-    if wait and pending.wait(sum(METADATA_TIMEOUT)):
-        with _metadata_lock:
-            return _metadata[key][1]
-    return None
+        return value, pending
 
 
 def _provider_matches(route, names):
@@ -300,19 +331,143 @@ def _local_metadata_key(base_url, model):
     return "local", _server_root(base_url), model.strip().lower()
 
 
-def local_server_properties(base_url, model, *, wait=False):
-    """Reuse the local server's /props response for context and request compatibility."""
-    def fetch():
-        response = requests.get(_server_root(base_url) + "/props",
-                                timeout=METADATA_TIMEOUT, allow_redirects=False)
-        if response.status_code in (401, 403, 404, 405):
-            return {}
-        response.raise_for_status()
-        props = response.json()
-        return props if isinstance(props, dict) else {}
+def _without_state(facts):
+    return {name: {**model, "state": ""} for name, model in facts.items()}
 
-    return _cached_metadata(_local_metadata_key(base_url, model), fetch, wait=wait,
-                            retry_after=LOCAL_METADATA_RETRY)
+
+def remember_local_models(base_url, facts):
+    """Reuse a Settings probe, including authenticated listings. Never store credentials.
+    A listing stays until the next one: a helper server is only listed in Settings."""
+    root = _server_root(base_url)
+    with _metadata_lock:
+        listing = ("local-models", root)
+        if not facts and listing not in _metadata:
+            # Another program, and Settings never listed the engine before it.
+            for key, (_, value, pending) in list(_metadata.items()):
+                if key[:2] == ("local", root) and isinstance(value, dict) and (
+                        local_server_caps.engine_of(value) in local_server_caps.ENGINES):
+                    del _metadata[key]
+                    if pending is not None:
+                        pending.set()
+            return
+        previous = _metadata.get(listing)
+        _metadata[listing] = float("inf"), facts, None
+        # Loading or unloading a model changes only its state, not what it can do.
+        if previous and _without_state(previous[1]) == _without_state(facts):
+            return
+        for key, (_, _, pending) in list(_metadata.items()):
+            if key[:2] == ("local", root):
+                del _metadata[key]
+                if pending is not None:
+                    pending.set()
+
+
+def listed_local_model(base_url, model):
+    key = ("local-models", _server_root(base_url))
+    with _metadata_lock:
+        _, facts, _ = _metadata.get(key, (0, {}, None))
+        return facts.get(model)
+
+
+def local_listing(base_url, model, props):
+    """What the listing says about this model. A listing read together with
+    these properties comes first, then the one Settings saved."""
+    own = (props or {}).get("_listing")
+    return own or local_server_caps.trusted_listing(props, listed_local_model(base_url, model))
+
+
+def _read_local_properties(base_url, model, api_key):
+    """One server's own answers, read together so they cannot disagree. The key
+    goes only to the address it belongs to, and only when that asks for one."""
+    root = _server_root(base_url)
+    keyed = {}
+
+    def get(path, **options):
+        options.update(timeout=METADATA_TIMEOUT, allow_redirects=False)
+        response = requests.get(root + path, **options)
+        if response.status_code in (401, 403) and api_key:
+            response = requests.get(root + path, headers={"Authorization": "Bearer " + api_key}, **options)
+            if response.status_code not in (401, 403):
+                keyed["_keyed"] = True
+        return response
+
+    def listing():
+        """(status, {model: facts})"""
+        response = get("/v1/models")
+        if response.status_code != 200:
+            return response.status_code, {}
+        data = response.json()
+        return 200, local_server_caps.catalog(data.get("data") if isinstance(data, dict) else None)
+
+    locked = {"locked": True, "keyless": not api_key}
+    response = get("/props")
+    if response.status_code in (401, 403):
+        return locked
+    if response.status_code in (404, 405):
+        # An older engine without this route, or another program. A saved
+        # listing cannot tell: ask who is there now.
+        status, facts = listing()
+        if status in (401, 403):
+            return locked
+        if not facts:
+            return {}
+        props = {"build_info": next(iter(facts.values()))["engine"], **keyed}
+        return {**props, "_listing": facts[model]} if model in facts else props
+    response.raise_for_status()
+    props = response.json()
+    if not isinstance(props, dict):
+        return {}
+    if (local_server_caps.engine_of(props) == "basalt" and model
+            and props.get("model_alias") != model):
+        # A multi-model Basalt shows its current model by default.
+        selected = get("/props", params={"model": model})
+        if selected.status_code == 404:
+            return {"build_info": "basalt", "model_missing": True, **keyed}
+        selected.raise_for_status()
+        props = selected.json()
+        if not isinstance(props, dict):
+            return {}
+    props = {**{k: v for k, v in props.items() if k not in ("_listing", "_keyed")}, **keyed}
+    if (local_server_caps.engine_of(props) in local_server_caps.ENGINES
+            and not local_server_caps.trusted_listing(props, listed_local_model(base_url, model))):
+        # Settings has not listed this server (a helper, or a new engine on the
+        # same address): its listing names the supported reasoning levels.
+        try:
+            own = listing()[1].get(model)
+        except Exception:
+            own = None   # the properties alone are enough to answer
+        if own and local_server_caps.trusted_listing(props, own):
+            props["_listing"] = own
+    return props
+
+
+def local_server_properties(base_url, model, *, wait=False, api_key=None):
+    """Reuse the local server's /props response for context and request compatibility."""
+    key = _local_metadata_key(base_url, model)
+
+    def read():
+        return _cached_metadata(
+            key, lambda: _read_local_properties(base_url, model, api_key), wait=wait,
+            retry_after=LOCAL_METADATA_RETRY, ttl_seconds=local_server_caps.PROPS_TTL,
+            # Up to three requests: properties, the chosen model, the listing.
+            keep_stale=True, patience=3 * sum(METADATA_TIMEOUT))
+
+    if not api_key:
+        # Without the key this server only says no: leave its answer to the
+        # callers that have one.
+        with _metadata_lock:
+            known = _metadata.get(key, (0, None, None))[1]
+        if isinstance(known, dict) and known.get("_keyed"):
+            return known
+    props = read()
+    if api_key and (props or {}).get("keyless"):
+        # A caller without a key was turned away first: ask again with it.
+        with _metadata_lock:
+            entry = _metadata.get(key)
+            if entry is not None and entry[1] is props and entry[2] is None:
+                del _metadata[key]
+        return read() or props
+    return props
 
 
 def _local_context(props):
@@ -322,12 +477,12 @@ def _local_context(props):
 
 
 def resolve_limits(base_url, model, *, local=False, builtin_window=None,
-                   options=None, wait=False):
+                   options=None, wait=False, api_key=None):
     """Resolve model metadata, leaving an unknown cloud total to the prompt cap."""
     if builtin_window:
         return ModelLimits(builtin_window)
     host = (urlsplit(base_url).hostname or "").lower()
-    model = model.strip().lower()
+    model = model.strip() if local else model.strip().lower()
     options = options or {}
     if host == "openrouter.ai":
         policy = options.get("provider") or {}
@@ -358,7 +513,10 @@ def resolve_limits(base_url, model, *, local=False, builtin_window=None,
         if not base_url:
             return LOCAL_UNKNOWN_LIMITS
         context = _positive(options.get("n_ctx") or os.environ.get("AMADEUS_LLAMA_N_CTX"))
-        context = context or _local_context(local_server_properties(base_url, model, wait=wait))
+        if not context:
+            props = local_server_properties(base_url, model, wait=wait, api_key=api_key)
+            listed = local_listing(base_url, model, props)
+            context = _local_context(props) or (listed or {}).get("context")
         return ModelLimits(context) if context else LOCAL_UNKNOWN_LIMITS
     return _catalog_metadata(model, wait) if host and model else UNKNOWN_LIMITS
 
@@ -430,8 +588,9 @@ _token_counts_lock = threading.Lock()
 class _LocalTokenizer:
     """Exact llama-server counts, with bounded HTTP time for one prompt plan."""
 
-    def __init__(self, server, model):
+    def __init__(self, server, model, request_model=None):
         self.url = server + "/tokenize"
+        self.request_model = request_model
         self.model = model
         self.deadline = time.monotonic() + TOKENIZE_BUDGET_SECONDS
         self.failed = False
@@ -447,7 +606,10 @@ class _LocalTokenizer:
         remaining = self.deadline - time.monotonic()
         if not self.failed and remaining > 0:
             try:
-                response = requests.post(self.url, json={"content": text},
+                body = {"content": text}
+                if self.request_model:
+                    body.update(model=self.request_model, parse_special=False)
+                response = requests.post(self.url, json=body,
                                          timeout=min(TOKENIZE_TIMEOUT, remaining),
                                          allow_redirects=False)
                 response.raise_for_status()
@@ -524,7 +686,8 @@ def count_text(text, encoding=None):
 
 def fresh_encoding(encoding):
     if isinstance(encoding, _LocalTokenizer):
-        return _LocalTokenizer(encoding.url.removesuffix("/tokenize"), encoding.model)
+        return _LocalTokenizer(encoding.url.removesuffix("/tokenize"), encoding.model,
+                               encoding.request_model)
     return encoding
 
 
@@ -1251,17 +1414,23 @@ def encoding_for(client):
         return _encodings.get(name) or _calibrated(base, model)
     if not host:
         return None
-    model = model.strip().lower()
+    model = model.strip()
     if getattr(client, "_amadeus_builtin", False):
         import builtin_server
         # The built-in alias stays constant when Settings loads another GGUF.
-        state = builtin_server.status()
-        return _LocalTokenizer(_server_root(base), (model, state.get("file"), state.get("since")))
-    # Only configured llama-server instances get raw prompt text at /tokenize.
+        caps = local_server_caps.builtin_capabilities(builtin_server.status())
+        return _LocalTokenizer(_server_root(base), (model, *caps["identity"]))
+    # Only configured servers with compatible metadata get raw text at /tokenize.
     with _metadata_lock:
-        expiry, props, _ = _metadata.get(_local_metadata_key(base, model), (0, None, None))
-    if expiry > time.monotonic() and _local_context(props):
-        return _LocalTokenizer(_server_root(base), (model, expiry))
+        _, props, _ = _metadata.get(_local_metadata_key(base, model), (0, None, None))
+    if _local_context(props):   # an expired answer still names the right tokenizer
+        profile = local_server_caps.profile(model, props, listed=local_listing(base, model, props))
+        if profile["tokenize"]:
+            # Counts stay valid until another model or build answers here.
+            identity = (model, *(str(props.get(k) or "") for k in ("model_alias", "model_path", "build_info")),
+                        _local_context(props))
+            return _LocalTokenizer(_server_root(base), identity,
+                                   model if profile["engine"] == "basalt" else None)
     return _calibrated(base, model)
 
 

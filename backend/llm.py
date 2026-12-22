@@ -1,3 +1,4 @@
+import contextvars
 import asyncio
 import hashlib
 import ipaddress
@@ -24,6 +25,8 @@ import summary_policy
 import chatgpt_llm
 import cloud_retry
 import context_window
+import local_server_caps
+import local_reasoning
 import gemini_cache
 import google_tier
 import memory
@@ -39,8 +42,8 @@ import vertex_priority
 #
 #  The address of your model server is read from the small text file
 #  "llm_server.txt" that sits right next to this file (in the backend/ folder).
-#  Unsloth picks a new port whenever it restarts, so if the saved address is
-#  not answering we automatically probe the usual ports (8888, 8000).
+#  Auto mode and legacy Unsloth setups follow moving ports. Explicit
+#  connections stay on their selected server even while it is unavailable.
 #
 # =============================================================================
 
@@ -97,13 +100,16 @@ def _server_url() -> str:
     if configured.lower().startswith("https://") and not _is_local_host(configured):
         return configured
 
-    candidates = []
-    if configured:
-        candidates.append(configured)
-    for port in CANDIDATE_PORTS:
-        url = f"http://localhost:{port}/v1"
-        if url not in candidates:
-            candidates.append(url)
+    if not configured:
+        return autodetect_url()
+    # Legacy Unsloth installations followed a moving port before provider
+    # selection existed. An explicit custom address stays pinned.
+    candidates = [configured]
+    if configured in {f"http://localhost:{port}/v1" for port in CANDIDATE_PORTS}:
+        import providers
+        if providers._read_provider_file() != "custom":
+            candidates.extend(f"http://localhost:{p}/v1" for p in CANDIDATE_PORTS
+                              if configured != f"http://localhost:{p}/v1")
 
     # 2) Pick the first candidate whose port is open. If none is open, fall
     #    back to the configured/known URL so the usual error still surfaces.
@@ -118,12 +124,46 @@ def _server_url() -> str:
     return configured or DEFAULT_SERVER_URL
 
 
+_engine_on_8080 = False   # it named itself, and the port has stayed open since
+_engine_checked = 0.0
+AUTO_PORT_TIMEOUT = 0.3   # this PC answers in milliseconds, a closed port uses all of it
+AUTO_RECHECK_S = 5.0      # one reply asks for the address several times
+
+
+def _engine_answers_on_8080() -> bool:
+    """8080 is also used by unrelated web applications. Check identity before
+    offering it to auto mode, without sending any saved key or prompt."""
+    global _engine_on_8080, _engine_checked
+    if not _port_alive("127.0.0.1", 8080, timeout=AUTO_PORT_TIMEOUT):
+        _engine_on_8080 = False
+        return False
+    if _engine_on_8080 and time.monotonic() - _engine_checked < AUTO_RECHECK_S:
+        return True
+    try:
+        response = requests.get("http://127.0.0.1:8080/v1/models", timeout=1, allow_redirects=False)
+        if response.status_code != 429 and response.status_code < 500:
+            _engine_on_8080 = response.status_code == 200 and bool(
+                local_server_caps.catalog(response.json().get("data")))
+    except (requests.Timeout, requests.ConnectionError):
+        pass   # busy or loading: still the server it was
+    except (requests.RequestException, ValueError, AttributeError):
+        _engine_on_8080 = False
+    _engine_checked = time.monotonic()
+    return _engine_on_8080
+
+
 def autodetect_url() -> str:
     """The first usual local port that answers (Settings -> provider "Local
-    (auto-detect)"), ignoring the saved address; the default when none does."""
+    (auto-detect)"), ignoring the saved address; the default when none does.
+    An engine already found on 8080 is kept while it is there."""
+    remembered = _engine_on_8080
+    if remembered and _engine_answers_on_8080():
+        return "http://127.0.0.1:8080/v1"
     for port in CANDIDATE_PORTS:
-        if _port_alive("localhost", port):
+        if _port_alive("localhost", port, timeout=AUTO_PORT_TIMEOUT):
             return f"http://localhost:{port}/v1"
+    if not remembered and _engine_answers_on_8080():
+        return "http://127.0.0.1:8080/v1"
     return DEFAULT_SERVER_URL
 
 
@@ -344,6 +384,13 @@ def _right_now_note_as_user(messages):
     return out
 
 
+class LocalModelMismatch(ValueError):
+    """The server does not have the chosen model, or answered as another one."""
+
+
+LOCAL_MODEL_MISSING = "This server does not list the chosen model. Refresh the model list in Settings."
+
+
 class _ThoughtFreeChatOpenAI(ChatOpenAI):
     """ChatOpenAI whose replies never carry an inline Gemma 4 thought block
     (builtin_llm.strip_thoughts). Most calls go through _generate. Local touch
@@ -381,6 +428,27 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
     _amadeus_tier: str = PrivateAttr(default="standard")
     _amadeus_reasoning: str = PrivateAttr(default="off")
     _amadeus_managed: bool = PrivateAttr(default=False)
+    _amadeus_connection_test: bool = PrivateAttr(default=False)
+
+    def _verify_test_model(self, served):
+        if (self._amadeus_connection_test and isinstance(served, str) and served
+                and served != self.model_name and _is_local_host(str(self.openai_api_base or ""))):
+            _, profile = self._local_profile()
+            if profile["engine"] in local_server_caps.ENGINES:
+                raise LocalModelMismatch(
+                    f"The server answered as {served[:150]}. Choose the loaded model in Settings.")
+
+    def _local_profile(self, wait=False):
+        """(server properties, capabilities) for a local address. Built-in never
+        probes another service."""
+        base_url = str(self.openai_api_base or "")
+        props = listed = None
+        if not self._amadeus_builtin:
+            props = context_window.local_server_properties(
+                base_url, self.model_name, wait=wait, api_key=_client_key(self))
+            listed = context_window.local_listing(base_url, self.model_name, props)
+        return props, local_server_caps.profile(
+            self.model_name, props, builtin=self._amadeus_builtin, listed=listed)
 
     def _get_request_payload(self, input_, *, stop=None, **kwargs):
         preserve_video_meta = bool(kwargs.pop("_preserve_video_meta", False))
@@ -412,18 +480,23 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 payload = {**payload, "messages": clean_msgs}
         extra = payload.get("extra_body")
         base_url = str(self.openai_api_base or "")
-        if (self._amadeus_builtin or not isinstance(extra, dict)
-                or "thinking_budget_tokens" not in extra or not _is_local_host(base_url)):
+        if not isinstance(extra, dict) or not _is_local_host(base_url):
             return payload
-
-        # Select the field when sending, so a cached client can recover when
-        # the local server finishes starting. Leave its shared options intact.
-        props = context_window.local_server_properties(base_url, self.model_name, wait=True)
-        build = (props or {}).get("build_info")
-        if isinstance(build, str) and build.lower().startswith("ninfer "):
-            extra = dict(extra)
-            extra.setdefault("thinking_budget", extra.pop("thinking_budget_tokens"))
-            payload["extra_body"] = extra
+        # Resolve after binding: retries, helpers and cached clients must all use
+        # their own effective switch.
+        props, profile = self._local_profile(wait=True)
+        if profile["engine"] == "basalt" and (props or {}).get("model_missing"):
+            raise LocalModelMismatch(LOCAL_MODEL_MISSING)
+        _request_frames.set((base_url, self.model_name, profile["frames"]))
+        payload["extra_body"] = local_reasoning.adapt(extra, self._amadeus_reasoning, profile)
+        switch = extra.get("chat_template_kwargs")
+        if profile["minimum"] and isinstance(switch, dict) and switch.get("enable_thinking") is False:
+            # Short calls (hold-on line, page notes, summaries, Settings test)
+            # keep their own room when the model has to think a little.
+            key = "max_completion_tokens" if "max_completion_tokens" in payload else "max_tokens"
+            cap = payload.get(key)
+            if isinstance(cap, int) and cap < local_reasoning.SMALL_OUTPUT:
+                payload[key] = cap + local_reasoning.MINIMUM_BUDGET
         return payload
 
     async def ainvoke_single(self, messages, *, timeout, **kwargs):
@@ -454,11 +527,13 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             # llama-server and other OpenAI-style servers send token counts in a
             # stream only when asked (the [Timing] and call-log lines need them).
             payload["stream_options"] = {**(payload.get("stream_options") or {}), "include_usage": True}
+            visible_text = _output_filter(self)
             async with self.root_async_client.with_options(
                 http_client=openai.DefaultAsyncHttpxClient(), max_retries=0, timeout=timeout,
             ) as sdk:
                 async with await sdk.chat.completions.create(**payload) as stream:
                     async for event in stream:
+                        self._verify_test_model(getattr(event, "model", None))
                         timings = getattr(event, "timings", None) or timings
                         usage = event.usage or usage
                         if not event.choices:
@@ -479,9 +554,11 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                             break
                         if delta.content:
                             text += delta.content
-                            abort_check(builtin_llm.strip_thoughts(text))
+                            abort_check(visible_text(builtin_llm.strip_thoughts(text)))
             if finish_reason is None:
                 raise ValueError("plain reply stream ended before completion")
+            # Sanitize the visible channel independently of any reasoning metadata.
+            text = visible_text(text)
             metadata = {"finish_reason": finish_reason}
             if has_tool_call:
                 metadata["unexpected_tool_call"] = True
@@ -935,14 +1012,17 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
     def _create_chat_result(self, response, generation_info=None):
         # Speed log: hand the server's own report (llama-server "timings" /
         # cloud "usage") to the stopwatch. Never lets a failure through.
+        self._verify_test_model(response.get("model") if isinstance(response, dict)
+                                else getattr(response, "model", None))
         timing.note_server_report(response)
         result = super()._create_chat_result(response, generation_info)
         _keep_reasoning_text(response, result)
         _log_vertex_tier(self, response, generation_info, result)
+        visible_text = _output_filter(self)
         for gen in result.generations:
             message = getattr(gen, "message", None)
             if message is not None and isinstance(message.content, str):
-                cleaned = builtin_llm.strip_thoughts(message.content)
+                cleaned = visible_text(builtin_llm.strip_thoughts(message.content))
                 if cleaned != message.content:
                     message.content = cleaned
                     if hasattr(gen, "text"):
@@ -1249,6 +1329,7 @@ def context_limits(client, options=None, *, wait=False):
         local=_is_local_host(base_url),
         builtin_window=builtin_llm.context_window() if builtin else None,
         options=options, wait=wait,
+        api_key=_client_key(client) if _is_local_host(base_url) and not builtin else None,
     )
 
 
@@ -1335,7 +1416,17 @@ def test_server(base_url: str, api_key: str = "", timeout: float = 5.0) -> dict:
         return {"reachable": True, "models": [], "loading": False,
                 "error": "Server reply was not JSON"}
     models = []
-    for item in (data.get("data") if isinstance(data, dict) else None) or []:
+    rows = data.get("data") if isinstance(data, dict) else None
+    if _is_local_host(base_url) and isinstance(rows, list) and rows and all(
+            isinstance(row, dict) and row.get("owned_by") in local_server_caps.ENGINES for row in rows):
+        facts = local_server_caps.catalog(rows)
+        context_window.remember_local_models(base_url, facts)
+        return {"reachable": True, "models": list(facts), "local_models": facts,
+                "loading": bool(facts) and all(f["state"] == "starting" for f in facts.values()),
+                "error": None}
+    if _is_local_host(base_url):
+        context_window.remember_local_models(base_url, {})
+    for item in rows or []:
         mid = item.get("id") if isinstance(item, dict) else None
         if isinstance(mid, str):
             models.append(mid)
@@ -1443,6 +1534,28 @@ def reply_timeout(reasoning=None):
     return THINKING_REPLY_TIMEOUT if reasoning in THINKING_BUDGETS else REPLY_TIMEOUT
 
 
+def _client_key(client):
+    key = getattr(client, "openai_api_key", None)
+    return key.get_secret_value() if hasattr(key, "get_secret_value") else None
+
+
+# (address, model, framed) of the request this thread or task sent last.
+_request_frames = contextvars.ContextVar("request_frames", default=None)
+
+
+def _output_filter(client):
+    """Removes Muse Glimmer's message frames, and nothing for other models."""
+    base_url = str(getattr(client, "openai_api_base", None) or "")
+    if (not isinstance(client, _ThoughtFreeChatOpenAI) or client._amadeus_builtin
+            or not _is_local_host(base_url)):
+        return lambda text: text
+    # The server's details can be forgotten while it writes the reply.
+    sent = _request_frames.get() == (base_url, client.model_name, True)
+    if sent or client._local_profile()[1]["frames"]:
+        return local_server_caps.visible_text
+    return lambda text: text
+
+
 def summary_output_allowance(client, visible_tokens):
     """Vertex charges its reasoning tokens against the same output limit."""
     if "aiplatform.googleapis.com" in str(getattr(client, "openai_api_base", "") or ""):
@@ -1475,6 +1588,7 @@ async def _stream_local_summary(client, payload):
 def invoke_local_summary(client, messages, max_tokens):
     cancellation = reply_jobs.background_cancellation() or reply_jobs.BackgroundCancellation()
     payload = client._get_request_payload(messages, stream=True, max_tokens=max_tokens)
+    visible_text = _output_filter(client)
 
     async def run():
         loop, task = asyncio.get_running_loop(), asyncio.current_task()
@@ -1485,7 +1599,7 @@ def invoke_local_summary(client, messages, max_tokens):
     error = None
     try:
         text, finish_reason = asyncio.run(run())
-        return builtin_llm.strip_thoughts(text), finish_reason
+        return visible_text(builtin_llm.strip_thoughts(text)), finish_reason
     except (reply_jobs.Cancelled, asyncio.CancelledError):
         error = "Cancelled"
         raise reply_jobs.Cancelled() from None
@@ -1766,4 +1880,5 @@ def client_for(base_url: str, api_key: str, model: str, reasoning: str = None,
                               timeout=_test_client_timeout(timeout),
                               max_tokens=max_tokens,
                               tier=google_tier.tier_for(base_url, model, "settings_test"))
+    client._amadeus_connection_test = True
     return client

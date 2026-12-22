@@ -1609,7 +1609,20 @@ export type ProviderListing = {
 };
 
 /** What a provider's server answered (or tried to). */
+export type LocalModelInfo = {
+  engine: "basalt" | "strata";
+  context: number | null;
+  output: number | null;
+  state: string;
+  media: string[];
+  levels: string[];
+  minimum: boolean;
+};
+
 export type ProviderProbe = {
+  /** The Custom address this answer came from (set by the page). */
+  address?: string;
+  local_models?: Record<string, LocalModelInfo>;
   reachable: boolean;
   models: string[];
   /** The server is up but says it is still loading its model. */
@@ -1654,6 +1667,8 @@ function vertexInfo(data: unknown): VertexInfo {
 
 function probeFrom(data: Record<string, unknown>): ProviderProbe {
   return {
+    ...(data.local_models && typeof data.local_models === "object"
+      ? { local_models: data.local_models as Record<string, LocalModelInfo> } : {}),
     reachable: data.reachable === true,
     models: Array.isArray(data.models)
       ? data.models.filter((m): m is string => typeof m === "string")

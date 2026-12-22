@@ -519,8 +519,10 @@ def context_window():
     """The launched tier's shared KV window, or the tier that will launch."""
     import builtin_server
     launched = builtin_server.status()
-    if launched["state"] in ("loading", "loaded") and launched.get("context_window"):
-        return launched["context_window"]
+    from local_server_caps import builtin_capabilities
+    running = builtin_capabilities(launched)
+    if running["context"]:
+        return running["context"]
     return int((load_config() or {}).get("context") or DEFAULT_CONTEXT)
 
 

@@ -374,6 +374,8 @@ def _llm_error_message_plain(exc: Exception) -> str:
     if reply_errors.is_timeout(exc):
         return reply_errors.Coded(
             "The model server took too long to respond. Is it busy or overloaded?", "error.timeout")
+    if isinstance(exc, getattr(llm, "LocalModelMismatch", ())):
+        return reply_errors.Coded(str(exc), "error.local_model_missing")
     try:
         import openai
         if isinstance(exc, openai.NotFoundError):

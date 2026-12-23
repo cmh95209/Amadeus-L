@@ -24,6 +24,8 @@ from datetime import datetime, timedelta
 import cross_tab
 import meaning
 import memory as store
+import recall_judge
+import recall_activity
 
 # =============================================================================
 # TUNABLES
@@ -122,7 +124,7 @@ def _winner(text, rows, descs, least=None):
 _hinted = {}   # chat -> ids of files already hinted at there (per process)
 
 
-def pick(text, conv, now=None, context=()):
+def pick(text, conv, now=None, context=(), newest_id=None):
     """(row, "note" | "file" | "hint") for the file of another chat the
     message is about, or (None, None). Full recall ("note" / "file") only
     when the message talks about a file they sent or asks her to look
@@ -131,9 +133,14 @@ def pick(text, conv, now=None, context=()):
     ("what did it look like in the photo I sent?") is read together with
     the user's messages just before it (`context`, newest last;
     CONTEXT_MESSAGES of them) - "do you remember my cat's name?" then
-    points to the cat (MH 2026-11-13, option A). The bar stays as strict."""
+    points to the cat (MH 2026-11-13, option A). The bar stays as strict.
+    With `newest_id` (the newest message's id) the recall judge
+    (recall_judge.py) decides first when it is ready."""
     if not ENABLED or not cross_tab.search_on() or not (text or "").strip():
         return None, None
+    judged = recall_judge.other_chat(text, conv, newest_id, now)
+    if judged is not None:
+        return judged
     if meaning.other_media(text) is True:        # about some other video / photo
         return None, None
     import attachments   # late: attachments imports this module
@@ -165,6 +172,7 @@ def pick(text, conv, now=None, context=()):
         while len(_hinted) > 64:
             _hinted.pop(next(iter(_hinted)))
         attachments._log_recall(row, f"memory hint from another chat \"{title}\" (fit {best:.2f})")
+        recall_activity.fallback(newest_id, row, best, "hint")
         return row, "hint"
     row["_note"] = FILE_NOTE.format(title=title, day=day)
     if not file_talk:
@@ -174,6 +182,7 @@ def pick(text, conv, now=None, context=()):
         if row.get("kind") == "picture" or int(row.get("tokens") or 0) <= FILE_DOC_MAX_TOKENS:
             mode = "file"
     attachments._log_recall(row, f"from another chat \"{title}\" ({mode}, fit {best:.2f}{how})")
+    recall_activity.fallback(newest_id, row, best, mode)
     return row, mode
 
 

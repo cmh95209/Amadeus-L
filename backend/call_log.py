@@ -20,6 +20,8 @@ _CURRENT_JOB: ContextVar[str] = ContextVar("amadeus_llm_job", default="other")
 
 _SAFE_JOBS = frozenset({
     "reply",
+    "inner_thought",
+    "thought_ask",
     "translation",
     "caption",
     "caption_now",

@@ -19,6 +19,8 @@ import time
 
 import builtin_llm
 import chatgpt_llm
+import connection_memory
+import helper_llm
 import llm
 import memory
 import vertex_auth
@@ -260,7 +262,8 @@ def activate(pid: str, address: str = "") -> dict:
     switch changes nothing. ValueError on those mistakes; VertexSignInError
     when signing in to Google fails (after the stash, which is the old
     provider's own key under its own name - it stays usable). Returns
-    {"id", "address"}.
+    {"id", "address", "model"}: "model" is the one last used on the new
+    connection ("" when nothing is remembered or the connection is the same).
     """
     if get(pid) is None:
         raise ValueError(f"Unknown provider: {pid}")
@@ -279,10 +282,34 @@ def activate(pid: str, address: str = "") -> dict:
         key = vertex_auth.token()
     else:
         key = saved_keys().get(pid, "")
-    memory.save_llm_server(new_address)
-    _write_provider_file(pid)
-    _apply_key(key)
-    return {"id": pid, "address": new_address}
+
+    def use_key():
+        _write_provider_file(pid)
+        _apply_key(key)
+    model = switch_server(new_address, use_key)
+    return {"id": pid, "address": new_address, "model": model}
+
+
+def switch_server(address: str, use_key=None) -> str:
+    """Save the server address, note the old connection's setup and bring
+    back the new one's helper and prompt cap. `use_key` puts the new server's
+    key into use: right after the address, because starting or stopping the
+    Built-in helper can take a while and the memory sidecar reads both files.
+    Returns the main model last used there ("" when there is none or the
+    connection is the same)."""
+    same = connection_memory.connection_id(address) == connection_memory.server_id()
+    if not same:
+        connection_memory.leave(custom=memory.load_llm_server() if active_id() == "custom" else "")
+        was_builtin = helper_llm.before_switch()
+    memory.save_llm_server(address)
+    if use_key is not None:
+        use_key()
+    if same:
+        return ""
+    connection_memory.enter()
+    model = connection_memory.recall_model()
+    helper_llm.after_switch(was_builtin)
+    return model
 
 
 # ---------- probes (no chat, no model call) --------------------------------
@@ -512,6 +539,11 @@ def _classify_http(exc, model: str, started: float, kind: str,
         return _test_result(False, "no_credit",
                             "The provider says this account has no credit or quota left.",
                             model, started)
+    if status in (429, 503) and kind in ("local", "custom") and (
+            "queue" in text or "paused" in text or "loading" in text):
+        return _test_result(False, "error",
+                            "The server is loading the model." if "loading" in text else
+                            "The server is busy or paused. Try again when it is ready.", model, started)
     if status == 429:
         if chat._is_daily_quota_exhausted(exc) or \
                 any(word in text for word in ("quota", "billing", "credit")):
@@ -640,6 +672,11 @@ def test_model(pid: str, address: str = "", model: str = "") -> dict:
         if _is_network_error(exc):
             return _test_result(False, "unreachable", "Could not reach the server.", model, started)
         if local:
+            if isinstance(exc, getattr(llm, "LocalModelMismatch", ())):
+                return _test_result(False, "model_missing", str(exc), model, started)
+            if isinstance(exc, chat.NoModelReply) and "output limit" in str(exc):
+                return _test_result(False, "error", "The model ran out of tokens before finishing its reply.",
+                                    model, started)
             if isinstance(exc, chat.NoModelReply):
                 return _test_result(False, "error", "The test failed: the model did not answer.", model, started)
             if isinstance(exc, ValueError):
@@ -662,12 +699,16 @@ def test_model(pid: str, address: str = "", model: str = "") -> dict:
 
 def listing() -> dict:
     """Everything Settings needs: the table (+ has_key per row), the active
-    provider, the saved address, and Vertex's sign-in state (never a key)."""
+    provider, the saved address, the custom address last used, and Vertex's
+    sign-in state (never a key)."""
+    active, address = active_id(), memory.load_llm_server()
     return {
         "providers": [dict(row, has_key=has_key(row["id"])) for row in PROVIDERS],
-        "active": active_id(),
-        "address": memory.load_llm_server(),
+        "active": active,
+        "address": address,
+        "custom_address": address if active == "custom" else connection_memory.custom_address(),
         "vertex": vertex_auth.info(),
+        "remembered_models": connection_memory.models(),
     }
 
 

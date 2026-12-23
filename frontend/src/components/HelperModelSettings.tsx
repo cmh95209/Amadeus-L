@@ -12,6 +12,8 @@ import { ModelPicker, type ModelOption } from "./ModelPicker";
 type Props = {
   /** Model choices from the active main provider (Custom Model probe or ChatGPT models). */
   providerModels: ModelOption[];
+  /** The connection in use: each one has its own helper choice, read again on a switch. */
+  connection?: string;
   /** True when the main connection is ChatGPT Sign-In (tailors the help note). */
   chatgptMain?: boolean;
   /** Disable controls while parent Settings are busy. */
@@ -45,6 +47,7 @@ export function pickSuggestedHelperModel(options: ModelOption[]): string {
  *  use a faster/cheaper model, the bundled local model, or a second server. */
 export function HelperModelSettings({
   providerModels,
+  connection = "",
   chatgptMain = false,
   disabled = false,
   onSaved,
@@ -72,6 +75,7 @@ export function HelperModelSettings({
         setServerUrl(loaded.server_url);
         setApiKey("");
         setKeyDirty(false);
+        setStatus({ tone: "", text: "" });
         onLoaded?.(loaded);
       })
       .catch(() => {
@@ -80,7 +84,7 @@ export function HelperModelSettings({
     return () => {
       alive = false;
     };
-  }, [chatgptMain]);
+  }, [chatgptMain, connection]);
 
   if (!settings) return null;
 
@@ -117,7 +121,9 @@ export function HelperModelSettings({
     } else if (nextMode === "builtin") {
       void savePatch({ mode: "builtin" }, "Built-in local model enabled for background tasks.");
     } else if (nextMode === "provider_model") {
-      const nextModel = model || pickSuggestedHelperModel(providerModels);
+      // A name kept from another server is not offered here.
+      const known = model && (!providerModels.length || providerModels.some((m) => m.value === model));
+      const nextModel = known ? model : pickSuggestedHelperModel(providerModels);
       setModel(nextModel);
       if (nextModel) {
         void savePatch({ mode: "provider_model", model: nextModel }, "Helper model saved.");
@@ -243,6 +249,11 @@ export function HelperModelSettings({
               emptyText="Type a model name or connect your main provider first"
             />
           </div>
+          {settings.missing && settings.mode === "provider_model" && (
+            <p className="settings-help" role="status">
+              This server doesn't have the helper model right now, so your main model does the background tasks.
+            </p>
+          )}
         </div>
       )}
 

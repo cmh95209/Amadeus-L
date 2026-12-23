@@ -33,6 +33,9 @@ import transcribe
 import video
 import builtin_llm
 import builtin_server
+import decision_server
+import service_control
+import decision_install
 import ceremony
 import client_context
 import chatgpt_auth
@@ -65,7 +68,10 @@ import reply_errors
 import reply_jobs
 import self_awareness
 import gemini_cache
+import inner_thoughts
+import thoughts
 import google_tier
+import connection_memory
 import helper_llm
 import vertex_auth
 import vertex_priority
@@ -171,7 +177,24 @@ def presence():
 # latest restart (restart_control.py).
 @application.route("/system/status", methods=["GET"])
 def system_status_route():
-    return jsonify(restart_control.system_status())
+    report = restart_control.system_status()
+    report["services"] = service_control.status(report)
+    return jsonify(report)
+
+
+@application.route("/system/service", methods=["POST"])
+def system_service_route():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"message": "Expected a service and action."}), 400
+    try:
+        if service_control.request(data.get("part"), data.get("action")):
+            return jsonify({"ok": True})
+    except ValueError:
+        return jsonify({"message": "Invalid service request."}), 400
+    except (OSError, LookupError):
+        return jsonify({"message": "Service unavailable."}), 409
+    return jsonify({"message": "Service busy or unavailable."}), 409
 
 
 # pre: Amadeus was started by its launcher (AMADEUS_LAUNCHER_DIR is set)
@@ -181,7 +204,7 @@ def system_status_route():
 @application.route("/system/restart", methods=["POST"])
 def system_restart_route():
     try:
-        result = restart_control.request_restart()
+        result = service_control.restart()
     except OSError as exc:
         print("[Flask] Restart request failed:", repr(exc))
         return jsonify({"message": "Could not ask for a restart."}), 500
@@ -374,6 +397,8 @@ def _llm_error_message_plain(exc: Exception) -> str:
     if reply_errors.is_timeout(exc):
         return reply_errors.Coded(
             "The model server took too long to respond. Is it busy or overloaded?", "error.timeout")
+    if isinstance(exc, getattr(llm, "LocalModelMismatch", ())):
+        return reply_errors.Coded(str(exc), "error.local_model_missing")
     try:
         import openai
         if isinstance(exc, openai.NotFoundError):
@@ -634,7 +659,8 @@ def _emit_aside(emit, assistant_id, pack):
 
     reply_jobs.effect(register, revoke)
     emit({"phase": "aside", "assistant_id": assistant_id, "response": pack.assistant_reply_ENG,
-          "japanese": pack.assistant_reply_JPS, "speech_id": speech_id})
+          "japanese": pack.assistant_reply_JPS, "speech_id": speech_id,
+          **_thoughts_field(assistant_id)})
 
 
 def _web_stream(work, finish, with_aside: bool, job=None):
@@ -860,7 +886,8 @@ def remove_attachment(attachment_id):
             _register_speech(speech_id, pack.assistant_reply_JPS, assistant_id)
             out["reaction"] = {"response": pack.assistant_reply_ENG,
                                "japanese": pack.assistant_reply_JPS, "speech_id": speech_id,
-                               "assistant_id": assistant_id, "conversation_id": conv_id}
+                               "assistant_id": assistant_id, "conversation_id": conv_id,
+                               **_thoughts_field(assistant_id)}
     return jsonify(out)
 
 
@@ -1179,7 +1206,8 @@ def attachments_react():
     _register_speech(speech_id, pack.assistant_reply_JPS, assistant_id)
     return jsonify({"status": "ok", "response": pack.assistant_reply_ENG,
                     "japanese": pack.assistant_reply_JPS, "speech_id": speech_id,
-                    "assistant_id": assistant_id, "conversation_id": conv_id})
+                    "assistant_id": assistant_id, "conversation_id": conv_id,
+                    **_thoughts_field(assistant_id)})
 
 
 @application.route("/attachments/reactionSetting", methods=["GET"])
@@ -1247,7 +1275,26 @@ def _reply_payload(conv, user_id, assistant_id, display, spoken):
         "conversation_id": conv,
         "sources": memory.sources_for_ui(memory.load_message_sources(assistant_id)),
         **memory.load_message_read_details(assistant_id),
+        **_thoughts_field(assistant_id),
     }
+
+
+def _thoughts_field(assistant_id):
+    """What goes under her message, each part only while its switch is on (no
+    database read while it is off): "thoughts" / "translation_thoughts" = the
+    model's reasoning (thoughts.py), "inner_thought" = her own passing thought
+    (inner_thoughts.py; a private one without its text)."""
+    if assistant_id is None:
+        return {}
+    fields = {}
+    try:
+        if thoughts.is_on():
+            fields.update(memory.load_message_thoughts(assistant_id))
+        if inner_thoughts.is_on() and (inner := memory.inner_thought_for_page(assistant_id)):
+            fields["inner_thought"] = inner
+    except Exception as exc:  # noqa: BLE001 - showing thoughts never breaks a reply
+        print(f"[Flask] Thoughts not read for message {assistant_id}: {type(exc).__name__}")
+    return fields
 
 
 @application.route("/conversations/<int:conversation_id>/reply-status", methods=["GET"])
@@ -1444,7 +1491,8 @@ def _voice_first_events(turn, content, started):
     yield {"phase": "voice", "speech_id": speech_id, "user_id": turn.user_id,
              "assistant_id": turn.assistant_id, "conversation_id": turn.conv_id,
              "japanese": turn.pack.assistant_reply_JPS,
-             **memory.load_message_read_details(turn.assistant_id)}
+             **memory.load_message_read_details(turn.assistant_id),
+             **_thoughts_field(turn.assistant_id)}
     # In early-voice mode on a processor, translation waits until speech finishes.
     # A rate limit can also put translation into its own background retry.
     pending = getattr(turn, "en_pending", None)
@@ -1469,7 +1517,9 @@ def _voice_first_events(turn, content, started):
              # True: no display line - "response" is her Japanese line (old
              # clients show it); the page shows "Translate again" instead.
              "translation_failed": failed, "incomplete": incomplete,
-             **({"message": error} if error else {})}
+             **({"message": error} if error else {}),
+             # Now with the display line's own thoughts (chat._backfill_english).
+             **_thoughts_field(turn.assistant_id)}
 
 @application.route("/speech/<speech_id>", methods=["GET"])
 def speech(speech_id):
@@ -1801,7 +1851,7 @@ def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=N
         )
         if owns_speech:
             reply = {**reply, "speech_id": _mint_speech_id_text(reply["japanese"], reply["response_id"])}
-        return {"status": "ok", **reply}, 200
+        return {"status": "ok", **reply, **_thoughts_field(reply.get("response_id"))}, 200
     except touch_menu.LockedMenuItem as exc:
         trace("failed", error_type=type(exc).__name__)
         return {"message": str(exc)}, 400
@@ -1956,6 +2006,54 @@ def set_web_video_mode():
     return jsonify({"status": "ok", "mode": mode, "modes": list(youtube.MODES)})
 
 
+# The page sees these status fields only (not the server log or its port).
+_DECISION_FIELDS = ("state", "device", "note", "choice", "recommended", "installed")
+
+
+def _decision_status(info: dict) -> dict:
+    return {key: info.get(key) for key in _DECISION_FIELDS}
+
+
+# Settings -> Preferences -> File recall check (decision_server.py):
+# state ("not_installed" | "off" | "loading" | "ready" | "failed"), device
+# ("card" | "processor" | ""), note (why, in English words), the saved
+# choice ("auto" | "card" | "processor" | "off"), what auto means on this
+# PC, and whether the decision model's files are in place.
+@application.route("/decisionModel/download", methods=["GET", "POST"])
+def decision_download():
+    if not _from_this_pc():
+        return jsonify({"message": "Local access required"}), 403
+    if request.method == "POST":
+        if not origin_guard.is_local_page_origin(request.headers.get("Origin", "")):
+            return jsonify({"message": "Local page required"}), 403
+        if request.get_json(silent=True) != {"action": "install"}:
+            return jsonify({"message": "Invalid action"}), 400
+        decision_install.start()
+    return jsonify(decision_install.status())
+
+
+@application.route("/decisionModel", methods=["GET"])
+def get_decision_model():
+    return jsonify(_decision_status(decision_server.status()))
+
+
+# pre: body {"choice": "auto" | "card" | "processor" | "off"}
+# post: the choice is saved and the decision model is stopped / started on
+#       it in the background (recall uses the embedder meanwhile)
+@application.route("/decisionModel", methods=["POST"])
+def set_decision_model():
+    data = request.get_json(silent=True)
+    choice = data.get("choice") if isinstance(data, dict) else None
+    if not isinstance(choice, str) or choice.strip().lower() not in decision_server.CHOICES:
+        return jsonify({"message": "choice must be one of: "
+                        + ", ".join(decision_server.CHOICES)}), 400
+    try:
+        info = decision_server.set_choice(choice)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify({"status": "ok", **_decision_status(info)})
+
+
 @application.route("/language", methods=["GET"])
 def get_language():
     """Settings -> Preferences -> Your language (display_lang.py): the code,
@@ -2051,6 +2149,56 @@ def set_reasoning():
     return get_reasoning()
 
 
+@application.route("/show_thoughts", methods=["GET"])
+def get_show_thoughts():
+    """Settings -> Show model reasoning (thoughts.py): {"on": bool}."""
+    response = jsonify({"on": thoughts.is_on()})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@application.route("/show_thoughts", methods=["POST"])
+def set_show_thoughts():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("on"), bool):
+        return jsonify({"message": "Expected {\"on\": true|false}"}), 400
+    return jsonify(thoughts.save(data["on"]))
+
+
+@application.route("/inner_thoughts", methods=["GET"])
+def get_inner_thoughts():
+    """Settings -> Show her thoughts (inner_thoughts.py): {"on": bool}."""
+    response = jsonify({"on": inner_thoughts.is_on()})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@application.route("/inner_thoughts", methods=["POST"])
+def set_inner_thoughts():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("on"), bool):
+        return jsonify({"message": "Expected {\"on\": true|false}"}), 400
+    return jsonify(inner_thoughts.save(data["on"]))
+
+
+@application.route("/messages/<int:message_id>/ask_thought", methods=["POST"])
+def ask_thought(message_id):
+    """Ask her to show a thought she kept private. Both of her answers are a
+    normal 200; an error means she was not asked and it stays locked."""
+    if not has_api_key():
+        return jsonify({"message": "No API key. Add one in Settings."}), 400
+    try:
+        shown = inner_thoughts.ask(message_id)
+    except inner_thoughts.AskError as exc:
+        return jsonify({"message": str(exc)}), exc.status
+    except Exception as exc:
+        # Fixed words: a provider's own error text can quote the request, and
+        # the request holds the private thought.
+        print("[Flask] Asking for her thought failed:", type(exc).__name__)
+        return jsonify({"message": "She could not be asked. Please try again."}), 502
+    return jsonify({"assistant_id": message_id, "inner_thought": shown})
+
+
 # The old Deep thinking switch (replaced 2026-10-20) - kept one release for
 # older pages: "on" = her replies above Off for the active brain.
 @application.route("/getDeepThinking", methods=["GET"])
@@ -2143,6 +2291,7 @@ def edit_message(message_id):
                 if japanese is not None:
                     _unlink_voice(message_id)
                     result["japanese"] = japanese
+                    memory.set_inner_thought(message_id, None)   # it belonged to the old line
             future.set_result((result, status))
         return jsonify(result), status
     except BaseException as exc:
@@ -2213,7 +2362,8 @@ def translate_message(message_id):
     except Exception as exc:
         print("[Flask] Translate again failed:", repr(exc))
         return _llm_error_response(exc)
-    return jsonify({"assistant_id": message_id, "response": english})
+    return jsonify({"assistant_id": message_id, "response": english,
+                    **_thoughts_field(message_id)})
 
 
 @application.route("/regenerate", methods=["POST"])
@@ -2429,12 +2579,16 @@ def set_brain_mode():
         return jsonify({"message": _CHATGPT_PRIVATE}), 403
     if mode == "chatgpt" and not chatgpt_auth.status()["signed_in"]:
         return jsonify({"message": chatgpt_llm.SIGNED_OUT}), 400
+    connection_memory.leave()
+    helper_was_builtin = helper_llm.before_switch()
     try:
         builtin_llm.save_mode(mode)
     except LookupError as exc:
         return jsonify({"message": str(exc)}), 400
     except OSError as exc:
         return jsonify({"message": f"Could not save the choice: {exc}"}), 500
+    connection_memory.enter()
+    helper_llm.after_switch(helper_was_builtin)
     reset_llm()   # rebuild the model clients for the new server
     if mode == "builtin":
         try:
@@ -2770,7 +2924,10 @@ def set_llm_server():
     address = data.get("address") if isinstance(data, dict) else None
     if not isinstance(address, str):
         return jsonify({"message": "Missing 'address' field"}), 400
-    saved = memory.save_llm_server(address)
+    model = providers.switch_server(address)
+    if model:
+        setLLMModel(model)
+    saved = memory.load_llm_server()
     reset_llm()  # rebuild the client so the new address takes effect now
     return jsonify({"status": "ok", "address": saved})
 
@@ -2815,6 +2972,7 @@ def llm_save_key():
     if not isinstance(provider, str) or not isinstance(key, str):
         return jsonify({"message": "Missing 'provider' or 'key' field"}), 400
     address = address if isinstance(address, str) else ""
+    before = connection_memory.server_id()
     try:
         if key.strip():
             providers.save_provider_key(provider, key)
@@ -2826,8 +2984,11 @@ def llm_save_key():
     probe = providers.probe(provider, address)
     # A model the user picked in Settings rides along: it is THE choice
     # (stored as is, never settled away - the Test button is the proof).
-    model = _save_picked_model(provider, data.get("model"))
+    model = _save_picked_model(provider, data.get("model"),
+                               switched=connection_memory.server_id() != before)
     if model is None:
+        if result["model"]:
+            setLLMModel(result["model"])   # the one last used there
         model = _settle_model_after_switch(provider, probe)
     return jsonify({"status": "ok", "active": result["id"],
                     "address": result["address"],
@@ -2916,11 +3077,14 @@ def llm_save_vertex():
     except ValueError as exc:
         return jsonify({"message": str(exc)}), 400
     body = {"status": "ok", "vertex": vertex_auth.info()}
+    before = connection_memory.server_id()
     # With a key saved - just stored, or standing from before - the chosen
     # endpoint becomes the connection at once.
     if key_saved or vertex_auth.info()["configured"]:
         try:
-            providers.activate("vertex")
+            remembered = providers.activate("vertex")["model"]
+            if remembered:
+                setLLMModel(remembered)   # the one last used there
         except (ValueError, vertex_auth.VertexSignInError) as exc:
             body["message"] = str(exc)
     body["active"] = providers.active_id()
@@ -2929,7 +3093,8 @@ def llm_save_vertex():
     # dropped, and the old saved model came back on screen). Stored only
     # when Vertex really is the connection now - a sign-in failure keeps
     # the previous provider, which must not get a google/ model name.
-    picked = (_save_picked_model("vertex", data.get("model"))
+    picked = (_save_picked_model("vertex", data.get("model"),
+                                 switched=connection_memory.server_id() != before)
               if body["active"] == "vertex" else None)
     body["model"] = (picked if picked is not None
                      else _settle_model_after_switch("vertex", probe))
@@ -3060,15 +3225,16 @@ def llm_set_provider():
     model = data.get("model")
     if not isinstance(provider, str) or providers.get(provider) is None:
         return jsonify({"message": "Unknown provider"}), 400
+    before = connection_memory.server_id()
     try:
         result = providers.activate(provider, address if isinstance(address, str) else "")
     except (ValueError, vertex_auth.VertexSignInError) as exc:
         return jsonify({"message": str(exc)}), 400
     gemini_cache.clear_all(async_delete=True)
-    if isinstance(model, str) and model.strip():
-        saved_model = vertex_auth.model_name(model) if provider == "vertex" else model.strip()
-        setLLMModel(saved_model)
-    else:
+    saved_model = _save_picked_model(provider, model, switched=connection_memory.server_id() != before)
+    if saved_model is None:
+        if result["model"]:
+            setLLMModel(result["model"])   # the one last used there
         saved_model = memory.load_llm_model()
     return jsonify({"status": "ok", "active": result["id"],
                     "address": result["address"], "model": saved_model})
@@ -3221,16 +3387,20 @@ def _model_in_list(model_name: str, server_models: list[str]) -> bool:
     return False
 
 
-def _save_picked_model(provider: str, model) -> "str | None":
+def _save_picked_model(provider: str, model, *, switched: bool = False) -> "str | None":
     """Store the model the user picked in Settings with a provider / Vertex
     row Save (or the Save a Test does first). Vertex names are stored as
     google/<name>, like /llm/provider does. Returns the model now saved, or
     None when no model came with the request (the caller then settles the
-    saved one against the new server's list as before)."""
+    saved one against the new server's list as before). `switched`: this very
+    request changed the connection. The Model box starts empty on a new one,
+    so the name is the user's own pick even when the old one had the same."""
     if not isinstance(model, str) or not model.strip():
         return None
     saved = vertex_auth.model_name(model) if provider == "vertex" else model.strip()
     setLLMModel(saved)
+    if switched:
+        connection_memory.note_model(saved, confirmed=True)
     return saved
 
 
@@ -3258,6 +3428,7 @@ def _settle_model_after_switch(provider: str, probe: dict) -> str:
             if bare and bare not in (probe.get("models") or []):
                 chat.setLLMModel("")
                 return ""
+            connection_memory.note_model(model, confirmed=True)
         return model
     if probe.get("any_model"):
         return model
@@ -3266,6 +3437,7 @@ def _settle_model_after_switch(provider: str, probe: dict) -> str:
     if not model.strip():
         return model
     if _model_in_list(model, probe.get("models") or []):
+        connection_memory.note_model(model, confirmed=True)
         return model
     chat.setLLMModel("")
     return ""
@@ -3295,6 +3467,9 @@ def test_connection():
         and model_configured
         and (probe.get("any_model") or _model_in_list(model_name, probe["models"]))
     )
+    if (model_found and not builtin and not probe.get("any_model")
+            and memory.load_llm_server() == configured):   # not switched meanwhile
+        connection_memory.note_model(model_name, confirmed=True)
     # The trap that cost an evening on 2026-10-07: a ":batch" name IS in the
     # server's model list, so the test cheerfully says "model found" - but
     # chat cannot use a batch-only model. Warn the moment the name is found.
@@ -3658,6 +3833,7 @@ def _serve_wake_up(conv, device):
             "conversation_id": conv_id,
             "ceremony": memory.CEREMONY_DONE,
             "kind": kind,
+            **_thoughts_field(assistant_id),
         })
     finally:
         _wake_gate.release()
@@ -3784,6 +3960,7 @@ def greet():
         "assistant_id": assistant_id,
         "conversation_id": conv_id,
         "ceremony": memory.CEREMONY_DONE,
+        **_thoughts_field(assistant_id),
     })
 
 
@@ -3858,6 +4035,7 @@ def greet_conversation(conversation_id):
         "speech_id": speech_id,
         "assistant_id": assistant_id,
         "conversation_id": conv_id,
+        **_thoughts_field(assistant_id),
     })
 
 
@@ -3900,6 +4078,7 @@ def poke_conversation(conversation_id):
         "speech_id": speech_id,
         "assistant_id": assistant_id,
         "conversation_id": conv_id,
+        **_thoughts_field(assistant_id),
     })
 
 
@@ -3953,4 +4132,5 @@ def regenerate_greeting_route(message_id):
         "speech_id": speech_id,
         "assistant_id": assistant_id,
         "conversation_id": conv_id,
+        **_thoughts_field(assistant_id),
     })

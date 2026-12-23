@@ -25,6 +25,7 @@ import urllib.request
 from pathlib import Path
 
 import builtin_llm
+import local_server_caps
 import timing
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -44,7 +45,10 @@ _lock = threading.RLock()
 # name, for Settings); pictures_note: why not (Settings).
 _state = {"state": "unloaded", "file": "", "error": "", "since": 0.0,
           "pictures": False, "pictures_where": "", "pictures_note": "",
-          "pictures_file": ""}
+          "pictures_file": "",
+          # her model has thinking levels but can't switch thinking off
+          "always_reasons": False}
+_template: dict = {}   # what the loaded model's chat template understands
 _proc: subprocess.Popen | None = None
 
 
@@ -124,6 +128,10 @@ def vision_on_card(cfg: dict, memory=None, model_file=None) -> tuple[bool, str]:
         # A Mac's Apple chip: one memory for processor and graphics - the
         # graphics side reads pictures, nothing to measure.
         return True, "Apple chip (shared memory)"
+    # b13368 Vulkan misreads solid blue as black on NVIDIA. The same
+    # runtime decodes correctly when the projector runs on the CPU.
+    if cfg.get("build") == "vulkan" and cfg.get("llama_release") == "b13368":
+        return False, "Vulkan image processing compatibility"
     if tier in VISION_ON_PROCESSOR_TIERS:
         return False, "part of her model already runs on the processor"
     mem = memory if memory is not None else timing.gpu_memory()
@@ -346,6 +354,29 @@ def _health(port: int, timeout: float | None = None) -> int:
         return 0
 
 
+def _read_template(port: int) -> dict:
+    """The loaded model's chat template and its reported levels, {} if unread."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/props", timeout=HEALTH_TIMEOUT_S) as r:
+            props = json.load(r)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(props, dict):
+        return {}
+    return {key: props[key] for key in ("chat_template", "chat_template_caps") if key in props}
+
+
+def template_props() -> dict:
+    with _lock:
+        return dict(_template)
+
+
+def _set_template(props: dict) -> None:
+    global _template
+    _template = props
+    _state["always_reasons"] = local_server_caps.always_thinks("", props)
+
+
 def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
     """Start her model (stopping any running one first). file = a GGUF in
     the models folder (default: the saved choice). Returns at once - the
@@ -382,6 +413,7 @@ def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
             _set("failed", target, f"port {port} is used by another program - close it "
                                    "(or restart Amadeus, which frees the port), then load again."
                                    + _help_footer())
+            _tell_decision_model("failed")
             return dict(_state)
         LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
         log = open(LOG_FILE, "w", encoding="utf-8")
@@ -404,8 +436,10 @@ def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
         except OSError as e:
             log.close()
             _set("failed", target, f"could not start llama-server: {e}" + _help_footer())
+            _tell_decision_model("failed")
             return dict(_state)
         _set("loading", target)
+        _tell_decision_model("loading")
         _state.update({"context_window": int(cfg.get("context") or builtin_llm.DEFAULT_CONTEXT),
                        "pictures": bool(vision_path),
                        "pictures_where": ("card" if on_card else "processor") if vision_path else "",
@@ -495,9 +529,11 @@ def _watch_loading(proc, target, port, log, started=None, memory_before=None,
                              f"Details: {LOG_FILE}\n" + _log_tail() + _help_footer())
                 return
             if _health(port) == 200:
+                template = _read_template(port)
                 with _lock:
                     current = _proc is proc
                     if current:
+                        _set_template(template)
                         _set("loaded", target)
                         _remember(target)
                         _forget_picture_check()
@@ -554,10 +590,23 @@ def unload() -> dict:
         if proc is not None:
             _stop(proc)
         _set("unloaded")
+        _set_template({})
         _state.update({"pictures": False, "pictures_where": "", "pictures_note": "",
                        "pictures_file": ""})
         _forget_picture_check()
+        _tell_decision_model("unloaded")
         return dict(_state)
+
+
+def _tell_decision_model(event: str) -> None:
+    """The decision model (decision_server.py) on the graphics card pauses
+    while her model is unloaded and starts again when she loads (or when
+    her load failed before it started: "failed")."""
+    try:
+        import decision_server   # late import: keeps this module light
+        decision_server.her_model_changed(event)
+    except Exception:
+        pass
 
 
 def _forget_picture_check() -> None:

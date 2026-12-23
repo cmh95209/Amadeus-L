@@ -530,8 +530,10 @@ def test_voice_first_payload_keeps_voice_language_separate(env, monkeypatch, pla
     assert body["input"][-2] == message
     assert body["input"][-1]["role"] == "developer"
     assert body["input"][-1]["content"].startswith(chat._RIGHT_NOW_LABEL)
-    assert body["tool_choice"] == {"type": "function", "name": "AmadeusReply"}
-    fields = body["tools"][0]["parameters"]["properties"]
+    # her form is asked as structured output so she can think (chatgpt_llm REPLY_FORMS)
+    assert "tool_choice" not in body and "tools" not in body
+    assert body["text"]["format"]["name"] == "AmadeusReply"
+    fields = body["text"]["format"]["schema"]["properties"]
     assert list(fields) == ["assistant_reply_JPS"]
     assert "Japanese ONLY" in fields["assistant_reply_JPS"]["description"]
 

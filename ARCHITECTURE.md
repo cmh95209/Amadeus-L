@@ -20,6 +20,7 @@ file updates this map in the same commit.
 | Voice engine (GPT-SoVITS) | `127.0.0.1:9880` | launcher | `backend/start_gptsovits.py`; the engine is cloned into `GPT-SoVITS/` (not in git) |
 | Long-term memory sidecar (CharacterMemory) | `127.0.0.1:9870` | launcher (own Python venv) | `memory_sidecar/` |
 | Built-in local model (llama-server, optional) | `127.0.0.1:8091` | the backend (`builtin_server.py`) | - |
+| Decision model (llama-server with d1-2B, optional: File recall check) | `127.0.0.1:8092`+ (first free port) | the backend (`decision_server.py`) | files in `decision_model/` (not in git) |
 | The user's own model server or cloud provider | any | the user, outside the app | - |
 
 The launcher (`scripts/launcher.py`) starts the parts, waits for each, writes
@@ -259,6 +260,7 @@ for the summary client's low reasoning level.
 | Personality | `backend/data/personality.txt` (default: `personality.default.txt`) | user-editable; `defaults_refresh.py` updates untouched old defaults |
 | API keys, Vertex sign-in, chosen provider | `backend/data/api_key.txt`, `api_keys.json`, `vertex_key.json`, `llm_provider.txt` | **secret, git-ignored** |
 | Built-in model choice | `backend/data/local_llm.json` | written by the installer |
+| File recall check (decision model device) | `backend/data/decision_device.txt` | `auto` / `card` / `processor` / `off` (`decision_server.py`) |
 | Display language, voice language | `backend/language.txt`, `backend/voice_language.txt` | read fresh each time |
 | Other switches (web access, sampling, cross-tab, greeting cooldown, ...) | small files in `backend/data/` | read live by the running app; `memory.py` holds most readers |
 | **Chats, tabs, attachments, voice files** | `backend/data/memory.db`, `backend/data/attachments/` | user data |
@@ -283,28 +285,41 @@ memory data in an issue, log paste or test fixture.
 | `memory.py` | SQLite storage for messages, tabs, chat groups and archive status, versions, presence, attachment indexes, reply outcomes and summary checkpoints. Also owns settings readers, prompt history and rolling summaries |
 | `action_lines.py` | action rule tunables, neutral prompt notes, dialogue projections and speech-only markup handling |
 | `dot_lines.py` | her old lines' runs of dots collapsed to one "…" in the prompt and summary text (stored lines unchanged), and the "has real words" check that keeps a dots-only reply from being saved |
+| `local_server_caps.py` | local engine identification, model catalogue, launcher capabilities and Muse output framing (stdlib only: the memory sidecar loads it too) |
+| `local_reasoning.py` | per-request reasoning controls for local engines, preserving built-in llama.cpp tuning (stdlib only: the memory sidecar loads it too) |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
 | `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `token_ratios.json` beside the active memory database (normally `data/`) |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
-| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels, background usage limits and bounded cloud triage. Sign-in reserves reply space locally because the provider excludes output limits |
+| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels (with OpenAI's reasoning summary for Show model reasoning; her forced reply forms are asked as structured output so she can think, turned back into the same form call), background usage limits and bounded cloud triage. Sign-in reserves reply space locally because the provider excludes output limits |
 | `origin_guard.py` | browser origin, host and route checks |
 | `prompt_reuse.py` | optional NInfer reuse of earlier requests by preserving prior notes (disabled) |
 | `providers.py` | the provider list in Settings, per-provider keys and connection tests using each provider's reply format |
 | `vertex_auth.py` | Google Vertex AI sign-in (service-account JSON -> short-lived token) |
 | `vertex_priority.py` | the legacy Vertex "Priority" switch (request headers, kept synced with `google_tier.py`) |
 | `google_tier.py` | per-job Google Vertex AI & Gemini API service tiers (`standard` / `flex` / `priority` for replies and background tasks, Flex-safe timeouts & 400 fallback) |
+| `connection_memory.py` | remembers the main model and prompt cap per connection (and the last custom address), so switching back to a provider restores its setup |
 | `helper_budget.py` | resolves input room on the receiving model and fits helper requests, including tool and reply costs |
-| `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`) |
-| `gemini_cache.py` | explicit context caching and native `:generateContent` video/Flex transport for Google Vertex AI and Gemini API (`cachedContents`, `fileData`/`inlineData`, TTL refresh, fallback) |
+| `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`), chosen per connection; the main model stands in for a provider helper its server does not have |
+| `gemini_cache.py` | explicit context caching and native `:generateContent` video/Flex transport for Google Vertex AI and Gemini API (`cachedContents`, `fileData`/`inlineData`, TTL refresh, fallback); also her reply, greeting, hold-on line and touch / attachment reactions over native `:generateContent` by default, with Google's thought summary whenever the call thinks and a fallback to the OpenAI-style route (`try_generate_native_reply`) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |
+| `thoughts.py` | "Model reasoning": the per-message collector of the model's reasoning text / thinking tokens for every message she writes (reply, greeting, touch and attachment reactions, hold-on line) and, kept apart, for its translation (rolled back for thrown-away attempts); saved whenever the model thought (Reasoning setting) with the row (`messages.thoughts`, `messages.translation_thoughts`) with one privacy-safe log line; which calls are her messages (`reply_call`, routes her Google reply and greeting natively); the "Show model reasoning" switch (`show_thoughts.json`, off by default) only shows or hides - never sent back to a model |
+| `inner_thoughts.py` | "Show her thoughts" (`inner_thoughts.json`, on by default): after her reply is final, one extra call writes what goes through her mind as she says it (`messages.inner_thought`), beside the translation; the reply call never sees it. She marks it SHARE or PRIVATE; a private one never leaves the backend (`for_ui`) until she says YES to "Ask to see it" (`POST /messages/<id>/ask_thought`). Tunables, prompts, answer reading and time limits |
 | `reply_errors.py` | plain error messages when a reply cannot be completed |
 | `builtin_llm.py` | talking to the built-in model (mode, file choice, fixed alias) |
 | `builtin_server.py` | starting/stopping the built-in llama-server on :8091 |
+| `decision_server.py` | the decision model's llama-server (d1-2B) on :8092+: graphics card or processor (auto rule, card room check, fallback to the processor), one crash restart, pauses on the card while her model is unloaded; the File recall check choice (`data/decision_device.txt`) |
+| `backend/tests/test_decision_install.py` | runtime reuse, download verification, local route and retry tests |
+| `decision_install.py` | Settings download and verification of pinned Liquid weights, shared installer runtime lookup, standalone fallback for cloud users |
+| `frontend/src/DecisionDownload.tsx` | local optional model download, license, progress and retry in Preferences |
+| `decision_engine.py` | the decision model's client (`/v1/systemone`): `ask` / `choose` / `yes_no` / `available`; never raises (None = use the old path), device-based timeout, small answer cache, log lines without message text |
+| `recall_judge.py` | File recall checks the latest message first and adds a bounded contextual search for short or uncertain matches. Both share a preparation deadline that reserves time for the decision model. `meaning.py` logs query lengths and cache hits. The sidecar logs queue and processing times by turn. One judgement per turn picks a file or "none", verifies word-rule matches, hints and follow-ups. One or two file descriptions still missing are prepared after the searches when enough time is left. With more missing, a match among the ready files counts but "none" does not (log reason `descriptions not ready`). `attachments._by_meaning` / `_follow_up` and `cross_files.pick` use the previous path when no judgement is available. |
 | `cm_bridge.py` | backend calls to the memory sidecar: `save_turn`, `learn_now`, `fetch_memory_block` |
 | `recall_diag.py` | privacy-safe per-reply recall diagnostics line (sidecar + chat-search IDs, scores, outcomes) |
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
-| `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule; the self-awareness examples warm first and are kept on disk beside the memory folder (`meaning_self_vectors.json`, keyed by the embedder fingerprint); the mention judge's pairwise scores need no examples and cache note lines |
+| `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule; the self-awareness examples warm first and are kept on disk beside the memory folder (`meaning_self_vectors.json`, keyed by the embedder fingerprint); the mention judge's pairwise scores need no examples and cache note lines; file descriptions for the recall check are prepared in the background (every file of the last 30 days at start-up, newest first; a new caption at once) |
+| `file_vectors.py` | the prepared file descriptions on disk beside the memory folder (`file_vectors.sqlite3`): hash, embedder fingerprint, vector, never the text. A disposable cache, pruned at start-up and after a file is deleted |
+| `backend/tests/test_file_vectors.py` | saved vectors, background preparation and recall checks with descriptions still missing |
 | `dev_highlights.py` | Validates the ignored install file `.runtime/dev_highlights.json` only on a verified `fresh/` branch, including linked worktrees. A valid record replaces public update news. Optional `based_on` overrides the installer version for awareness. Each note has an ID and text, optionally a sender and message that stay together in the prompt. |
 | `self_awareness.py` | cached self-card (it also tells her that the app adds the RIGHT NOW note), curated release notes (none when the running version is unknown), local system and shared-life signals, and delivery tracking for generated replies and greetings (a busy mention judge defers instead of re-offering) |
 | `self_judge.py` | Judges self-awareness questions, capabilities, sensitivity and mentions. One registry lets the planned decision engine use local embeddings as a fallback. Mentions use the whole reply (single language, pair mean or Japanese alone) and a capped set of sentences from both languages scored against each note line. |
@@ -355,6 +370,9 @@ memory data in an issue, log paste or test fixture.
 | `display_lang.py` | the "Your language" setting |
 | `reply_lang.py` | cloud reply form + one end-of-prompt reminder in the reader's language, so the first call writes the translation line right (English/Japanese readers unchanged) |
 | `start_gptsovits.py` | starts the voice engine with Windows audio fixes |
+| `service_control.py` | /system/service and /system/status service details. Session-only load/unload for voice, memory, decision and configured built-in model. Only the launcher controls its own voice and memory children. |
+| `recall_activity.py` | bounded per-session decision checks, fallback IDs and timings. No prompt or file contents. |
+| `backend/tests/test_service_control.py` | offline lifecycle, input limits, diagnostics and launcher tests |
 | `restart_control.py` | restart from Settings and the parts' live status (via the launcher) |
 | `runtime_paths.py` | existing paths recorded by the installers and per-tool lookups; on Linux/Mac points a moved Python at its own certificate list (SSL_CERT_FILE, set by the launcher and main.py) |
 | `update_check.py` | installed version, anonymous GitHub release check, short release intros and shared update state |
@@ -382,10 +400,12 @@ memory data in an issue, log paste or test fixture.
 | `chatSearch.ts`, `searchHighlight.ts`, `searchCaseFold.ts`, `components/ChatSearchBar.tsx` | Telegram/WhatsApp-style chat search bar, Unicode case-folding highlight matcher, and cross-chat / meaning results |
 | `components/DeleteMessageDialog.tsx` | in-app confirmation dialog when deleting a message that has attachments (keep-in-Gallery choice) |
 | `sources.ts`, `components/SourcesBar.tsx` | the "where this came from" chips |
+| `thoughts.ts`, `components/ThoughtsBar.tsx` | "Model reasoning" (full thinking) or "Reasoning summary" (a provider's summary), and "Translation reasoning", folded under her message, or "She thought it over · N s", while Show model reasoning is on |
+| `innerThought.ts`, `components/InnerThoughtNote.tsx` | What went through her mind: a shared thought in italics under her message, a private one as a locked chip with "Ask to see it" and her answer |
 | `providers.ts`, `components/ModelPicker.tsx`, `components/HelperModelSettings.tsx` | Settings: model provider, main model, and optional background helper model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |
-| `components/SystemPanel.tsx`, `components/UpdatePanel.tsx`, `components/ReleaseMarkdown.tsx`, `useUpdates.ts` | Settings → System live status and version, update controls, release intro and shared update indicator |
+| `components/SystemPanel.tsx`, `components/UpdatePanel.tsx`, `components/ReleaseMarkdown.tsx`, `useUpdates.ts` | Settings → System service controls, backend status, main and helper model roles, basic decision status, live status and version, update controls, release intro and shared update indicator |
 | `interactions.ts`, `touchBursts.ts`, `touchMessages.ts` | Live2D hit areas, motions, hold cancellation, Natural tap bursts, pending and saved localized touch bubbles |
 | `touchAim.ts`, `components/TouchViewport.tsx` | always-on nearest-spot aiming in viewport pixels for finger and pen, pointer routing, visual feedback and its browser-local switch |
 | `touchMenu.ts`, `components/TouchMenu.tsx` | stage touch menu rows, visibility, gesture choice and browser-local preferences |
@@ -407,7 +427,7 @@ memory data in an issue, log paste or test fixture.
 
 | File | Owns |
 |---|---|
-| `memory_sidecar/cm_sidecar.py` | the service on :9870: `/health`, `/save`, `/context`, `/extract` (learning via the selected provider), `/embed` (Qwen3-Embedding-0.6B), `/memories` |
+| `memory_sidecar/cm_sidecar.py` | the service on :9870 with launcher-requested graceful unloading: `/health`, `/save`, `/context`, `/extract` (learning via the selected provider), `/embed` (Qwen3-Embedding-0.6B), `/memories` |
 | `memory_sidecar/transcript_embed_jobs.py` | the single background job slot for transcript embeddings, and embedder admission (replies first; a tiny background request may wait for the gap between transcript batches) |
 
 `lib/` is the vendored CharacterMemory engine (GPL-3.0, kept in its own
@@ -421,7 +441,7 @@ ChatGPT bridge when the user has signed in and enabled background use.
 
 | File | Owns |
 |---|---|
-| `scripts/launcher.py` | starts, watches and stops every part; builds the page; sidecar venv |
+| `scripts/launcher.py` | starts, watches and stops every part, reports decision self-test and fallback, requests graceful memory unload; builds the page; sidecar venv |
 | `scripts/launcher_update.py` | startup prompt, installer download and handoff markers |
 | `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers, checkout verification, journaled runtime migration and final startup checks |
 | `scripts/installer_cleanup.py` | verified copying of the memory model, legacy component dating, and journaled cleanup outside the install |
@@ -521,6 +541,7 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
 | web search / weather | `chat.py` web sections, `websearch.py`, `webreader.py`, `weather.py` |
 | reading web PDFs | `webfetch.py`, `webpdf.py`, `webreader.py` |
 | attachments / videos / YouTube | `attachments.py`, `video.py`, `youtube.py`, `frontend/src/attachments.ts` |
+| file recall check (decision model) | `recall_judge.py`, `decision_engine.py`, `decision_server.py`, routes `/decisionModel` in `api.py`, row in `App.tsx` + `frontend/src/decisionStatus.ts` (shown option, recommended = auto, status lines) |
 | emoji, GIF and sticker picker | `frontend/src/picker/`, `picker.py`, `gifs.py`, `picker_store.py`, `stickers.py` |
 | start-up, ports, logs | `scripts/launcher.py` |
 
@@ -562,6 +583,7 @@ Update tests can set `AMADEUS_UPDATE_CHECK_URL` for release JSON (including `fil
   `python -m pytest tests -q` or add `-n 2 --dist worksteal` for parallel
   workers. Use pytest in both modes so standalone tests and shared setup
   in `tests/conftest.py` run too. For one file use `python -m pytest tests/test_x.py -q`.
+- `backend/tests/test_local_inference.py` covers local routing, model capabilities, reasoning and output isolation.
 - `backend/tests/fake_models.py` supplies offline greeting and search
   responses. `backend/tests/installer_modes.py` shares saved-mode checks across the three
   installers. `backend/tests/installer_powershell.py` caches extracted definitions per worker,

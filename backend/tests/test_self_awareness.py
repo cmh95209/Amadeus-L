@@ -1429,6 +1429,8 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         super().setUp()
         chat, store = self.chat, self.memory
         self.conv = store.load_active_conversation()
+        # These tests read the newest prompt and thread: no thought after a reply.
+        self.override(chat.inner_thoughts, "is_on", return_value=False)
         self.now = datetime.now().astimezone()
         self.version, self.commit = "3.4.0", SHA_A
         self.mode, self.local, self.display = "typed", False, "en"

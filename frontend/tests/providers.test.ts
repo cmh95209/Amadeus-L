@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { connectionUnsaved, providerForAddress, probeStatus, shouldAutoProbe } from "../src/providers";
+import { connectionUnsaved, localControls, modelForConnection, providerForAddress, probeStatus, rememberedModel, shouldAutoProbe } from "../src/providers";
 import type { ProviderRow, ProviderTestResult, VertexInfo } from "../src/api";
 
 // Settings -> Connection -> Custom Model: which provider a typed address
@@ -18,6 +18,25 @@ const byId = (id: string): ProviderRow => rows.find((r) => r.id === id)!;
 const vertexSaved: VertexInfo = { configured: true, project: "my-project", region: "global", address: "" };
 const vertexUs: VertexInfo = { configured: true, project: "my-project", region: "us-central1", address: "" };
 const vertexNone: VertexInfo = { configured: false, project: "", region: "global", address: "" };
+
+// Going back to a connection shows the model last used there.
+{
+  const models = { vertex: "google/a", auto: "local", "http://127.0.0.1:8080/v1": "muse" };
+  assert.equal(rememberedModel(models, "vertex", ""), "google/a");
+  assert.equal(rememberedModel(models, "auto", ""), "local");
+  assert.equal(rememberedModel(models, "custom", " HTTP://127.0.0.1:8080/v1/ "), "muse");
+  assert.equal(rememberedModel(models, "custom", "http://127.0.0.1:9000/v1"), "");
+  assert.equal(rememberedModel(models, "custom", "constructor"), "");
+
+  // The connection in use shows the saved model, whatever is remembered for
+  // it: also after its address was edited and put back.
+  const listing = { active: "custom", address: "http://127.0.0.1:8080/v1", remembered_models: models };
+  assert.equal(modelForConnection(listing, "custom", "http://127.0.0.1:8080/v1", "new"), "new");
+  assert.equal(modelForConnection(listing, "custom", " http://127.0.0.1:8080/v1/ ", "new"), "new");
+  assert.equal(modelForConnection(listing, "custom", "http://127.0.0.1:8080/v", "new"), "");
+  assert.equal(modelForConnection(listing, "vertex", "", "new"), "google/a");
+  assert.equal(modelForConnection({ ...listing, active: "vertex" }, "custom", "http://127.0.0.1:8080/v1", "x"), "muse");
+}
 
 // A Test-button answer (the backend's words, as the page would receive it).
 const tested = (over: Partial<ProviderTestResult> = {}): ProviderTestResult => ({
@@ -52,6 +71,14 @@ assert.equal(shouldAutoProbe(byId("vertex"), null), false);
 assert.equal(shouldAutoProbe(byId("openrouter"), vertexNone), true);
 assert.equal(shouldAutoProbe(byId("openai"), vertexNone), false);
 assert.equal(shouldAutoProbe(byId("custom"), vertexNone), false);
+// The saved Custom address needs no key when it is on this computer or network.
+for (const [address, checked] of [
+  ["http://127.0.0.1:8080/v1", true], ["http://localhost:1234/v1", true], ["http://192.168.0.10:8000/v1", true],
+  ["http://172.20.0.2/v1", true], ["http://box.local/v1", true], ["http://[::1]:8080/v1", true],
+  ["http://172.40.0.2/v1", false], ["https://some.other-host.example/v1", false],
+  ["https://10.example.com/v1", false], ["", false], ["127.0", false],
+] as const) assert.equal(shouldAutoProbe(byId("custom"), vertexNone, address), checked, address);
+assert.equal(shouldAutoProbe(byId("openai"), vertexNone, "http://127.0.0.1:8080/v1"), false);
 
 // A check running: whatever anything says, the line says so. A test
 // message on its way: the model it is going to.
@@ -250,4 +277,32 @@ assert.equal(connectionUnsaved(custom), false);
 assert.equal(connectionUnsaved({ ...custom, address: "http://192.168.0.10:8000/v1/" }), false);
 assert.equal(connectionUnsaved({ ...custom, address: "http://192.168.0.11:8000/v1" }), true);
 assert.equal(connectionUnsaved({ ...plain, address: "http://elsewhere/v1" }), false);
+const localProbe = {
+  reachable: true, models: ["example"], loading: false, error: null,
+  local_models: { example: {
+    engine: "basalt" as const, context: 8192, output: null, state: "loaded",
+    media: ["image"], levels: ["low", "medium"], minimum: true,
+  } },
+};
+const controls = localControls(localProbe, "example", false);
+assert.equal(controls.minimum, true);
+assert.equal(controls.unavailable("medium"), false);
+assert.equal(controls.unavailable("high"), true);
+assert.equal(controls.unavailable("off"), false);
+assert.equal(localControls(localProbe, "example", true).model, undefined);
+assert.equal(localControls(localProbe, "different", false).minimum, false);
+assert.equal(localControls({ ...localProbe, reachable: false }, "example", false).model, undefined);
+assert.equal(localControls(null, "example", false).unavailable("high"), false);
+// Details belong to the address they came from, and come back with it.
+const addressed = { ...localProbe, address: "http://127.0.0.1:8080/v1" };
+assert.equal(localControls(addressed, "example", false, "http://127.0.0.1:8080/v1/ ").minimum, true);
+assert.equal(localControls(addressed, "example", false, "http://127.0.0.1:8081/v1").model, undefined);
+assert.equal(localControls(addressed, "example", false).model, undefined);
+// llama.cpp names only the models that always think, for its own address.
+const llama = { reachable: true, models: ["example"], loading: false, error: null,
+  always_think: ["example"], address: "http://127.0.0.1:8080/v1" };
+assert.equal(localControls(llama, "example", false, "http://127.0.0.1:8080/v1").minimum, true);
+assert.equal(localControls(llama, "other", false, "http://127.0.0.1:8080/v1").minimum, false);
+assert.equal(localControls(llama, "example", false, "http://127.0.0.1:8081/v1").minimum, false);
+assert.equal(localControls(llama, "example", true, "http://127.0.0.1:8080/v1").minimum, false);
 console.log("providers.test.ts: ok");

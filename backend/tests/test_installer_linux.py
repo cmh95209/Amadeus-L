@@ -340,10 +340,10 @@ class ScreenTests(SavedModeChecks, _Base):
 
     def test_the_cuda_version_the_driver_reports_decides(self):
         # nvidia-smi's header says which CUDA version the driver can run: a
-        # CUDA 13.4 build runs only when the driver reports 13.4 (2026-11-10:
-        # a driver 58x reported CUDA 13.0 and the 13.4 build crashed it).
-        self.screens(["A", "Y"], vram=32, driver="580.10", cuda="13.4")
-        self.assertEqual(self.settings()["build"], "cuda-13.4")
+        # CUDA 13.5 build runs only when the driver reports 13.5 (2026-11-10:
+        # a driver 58x reported CUDA 13.0 and the 13.5 build crashed it).
+        self.screens(["A", "Y"], vram=32, driver="580.10", cuda="13.5")
+        self.assertEqual(self.settings()["build"], "cuda-13.5")
         self.screens(["A", "Y"], vram=32, driver="581.0", cuda="13.0")
         self.assertEqual(self.settings()["build"], "cuda-12.8")
 
@@ -352,7 +352,7 @@ class ScreenTests(SavedModeChecks, _Base):
         # runs even when the driver's CUDA version is below the build's
         # (CUDA minor-version compatibility, 2026-11-10).
         self.screens(["A", "Y"], vram=32, driver="581.0", cuda="13.0", cc="8.6")
-        self.assertEqual(self.settings()["build"], "cuda-13.4")    # RTX 3060: sm_86 is native in 13.4
+        self.assertEqual(self.settings()["build"], "cuda-13.5")    # RTX 3060: sm_86 is native in 13.5
         self.screens(["A", "Y"], vram=32, driver="581.0", cuda="13.0", cc="7.5")
         self.assertEqual(self.settings()["build"], "cuda-12.8")    # RTX 2060: sm_75 is in neither build's list, 13.0 >= 12.8
 
@@ -555,41 +555,41 @@ class LlamaBuildTests(_FunctionBase):
 
     def cuda_archives(self, **program):
         return {
-            "llama-b11400-bin-ubuntu-cuda-13.4-x64.tar.gz": _tar({
-                "llama-b11400/llama-server": (_server_program(need_lib="libcudart.so.13", **program), 0o755),
-                "llama-b11400/libggml-cuda.so": ("x", 0o755)}),
-            "cudart-llama-b11400-bin-ubuntu-cuda-13.4-x64.tar.gz": _tar({
-                "cudart-llama-b11400-bin-ubuntu-cuda-13.4-x64/libcudart.so.13": ("x", 0o644),
-                "cudart-llama-b11400-bin-ubuntu-cuda-13.4-x64/libcublas.so.13": ("x", 0o644)}),
+            "llama-b13368-bin-ubuntu-cuda-13.5-x64.tar.gz": _tar({
+                "llama-b13368/llama-server": (_server_program(need_lib="libcudart.so.13", **program), 0o755),
+                "llama-b13368/libggml-cuda.so": ("x", 0o755)}),
+            "cudart-llama-b13368-bin-ubuntu-cuda-13.5-x64.tar.gz": _tar({
+                "cudart-llama-b13368-bin-ubuntu-cuda-13.5-x64/libcudart.so.13": ("x", 0o644),
+                "cudart-llama-b13368-bin-ubuntu-cuda-13.5-x64/libcublas.so.13": ("x", 0o644)}),
         }
 
     def vulkan_archive(self, devices="Vulkan0: AMD Radeon (stand-in)"):
-        return {"llama-b11400-bin-ubuntu-vulkan-x64.tar.gz": _tar({
-            "llama-b11400/llama-server": (_server_program(devices=devices), 0o755)})}
+        return {"llama-b13368-bin-ubuntu-vulkan-x64.tar.gz": _tar({
+            "llama-b13368/llama-server": (_server_program(devices=devices), 0o755)})}
 
     def test_nvidia_archives_end_up_in_one_folder(self):
-        setup = self.serve({"cuda-13.4": (580, self.cuda_archives())})
-        out = self.run_bash("if install_llama_build cuda-13.4; then echo \"RESULT=OK $LLAMA_EXE\"; "
+        setup = self.serve({"cuda-13.5": (580, self.cuda_archives())})
+        out = self.run_bash("if install_llama_build cuda-13.5; then echo \"RESULT=OK $LLAMA_EXE\"; "
                             "else echo \"RESULT=ERR $VF_ERROR\"; fi", setup)
         result = self.result(out)
         self.assertTrue(result.startswith("RESULT=OK "), result)
         exe = Path(result.split(" ", 1)[1].replace("/c/", "C:/", 1) if os.name == "nt" else result.split(" ", 1)[1])
-        folder = self.inst / "models" / "llama.cpp" / "b11400-linux-cuda-13.4"
-        self.assertTrue((folder / "llama-b11400" / "libcudart.so.13").is_file())
-        self.assertTrue((folder / "llama-b11400" / "libcublas.so.13").is_file())
-        self.assertFalse((folder / "cudart-llama-b11400-bin-ubuntu-cuda-13.4-x64").exists())
+        folder = self.inst / "models" / "llama.cpp" / "b13368-linux-cuda-13.5"
+        self.assertTrue((folder / "llama-b13368" / "libcudart.so.13").is_file())
+        self.assertTrue((folder / "llama-b13368" / "libcublas.so.13").is_file())
+        self.assertFalse((folder / "cudart-llama-b13368-bin-ubuntu-cuda-13.5-x64").exists())
         self.assertEqual(exe.name, "llama-server")
         self.assertTrue((folder / "install_complete.txt").is_file())
         # The downloads are removed once unpacked; a re-run skips everything.
         self.assertEqual(list((self.inst / "models" / "downloads").glob("*.tar.gz")), [])
-        out = self.run_bash("install_llama_build cuda-13.4 && echo RESULT=OK", setup)
+        out = self.run_bash("install_llama_build cuda-13.5 && echo RESULT=OK", setup)
         self.assertIn("Already have llama.cpp", out.stdout)
 
     def test_missing_libgomp_comes_from_conda_forge(self):
         # 2026-11-08 WSL test: a minimal Ubuntu lacks libgomp.so.1, which
         # every llama.cpp Linux build needs.
-        archives = {"llama-b11400-bin-ubuntu-vulkan-x64.tar.gz": _tar({
-            "llama-b11400/llama-server": (_server_program(devices="Vulkan0: stand-in",
+        archives = {"llama-b13368-bin-ubuntu-vulkan-x64.tar.gz": _tar({
+            "llama-b13368/llama-server": (_server_program(devices="Vulkan0: stand-in",
                                                           need_lib="libgomp.so.1"), 0o755)})}
         fake = self.tmp / "fakebin"
         fake.mkdir()
@@ -608,7 +608,7 @@ class LlamaBuildTests(_FunctionBase):
                             "else echo \"RESULT=ERR $VF_ERROR\"; fi", setup)
         self.assertEqual(self.result(out), "RESULT=OK", out.stdout + out.stderr)
         self.assertIn("adding the helper library llama.cpp needs (libgomp)", out.stdout)
-        self.assertTrue((self.inst / "models" / "llama.cpp" / "b11400-linux-vulkan" / "llama-b11400"
+        self.assertTrue((self.inst / "models" / "llama.cpp" / "b13368-linux-vulkan" / "llama-b13368"
                          / "libgomp.so.1").is_file())
 
     def test_a_build_that_cannot_see_the_card_is_refused(self):
@@ -620,24 +620,24 @@ class LlamaBuildTests(_FunctionBase):
 
     def test_cuda_failure_falls_back_to_vulkan(self):
         archives = self.cuda_archives(devices="(none)")      # e.g. a driver too old for CUDA 13
-        setup = self.serve({"cuda-13.4": (580, archives), "vulkan": (0, self.vulkan_archive())})
-        out = self.run_bash("CHOICE_BUILD=cuda-13.4\n"
+        setup = self.serve({"cuda-13.5": (580, archives), "vulkan": (0, self.vulkan_archive())})
+        out = self.run_bash("CHOICE_BUILD=cuda-13.5\n"
                             "if install_llama_with_fallback; then echo \"RESULT=OK $CHOICE_BUILD\"; "
                             "else echo \"RESULT=ERR $VF_ERROR\"; fi", setup)
         self.assertEqual(self.result(out), "RESULT=OK vulkan", out.stdout)
         self.assertIn("Trying llama.cpp's Vulkan build instead", out.stdout)
 
     def test_program_that_will_not_start_is_reported(self):
-        archives = {"llama-b11400-bin-ubuntu-vulkan-x64.tar.gz": _tar({
-            "llama-b11400/llama-server": (_server_program(version_exit=1), 0o755)})}
+        archives = {"llama-b13368-bin-ubuntu-vulkan-x64.tar.gz": _tar({
+            "llama-b13368/llama-server": (_server_program(version_exit=1), 0o755)})}
         setup = self.serve({"vulkan": (0, archives)})
         out = self.run_bash("CHOICE_BUILD=vulkan\nif install_llama_with_fallback; then echo RESULT=OK; "
                             "else echo \"RESULT=ERR $VF_ERROR\"; fi", setup)
         self.assertIn("would not start on this PC", self.result(out))
 
     def test_unsafe_archive_is_refused(self):
-        archives = {"llama-b11400-bin-ubuntu-vulkan-x64.tar.gz": _tar({
-            "llama-b11400/llama-server": (_server_program(), 0o755),
+        archives = {"llama-b13368-bin-ubuntu-vulkan-x64.tar.gz": _tar({
+            "llama-b13368/llama-server": (_server_program(), 0o755),
             "../outside.txt": ("x", 0o644)})}
         setup = self.serve({"vulkan": (0, archives)})
         out = self.run_bash("if install_llama_build vulkan; then echo RESULT=OK; "
@@ -646,8 +646,8 @@ class LlamaBuildTests(_FunctionBase):
         self.assertFalse((self.inst / "models" / "outside.txt").exists())
 
     def test_background_list_has_both_nvidia_archives(self):
-        setup = self.serve({"cuda-13.4": (580, self.cuda_archives())})
-        out = self.run_bash("CHOICE_MODE=custom; CHOICE_MODEL=''; CH_OFFERED=1; CH_BUILD=cuda-13.4\n"
+        setup = self.serve({"cuda-13.5": (580, self.cuda_archives())})
+        out = self.run_bash("CHOICE_MODE=custom; CHOICE_MODEL=''; CH_OFFERED=1; CH_BUILD=cuda-13.5\n"
                             "local_llm_files | sed 's/^/FILE=/'", setup)
         files = [l for l in out.stdout.splitlines() if l.startswith("FILE=")]
         self.assertEqual(len(files), 2, out.stdout + out.stderr)
@@ -676,9 +676,9 @@ class PickBuildTests(_FunctionBase):
         # pick_build vendor driver cuda: a build is used only when the driver
         # runs its CUDA version (nvidia-smi's header line).
         out = self.run_bash("printf 'C=581/13.0=%s\\n' \"$(pick_build nvidia 581.0 13.0)\"; "
-                            "printf 'C=580/13.4=%s\\n' \"$(pick_build nvidia 580.10 13.4)\"; "
-                            "printf 'C=576/13.4=%s\\n' \"$(pick_build nvidia 576.02 13.4)\"; "
-                            "printf 'C=516/13.4=%s\\n' \"$(pick_build nvidia 516.94 13.4)\"; "
+                            "printf 'C=580/13.5=%s\\n' \"$(pick_build nvidia 580.10 13.5)\"; "
+                            "printf 'C=576/13.5=%s\\n' \"$(pick_build nvidia 576.02 13.5)\"; "
+                            "printf 'C=516/13.5=%s\\n' \"$(pick_build nvidia 516.94 13.5)\"; "
                             "printf 'C=garbage=%s\\n' \"$(pick_build nvidia 581.0 not-a-version)\"")
         got = dict(l[2:].rsplit("=", 1) for l in out.stdout.splitlines() if l.startswith("C="))
         tiers = _load_tiers()
@@ -686,9 +686,9 @@ class PickBuildTests(_FunctionBase):
         builds = table["linux"]["builds"]
         self.assertEqual(got["581/13.0"], tiers.pick_build(table, "nvidia", "581.0", builds, "13.0"))
         self.assertEqual(got["581/13.0"], "cuda-12.8")
-        self.assertEqual(got["580/13.4"], "cuda-13.4")
-        self.assertEqual(got["576/13.4"], "cuda-12.8")
-        self.assertEqual(got["516/13.4"], "vulkan")
+        self.assertEqual(got["580/13.5"], "cuda-13.5")
+        self.assertEqual(got["576/13.5"], "cuda-12.8")
+        self.assertEqual(got["516/13.5"], "vulkan")
         # An unreadable/garbled CUDA version falls back to the driver-number
         # rule (no 13.x build), exactly like a missing one.
         self.assertEqual(got["garbage"], tiers.pick_build(table, "nvidia", "581.0", builds, "not-a-version"))
@@ -707,9 +707,9 @@ class PickBuildTests(_FunctionBase):
         table = tiers.load_table()
         builds = table["linux"]["builds"]
         self.assertEqual(got["610/13.3/12.0"], tiers.pick_build(table, "nvidia", "610.88", builds, "13.3", "12.0"))
-        self.assertEqual(got["610/13.3/12.0"], "cuda-13.4")    # RTX 5090: sm_120 native in both CUDA builds
+        self.assertEqual(got["610/13.3/12.0"], "cuda-13.5")    # RTX 5090: sm_120 native in both CUDA builds
         self.assertEqual(got["581/13.0/8.6"], tiers.pick_build(table, "nvidia", "581.0", builds, "13.0", "8.6"))
-        self.assertEqual(got["581/13.0/8.6"], "cuda-13.4")     # RTX 3060: sm_86 native in 13.4
+        self.assertEqual(got["581/13.0/8.6"], "cuda-13.5")     # RTX 3060: sm_86 native in 13.5
         self.assertEqual(got["581/13.0/7.5"], tiers.pick_build(table, "nvidia", "581.0", builds, "13.0", "7.5"))
         self.assertEqual(got["581/13.0/7.5"], "cuda-12.8")     # RTX 2060: sm_75 in neither build's list
         self.assertEqual(got["610/13.3/"], "cuda-12.8")        # a generation we cannot read is never "native"

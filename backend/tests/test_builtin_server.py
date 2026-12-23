@@ -265,6 +265,21 @@ class LoadTests(_ServerBase):
         self.assertIn("logs folder", st["error"])
         self.assertIsNone(self.s._proc)
 
+    def test_a_load_that_fails_before_starting_tells_the_judge(self):
+        """load() unloads first (a card judge pauses); a load that fails
+        before its server starts tells the judge "failed" so it resumes."""
+        self.use_fake()
+        events = []
+        with patch.object(self.s, "_tell_decision_model", events.append):
+            with patch.object(self.s, "_port_taken", side_effect=lambda port, wait_s=3.0: True):
+                self.s.load()
+            self.assertEqual(events, ["unloaded", "failed"])
+            events.clear()
+            with patch.object(self.s.subprocess, "Popen", side_effect=OSError("no")):
+                st = self.s.load()
+            self.assertEqual(st["state"], "failed")
+            self.assertEqual(events, ["unloaded", "failed"])
+
     def test_no_load_when_off_or_missing(self):
         _write(self.cfg_path, _config(self.tmp, mode="custom", port=self.port))
         with self.assertRaises(LookupError):

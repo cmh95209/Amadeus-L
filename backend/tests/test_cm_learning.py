@@ -156,7 +156,7 @@ def test_live_client_and_rotated_credential_reach_the_extractor(db):
     settings = iter((startup, active, rotated, later))
     clients = {startup: db.llm, active: rejected, rotated: fresh, later: switched}
     scope = sidecar_functions(
-        ("get_llm", "_is_auth_rejection", "_extract_with_current_llm"),
+        ("get_llm", "_is_auth_rejection", "_says_model_missing", "_extract_with", "_extract_with_current_llm"),
         _llm=None, _llm_sig=None, _read_app_llm=lambda: next(settings),
         _learning_provider=lambda: next(settings),
         _is_local_host=lambda _server: False, LLMConfig=SimpleNamespace,
@@ -195,7 +195,7 @@ def test_auth_rejection_with_unchanged_credentials_uses_backoff(db):
     client = FakeLLM(AuthRejected())
     settings = ("https://example.invalid/v1", "test-model", "test-credential")
     scope = sidecar_functions(
-        ("_is_auth_rejection", "_extract_with_current_llm"),
+        ("_is_auth_rejection", "_says_model_missing", "_extract_with", "_extract_with_current_llm"),
         _learning_provider=lambda: settings, _is_local_host=lambda _server: False,
         get_llm=lambda _settings: client,
     )
@@ -724,3 +724,29 @@ def test_run_context_serves_profile_on_new_tab_and_returns_query_vector(cm, tmp_
         assert "October 9" not in json.dumps(post_resp["meta"])
     finally:
         store.close()
+
+
+def test_sidecar_unload_waits_for_queued_saves(tmp_path):
+    import os
+    import threading
+    from types import SimpleNamespace
+    server = SimpleNamespace(should_exit=False)
+    state = {"ready": False, "status": "loading"}
+    queue = ["pending"]
+    signal = tmp_path / f"memory.stop.{os.getpid()}"
+    signal.touch()
+
+    def drained(_):
+        assert not server.should_exit
+        queue.clear()
+        state.update(ready=True, status="ready")
+
+    scope = sidecar_functions(("watch_unload",), os=os, time=SimpleNamespace(sleep=drained),
+                              _engine_state=state, _queue_lock=threading.Lock(), _pending_saves=queue)
+    scope["watch_unload"](server, tmp_path)
+    assert server.should_exit and not queue
+    server.should_exit = False
+    queue.append("pending")
+    state.update(ready=False, status="failed")
+    scope["watch_unload"](server, tmp_path)
+    assert not server.should_exit and queue

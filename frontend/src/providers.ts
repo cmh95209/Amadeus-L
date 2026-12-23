@@ -1,5 +1,6 @@
 import type {
   ProviderProbe,
+  ReasoningLevel,
   ProviderRow,
   ProviderTestResult,
   VertexInfo,
@@ -8,6 +9,35 @@ import type {
 // Settings -> Connection -> Custom Model: pure helpers around the provider
 // table (no React, no fetch) - which row a typed address belongs to, which
 // rows Settings may check on its own, and the status line's plain words.
+
+/** A draft server, the built-in model and an independently routed helper
+ * must not inherit another model's controls or overwrite its saved level. */
+export function localControls(
+  probe: ProviderProbe | null, name: string, builtin: boolean, address = "",
+) {
+  const model = !builtin && probe?.reachable && probe.models.includes(name)
+    && bareAddress(probe.address ?? "") === bareAddress(address)
+    ? probe.local_models?.[name] : undefined;
+  return {
+    model,
+    minimum: model?.minimum === true || (!builtin && probe?.reachable === true
+      && bareAddress(probe.address ?? "") === bareAddress(address)
+      && probe.always_think?.includes(name) === true),
+    unavailable: (level: ReasoningLevel) =>
+      !!model?.levels.length && level !== "off" && !model.levels.includes(level),
+  };
+}
+
+const bareAddress = (address: string) => address.trim().replace(/\/+$/, "");
+
+/** An address on this computer or the home network (llm.py _is_local_host). */
+function isLocalAddress(address: string): boolean {
+  let host = "";
+  try { host = new URL(address.trim()).hostname.toLowerCase(); } catch { return false; }
+  return host === "localhost" || host === "[::1]" || host.endsWith(".local")
+    || /^(127|10)(\.\d+){3}$/.test(host) || /^192\.168(\.\d+){2}$/.test(host)
+    || /^172\.(1[6-9]|2\d|3[01])(\.\d+){2}$/.test(host);
+}
 
 /** Which provider a server address belongs to: blank = "auto"; a table
  * address (case and trailing slash ignored) = that row's id; Google
@@ -23,11 +53,31 @@ export function providerForAddress(rows: ProviderRow[], address: string): string
   return "custom";
 }
 
+/** The model last used on this row's connection ("" = none yet). */
+export function rememberedModel(models: Record<string, string>, id: string, address: string): string {
+  const name = id === "vertex" || id === "auto"
+    ? id : address.trim().toLowerCase().replace(/\/+$/, "");
+  return (Object.prototype.hasOwnProperty.call(models, name) && models[name]) || "";
+}
+
+/** The model the Model box starts with on a row: the saved one on the
+ * connection in use, else the one last used there. */
+export function modelForConnection(
+  listing: { active: string; address: string; remembered_models: Record<string, string> },
+  id: string, address: string, savedModel: string,
+): string {
+  const inUse = id === listing.active
+    && (id !== "custom" || bareAddress(address).toLowerCase() === bareAddress(listing.address).toLowerCase());
+  return inUse ? savedModel : rememberedModel(listing.remembered_models, id, address);
+}
+
 /** Whether Settings may check this row on its own: local servers answer
  * without a key; a Vertex pass is checked by signing in (only when one is
- * saved); a cloud or custom provider is checked once its key is saved. */
-export function shouldAutoProbe(row: ProviderRow, vertex: VertexInfo | null): boolean {
+ * saved); a cloud or custom provider is checked once its key is saved.
+ * `savedAddress`: the Custom address in use. A local one needs no key. */
+export function shouldAutoProbe(row: ProviderRow, vertex: VertexInfo | null, savedAddress = ""): boolean {
   if (row.kind === "local") return true;
+  if (row.kind === "custom" && isLocalAddress(savedAddress)) return true;
   if (row.kind === "vertex") return vertex?.configured === true;
   return row.has_key === true;
 }

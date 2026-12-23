@@ -56,6 +56,24 @@ def _isolate_self_awareness(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _connection_choices_in_temp(monkeypatch, tmp_path):
+    """Remembered setups and the helper choice never touch the real data folder."""
+    import connection_memory
+    import helper_llm
+
+    root = Path(__file__).resolve().parents[2]
+    live = {root / "backend" / "data", root / "data"}
+    for module in (connection_memory, helper_llm):
+        def test_path(real=module.setting_path):
+            path = Path(real())
+            return str(tmp_path / path.name if path.parent.resolve() in live else path)
+        monkeypatch.setattr(module, "setting_path", test_path)
+    helper_llm._missing.clear()
+    yield
+    helper_llm._missing.clear()
+
+
+@pytest.fixture(autouse=True)
 def _prompt_reuse_off(monkeypatch):
     monkeypatch.setattr(prompt_reuse, "ENABLED", False)
     prompt_reuse.forget()
@@ -104,3 +122,13 @@ def _token_ratios_in_temp(monkeypatch, tmp_path):
     token_calibration.forget()
     yield
     token_calibration.forget()
+
+
+@pytest.fixture(autouse=True)
+def _no_thoughts_collection_left():
+    """A test that calls her reply builder directly leaves its thoughts
+    collection running in this thread; it must not leak into the next test
+    (ChatGPT asks for a reasoning summary only while one runs)."""
+    import thoughts
+    yield
+    thoughts.end()

@@ -1433,6 +1433,7 @@
   "Helper model name": "ヘルパーモデル名",
   "Uses the same account or API key as your main model.": "メインモデルと同じアカウントまたは API キーを使います。",
   "Type a model name or connect your main provider first": "モデル名を入力するか、先にメインのプロバイダーへ接続してください",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "このサーバーには現在ヘルパーモデルがないため、バックグラウンド作業はメインモデルが行います。",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "この PC 上の内蔵ローカルモデルでバックグラウンド処理を実行します（クラウド課金なし、稼働中は追加の RAM/VRAM を使用します）。",
   "Helper server address": "ヘルパーサーバーのアドレス",
   "OpenAI-compatible server URL (local or cloud).": "OpenAI 互換サーバーの URL（ローカルまたはクラウド）。",

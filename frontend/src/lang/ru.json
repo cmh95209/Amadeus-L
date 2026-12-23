@@ -1433,6 +1433,7 @@
   "Helper model name": "Имя вспомогательной модели",
   "Uses the same account or API key as your main model.": "Использует ту же учётную запись или API-ключ, что и основная модель.",
   "Type a model name or connect your main provider first": "Введите имя модели или сначала подключите основного провайдера",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "На этом сервере сейчас нет вспомогательной модели, поэтому фоновые задачи выполняет основная модель.",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "Запускает встроенную локальную модель на этом ПК для фоновых задач (без облачных расходов; использует дополнительную RAM/VRAM во время работы).",
   "Helper server address": "Адрес вспомогательного сервера",
   "OpenAI-compatible server URL (local or cloud).": "URL OpenAI-совместимого сервера (локального или облачного).",

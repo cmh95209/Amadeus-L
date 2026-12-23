@@ -51,6 +51,24 @@ export function providerForAddress(rows: ProviderRow[], address: string): string
   return "custom";
 }
 
+/** The model last used on this row's connection ("" = none yet). */
+export function rememberedModel(models: Record<string, string>, id: string, address: string): string {
+  const name = id === "vertex" || id === "auto"
+    ? id : address.trim().toLowerCase().replace(/\/+$/, "");
+  return (Object.prototype.hasOwnProperty.call(models, name) && models[name]) || "";
+}
+
+/** The model the Model box starts with on a row: the saved one on the
+ * connection in use, else the one last used there. */
+export function modelForConnection(
+  listing: { active: string; address: string; remembered_models: Record<string, string> },
+  id: string, address: string, savedModel: string,
+): string {
+  const inUse = id === listing.active
+    && (id !== "custom" || bareAddress(address).toLowerCase() === bareAddress(listing.address).toLowerCase());
+  return inUse ? savedModel : rememberedModel(listing.remembered_models, id, address);
+}
+
 /** Whether Settings may check this row on its own: local servers answer
  * without a key; a Vertex pass is checked by signing in (only when one is
  * saved); a cloud or custom provider is checked once its key is saved.

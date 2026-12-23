@@ -2,6 +2,7 @@ import memory as store
 import builtin_llm
 import chatgpt_llm
 import providers
+import connection_memory
 import context_window
 import local_reasoning
 import helper_budget
@@ -69,6 +70,7 @@ def setLLMModel(new_model: str):
     global LLM_Model
     LLM_Model = new_model.strip()
     store.save_llm_model(LLM_Model)
+    connection_memory.note_model(LLM_Model)
     reset_llm()  # IMPORTANT: recreate ChatOpenAI with the new model
     print("[Amadeus] Model changed to " + LLM_Model)
 
@@ -3033,7 +3035,9 @@ def _ensure_english(pack: "AmadeusPack", llm) -> "AmadeusPack":
         return AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS,
                            assistant_reply_ENG=eng or (pack.assistant_reply_JPS or ""))
     try:
-        new_eng = _repair_translation(llm, pack.assistant_reply_JPS or eng, japanese=False)
+        with reply_jobs.reserve(TRANSLATION_SAVE_S):
+            reply_jobs.remaining()
+            new_eng = _repair_translation(llm, pack.assistant_reply_JPS or eng, japanese=False)
         if _display_line_ok(new_eng, pack.assistant_reply_JPS or "") and not _META_TRANSLATION.search(new_eng):
             print("[Amadeus] ENG was not English - repaired with a translation pass")
             return AmadeusPack(assistant_reply_JPS=pack.assistant_reply_JPS, assistant_reply_ENG=new_eng)
@@ -3538,8 +3542,7 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
         configured, default = builtin_llm.total_budget_info()
     else:
         configured = store.load_context_budget()
-        default = (context_window.DEFAULT_TOTAL_CAP_LOCAL if _is_local(core)
-                   else context_window.DEFAULT_TOTAL_CAP_CLOUD)
+        default = context_window.automatic_cap(limits, local=_is_local(core))
     allowance = context_window.reply_allowance(core, options)
     choose_cap = getattr(_llm_module, "usable_prompt_cap", lambda value, default, *_: value or default)
     ceiling = context_window.input_ceiling(
@@ -3934,8 +3937,7 @@ def _plain_display_pack(jps, context_lines, *, keep_japanese=False):
         return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=japanese)
     reply_jobs.report("writing_english")
     try:
-        reply_jobs.remaining()
-        display = _translate_reply_en(_translation_llm(), japanese, context_lines)
+        display = _translate_in_time(japanese, context_lines)
         reply_jobs.remaining()
         if not _display_line_ok(display, japanese) or _degenerate_field(display):
             raise ValueError("No usable translation")
@@ -3947,9 +3949,10 @@ def _plain_display_pack(jps, context_lines, *, keep_japanese=False):
             raise
         print("[Amadeus] Touch translation timed out")
     except Exception as exc:
+        print("[Amadeus] Display translation failed:", type(exc).__name__)
         if not keep_japanese:
-            raise
-        print("[Amadeus] Touch translation failed:", type(exc).__name__)
+            # Her line is finished: show it ("Translate again") rather than lose it.
+            return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=japanese)
     return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG="")
 
 
@@ -3971,10 +3974,8 @@ def _two_step_pack(client, messages, message_context, label) -> "AmadeusPack":
         return _honest_plain_failure_pack("no usable text")
     en = ""
     try:
-        reply_jobs.remaining()
         reply_jobs.report("writing_english")
-        en = _translate_reply_en(_translation_llm(), jps,
-                                 _voice_first_context_lines(message_context))
+        en = _translate_in_time(jps, _voice_first_context_lines(message_context))
     except (reply_jobs.Cancelled, reply_jobs.Deadline):
         raise
     except Exception as exc:
@@ -7505,7 +7506,7 @@ def _attach_line(conv, ctx, event_line, instruction, *, device=None):
             jps = _plain_jps(client, messages)
         en = ""
         try:
-            en = _translate_reply_en(_translation_llm(), jps, _voice_first_context_lines(ctx))
+            en = _translate_with_fallback(jps, _voice_first_context_lines(ctx))
         except (reply_jobs.Cancelled, reply_jobs.Deadline):
             raise
         except Exception as exc:
@@ -8426,6 +8427,40 @@ TRANSLATE_RETRY_WAIT_S = 30.0        # when the provider gives no Retry-After
 TRANSLATE_RETRY_MAX_WAIT_S = 60.0
 
 
+TRANSLATION_SAVE_S = 15.0            # kept free to save her line when translating takes too long
+
+
+def _translate_in_time(jps: str, context_lines) -> str:
+    """_translate_with_fallback(), or "" when it would use up the reply's time:
+    her finished line is saved without a translation instead of being lost."""
+    try:
+        with reply_jobs.reserve(TRANSLATION_SAVE_S):
+            reply_jobs.remaining()
+            return _translate_with_fallback(jps, context_lines)
+    except TimeoutError:         # the reply's own limit, or the model server's
+        reply_jobs.remaining()   # raises again when no time is left at all
+        print("[Amadeus] No time left to translate - keeping her Japanese line.")
+        return ""
+
+
+def _translate_with_fallback(jps: str, context_lines) -> str:
+    """The display line from the translation model. When that is a helper and
+    it fails, the main model writes it."""
+    helper = helper_llm.effective_mode() != "same"
+    try:
+        return _translate_reply_en(_translation_llm(), jps, context_lines)
+    except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
+        raise
+    except Exception as exc:
+        # A helper that just turned out to be missing no longer counts as one.
+        if not helper:
+            raise
+        print("[Amadeus] Helper translation failed, using the main model:", type(exc).__name__)
+        reply_jobs.remaining()
+        return _translate_reply_en(
+            get_llm(API_KEY, LLM_Model, reasoning=_reasoning_level("translations")), jps, context_lines)
+
+
 def _translate_retry_wait(exc) -> float:
     try:
         headers = getattr(getattr(exc, "response", None), "headers", None)
@@ -8453,6 +8488,7 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
     started = timing.now()
     timing.start_reports()
     en = ""
+    helper = helper_llm.effective_mode() != "same"
     try:
         # Voice on the processor + voice started early: let her finish first.
         turn._wait_for_voice()
@@ -8463,7 +8499,7 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
         except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
             raise
         except Exception as exc:
-            if helper_llm.effective_mode() != "same":
+            if helper:
                 # Configured helper failed at invocation (e.g. offline custom server):
                 # fall back cleanly to the main reply model so the user gets their translation.
                 try:
@@ -8512,7 +8548,7 @@ def retranslate_message(message_id: int) -> str:
     if not jps:
         raise ValueError("This reply has no Japanese line to translate")
     context_lines = _voice_first_context_lines(store.translation_context(message_id))
-    en = _translate_reply_en(_translation_llm(), jps, context_lines)
+    en = _translate_with_fallback(jps, context_lines)
     if not en:
         raise ValueError("The model returned an unusable translation")
     store.update_message_content(message_id, en)

@@ -14,11 +14,21 @@ Modes (persisted in git-ignored `backend/data/helper_llm.json`):
   * "custom_server"  - a separate OpenAI-compatible server URL + optional API key + model.
 
 Hidden and inactive when the main brain itself is in Built-in mode.
+
+The choice belongs to the connection it was made on (connection_memory.py):
+"by_connection" keeps the user's own choice for each, and "connection" says
+which one the top-level choice was made on. On a connection without a choice,
+a helper that does not depend on the provider ("builtin", "custom_server")
+stays, and "provider_model" means "same". A provider helper the server does
+not have is replaced by the main model until it is back; the saved choice is
+kept. The memory sidecar mirrors these rules (_read_helper_llm).
 """
 from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 from urllib.parse import urlsplit
 
 # =============================================================================
@@ -28,6 +38,11 @@ from urllib.parse import urlsplit
 FILE_NAME = "helper_llm.json"
 MODES = ("same", "provider_model", "builtin", "custom_server")
 DEFAULT_MODE = "same"
+# Helpers that do not run on the main provider stay when it is switched.
+INDEPENDENT_MODES = ("builtin", "custom_server")
+# How long the main model stands in before a missing helper is tried again.
+MISSING_RECHECK_S = 600
+MISSING_RECHECK_LOCAL_S = 60   # the user may load it at any moment, and asking is free
 
 HELPER_JOBS = frozenset({
     "trust_feelings",
@@ -74,6 +89,10 @@ INTERACTIVE_JOBS = frozenset({
 # =============================================================================
 
 
+_lock = threading.RLock()
+_missing = {}   # {(server, model): when to try it again}
+
+
 class HelperUnavailable(RuntimeError):
     """Configured background helper is offline / not loaded (do not bill main)."""
 
@@ -97,16 +116,35 @@ def builtin_available() -> bool:
         return False
 
 
-def load_raw() -> dict:
-    """Read raw persisted settings (includes api_key - never send raw to UI)."""
-    default = {"mode": DEFAULT_MODE, "model": "", "server_url": "", "api_key": ""}
+def _connection() -> str:
+    import connection_memory
+    return connection_memory.current()
+
+
+def _read_file() -> dict:
     try:
         with open(setting_path(), encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError, TypeError):
-        return dict(default)
-    if not isinstance(raw, dict):
-        return dict(default)
+        return {}
+    return raw if isinstance(raw, dict) else {}
+
+
+def _write_file(data: dict) -> None:
+    path = setting_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+    os.replace(tmp, path)
+
+
+def _saved_choices(data: dict) -> dict:
+    saved = data.get("by_connection")
+    return {k: v for k, v in saved.items() if isinstance(v, dict)} if isinstance(saved, dict) else {}
+
+
+def _choice(raw: dict) -> dict:
     mode = str(raw.get("mode") or DEFAULT_MODE).strip().lower()
     if mode not in MODES:
         mode = DEFAULT_MODE
@@ -116,6 +154,125 @@ def load_raw() -> dict:
         "server_url": str(raw.get("server_url") or "").strip(),
         "api_key": str(raw.get("api_key") or "").strip(),
     }
+
+
+def load_raw() -> dict:
+    """The choice for the connection in use (includes api_key - never send raw to UI)."""
+    data = _read_file()
+    top = _choice(data)
+    if not data:
+        return top
+    connection = _connection()
+    own = _saved_choices(data).get(connection)
+    if own is not None:
+        return _choice(own)
+    # A file from before connections were remembered belongs to the one in use.
+    if data.get("connection") in (None, "", connection) or top["mode"] in INDEPENDENT_MODES:
+        return top
+    return {**top, "mode": DEFAULT_MODE, "model": ""}
+
+
+def before_switch() -> bool:
+    """Call before the connection changes: the helper used here is noted, also
+    an untouched "Same as main" or an older file's choice, but not one that
+    was only inherited. Returns whether the helper was Built-in, for
+    after_switch()."""
+    try:
+        with _lock:
+            data = _read_file()
+            connection, saved = _connection(), _saved_choices(data)
+            if connection not in saved and not data.get("inherited"):
+                _write_file({**data, "connection": connection,
+                             "by_connection": {**saved, connection: load_raw()}})
+        return uses_builtin()
+    except Exception as exc:
+        print(f"[Amadeus] Helper choice was not remembered: {exc!r}")
+        return False
+
+
+def after_switch(was_builtin: bool) -> None:
+    """The new connection's helper goes into use: start or stop the Built-in
+    server when only one side of the switch uses it as the helper."""
+    import builtin_llm
+    import builtin_server
+    _missing.clear()
+    try:
+        with _lock:
+            data = _read_file()
+            if data:
+                # An inherited helper goes on from here, but is not a choice made here.
+                raw, connection = load_raw(), _connection()
+                _write_file({**data, **raw, "connection": connection,
+                             "inherited": connection not in _saved_choices(data)
+                             and raw["mode"] in INDEPENDENT_MODES})
+        if builtin_llm.active() or uses_builtin() == was_builtin:
+            return
+        if was_builtin:
+            builtin_server.unload()
+        elif builtin_server.status().get("state") not in ("loading", "loaded"):
+            builtin_server.load(allow_helper=True)
+    except Exception as exc:
+        print(f"[Amadeus] Helper for this connection could not be started: {exc!r}")
+
+
+# ---------- a provider helper the server does not have -------------------------
+
+def _provider_target(raw: dict, *, find: bool = False):
+    """(server, model) of a helper on the main provider, else None. ChatGPT
+    lists its own models and is not checked here. The server is the one really
+    in use: with auto-detect it is unknown until a request (or `find`, which
+    may probe the local ports) has looked for it."""
+    import builtin_llm
+    import chatgpt_llm
+    import llm
+    if (raw["mode"] != "provider_model" or not raw["model"]
+            or builtin_llm.active() or chatgpt_llm.active()):
+        return None
+    look = getattr(llm, "_server_url" if find else "server_in_use", None)
+    server = (look() if callable(look) else _main_configured_url(llm)).rstrip("/")
+    return (server, _normalize_vertex_model(server, raw["model"])) if server else None
+
+
+def _is_local(server: str) -> bool:
+    import llm
+    check = getattr(llm, "_is_local_host", None)
+    return callable(check) and bool(check(server))
+
+
+def is_missing(raw: dict = None, *, wait: bool = False) -> bool:
+    """True while the main model stands in for a helper its server does not
+    have. `wait` lets a local engine answer first (Basalt says so itself)."""
+    target = _provider_target(load_raw() if raw is None else raw, find=wait)
+    if target is None:
+        return False
+    if _missing.get(target, 0) > time.monotonic():
+        return True
+    import context_window
+    import memory as store
+    server, model = target
+    if not _is_local(server):
+        return False
+    props = context_window.local_server_properties(
+        server, model, wait=wait, api_key=store.load_api_key() or None)
+    return bool((props or {}).get("model_missing"))
+
+
+def note_failure(server: str, model: str, exc: BaseException) -> None:
+    """A call to `model` failed: when that is the provider helper and the
+    server says it has no such model, the main model takes over."""
+    import llm
+    import memory as store
+    try:
+        target = _provider_target(load_raw())
+        if target != (str(server or "").rstrip("/"), model) or not llm.says_model_missing(exc):
+            return
+        if model == store.load_llm_model():
+            return   # the main model itself is gone: nothing to fall back to
+        _missing[target] = time.monotonic() + (
+            MISSING_RECHECK_LOCAL_S if _is_local(target[0]) else MISSING_RECHECK_S)
+        print("[Amadeus] Helper model is not on this server - using the main model for now.")
+    except Exception as error:
+        print(f"[Amadeus] Helper check failed: {error!r}")
 
 
 def load_public() -> dict:
@@ -130,15 +287,18 @@ def load_public() -> dict:
         "modes": list(MODES),
         "builtin_available": builtin_available(),
         "active_for_main": not builtin_llm.active(),
+        "missing": is_missing(raw, wait=True),
     }
 
 
 def effective_mode() -> str:
-    """Active helper mode; always 'same' while main brain is Built-in."""
+    """Active helper mode; always 'same' while main brain is Built-in or
+    stands in for a missing provider helper."""
     import builtin_llm
     if builtin_llm.active():
         return "same"
-    return load_raw()["mode"]
+    raw = load_raw()
+    return "same" if is_missing(raw) else raw["mode"]
 
 
 def uses_builtin() -> bool:
@@ -246,18 +406,24 @@ def save(*, mode=None, model=None, server_url=None, api_key=None, clear_key: boo
         if new_url and not new_url.lower().startswith(("http://", "https://")):
             raise ValueError("Helper server address must start with http:// or https://")
 
-    path = setting_path()
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
     payload = {
         "mode": new_mode,
         "model": new_model,
         "server_url": new_url,
         "api_key": new_key,
     }
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(payload, f, indent=2)
-    os.replace(tmp, path)
+    with _lock:
+        data = _read_file()
+        connection = _connection()
+        saved = _saved_choices(data)
+        if clear_key or api_key is not None:
+            # A replaced or cleared key must not come back with another connection.
+            for row in saved.values():
+                if str(row.get("server_url") or "").rstrip("/") == new_url:
+                    row["api_key"] = new_key
+        saved[connection] = payload
+        _write_file({**payload, "connection": connection, "by_connection": saved})
+    _missing.clear()
 
     # Sync Built-in server ownership when main brain is NOT Built-in.
     if not builtin_llm.active():
@@ -317,6 +483,7 @@ def client_for_job(
 
     - Background jobs raise HelperUnavailable if a configured helper is offline
       (never silently billing the expensive main model).
+    - A provider helper the server does not have is replaced by the main model.
     - Interactive helper jobs (web_triage, web_reader, caption, translation, ...)
       fall back cleanly to the main model if the helper is unavailable or lacks vision.
     """
@@ -349,6 +516,8 @@ def client_for_job(
                 timeout=single_call_timeout or chatgpt_llm.REPLY_TIMEOUT,
                 single_call=single_call_timeout is not None,
             )
+        if is_missing(raw, wait=True):
+            return main_client()
         base_url = _main_configured_url(llm)
         norm_model = _normalize_vertex_model(base_url, target_model)
         return llm.get_llm(

@@ -1433,6 +1433,7 @@
   "Helper model name": "உதவி மாதிரிப் பெயர்",
   "Uses the same account or API key as your main model.": "உங்கள் முதன்மை மாதிரியின் அதே கணக்கு அல்லது API விசையைப் பயன்படுத்துகிறது.",
   "Type a model name or connect your main provider first": "மாதிரிப் பெயரை உள்ளிடவும் அல்லது முதலில் முதன்மை வழங்குநரை இணைக்கவும்",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "இந்த சேவையகத்தில் இப்போது உதவி மாடல் இல்லை, எனவே உங்கள் முதன்மை மாடல் பின்னணிப் பணிகளைச் செய்கிறது.",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "பின்னணிப் பணிகளுக்காக இந்தக் கணினியில் உள்ள உள்ளூர் மாதிரியை இயக்கும் (கிளவுட் கட்டணம் இல்லை; இயங்கும்போது கூடுதல் RAM/VRAM பயன்படுத்தும்).",
   "Helper server address": "உதவி சேவையக முகவரி",
   "OpenAI-compatible server URL (local or cloud).": "OpenAI-இணக்கமான சேவையக URL (உள்ளூர் அல்லது கிளவுட்).",

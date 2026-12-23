@@ -238,7 +238,7 @@ import type {
   ReasoningLevel,
 } from "./api";
 import { localControls } from "./providers";
-import { connectionUnsaved, probeStatus, providerForAddress, shouldAutoProbe } from "./providers";
+import { connectionUnsaved, modelForConnection, probeStatus, providerForAddress, shouldAutoProbe } from "./providers";
 
 // Settings -> Connection: the key box's show/hide eye (inline, two states:
 // the open eye = the key is visible, the slashed one = it is hidden).
@@ -1995,22 +1995,22 @@ export default function App() {
     }
     setProviderTest(null);
     setTestModel("");
-    // The Model box belongs to the provider in use: another row starts
-    // empty (2026-11-14 new-user test: a local model name rode along into
-    // Google Vertex as "google/my-local-model", and a failed wake-up then
+    // The Model box belongs to the provider in use: another row shows the
+    // model last used there, or starts empty (2026-11-14 new-user test: a
+    // local model name rode along into Google Vertex as "google/my-local-model", and a failed wake-up then
     // ended the first-launch setup with a model Vertex does not have);
     // going back to the provider in use shows its saved model again.
-    setModelName(id === listing.active ? savedModel : "");
     const nextAddress = address !== undefined
       ? address
       : id === "custom"
-        ? (listing.active === "custom" ? listing.address : "")
+        ? listing.custom_address
         : id === "auto"
           ? ""
           : row.url;
     if (id !== "vertex") setServerAddressState(nextAddress);
-    // An address still being typed is not checked: only the saved one is.
-    const saved = id === "custom" && listing.active === "custom" && nextAddress === listing.address
+    setModelName(modelForConnection(listing, id, nextAddress, savedModel));
+    // An address still being typed is not checked: only one used before is.
+    const saved = id === "custom" && nextAddress === listing.custom_address
       ? nextAddress : "";
     if (shouldAutoProbe(row, listing.vertex, saved)) {
       void runProbe(row.id, id === "custom" ? nextAddress : "");
@@ -2029,7 +2029,15 @@ export default function App() {
     const listing = providerListing;
     if (!listing) return;
     const target = providerForAddress(listing.providers, value);
-    if (target === providerId) return;
+    if (target === providerId) {
+      // The box follows the address (the model in use, or the one last used
+      // there) unless the user picked another model in it.
+      const shown = modelForConnection(listing, target, serverAddress, savedModel);
+      if (!model.trim() || model === shown) {
+        setModelName(modelForConnection(listing, target, value, savedModel));
+      }
+      return;
+    }
     if (!listing.providers.some((r) => r.id === target)) return;
     pickProvider(target, value);
   }
@@ -2081,6 +2089,14 @@ export default function App() {
   // choice (2026-11-12: it used to be dropped, and the old saved model came
   // back on screen). Returns whether the save went through (Test saves
   // first and only tests after a good save).
+  // The table after a save: the backend's own, so the models and address
+  // remembered for the connection just left are the current ones. When it
+  // cannot be read, `merge` keeps the panel right.
+  async function refreshListing(merge: (current: ProviderListing) => ProviderListing) {
+    const fresh = await getProviders().catch(() => null);
+    setProviderListing((current) => fresh ?? (current && merge(current)));
+  }
+
   async function saveKeyNow(): Promise<boolean> {
     const row = selectedProvider;
     if (!row || row.kind === "vertex" || providerBusy || settingsBusy) return false;
@@ -2094,15 +2110,13 @@ export default function App() {
         row.id, key, address, model.trim());
       // The switch is done on the backend: mirror who is active now, the
       // address it uses, and the chosen row's key state in the table.
-      setProviderListing((current) => current
-        ? {
-            ...current,
-            active: result.active || current.active,
-            address: result.address,
-            providers: current.providers.map((r) =>
-              r.id === row.id ? { ...r, has_key: result.has_key === true } : r),
-          }
-        : current);
+      await refreshListing((current) => ({
+        ...current,
+        active: result.active || current.active,
+        address: result.address,
+        providers: current.providers.map((r) =>
+          r.id === row.id ? { ...r, has_key: result.has_key === true } : r),
+      }));
       setProviderProbe({
         reachable: result.reachable,
         models: result.models,
@@ -2266,15 +2280,13 @@ export default function App() {
       const result = hasJson
         ? await saveVertex({ json: vertexJson, region: vertexRegion, model: picked })
         : await saveVertex({ region: vertexRegion, model: picked });
-      setProviderListing((current) => current
-        ? {
-            ...current,
-            active: result.active || current.active,
-            vertex: result.vertex,
-            providers: current.providers.map((r) =>
-              r.id === "vertex" ? { ...r, has_key: result.vertex.configured } : r),
-          }
-        : current);
+      await refreshListing((current) => ({
+        ...current,
+        active: result.active || current.active,
+        vertex: result.vertex,
+        providers: current.providers.map((r) =>
+          r.id === "vertex" ? { ...r, has_key: result.vertex.configured } : r),
+      }));
       // The endpoint the connection now uses: the dropdown settles on it,
       // and the project's list reloads (a new key may belong to a project
       // with different endpoints).
@@ -2977,7 +2989,8 @@ export default function App() {
         const row = selectedProvider;
         if (!row) throw new Error("Choose a model provider first.");
         if (keyDirty && apiKey.trim()) {
-          await saveProviderKey(row.id, apiKey.trim(), row.kind === "custom" ? serverAddress.trim() : "");
+          await saveProviderKey(row.id, apiKey.trim(), row.kind === "custom" ? serverAddress.trim() : "",
+            noModelYet ? "" : nextModel);
           keySaved = true;
           setApiKeyInput("");
           setKeyDirty(false);
@@ -5772,6 +5785,7 @@ export default function App() {
 
               {!builtinMode && (!chatgptMode || chatGPTConnection.status?.signed_in) && (
                 <HelperModelSettings
+                  connection={chatgptMode ? "chatgpt" : `${providerListing?.active ?? ""} ${providerListing?.address ?? ""}`}
                   providerModels={
                     chatgptMode
                       ? chatGPTConnection.models.map((m) => ({ value: m.id, label: m.name }))

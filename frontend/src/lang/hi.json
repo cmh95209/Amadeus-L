@@ -1433,6 +1433,7 @@
   "Helper model name": "सहायक मॉडल का नाम",
   "Uses the same account or API key as your main model.": "आपके मुख्य मॉडल वाले ही खाते या API कुंजी का उपयोग करता है।",
   "Type a model name or connect your main provider first": "मॉडल का नाम लिखें या पहले अपने मुख्य प्रदाता से जुड़ें",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "इस सर्वर पर अभी सहायक मॉडल नहीं है, इसलिए आपका मुख्य मॉडल बैकग्राउंड काम करता है।",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "बैकग्राउंड कार्यों के लिए इस PC पर उसका स्थानीय मॉडल चलाता है (कोई क्लाउड शुल्क नहीं; सक्रिय रहते हुए अतिरिक्त RAM/VRAM उपयोग करता है)।",
   "Helper server address": "सहायक सर्वर पता",
   "OpenAI-compatible server URL (local or cloud).": "OpenAI-संगत सर्वर URL (स्थानीय या क्लाउड)।",

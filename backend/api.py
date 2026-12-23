@@ -66,6 +66,7 @@ import reply_jobs
 import self_awareness
 import gemini_cache
 import google_tier
+import connection_memory
 import helper_llm
 import vertex_auth
 import vertex_priority
@@ -2431,12 +2432,16 @@ def set_brain_mode():
         return jsonify({"message": _CHATGPT_PRIVATE}), 403
     if mode == "chatgpt" and not chatgpt_auth.status()["signed_in"]:
         return jsonify({"message": chatgpt_llm.SIGNED_OUT}), 400
+    connection_memory.leave()
+    helper_was_builtin = helper_llm.before_switch()
     try:
         builtin_llm.save_mode(mode)
     except LookupError as exc:
         return jsonify({"message": str(exc)}), 400
     except OSError as exc:
         return jsonify({"message": f"Could not save the choice: {exc}"}), 500
+    connection_memory.enter()
+    helper_llm.after_switch(helper_was_builtin)
     reset_llm()   # rebuild the model clients for the new server
     if mode == "builtin":
         try:
@@ -2772,7 +2777,10 @@ def set_llm_server():
     address = data.get("address") if isinstance(data, dict) else None
     if not isinstance(address, str):
         return jsonify({"message": "Missing 'address' field"}), 400
-    saved = memory.save_llm_server(address)
+    model = providers.switch_server(address)
+    if model:
+        setLLMModel(model)
+    saved = memory.load_llm_server()
     reset_llm()  # rebuild the client so the new address takes effect now
     return jsonify({"status": "ok", "address": saved})
 
@@ -2817,6 +2825,7 @@ def llm_save_key():
     if not isinstance(provider, str) or not isinstance(key, str):
         return jsonify({"message": "Missing 'provider' or 'key' field"}), 400
     address = address if isinstance(address, str) else ""
+    before = connection_memory.server_id()
     try:
         if key.strip():
             providers.save_provider_key(provider, key)
@@ -2828,8 +2837,11 @@ def llm_save_key():
     probe = providers.probe(provider, address)
     # A model the user picked in Settings rides along: it is THE choice
     # (stored as is, never settled away - the Test button is the proof).
-    model = _save_picked_model(provider, data.get("model"))
+    model = _save_picked_model(provider, data.get("model"),
+                               switched=connection_memory.server_id() != before)
     if model is None:
+        if result["model"]:
+            setLLMModel(result["model"])   # the one last used there
         model = _settle_model_after_switch(provider, probe)
     return jsonify({"status": "ok", "active": result["id"],
                     "address": result["address"],
@@ -2918,11 +2930,14 @@ def llm_save_vertex():
     except ValueError as exc:
         return jsonify({"message": str(exc)}), 400
     body = {"status": "ok", "vertex": vertex_auth.info()}
+    before = connection_memory.server_id()
     # With a key saved - just stored, or standing from before - the chosen
     # endpoint becomes the connection at once.
     if key_saved or vertex_auth.info()["configured"]:
         try:
-            providers.activate("vertex")
+            remembered = providers.activate("vertex")["model"]
+            if remembered:
+                setLLMModel(remembered)   # the one last used there
         except (ValueError, vertex_auth.VertexSignInError) as exc:
             body["message"] = str(exc)
     body["active"] = providers.active_id()
@@ -2931,7 +2946,8 @@ def llm_save_vertex():
     # dropped, and the old saved model came back on screen). Stored only
     # when Vertex really is the connection now - a sign-in failure keeps
     # the previous provider, which must not get a google/ model name.
-    picked = (_save_picked_model("vertex", data.get("model"))
+    picked = (_save_picked_model("vertex", data.get("model"),
+                                 switched=connection_memory.server_id() != before)
               if body["active"] == "vertex" else None)
     body["model"] = (picked if picked is not None
                      else _settle_model_after_switch("vertex", probe))
@@ -3062,15 +3078,16 @@ def llm_set_provider():
     model = data.get("model")
     if not isinstance(provider, str) or providers.get(provider) is None:
         return jsonify({"message": "Unknown provider"}), 400
+    before = connection_memory.server_id()
     try:
         result = providers.activate(provider, address if isinstance(address, str) else "")
     except (ValueError, vertex_auth.VertexSignInError) as exc:
         return jsonify({"message": str(exc)}), 400
     gemini_cache.clear_all(async_delete=True)
-    if isinstance(model, str) and model.strip():
-        saved_model = vertex_auth.model_name(model) if provider == "vertex" else model.strip()
-        setLLMModel(saved_model)
-    else:
+    saved_model = _save_picked_model(provider, model, switched=connection_memory.server_id() != before)
+    if saved_model is None:
+        if result["model"]:
+            setLLMModel(result["model"])   # the one last used there
         saved_model = memory.load_llm_model()
     return jsonify({"status": "ok", "active": result["id"],
                     "address": result["address"], "model": saved_model})
@@ -3223,16 +3240,20 @@ def _model_in_list(model_name: str, server_models: list[str]) -> bool:
     return False
 
 
-def _save_picked_model(provider: str, model) -> "str | None":
+def _save_picked_model(provider: str, model, *, switched: bool = False) -> "str | None":
     """Store the model the user picked in Settings with a provider / Vertex
     row Save (or the Save a Test does first). Vertex names are stored as
     google/<name>, like /llm/provider does. Returns the model now saved, or
     None when no model came with the request (the caller then settles the
-    saved one against the new server's list as before)."""
+    saved one against the new server's list as before). `switched`: this very
+    request changed the connection. The Model box starts empty on a new one,
+    so the name is the user's own pick even when the old one had the same."""
     if not isinstance(model, str) or not model.strip():
         return None
     saved = vertex_auth.model_name(model) if provider == "vertex" else model.strip()
     setLLMModel(saved)
+    if switched:
+        connection_memory.note_model(saved, confirmed=True)
     return saved
 
 
@@ -3260,6 +3281,7 @@ def _settle_model_after_switch(provider: str, probe: dict) -> str:
             if bare and bare not in (probe.get("models") or []):
                 chat.setLLMModel("")
                 return ""
+            connection_memory.note_model(model, confirmed=True)
         return model
     if probe.get("any_model"):
         return model
@@ -3268,6 +3290,7 @@ def _settle_model_after_switch(provider: str, probe: dict) -> str:
     if not model.strip():
         return model
     if _model_in_list(model, probe.get("models") or []):
+        connection_memory.note_model(model, confirmed=True)
         return model
     chat.setLLMModel("")
     return ""
@@ -3297,6 +3320,9 @@ def test_connection():
         and model_configured
         and (probe.get("any_model") or _model_in_list(model_name, probe["models"]))
     )
+    if (model_found and not builtin and not probe.get("any_model")
+            and memory.load_llm_server() == configured):   # not switched meanwhile
+        connection_memory.note_model(model_name, confirmed=True)
     # The trap that cost an evening on 2026-10-07: a ":batch" name IS in the
     # server's model list, so the test cheerfully says "model found" - but
     # chat cannot use a batch-only model. Warn the moment the name is found.

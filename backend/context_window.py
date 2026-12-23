@@ -30,7 +30,9 @@ SUMMARY_RENDER_STEP = 128       # a summary squeezed below its cap is cut in ste
 HISTORY_START_STEP = 3          # a full window drops old exchanges this many at a time, so the
                                 # oldest kept line stays put for several replies (prompt reuse)
 DEFAULT_TOTAL_CAP_CLOUD = 65536
-DEFAULT_TOTAL_CAP_LOCAL = 16384
+DEFAULT_TOTAL_CAP_LOCAL = 16384     # a local server that does not report its window
+AUTOMATIC_CAP_LOCAL_MAX = 65536     # one that does: its window, up to this (long prompts are
+                                    # slow to read on small PCs; a typed cap may go higher)
 LOCAL_WINDOW_FALLBACK = 8192
 MIN_MARGIN = 256
 MARGIN_SHARE = 0.05
@@ -168,6 +170,15 @@ def migrate_total_cap(value, *, history_only=False, automatic=None):
     if automatic is not None and value == automatic:
         return None
     return total_cap(value + LEGACY_ALLOWANCE if history_only else value)
+
+
+def automatic_cap(limits, *, local):
+    """The total prompt cap when the user set none."""
+    if not local:
+        return DEFAULT_TOTAL_CAP_CLOUD
+    if limits.estimated or not limits.total:
+        return DEFAULT_TOTAL_CAP_LOCAL
+    return min(limits.total, AUTOMATIC_CAP_LOCAL_MAX)
 
 
 def input_ceiling(limits, user_cap, reply_allowance):

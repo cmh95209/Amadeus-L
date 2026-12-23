@@ -156,7 +156,7 @@ def test_live_client_and_rotated_credential_reach_the_extractor(db):
     settings = iter((startup, active, rotated, later))
     clients = {startup: db.llm, active: rejected, rotated: fresh, later: switched}
     scope = sidecar_functions(
-        ("get_llm", "_is_auth_rejection", "_extract_with_current_llm"),
+        ("get_llm", "_is_auth_rejection", "_says_model_missing", "_extract_with", "_extract_with_current_llm"),
         _llm=None, _llm_sig=None, _read_app_llm=lambda: next(settings),
         _learning_provider=lambda: next(settings),
         _is_local_host=lambda _server: False, LLMConfig=SimpleNamespace,
@@ -195,7 +195,7 @@ def test_auth_rejection_with_unchanged_credentials_uses_backoff(db):
     client = FakeLLM(AuthRejected())
     settings = ("https://example.invalid/v1", "test-model", "test-credential")
     scope = sidecar_functions(
-        ("_is_auth_rejection", "_extract_with_current_llm"),
+        ("_is_auth_rejection", "_says_model_missing", "_extract_with", "_extract_with_current_llm"),
         _learning_provider=lambda: settings, _is_local_host=lambda _server: False,
         get_llm=lambda _settings: client,
     )

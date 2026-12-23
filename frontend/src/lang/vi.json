@@ -1433,6 +1433,7 @@
   "Helper model name": "Tên mô hình phụ trợ",
   "Uses the same account or API key as your main model.": "Dùng chung tài khoản hoặc khóa API với mô hình chính của bạn.",
   "Type a model name or connect your main provider first": "Nhập tên mô hình hoặc kết nối nhà cung cấp chính trước",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "Máy chủ này hiện không có mô hình trợ giúp, nên mô hình chính của bạn thực hiện các tác vụ nền.",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "Chạy mô hình cục bộ tích hợp trên máy tính này cho các tác vụ nền (không tốn phí đám mây; dùng thêm RAM/VRAM khi chạy).",
   "Helper server address": "Địa chỉ máy chủ phụ trợ",
   "OpenAI-compatible server URL (local or cloud).": "URL máy chủ tương thích OpenAI (cục bộ hoặc đám mây).",

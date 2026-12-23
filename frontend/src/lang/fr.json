@@ -1433,6 +1433,7 @@
   "Helper model name": "Nom du modèle auxiliaire",
   "Uses the same account or API key as your main model.": "Utilise le même compte ou la même clé API que votre modèle principal.",
   "Type a model name or connect your main provider first": "Saisissez un nom de modèle ou connectez d'abord votre fournisseur principal",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "Ce serveur n'a pas le modèle auxiliaire pour le moment, votre modèle principal effectue donc les tâches en arrière-plan.",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "Exécute son modèle local intégré sur ce PC pour les tâches de fond (aucun coût cloud ; utilise davantage de RAM/VRAM lorsqu'il est actif).",
   "Helper server address": "Adresse du serveur auxiliaire",
   "OpenAI-compatible server URL (local or cloud).": "URL d'un serveur compatible OpenAI (local ou cloud).",

@@ -1606,6 +1606,10 @@ export type ProviderListing = {
   vertex: VertexInfo;
   /** This client may see saved keys (the PC / the user's own tunnel). */
   can_reveal: boolean;
+  /** The custom address in use, or the last one used ("" = none yet). */
+  custom_address: string;
+  /** The model last used on each connection ("auto", "vertex" or its address). */
+  remembered_models: Record<string, string>;
 };
 
 /** What a provider's server answered (or tried to). */
@@ -1694,6 +1698,10 @@ export async function getProviders(): Promise<ProviderListing> {
     providers,
     active: typeof data.active === "string" ? data.active : "auto",
     address: typeof data.address === "string" ? data.address : "",
+    custom_address: typeof data.custom_address === "string" ? data.custom_address : "",
+    remembered_models: Object.fromEntries(
+      Object.entries((data.remembered_models ?? {}) as Record<string, unknown>)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string")),
     vertex: vertexInfo(data.vertex),
     can_reveal: data.can_reveal === true,
   };
@@ -1973,6 +1981,8 @@ export interface HelperSettings {
   modes: HelperMode[];
   builtin_available: boolean;
   active_for_main: boolean;
+  /** The server does not have the helper model: the main model stands in. */
+  missing: boolean;
 }
 
 export interface HelperTestResult {
@@ -2007,6 +2017,7 @@ function parseHelperSettings(data: Record<string, unknown>, errMsg: string): Hel
     modes: modes.length > 0 ? modes : HELPER_MODES,
     builtin_available: data.builtin_available === true,
     active_for_main: data.active_for_main !== false,
+    missing: data.missing === true,
   };
 }
 

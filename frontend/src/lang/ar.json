@@ -1433,6 +1433,7 @@
   "Helper model name": "اسم النموذج المساعد",
   "Uses the same account or API key as your main model.": "يستخدم نفس الحساب أو مفتاح API الخاص بنموذجك الرئيسي.",
   "Type a model name or connect your main provider first": "اكتب اسم نموذج أو اتصل بمزوّدك الرئيسي أولًا",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "لا يتوفر النموذج المساعد على هذا الخادم حاليًا، لذا ينفّذ نموذجك الرئيسي مهام الخلفية.",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "يشغّل النموذج المحلي المدمج على هذا الحاسوب لمهام الخلفية (بلا تكلفة سحابية؛ يستهلك RAM/VRAM إضافية أثناء التشغيل).",
   "Helper server address": "عنوان الخادم المساعد",
   "OpenAI-compatible server URL (local or cloud).": "رابط خادم متوافق مع OpenAI (محلي أو سحابي).",

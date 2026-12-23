@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { connectionUnsaved, localControls, providerForAddress, probeStatus, shouldAutoProbe } from "../src/providers";
+import { connectionUnsaved, localControls, modelForConnection, providerForAddress, probeStatus, rememberedModel, shouldAutoProbe } from "../src/providers";
 import type { ProviderRow, ProviderTestResult, VertexInfo } from "../src/api";
 
 // Settings -> Connection -> Custom Model: which provider a typed address
@@ -18,6 +18,25 @@ const byId = (id: string): ProviderRow => rows.find((r) => r.id === id)!;
 const vertexSaved: VertexInfo = { configured: true, project: "my-project", region: "global", address: "" };
 const vertexUs: VertexInfo = { configured: true, project: "my-project", region: "us-central1", address: "" };
 const vertexNone: VertexInfo = { configured: false, project: "", region: "global", address: "" };
+
+// Going back to a connection shows the model last used there.
+{
+  const models = { vertex: "google/a", auto: "local", "http://127.0.0.1:8080/v1": "muse" };
+  assert.equal(rememberedModel(models, "vertex", ""), "google/a");
+  assert.equal(rememberedModel(models, "auto", ""), "local");
+  assert.equal(rememberedModel(models, "custom", " HTTP://127.0.0.1:8080/v1/ "), "muse");
+  assert.equal(rememberedModel(models, "custom", "http://127.0.0.1:9000/v1"), "");
+  assert.equal(rememberedModel(models, "custom", "constructor"), "");
+
+  // The connection in use shows the saved model, whatever is remembered for
+  // it: also after its address was edited and put back.
+  const listing = { active: "custom", address: "http://127.0.0.1:8080/v1", remembered_models: models };
+  assert.equal(modelForConnection(listing, "custom", "http://127.0.0.1:8080/v1", "new"), "new");
+  assert.equal(modelForConnection(listing, "custom", " http://127.0.0.1:8080/v1/ ", "new"), "new");
+  assert.equal(modelForConnection(listing, "custom", "http://127.0.0.1:8080/v", "new"), "");
+  assert.equal(modelForConnection(listing, "vertex", "", "new"), "google/a");
+  assert.equal(modelForConnection({ ...listing, active: "vertex" }, "custom", "http://127.0.0.1:8080/v1", "x"), "muse");
+}
 
 // A Test-button answer (the backend's words, as the page would receive it).
 const tested = (over: Partial<ProviderTestResult> = {}): ProviderTestResult => ({

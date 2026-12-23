@@ -1438,6 +1438,7 @@
   "Helper model name": "Helper model name",
   "Uses the same account or API key as your main model.": "Uses the same account or API key as your main model.",
   "Type a model name or connect your main provider first": "Type a model name or connect your main provider first",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "This server doesn't have the helper model right now, so your main model does the background tasks.",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).",
   "Helper server address": "Helper server address",
   "OpenAI-compatible server URL (local or cloud).": "OpenAI-compatible server URL (local or cloud).",

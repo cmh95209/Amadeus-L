@@ -1,5 +1,6 @@
 import contextvars
 import asyncio
+import functools
 import hashlib
 import ipaddress
 import os
@@ -80,7 +81,31 @@ def _configured_server_url() -> str:
     return DEFAULT_SERVER_URL
 
 
+_last_found = ("", "")   # (what the user set, the address it led to)
+
+
+def server_in_use() -> str:
+    """_configured_server_url(), but the address the last request went to when
+    that one was found on a local port. "" = auto-detect has not looked yet.
+    Never probes a port itself."""
+    configured = _configured_server_url()
+    asked, found = _last_found
+    if asked == configured:
+        return found
+    if configured == DEFAULT_SERVER_URL and not memory.load_llm_server():
+        return ""
+    return configured
+
+
 def _server_url() -> str:
+    global _last_found
+    asked = _configured_server_url()
+    found = _find_server_url()
+    _last_found = (asked, found)
+    return found
+
+
+def _find_server_url() -> str:
     # 0) Built-in mode: only the launcher's own llama-server - never another
     #    local server found on the usual ports (see builtin_llm).
     if builtin_llm.active():
@@ -389,6 +414,36 @@ class LocalModelMismatch(ValueError):
 
 
 LOCAL_MODEL_MISSING = "This server does not list the chosen model. Refresh the model list in Settings."
+# How servers say "I have no such model" (with HTTP 400 or 404).
+_MODEL_UNKNOWN_WORDS = ("not found", "not a valid model", "invalid model", "model_not_found",
+                        "does not exist", "no such model", "unknown model")
+
+
+def says_model_missing(exc) -> bool:
+    """The server answered that it does not have the model it was asked for."""
+    if isinstance(exc, LocalModelMismatch):
+        return True
+    if getattr(exc, "status_code", None) not in (400, 404):
+        return False
+    text = str(exc).lower()
+    # OpenRouter's answer for a withdrawn model. Its other "no endpoints found"
+    # answers are about one request (pictures, tools), not the model.
+    return ("no endpoints found for " in text
+            or "model" in text and any(word in text for word in _MODEL_UNKNOWN_WORDS))
+
+
+def _notes_missing_helper(call):
+    """A helper model the server does not have hands its work to the main one."""
+    @functools.wraps(call)
+    def wrapped(self, *args, **kwargs):
+        try:
+            return call(self, *args, **kwargs)
+        except Exception as exc:
+            if says_model_missing(exc) and not self._amadeus_connection_test:
+                import helper_llm
+                helper_llm.note_failure(str(self.openai_api_base or ""), self.model_name, exc)
+            raise
+    return wrapped
 
 
 class _ThoughtFreeChatOpenAI(ChatOpenAI):
@@ -907,6 +962,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         finally:
             reply_jobs.check_cancelled()
 
+    @_notes_missing_helper
     def _generate_once(self, messages, stop, run_manager, committed=None,
                        share_client=False, **kwargs):
         """One attempt at the request: the call itself plus the two
@@ -1057,6 +1113,7 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
     touch deadline.
     """
 
+    @_notes_missing_helper
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         t0 = time.monotonic()
         base_url = str(getattr(self, "openai_api_base", "") or "")
@@ -1347,13 +1404,13 @@ def usable_prompt_cap(configured, default, limits, reply_allowance):
 def context_budget_info(client, *, wait=False):
     core, options = context_window.client_options(client)
     builtin = bool(getattr(core, "_amadeus_builtin", False))
+    limits = context_limits(core, options, wait=wait)
     if builtin:
         configured, default = builtin_llm.total_budget_info()
     else:
         configured = memory.load_context_budget()
-        default = (context_window.DEFAULT_TOTAL_CAP_LOCAL if is_local_server(core)
-                   else context_window.DEFAULT_TOTAL_CAP_CLOUD)
-    return configured, default, context_limits(core, options, wait=wait)
+        default = context_window.automatic_cap(limits, local=is_local_server(core))
+    return configured, default, limits
 
 
 def _is_openrouter_host(base_url: str) -> bool:

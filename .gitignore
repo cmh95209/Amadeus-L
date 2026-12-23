@@ -73,6 +73,7 @@ backend/data/gemini_cache.json
 backend/data/token_ratios.json
 backend/data/google_tier.json
 backend/data/helper_llm.json
+backend/data/connection_memory.json
 # Character memory sidecar data (user data)
 backend/data/character_memory/
 backend/generated/

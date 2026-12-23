@@ -1433,6 +1433,7 @@
   "Helper model name": "辅助模型名称",
   "Uses the same account or API key as your main model.": "使用与主模型相同的账号或 API 密钥。",
   "Type a model name or connect your main provider first": "请输入模型名称，或先连接主服务商",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "此服务器目前没有该辅助模型，后台任务由你的主模型完成。",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "在本机运行内置本地模型处理后台任务（无云端费用；运行时会占用额外内存/显存）。",
   "Helper server address": "辅助服务器地址",
   "OpenAI-compatible server URL (local or cloud).": "兼容 OpenAI 的服务器地址（本地或云端）。",

@@ -1433,6 +1433,7 @@
   "Helper model name": "보조 모델 이름",
   "Uses the same account or API key as your main model.": "메인 모델과 같은 계정 또는 API 키를 사용합니다.",
   "Type a model name or connect your main provider first": "모델 이름을 입력하거나 먼저 메인 제공업체에 연결하세요",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "현재 이 서버에 도우미 모델이 없어 메인 모델이 백그라운드 작업을 처리합니다.",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "이 PC의 내장 로컬 모델로 백그라운드 작업을 실행합니다(클라우드 비용 없음, 실행 중 추가 RAM/VRAM 사용).",
   "Helper server address": "보조 서버 주소",
   "OpenAI-compatible server URL (local or cloud).": "OpenAI 호환 서버 URL(로컬 또는 클라우드).",

@@ -296,8 +296,9 @@ memory data in an issue, log paste or test fixture.
 | `vertex_auth.py` | Google Vertex AI sign-in (service-account JSON -> short-lived token) |
 | `vertex_priority.py` | the legacy Vertex "Priority" switch (request headers, kept synced with `google_tier.py`) |
 | `google_tier.py` | per-job Google Vertex AI & Gemini API service tiers (`standard` / `flex` / `priority` for replies and background tasks, Flex-safe timeouts & 400 fallback) |
+| `connection_memory.py` | remembers the main model and prompt cap per connection (and the last custom address), so switching back to a provider restores its setup |
 | `helper_budget.py` | resolves input room on the receiving model and fits helper requests, including tool and reply costs |
-| `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`) |
+| `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`), chosen per connection; the main model stands in for a provider helper its server does not have |
 | `gemini_cache.py` | explicit context caching and native `:generateContent` video/Flex transport for Google Vertex AI and Gemini API (`cachedContents`, `fileData`/`inlineData`, TTL refresh, fallback) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |
 | `reply_errors.py` | plain error messages when a reply cannot be completed |

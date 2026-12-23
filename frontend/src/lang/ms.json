@@ -1433,6 +1433,7 @@
   "Helper model name": "Nama model pembantu",
   "Uses the same account or API key as your main model.": "Menggunakan akaun atau kunci API yang sama dengan model utama anda.",
   "Type a model name or connect your main provider first": "Taip nama model atau sambungkan pembekal utama anda dahulu",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "Pelayan ini tidak mempunyai model pembantu buat masa ini, jadi model utama anda melakukan tugas latar belakang.",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "Menjalankan model tempatan terbina dalam pada PC ini untuk tugas latar belakang (tiada kos awan; menggunakan RAM/VRAM tambahan semasa aktif).",
   "Helper server address": "Alamat pelayan pembantu",
   "OpenAI-compatible server URL (local or cloud).": "URL pelayan serasi OpenAI (tempatan atau awan).",

@@ -1433,6 +1433,7 @@
   "Helper model name": "ชื่อโมเดลผู้ช่วย",
   "Uses the same account or API key as your main model.": "ใช้บัญชีหรือคีย์ API เดียวกับโมเดลหลักของคุณ",
   "Type a model name or connect your main provider first": "พิมพ์ชื่อโมเดลหรือเชื่อมต่อผู้ให้บริการหลักก่อน",
+  "This server doesn't have the helper model right now, so your main model does the background tasks.": "ขณะนี้เซิร์ฟเวอร์นี้ไม่มีโมเดลผู้ช่วย โมเดลหลักของคุณจึงทำงานเบื้องหลังแทน",
   "Runs her bundled local model on this PC for background tasks (no cloud cost; uses extra RAM/VRAM while active).": "รันโมเดลในเครื่องบนพีซีนี้สำหรับงานเบื้องหลัง (ไม่มีค่าคลาวด์ ใช้ RAM/VRAM เพิ่มขณะทำงาน)",
   "Helper server address": "ที่อยู่เซิร์ฟเวอร์ผู้ช่วย",
   "OpenAI-compatible server URL (local or cloud).": "URL เซิร์ฟเวอร์ที่รองรับ OpenAI (ในเครื่องหรือคลาวด์)",

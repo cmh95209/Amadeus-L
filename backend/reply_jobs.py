@@ -325,6 +325,22 @@ def trace(event, **fields):
         write(event, **fields)
 
 
+@contextmanager
+def reserve(seconds):
+    """Work inside must end this long before the reply's deadline, so what is
+    already finished can still be saved."""
+    job = active_job()
+    if job is None or job.deadline is None:
+        yield
+        return
+    deadline = job.deadline
+    job.deadline = deadline - seconds
+    try:
+        yield
+    finally:
+        job.deadline = deadline
+
+
 def remaining(limit=None):
     job = active_job()
     if job is None:

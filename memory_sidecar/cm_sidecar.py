@@ -225,6 +225,37 @@ def _read_app_llm():
             _read(KEY_FILE, ""))
 
 
+def _connection_id():
+    """The connection in use (mirror of backend/connection_memory.py)."""
+    try:
+        with open(LLM_MODE_FILE, encoding="utf-8-sig") as f:
+            if json.load(f).get("mode") == "chatgpt":
+                return "chatgpt"
+    except (OSError, ValueError, AttributeError, RecursionError):
+        pass
+    try:
+        with open(SERVER_FILE, encoding="utf-8-sig") as f:
+            server = f.read().strip().lower().rstrip("/")
+    except OSError:
+        server = ""
+    if not server:
+        return "auto"
+    return "vertex" if "aiplatform.googleapis.com" in server else server
+
+
+def _choice_for_connection(raw):
+    """The helper chosen on this connection (mirror of helper_llm.load_raw)."""
+    connection = _connection_id()
+    saved = raw.get("by_connection")
+    own = saved.get(connection) if isinstance(saved, dict) else None
+    if isinstance(own, dict):
+        return own
+    if (raw.get("connection") in (None, "", connection)
+            or raw.get("mode") in ("builtin", "custom_server")):
+        return raw
+    return {}
+
+
 def _read_helper_llm():
     """Read backend/data/helper_llm.json (mirror of backend/helper_llm.py)."""
     path = os.path.join(os.path.dirname(KEY_FILE), "helper_llm.json")
@@ -235,6 +266,7 @@ def _read_helper_llm():
         return {"mode": "same", "model": "", "server_url": "", "api_key": ""}
     if not isinstance(raw, dict):
         return {"mode": "same", "model": "", "server_url": "", "api_key": ""}
+    raw = _choice_for_connection(raw)
     mode = str(raw.get("mode") or "same").strip().lower()
     if mode not in ("same", "provider_model", "builtin", "custom_server"):
         mode = "same"
@@ -273,6 +305,33 @@ def _learning_mode():
     return main_mode, config
 
 
+# How long the main model stands in before a missing helper is tried again.
+HELPER_RECHECK_S = 600
+HELPER_RECHECK_LOCAL_S = 60
+_missing_helper = {}     # {(server, model): when to try it again}
+
+
+def _helper_is_missing(settings):
+    """This helper is not on the main server: learn with the main model for
+    now. False when `settings` already are the main model's."""
+    server, model, _ = settings
+    if (_learning_mode()[0] != "custom" or _read_helper_llm()["mode"] != "provider_model"
+            or model == _read_app_llm()[1]):
+        return False
+    _missing_helper[(server, model)] = time.monotonic() + (
+        HELPER_RECHECK_LOCAL_S if _is_local_host(server) else HELPER_RECHECK_S)
+    log("helper model is not on this server - learning with the main model for now")
+    return True
+
+
+def _says_model_missing(exc):
+    status = getattr(exc, "status_code", None)
+    text = str(exc).lower()
+    return status in (400, 404) and ("no endpoints found for " in text or "model" in text and any(
+        word in text for word in ("not found", "not a valid model", "invalid model", "model_not_found",
+                                  "does not exist", "no such model", "unknown model")))
+
+
 def _learning_provider():
     mode, config = _learning_mode()
     helper_fn = globals().get("_read_helper_llm")
@@ -295,7 +354,8 @@ def _learning_provider():
             hm = helper["model"]
             if "aiplatform.googleapis.com" in server and "/" not in hm:
                 hm = "google/" + hm
-            model = hm
+            if _missing_helper.get((server, hm), 0) <= time.monotonic():
+                model = hm
         return server, model, key
     raise LearningUnavailable()
 
@@ -1264,13 +1324,26 @@ def _is_auth_rejection(exc):
 
 def _extract_with_current_llm(collect):
     settings = _learning_provider()
+    try:
+        return _extract_with(settings, collect)
+    except Exception as exc:
+        if not _says_model_missing(exc) or not _helper_is_missing(settings):
+            raise
+        return _extract_with(_learning_provider(), collect)
+
+
+def _extract_with(settings, collect):
     server, model, key = settings
     local = _is_local_host(server)
     if not model or (not local and not key):
         raise LearningUnavailable()
     try:
-        if local and not llm_ready(server, model, key, raise_auth=True)[0]:
-            raise LearningUnavailable()
+        if local:
+            ready, listed = llm_ready(server, model, key, raise_auth=True)
+            if not ready and listed and _helper_is_missing(settings):
+                return _extract_with(_learning_provider(), collect)
+            if not ready:
+                raise LearningUnavailable()
         return collect(get_llm(settings))
     except Exception as exc:
         if not _is_auth_rejection(exc):

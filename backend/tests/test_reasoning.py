@@ -331,11 +331,6 @@ class OtherPartsTests(unittest.TestCase):
             return sdk.chat.completions.create.call_args.kwargs["extra_body"]
 
         level.return_value = "low"
-        mode.return_value = ("builtin", {})
-        self.assertEqual(body()["thinking_budget_tokens"], 512)
-        http.open.assert_not_called()
-
-        mode.return_value = ("custom", {})
         self.assertEqual(body()["thinking_budget_tokens"], 512)
         clock.now = 104.0
         self.assertEqual(body()["thinking_budget_tokens"], 512)
@@ -405,9 +400,15 @@ class OtherPartsTests(unittest.TestCase):
         for unknown in ({"build_info": "b11400"}, TimeoutError()):
             self.assertEqual(learn("gemma", "off", unknown)[0],
                              {"chat_template_kwargs": {"enable_thinking": False}})
+        # Her built-in model: its template decides, and llama.cpp removes any framing itself.
         mode.return_value = ("builtin", {})
-        self.assertEqual(learn("muse-glimmer", "off")[2], create.return_value.choices[0].message.content)
-        http.open.assert_not_called()
+        for template, sent, cap in (
+                ("{{ enable_thinking }}", {"chat_template_kwargs": {"enable_thinking": False}}, 100),
+                ("{{ reasoning_effort_map[reasoning_effort] }}",
+                 {"chat_template_kwargs": {"reasoning_effort": "low"}, "thinking_budget_tokens": 128}, 228)):
+            self.assertEqual(learn("amadeus-builtin", "off", {"build_info": "b13368", "chat_template": template}),
+                             (sent, cap, create.return_value.choices[0].message.content))
+            http.open.assert_called_once()
         mode.return_value = ("custom", {})
         locked = HTTPError(server + "/props", 401, "key", None, None)
         self.assertEqual(learn("muse-glimmer", "off", locked, locked,

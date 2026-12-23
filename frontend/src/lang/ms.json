@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "Tukar kepada mod Semula Jadi untuk mencuba semula sentuhan ini.",
  "page": {
   "Minimum": "Minimum",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer sentiasa menaakul. Minimum memperuntukkan token paling sedikit untuk penaakulan.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "Model ini sentiasa menaakul. Minimum memperuntukkan token paling sedikit untuk penaakulan.",
   "Context window: {1} tokens": "Tetingkap konteks: {1} token",
   "Images": "Imej",
   "Loads on demand": "Dimuatkan apabila diperlukan",

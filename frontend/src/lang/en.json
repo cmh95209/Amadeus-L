@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "Switch to Natural to retry this touch.",
  "page": {
   "Minimum": "Minimum",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "This model always reasons. Minimum gives it the shortest thinking budget.",
   "Context window: {1} tokens": "Context window: {1} tokens",
   "Images": "Images",
   "Loads on demand": "Loads on demand",

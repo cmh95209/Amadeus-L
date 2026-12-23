@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "이 터치를 다시 시도하려면 자연스러운 모드로 전환하세요.",
  "page": {
   "Minimum": "최소",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer는 항상 추론합니다. 최소를 선택하면 추론에 가장 적은 토큰을 할당합니다.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "이 모델은 항상 추론합니다. 최소를 선택하면 추론에 가장 적은 토큰을 할당합니다.",
   "Context window: {1} tokens": "컨텍스트 창: 토큰 {1}개",
   "Images": "이미지",
   "Loads on demand": "필요할 때 로드",

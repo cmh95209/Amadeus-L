@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "Переключитесь в естественный режим, чтобы повторить это касание.",
  "page": {
   "Minimum": "Минимум",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer всегда рассуждает. Режим «Минимум» выделяет на это меньше всего токенов.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "Эта модель всегда рассуждает. Режим «Минимум» выделяет на это меньше всего токенов.",
   "Context window: {1} tokens": "Контекстное окно: {1} токенов",
   "Images": "Изображения",
   "Loads on demand": "Загружается по запросу",

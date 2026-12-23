@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "Passez au mode naturel pour réessayer ce geste.",
  "page": {
   "Minimum": "Minimum",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer raisonne toujours. Minimum lui accorde le plus petit budget de raisonnement.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "Ce modèle raisonne toujours. Minimum lui accorde le plus petit budget de raisonnement.",
   "Context window: {1} tokens": "Fenêtre de contexte : {1} jetons",
   "Images": "Images",
   "Loads on demand": "Chargement à la demande",

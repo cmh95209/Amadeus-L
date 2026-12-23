@@ -710,8 +710,9 @@ export default function App() {
   const providerIdRef = useRef("");
   providerIdRef.current = providerId;
   const selectedProvider = providerListing?.providers.find((r) => r.id === providerId) ?? null;
-  const { model: localModel, minimum: minimumReasoning, unavailable: levelUnavailable } =
+  const { model: localModel, minimum: localMinimum, unavailable: levelUnavailable } =
     localControls(providerProbe, model, builtinMode, providerId === "custom" ? serverAddress : "");
+  const minimumReasoning = builtinMode ? builtinModel?.alwaysReasons === true : localMinimum;
   // Custom Model: her built-in model only needs a word when it still holds
   // memory (loaded / loading). "Not loaded" is the normal state for a cloud
   // or own-server user and only confused them (2026-11-14 new-user test).
@@ -2290,6 +2291,7 @@ export default function App() {
         has_key: result.has_key,
         address,
         local_models: result.local_models,
+        always_think: result.always_think,
       });
       setProviderTest(null);
       setTestModel("");
@@ -6074,7 +6076,7 @@ export default function App() {
                       </select>
                     </label>
                     {minimumReasoning && (
-                      <p className="settings-help">Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.</p>
+                      <p className="settings-help">This model always reasons. Minimum gives it the shortest thinking budget.</p>
                     )}
                     <label>
                       Reasoning: translations

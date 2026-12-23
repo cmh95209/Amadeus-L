@@ -20,7 +20,9 @@ export function localControls(
     ? probe.local_models?.[name] : undefined;
   return {
     model,
-    minimum: model?.minimum === true,
+    minimum: model?.minimum === true || (!builtin && probe?.reachable === true
+      && bareAddress(probe.address ?? "") === bareAddress(address)
+      && probe.always_think?.includes(name) === true),
     unavailable: (level: ReasoningLevel) =>
       !!model?.levels.length && level !== "off" && !model.levels.includes(level),
   };

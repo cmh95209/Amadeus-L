@@ -349,6 +349,8 @@ class TouchReactionTests(_Base):
                                           (queued["job_id"], "queued", "belly", None)])
                         release.set()
                         self.assertIn(b'"phase": "reply"', second.get_data())
+                    # Its request must be over before the test's database goes.
+                    self.assertTrue(any(b'"phase": "reply"' in frame for frame in frames))
             finally:
                 release.set()
         self.assertEqual(self.touch_jobs(), [])

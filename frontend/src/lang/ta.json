@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "இந்தத் தொடுதலை மீண்டும் முயற்சிக்க இயல்பு முறைக்கு மாறவும்.",
  "page": {
   "Minimum": "குறைந்தபட்சம்",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer எப்போதும் சிந்திக்கும். குறைந்தபட்சம் என்பதைத் தேர்ந்தெடுத்தால் சிந்திக்க மிகக் குறைந்த டோக்கன்களே ஒதுக்கப்படும்.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "இந்த மாடல் எப்போதும் சிந்திக்கும். குறைந்தபட்சம் என்பதைத் தேர்ந்தெடுத்தால் சிந்திக்க மிகக் குறைந்த டோக்கன்களே ஒதுக்கப்படும்.",
   "Context window: {1} tokens": "சூழல் சாளரம்: {1} டோக்கன்கள்",
   "Images": "படங்கள்",
   "Loads on demand": "தேவைப்படும்போது ஏற்றப்படும்",

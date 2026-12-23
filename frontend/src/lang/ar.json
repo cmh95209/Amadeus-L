@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "بدّل إلى وضع التفاعل الطبيعي لإعادة محاولة هذه اللمسة.",
  "page": {
   "Minimum": "الحد الأدنى",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "يستدل Muse Glimmer دائمًا. يمنحه الحد الأدنى أقل عدد من رموز التفكير.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "يستدل هذا النموذج دائمًا. يمنحه الحد الأدنى أقل عدد من رموز التفكير.",
   "Context window: {1} tokens": "نافذة السياق: {1} رمزًا",
   "Images": "الصور",
   "Loads on demand": "التحميل عند الطلب",

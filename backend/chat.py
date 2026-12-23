@@ -8627,15 +8627,19 @@ def _translate_in_time(jps: str, context_lines) -> str:
         return ""
 
 
-def _translate_with_fallback(jps: str, context_lines, **options) -> str:
+def _translate_with_fallback(jps: str, context_lines, *, main_model_s=0.0, **options) -> str:
     """The display line from the translation model. When that is a helper and
-    it fails, the main model writes it. `options` go to _translate_reply_en."""
+    it fails, the main model writes it. main_model_s: time kept free for that,
+    so a helper that hangs can't use it all. `options` go to _translate_reply_en."""
     helper = helper_llm.effective_mode() != "same"
     try:
-        return _translate_reply_en(_translation_llm(), jps, context_lines, **options)
-    except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
+        with reply_jobs.reserve(main_model_s if helper else 0.0):
+            return _translate_reply_en(_translation_llm(), jps, context_lines, **options)
+    except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
+        if isinstance(exc, reply_jobs.Deadline) and not main_model_s:
+            raise
         # A helper that just turned out to be missing no longer counts as one.
         if not helper:
             raise
@@ -8658,7 +8662,8 @@ def _translate_retry_wait(exc) -> float:
 
 
 @chatgpt_llm.deferred_translation
-def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines, write_thought=None) -> None:
+def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines, write_thought=None,
+                      helper=None) -> None:
     """Call 2, in a background thread: write the display line for the
     Japanese line call 1 already stored, then publish it (the stored row and
     the UI). A rate limit (429, not a daily quota) gets ONE wait and retry -
@@ -8670,13 +8675,15 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines, write_thought=
     "Translate again" (POST /messages/<id>/translate). The turn's deferred
     side jobs run afterwards, whatever happened.
     write_thought: starts her passing thought beside the translation
-    (inner_thoughts.start) - both are ready before the text goes out."""
+    (inner_thoughts.start) - both are ready before the text goes out.
+    helper: whether `llm` is a helper, as it was when the caller made it."""
     thought_ready = None
     jps = (turn.pack.assistant_reply_JPS or "").strip()
     started = timing.now()
     timing.start_reports()
     en = ""
-    helper = helper_llm.effective_mode() != "same"
+    if helper is None:
+        helper = helper_llm.effective_mode() != "same"
     # "Translation reasoning" for this reply (thoughts.py): this thread's
     # translation calls; only a used translation adds any.
     token = _thoughts_begin()
@@ -8831,6 +8838,8 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
         _note_reply_feelings()
         turn.after_english.append(maybe_schedule_trust_rescore)
 
+        # Read with its client: Settings can change before the thread starts.
+        helper = helper_llm.effective_mode() != "same"
         try:
             llm = _translation_llm()
         except reply_jobs.Cancelled:
@@ -8847,10 +8856,10 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
         def translate():
             try:
                 if job is None:
-                    _backfill_english(turn, llm, context_lines, write_thought)
+                    _backfill_english(turn, llm, context_lines, write_thought, helper)
                 else:
                     with reply_jobs.work(job):
-                        _backfill_english(turn, llm, context_lines, write_thought)
+                        _backfill_english(turn, llm, context_lines, write_thought, helper)
             finally:
                 if judge_offer:
                     self_awareness.safe_call(judge_offer, turn._en_text)

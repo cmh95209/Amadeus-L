@@ -298,4 +298,11 @@ const addressed = { ...localProbe, address: "http://127.0.0.1:8080/v1" };
 assert.equal(localControls(addressed, "example", false, "http://127.0.0.1:8080/v1/ ").minimum, true);
 assert.equal(localControls(addressed, "example", false, "http://127.0.0.1:8081/v1").model, undefined);
 assert.equal(localControls(addressed, "example", false).model, undefined);
+// llama.cpp names only the models that always think, for its own address.
+const llama = { reachable: true, models: ["example"], loading: false, error: null,
+  always_think: ["example"], address: "http://127.0.0.1:8080/v1" };
+assert.equal(localControls(llama, "example", false, "http://127.0.0.1:8080/v1").minimum, true);
+assert.equal(localControls(llama, "other", false, "http://127.0.0.1:8080/v1").minimum, false);
+assert.equal(localControls(llama, "example", false, "http://127.0.0.1:8081/v1").minimum, false);
+assert.equal(localControls(llama, "example", true, "http://127.0.0.1:8080/v1").minimum, false);
 console.log("providers.test.ts: ok");

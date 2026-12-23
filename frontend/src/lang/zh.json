@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "请切换到自然模式，再重试这次触碰。",
  "page": {
   "Minimum": "最低",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer 始终会推理。选择“最低”可将推理预算降至最小。",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "此模型始终会推理。选择“最低”可将推理预算降至最小。",
   "Context window: {1} tokens": "上下文窗口：{1} 个词元",
   "Images": "图片",
   "Loads on demand": "按需加载",

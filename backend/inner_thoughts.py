@@ -56,6 +56,7 @@ SHOW_DEFAULT = True                    # "Show her thoughts" starts on
 THOUGHT_TIMEOUT_CLOUD_S = 15.0         # all attempts together; then no thought
 THOUGHT_TIMEOUT_LOCAL_S = 60.0
 ASK_TIMEOUT_S = 60.0                   # her YES / NO; then it simply stays locked
+TRANSLATION_MAIN_MODEL_S = 10.0        # of those, kept for the main model when a helper hangs
 TRANSLATION_TIMEOUT_S = 30.0           # of a thought or her answer; then her Japanese is shown
 WAIT_AFTER_TEXT_S = 15.0               # her text is ready: wait this long for the thought
 WAIT_CLOUD_S = 5.0                     # the same on cloud (usually 1-2 s; a stall must not hold her text)
@@ -329,7 +330,8 @@ def _display(chat, text: str, context_lines=()) -> str:
         return text
     try:
         with _time_limit(TRANSLATION_TIMEOUT_S):
-            shown = chat._translate_with_fallback(text, list(context_lines), log_text=False)
+            shown = chat._translate_with_fallback(
+                text, list(context_lines), main_model_s=TRANSLATION_MAIN_MODEL_S, log_text=False)
         return shown if chat._display_line_ok(shown, text) and not chat._degenerate_field(shown) else ""
     except Exception as exc:  # noqa: BLE001 - her Japanese is shown instead
         print(f"{LOG_PREFIX}: translation failed ({type(exc).__name__})")

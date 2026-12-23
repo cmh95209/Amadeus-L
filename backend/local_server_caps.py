@@ -6,6 +6,9 @@ from pathlib import PureWindowsPath
 # TUNABLES
 PROPS_TTL = 60
 ENGINES = ("basalt", "strata")
+# How a chat template lets a request switch thinking off. Comments don't count.
+_OFF_SWITCH = re.compile(r"enable_thinking|disable_(?:reasoning|thinking)|no_think|['\"](?:none|off|disabled)['\"]")
+_COMMENT = re.compile(r"\{#.*?#\}", re.S)
 _MUSE = re.compile(r"(?i)(?:^|[/_. -])muse[_. -]*glimmer(?:$|[/_. -]|\d)")
 
 
@@ -27,6 +30,28 @@ def muse(model, props=None):
                 (model, props.get("model_alias"), PureWindowsPath(str(props.get("model_path") or "")).name))
             or isinstance(template, str) and "reasoning_effort_map" in template
             and "<atem:function_calls>" in template)
+
+
+def always_thinks(model, props, *, engine="", listed=None):
+    """True for a model that has thinking levels and no way to switch thinking
+    off. Its template decides. The listing Settings read from the template
+    stands in for it, and a name is the last guess."""
+    template = (props or {}).get("chat_template")
+    if isinstance(template, str) and template.strip():
+        template = _COMMENT.sub("", template)
+        return "reasoning_effort" in template and not _OFF_SWITCH.search(template)
+    return bool(listed and listed.get("minimum")) or engine == "basalt" and muse(model, props)
+
+
+def accepted_levels(props):
+    """The levels llama.cpp says this template takes. [] = it does not say."""
+    caps = (props or {}).get("chat_template_caps")
+    caps = caps if isinstance(caps, dict) else {}
+    rejected = caps.get("reasoning_effort_rejected")
+    if not caps.get("reasoning_effort_levels") or not isinstance(rejected, list):
+        return []
+    # Levels that render alike are listed once, so only a refusal rules one out.
+    return [v for v in ("low", "medium", "high", "xhigh") if v not in rejected]
 
 
 def positive(value):
@@ -64,7 +89,7 @@ def catalog(rows):
             "media": [v for v in ("image", "video") if isinstance(inputs, list) and v in inputs],
             "levels": [v for v in ("none", "low", "medium", "high", "xhigh")
                        if isinstance(tiers, list) and v in tiers],
-            "minimum": engine == "basalt" and muse(name),
+            "minimum": always_thinks(name, None, engine=engine),   # Settings asks the template next
         }
     return facts
 
@@ -94,10 +119,11 @@ def profile(model, props, *, builtin=False, listed=None):
     if not engine and listed:
         engine = listed["engine"]
     caps = (props or {}).get("chat_template_caps")
-    levels = listed["levels"] if listed else []
+    levels = listed["levels"] if listed else accepted_levels(props)
     return {
         "engine": engine,
-        "minimum": engine == "basalt" and muse(model, props),
+        # NInfer keeps its own controls.
+        "minimum": engine != "ninfer" and always_thinks(model, props, engine=engine, listed=listed),
         "effort": not (isinstance(caps, dict) and caps.get("supports_reasoning_effort") is False),
         "levels": levels,
         "tokenize": engine != "strata",

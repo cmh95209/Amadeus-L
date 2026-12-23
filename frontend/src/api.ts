@@ -1825,6 +1825,8 @@ export type ProviderProbe = {
   /** The Custom address this answer came from (set by the page). */
   address?: string;
   local_models?: Record<string, LocalModelInfo>;
+  /** Models on another local server (llama.cpp) that can't switch thinking off. */
+  always_think?: string[];
   reachable: boolean;
   models: string[];
   /** The server is up but says it is still loading its model. */
@@ -1871,6 +1873,8 @@ function probeFrom(data: Record<string, unknown>): ProviderProbe {
   return {
     ...(data.local_models && typeof data.local_models === "object"
       ? { local_models: data.local_models as Record<string, LocalModelInfo> } : {}),
+    ...(Array.isArray(data.always_think)
+      ? { always_think: data.always_think.filter((m): m is string => typeof m === "string") } : {}),
     reachable: data.reachable === true,
     models: Array.isArray(data.models)
       ? data.models.filter((m): m is string => typeof m === "string")
@@ -2345,6 +2349,8 @@ export type BuiltinModel = {
   /** Where her pictures are read: "card" / "processor" ("" without pictures). */
   picturesWhere: string;
   picturesNote: string;
+  /** Her model has thinking levels but can't switch thinking off. */
+  alwaysReasons: boolean;
   /** The vision file name she runs with ("" without pictures). */
   picturesFile: string;
   /** Every chat-model GGUF in her models folder. */
@@ -2384,6 +2390,7 @@ function toBuiltinModel(data: Record<string, unknown>): BuiltinModel {
     picturesWhere: typeof server.pictures_where === "string" ? server.pictures_where : "",
     picturesNote: typeof server.pictures_note === "string" ? server.pictures_note : "",
     picturesFile: typeof server.pictures_file === "string" ? server.pictures_file : "",
+    alwaysReasons: server.always_reasons === true,
     files: Array.isArray(data.files)
       ? (data.files as Record<string, unknown>[])
           .filter((f) => typeof f.name === "string")

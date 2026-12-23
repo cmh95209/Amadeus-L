@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "Cambia al modo Natural para volver a intentar este toque.",
  "page": {
   "Minimum": "Mínimo",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer siempre razona. Mínimo le asigna la menor cantidad de tokens para razonar.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "Este modelo siempre razona. Mínimo le asigna la menor cantidad de tokens para razonar.",
   "Context window: {1} tokens": "Ventana de contexto: {1} tokens",
   "Images": "Imágenes",
   "Loads on demand": "Se carga bajo demanda",

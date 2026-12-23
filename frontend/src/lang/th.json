@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "สลับเป็นโหมดธรรมชาติเพื่อลองสัมผัสนี้อีกครั้ง",
  "page": {
   "Minimum": "ต่ำสุด",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer ใช้เหตุผลเสมอ ระดับต่ำสุดจะจัดสรรโทเคนสำหรับการคิดให้น้อยที่สุด",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "โมเดลนี้ใช้เหตุผลเสมอ ระดับต่ำสุดจะจัดสรรโทเคนสำหรับการคิดให้น้อยที่สุด",
   "Context window: {1} tokens": "หน้าต่างบริบท: {1} โทเคน",
   "Images": "รูปภาพ",
   "Loads on demand": "โหลดเมื่อต้องใช้",

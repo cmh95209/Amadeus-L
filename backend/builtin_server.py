@@ -25,6 +25,7 @@ import urllib.request
 from pathlib import Path
 
 import builtin_llm
+import local_server_caps
 import timing
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -44,7 +45,10 @@ _lock = threading.RLock()
 # name, for Settings); pictures_note: why not (Settings).
 _state = {"state": "unloaded", "file": "", "error": "", "since": 0.0,
           "pictures": False, "pictures_where": "", "pictures_note": "",
-          "pictures_file": ""}
+          "pictures_file": "",
+          # her model has thinking levels but can't switch thinking off
+          "always_reasons": False}
+_template: dict = {}   # what the loaded model's chat template understands
 _proc: subprocess.Popen | None = None
 
 
@@ -350,6 +354,29 @@ def _health(port: int, timeout: float | None = None) -> int:
         return 0
 
 
+def _read_template(port: int) -> dict:
+    """The loaded model's chat template and its reported levels, {} if unread."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/props", timeout=HEALTH_TIMEOUT_S) as r:
+            props = json.load(r)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(props, dict):
+        return {}
+    return {key: props[key] for key in ("chat_template", "chat_template_caps") if key in props}
+
+
+def template_props() -> dict:
+    with _lock:
+        return dict(_template)
+
+
+def _set_template(props: dict) -> None:
+    global _template
+    _template = props
+    _state["always_reasons"] = local_server_caps.always_thinks("", props)
+
+
 def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
     """Start her model (stopping any running one first). file = a GGUF in
     the models folder (default: the saved choice). Returns at once - the
@@ -502,9 +529,11 @@ def _watch_loading(proc, target, port, log, started=None, memory_before=None,
                              f"Details: {LOG_FILE}\n" + _log_tail() + _help_footer())
                 return
             if _health(port) == 200:
+                template = _read_template(port)
                 with _lock:
                     current = _proc is proc
                     if current:
+                        _set_template(template)
                         _set("loaded", target)
                         _remember(target)
                         _forget_picture_check()
@@ -561,6 +590,7 @@ def unload() -> dict:
         if proc is not None:
             _stop(proc)
         _set("unloaded")
+        _set_template({})
         _state.update({"pictures": False, "pictures_where": "", "pictures_note": "",
                        "pictures_file": ""})
         _forget_picture_check()

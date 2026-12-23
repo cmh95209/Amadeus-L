@@ -24,12 +24,23 @@ def adapt(extra, level, profile):
         result = dict(extra)
         result.setdefault("thinking_budget", result.pop("thinking_budget_tokens"))
         return result
-    if engine not in ENGINES:
+    if engine not in ENGINES and not profile.get("minimum"):
         return extra
     switch = extra.get("chat_template_kwargs")
     if not isinstance(switch, dict) or "enable_thinking" not in switch:
         return extra
     enabled = switch["enable_thinking"]
+    if engine not in ENGINES:
+        # llama.cpp hands these to the template, which has no on/off switch.
+        result = dict(extra)
+        controls = {k: v for k, v in switch.items() if k != "enable_thinking"}
+        effort = supported(level if enabled else "low", profile.get("levels"))
+        if effort:
+            controls["reasoning_effort"] = effort
+        result["chat_template_kwargs"] = controls
+        if not enabled:
+            result["thinking_budget_tokens"] = MINIMUM_BUDGET
+        return result
     if not enabled and not profile["minimum"]:
         return extra
     result = dict(extra)

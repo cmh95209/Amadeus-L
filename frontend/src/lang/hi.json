@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "इस स्पर्श को फिर से आज़माने के लिए प्राकृतिक मोड पर जाएँ।",
  "page": {
   "Minimum": "न्यूनतम",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer हमेशा तर्क करता है। न्यूनतम चुनने पर इसे सोचने के लिए सबसे कम टोकन मिलते हैं।",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "यह मॉडल हमेशा तर्क करता है। न्यूनतम चुनने पर इसे सोचने के लिए सबसे कम टोकन मिलते हैं।",
   "Context window: {1} tokens": "संदर्भ विंडो: {1} टोकन",
   "Images": "चित्र",
   "Loads on demand": "ज़रूरत पर लोड होगा",

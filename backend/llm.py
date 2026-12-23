@@ -8,6 +8,7 @@ import socket
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
 from typing import ClassVar
@@ -499,7 +500,10 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         probes another service."""
         base_url = str(self.openai_api_base or "")
         props = listed = None
-        if not self._amadeus_builtin:
+        if self._amadeus_builtin:
+            import builtin_server
+            props = builtin_server.template_props()   # read once, when it loaded
+        else:
             props = context_window.local_server_properties(
                 base_url, self.model_name, wait=wait, api_key=_client_key(self))
             listed = context_window.local_listing(base_url, self.model_name, props)
@@ -1503,6 +1507,23 @@ def _is_gemini_host(base_url: str) -> bool:
             or "aiplatform.googleapis.com" in base_url)
 
 
+def _learn_minimum(base_url, facts, headers):
+    """Let each model's own template say whether it always thinks. One that
+    can't be read keeps what an earlier check found, else the guess."""
+    names = [name for name, fact in facts.items() if fact["state"] not in ("starting", "failed")]
+    if not names:
+        return
+    with ThreadPoolExecutor(max_workers=min(4, len(names))) as pool:
+        answers = pool.map(lambda name: context_window.read_template_props(base_url, name, headers), names)
+        for name, props in zip(names, answers):
+            fact = facts[name]
+            before = context_window.listed_local_model(base_url, name)
+            if before and before["engine"] != fact["engine"]:
+                before = None
+            fact["minimum"] = local_server_caps.always_thinks(
+                name, props, engine=fact["engine"], listed=before)
+
+
 def test_server(base_url: str, api_key: str = "", timeout: float = 5.0) -> dict:
     """Probe an OpenAI-compatible server's standard /models endpoint.
 
@@ -1556,6 +1577,7 @@ def test_server(base_url: str, api_key: str = "", timeout: float = 5.0) -> dict:
     if _is_local_host(base_url) and isinstance(rows, list) and rows and all(
             isinstance(row, dict) and row.get("owned_by") in local_server_caps.ENGINES for row in rows):
         facts = local_server_caps.catalog(rows)
+        _learn_minimum(base_url, facts, headers)
         context_window.remember_local_models(base_url, facts)
         return {"reachable": True, "models": list(facts), "local_models": facts,
                 "loading": bool(facts) and all(f["state"] == "starting" for f in facts.values()),
@@ -1566,7 +1588,13 @@ def test_server(base_url: str, api_key: str = "", timeout: float = 5.0) -> dict:
         mid = item.get("id") if isinstance(item, dict) else None
         if isinstance(mid, str):
             models.append(mid)
-    return {"reachable": True, "models": models, "loading": False, "error": None}
+    result = {"reachable": True, "models": models, "loading": False, "error": None}
+    if _is_local_host(base_url) and len(models) == 1 and rows[0].get("owned_by") == "llamacpp":
+        # llama.cpp with one model: its template answers for it.
+        props = context_window.read_template_props(base_url, models[0], headers)
+        if local_server_caps.always_thinks(models[0], props):
+            result["always_think"] = models
+    return result
 
 
 def _test_vertex(base_url: str, headers: dict, timeout: float) -> dict:

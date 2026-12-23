@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "Chuyển sang chế độ Tự nhiên để thử lại thao tác chạm này.",
  "page": {
   "Minimum": "Tối thiểu",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer luôn suy luận. Mức tối thiểu dành ít token nhất cho việc suy luận.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "Mô hình này luôn suy luận. Mức tối thiểu dành ít token nhất cho việc suy luận.",
   "Context window: {1} tokens": "Cửa sổ ngữ cảnh: {1} token",
   "Images": "Hình ảnh",
   "Loads on demand": "Tải khi cần",

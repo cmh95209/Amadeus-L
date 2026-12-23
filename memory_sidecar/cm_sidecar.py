@@ -116,7 +116,7 @@ def _backend_module(name):
     return module
 
 
-# The same rules as the app for Basalt, Strata, NInfer and Muse Glimmer.
+# The same rules as the app for local engines and models that always think.
 local_server_caps = _backend_module("local_server_caps")
 local_reasoning = _backend_module("local_reasoning")
 
@@ -1094,7 +1094,7 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 raise LearningUnavailable()
 
         def attempt():
-            if _is_local_host(server) and _learning_mode()[0] == "custom":
+            if _is_local_host(server) and _learning_mode()[0] in ("custom", "builtin"):
                 profile = self._local_profile()
                 adapted = local_reasoning.adapt(body, level, profile)
                 if level == "off" and profile["minimum"] and kw["max_tokens"]:

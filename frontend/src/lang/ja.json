@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "このタッチをやり直すには、自然モードに切り替えてください。",
  "page": {
   "Minimum": "最小",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer は常に推論します。「最小」では推論用のトークン数を最も少なくします。",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "このモデルは常に推論します。「最小」では推論用のトークン数を最も少なくします。",
   "Context window: {1} tokens": "コンテキスト長：{1} トークン",
   "Images": "画像",
   "Loads on demand": "使用時に読み込み",

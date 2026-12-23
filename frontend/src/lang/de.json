@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "Wechsle zu „Natürlich“, um diese Berührung erneut zu versuchen.",
  "page": {
   "Minimum": "Minimal",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer denkt immer nach. Minimal gibt ihm dafür das kleinste Tokenbudget.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "Dieses Modell denkt immer nach. Minimal gibt ihm dafür das kleinste Tokenbudget.",
   "Context window: {1} tokens": "Kontextfenster: {1} Token",
   "Images": "Bilder",
   "Loads on demand": "Lädt bei Bedarf",

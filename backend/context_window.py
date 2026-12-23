@@ -387,6 +387,19 @@ def local_listing(base_url, model, props):
     return own or local_server_caps.trusted_listing(props, listed_local_model(base_url, model))
 
 
+def read_template_props(base_url, model, headers):
+    """One model's /props for a Settings check, {} when it does not answer.
+    Never asks a server to load a model."""
+    try:
+        response = requests.get(_server_root(base_url) + "/props", headers=headers,
+                                params={"model": model, "autoload": "false"},
+                                timeout=METADATA_TIMEOUT, allow_redirects=False)
+        props = response.json() if response.status_code == 200 else {}
+        return props if isinstance(props, dict) else {}
+    except Exception:
+        return {}
+
+
 def _read_local_properties(base_url, model, api_key):
     """One server's own answers, read together so they cannot disagree. The key
     goes only to the address it belongs to, and only when that asks for one."""

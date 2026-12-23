@@ -2,7 +2,7 @@
  "error.touch_retry_requires_natural": "Beralih ke mode Natural untuk mencoba lagi sentuhan ini.",
  "page": {
   "Minimum": "Minimum",
-  "Muse Glimmer always reasons. Minimum gives it the shortest thinking budget.": "Muse Glimmer selalu menalar. Minimum memberi anggaran token penalaran terkecil.",
+  "This model always reasons. Minimum gives it the shortest thinking budget.": "Model ini selalu menalar. Minimum memberi anggaran token penalaran terkecil.",
   "Context window: {1} tokens": "Jendela konteks: {1} token",
   "Images": "Gambar",
   "Loads on demand": "Dimuat saat diperlukan",

@@ -38,7 +38,7 @@ import { NameListEditor, nameListProblem } from "./components/NameListEditor";
 import { SourcesBar } from "./components/SourcesBar";
 import { ThoughtsBar } from "./components/ThoughtsBar";
 import { InnerThoughtNote } from "./components/InnerThoughtNote";
-import type { InnerThought } from "./innerThought";
+import { pollInnerThought, type InnerThought } from "./innerThought";
 import { ReplyRecoveryActions } from "./components/ReplyRecoveryActions";
 import { LinkedText } from "./components/LinkedText";
 import { InfoIcon, SettingsLabel } from "./components/InfoIcon";
@@ -530,7 +530,7 @@ export default function App() {
       void (async () => {
         let thought: InnerThought | "pending" | undefined = "pending";
         try {
-          for (let i = 0; i < 20 && thought === "pending"; i++) thought = await waitForInnerThought(id);
+          thought = await pollInnerThought((hold) => waitForInnerThought(id, hold));
         } catch { /* it shows with the next refresh of the chat */ }
         awaitedThoughts.current.delete(id);
         const found = thought === "pending" ? undefined : thought;

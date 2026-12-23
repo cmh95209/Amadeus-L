@@ -2192,9 +2192,10 @@ def set_inner_thoughts():
 
 @application.route("/messages/<int:message_id>/inner_thought", methods=["GET"])
 def get_message_inner_thought(message_id):
-    """The thought of one message; waits a while for one still being written.
+    """The thought of one message; waits a while for one still being written
+    (?wait=0: answers at once, so a late one never holds a page connection).
     Neither field = there is none; "inner_thought_pending" = ask again."""
-    if inner_thoughts.is_on():
+    if inner_thoughts.is_on() and request.args.get("wait") != "0":
         inner_thoughts.wait(message_id, inner_thoughts.PAGE_WAIT_S)
     response = jsonify({"assistant_id": message_id, **_inner_thought_field(message_id)})
     response.headers["Cache-Control"] = "no-store"

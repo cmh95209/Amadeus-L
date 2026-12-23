@@ -540,7 +540,10 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 payload = {**payload, "messages": clean_msgs}
         extra = payload.get("extra_body")
         base_url = str(self.openai_api_base or "")
-        if not isinstance(extra, dict) or not _is_local_host(base_url):
+        if not _is_local_host(base_url):
+            import prompt_cache
+            return prompt_cache.prepare(payload, base_url, str(self.model_name or ""))
+        if not isinstance(extra, dict):
             return payload
         # Resolve after binding: retries, helpers and cached clients must all use
         # their own effective switch.
@@ -965,6 +968,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 cached_result = gemini_cache.try_generate(self, messages, stop=stop, **kwargs)
                 if cached_result is not None:
                     return cached_result
+                kwargs = self._with_time_left(kwargs)   # a hung try used some of it
             if gemini_cache.has_video_url(messages) and gemini_cache.is_google_client(self):
                 video_result = gemini_cache.try_generate_native_video(
                     self, messages, stop=stop, **kwargs
@@ -978,6 +982,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 )
                 if flex_result is not None:
                     return flex_result
+                kwargs = self._with_time_left(kwargs)
             if self._busy_retry and thoughts.wants_native_reply():
                 # Her main reply on Vertex / Gemini goes through Google's own
                 # API (MH 2026-12-17): the thought summary can come back, and
@@ -991,7 +996,11 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                     return native_result
                 # The native try may have used time: the fallback gets what is left.
                 kwargs = self._with_time_left(kwargs)
-            result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
+            import prompt_cache
+            result = prompt_cache.send(
+                lambda: ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager,
+                                             **self._with_time_left(kwargs)),
+                str(self.openai_api_base or ""), str(self.model_name or ""))
             if self._busy_retry and gemini_cache.should_handle(self):
                 gemini_cache.maybe_warm(self, messages, stop=stop, **kwargs)
             return result
@@ -1199,7 +1208,10 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
                 if native_res is not None:
                     return native_res
                 call_kwargs = time_left()
-            return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **call_kwargs)
+            import prompt_cache
+            return prompt_cache.send(
+                lambda: ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **time_left()),
+                base_url, str(self.model_name or ""))
 
         def noted(result):
             # Her thinking (thoughts.py): the answer that is used, kept even

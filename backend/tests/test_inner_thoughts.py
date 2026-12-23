@@ -12,13 +12,17 @@ the exact prompts are compared), with a temp database:
   5. thoughts never go back into her prompts, memory upkeep or learning;
   6. reading labels and answers in every shape models write them.
 """
+import contextlib
+import io
 import json
 import re
+import sqlite3
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
@@ -381,7 +385,8 @@ class ReplyTests(_Home):
             real(seconds)
         with patch.object(chat, "_is_local", return_value=False), \
                 patch.object(summary_policy, "is_main_local_provider", return_value=False), \
-                patch.object(inner, "CLOUD_TRY_S", 0.5), patch.object(time, "sleep", first_hangs):
+                patch.object(inner, "CLOUD_TRY_S", 0.5), \
+                patch.object(inner, "TRANSLATION_TRY_S", 0.5), patch.object(time, "sleep", first_hangs):
             context = type("Context", (), {"last_wire": [{"role": "user", "content": "ただいま"}]})()
             her = store.append_message("assistant", EN[JA], conversation_id=self.conv, japanese=JA)
             inner.start(context, JA, her, self.conv)
@@ -390,6 +395,199 @@ class ReplyTests(_Home):
             self.assertEqual(len(self.server.bodies["thought"]), 2)
             self.server.delay = {"translation": 1.5}
             self.assertEqual(inner._display(chat, THOUGHT), EN[THOUGHT])
+
+    def late(self, status=500, waits=(0.4, 0.8), local=False):
+        """A thought whose first try fails; returns her message id at once."""
+        import summary_policy
+        self.waiting = threading.Event()
+        test = self
+
+        class Writing(inner._Writing):
+            def __init__(self):
+                super().__init__()
+                real = self.wake.wait
+
+                def wait(seconds):
+                    test.waiting.set()
+                    return real(seconds)
+                self.wake.wait = wait
+        self.server.status = {"thought": status}
+        for p in (patch.object(chat, "_is_local", return_value=local),
+                  patch.object(summary_policy, "is_main_local_provider", return_value=False),
+                  patch.object(inner, "_Writing", Writing),
+                  patch.object(inner, "_trouble_at", float("-inf")),
+                  patch.object(inner, "SHARED_TROUBLE_S", 0),
+                  patch.object(inner, "RETRY_AFTER_S", waits)):
+            p.start()
+            self.addCleanup(p.stop)
+        context = type("Context", (), {"last_wire": [{"role": "user", "content": "ただいま"}]})()
+        her = store.append_message("assistant", EN[JA], conversation_id=self.conv, japanese=JA)
+        inner.start(context, JA, her, self.conv)
+        return her
+
+    def failed_once(self, her):
+        """Wait until the first try is over and the quiet wait has begun."""
+        until = time.monotonic() + 15
+        while time.monotonic() < until and not self.waiting.is_set():
+            time.sleep(0.01)
+        self.assertTrue(self.waiting.is_set())
+        self.assertTrue(inner.is_pending(her))
+        return len(self.server.bodies["thought"])
+
+    def test_after_cloud_trouble_it_comes_late(self):
+        her = self.late(waits=(1.5, 3))
+        self.failed_once(her)
+        with patch.object(inner, "wait", side_effect=AssertionError("held")):
+            body = self.client.get(f"/messages/{her}/inner_thought?wait=0").get_json()
+        self.assertTrue(body["inner_thought_pending"])
+        self.server.status = {}
+        self.settle(her)
+        self.assertEqual(self.entry(her)["text"], EN[THOUGHT])
+
+    def test_it_gives_up_after_the_last_try(self):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            her = self.late(waits=(0.05, 0.1))
+            self.settle(her)
+        self.assertEqual(len(self.server.bodies["thought"]), 3)
+        self.assertIsNone(self.entry(her))
+        self.assertRegex(said.getvalue(), rf"none for message {her} \(\w*Error\)")
+
+    def test_late_tries_share_one_failure(self):
+        """Cloud down for many lines: one request a round, not one per line."""
+        calls = []
+
+        def down(*args, later=False):
+            calls.append(later)
+            raise inner._TryLater from TimeoutError()
+        with patch.object(inner, "_ask_model", down):
+            first = self.late(waits=(0.6,))
+            with patch.object(inner, "SHARED_TROUBLE_S", 30):
+                context = type("Context", (), {"last_wire": [{"role": "user", "content": "ただいま"}]})()
+                more = [store.append_message("assistant", EN[JA], conversation_id=self.conv, japanese=JA)
+                        for _ in range(3)]
+                for her in more:
+                    inner.start(context, JA, her, self.conv)
+                for her in (first, *more):
+                    self.settle(her)
+        self.assertEqual((calls.count(False), calls.count(True)), (4, 1))
+
+    def test_the_page_waits_longer_than_the_last_try(self):
+        source = (Path(__file__).resolve().parents[2] / "frontend/src/innerThought.ts").read_text(encoding="utf-8")
+        minutes = int(re.search(r"GIVE_UP_MS = (\d+) \* 60_000", source).group(1))
+        worst = 2 * inner.THOUGHT_TIMEOUT_CLOUD_S + inner.RETRY_AFTER_S[-1] + 4 * inner.TRANSLATION_TIMEOUT_S
+        self.assertGreater(minutes * 60, worst)
+        self.assertGreaterEqual(inner.RETRY_AFTER_S[-1], 3600)      # MH 2026-12-23: up to an hour
+        self.assertEqual(list(inner.RETRY_AFTER_S), sorted(inner.RETRY_AFTER_S))
+
+    def test_a_refused_key_or_a_local_server_is_not_tried_again(self):
+        for status, local in ((401, False), (400, False), (500, True)):
+            with self.subTest(status=status, local=local):
+                her = self.late(status, waits=(30, 60), local=local)
+                started = time.monotonic()
+                self.settle(her)
+                self.assertLess(time.monotonic() - started, 15)
+                self.assertIsNone(self.entry(her))
+
+    def test_no_later_try_for_a_line_that_changed_or_with_the_switch_off(self):
+        def delete(her):
+            with closing(sqlite3.connect(store.PATH_TO_MEMORY)) as db:
+                db.execute("DELETE FROM messages WHERE id = ?", (her,))
+                db.commit()
+
+        def replace(her):
+            with closing(sqlite3.connect(store.PATH_TO_MEMORY)) as db:
+                db.execute("UPDATE messages SET active = 0 WHERE id = ?", (her,))
+                db.commit()
+
+        def local(her):
+            p = patch.object(chat, "_is_local", return_value=True)
+            p.start()
+            self.addCleanup(p.stop)
+        for name, change, waits in (("rewritten", inner.forget, (30, 60)), ("deleted", delete, (1, 2)), ("other version", replace, (1, 2)),
+                                    ("switch off", lambda her: inner.save(False), (1, 2)),
+                                    ("now local", local, (1, 2))):
+            with self.subTest(name):
+                self.server.bodies["thought"].clear()
+                her = self.late(waits=waits)
+                before = self.failed_once(her)
+                self.server.status = {}
+                change(her)
+                self.settle(her)
+                self.assertEqual(len(self.server.bodies["thought"]), before)
+                self.assertIsNone(self.entry(her))
+                inner.save(True)
+
+    def test_what_counts_as_passing_trouble(self):
+        def error(status=None, name="E"):
+            exc = type(name, (Exception,), {})("x")
+            if status:
+                exc.status_code = status
+            return exc
+        for exc, want in ((TimeoutError(), True), (error(503), True), (error(429), True), (error(400), False),
+                          (error(403), False), (error(name="APIConnectionError"), True), (ValueError(), False),
+                          (inner.reply_jobs.Cancelled(), False),
+                          (ValueError({"message": "upstream", "code": 502}), True),
+                          (ValueError({"message": "bad", "code": 400}), False),
+                          (inner.chatgpt_llm.ChatGPTError(inner.chatgpt_llm.LIMIT), False),
+                          (inner.chatgpt_llm._passing("down"), True),
+                          (type("Quota", (Exception,), {"status_code": 429})("GenerateRequestsPerDay"), False)):
+            self.assertEqual(inner._passing_trouble(exc), want, repr(exc))
+
+    def test_chatgpt_being_down_is_passing_but_its_limits_are_not(self):
+        from langchain_core.messages import HumanMessage
+        gpt = inner.chatgpt_llm
+
+        def answer(status, body=None, events=()):
+            lines = [part for event in events for part in (b"data: " + json.dumps(event).encode(), b"")]
+            return type("R", (), {"status_code": status, "json": lambda self: body or {},
+                                  "iter_lines": lambda self, *a, **k: iter(lines), "headers": {}, "encoding": "utf-8",
+                                  "__enter__": lambda self: self, "__exit__": lambda self, *a: None})()
+
+        def failed(code, kind="response.failed"):
+            return answer(200, events=[{"type": kind, "response": {"error": {"code": code, "message": "m"}}}])
+        limit = {"error": {"code": "subscription_sharing_usage_limit_exceeded"}}
+        cases = (("down", gpt.requests.ConnectionError(), True), ("503", answer(503), True), ("ended early", answer(200), True),
+                 ("server_error", failed("server_error"), True), ("400", answer(400), False), ("limit", answer(429, limit), False),
+                 ("policy", failed("content_policy"), False),
+                 ("incomplete", failed("server_error", "response.incomplete"), False))
+        client = gpt.ChatGPTClient(model="m", plan_model="m", plan_timeout=5, single_call=True, use_responses_api=False,
+                                   max_retries=0, base_url="https://api.openai.com/v1", api_key="unused")
+        for name, result, want in cases:
+            def post(*_a, **_k):
+                if isinstance(result, Exception):
+                    raise result
+                return result
+            with self.subTest(name), patch.object(gpt.requests, "post", post), patch.object(gpt, "_check_background"), \
+                    patch.object(gpt.chatgpt_auth, "access_token", return_value="t"), \
+                    patch.object(gpt, "_supported_level", return_value="low"), patch.object(gpt, "_update_pause"), \
+                    patch("builtins.print"):
+                with self.assertRaises(gpt.ChatGPTError) as caught:
+                    client._generate([HumanMessage(content="u")])
+                self.assertEqual(inner._passing_trouble(caught.exception), want)
+
+    def test_a_late_try_that_is_running_is_not_dropped(self):
+        seen, run = [], inner._Writing()
+
+        def late(*_args):
+            seen.append(run.waiting)
+            return None
+
+        def first(*_args, **_kwargs):
+            raise inner._TryLater from TimeoutError("x")
+        with patch.dict(inner._writing, {1: run}, clear=True), patch.object(inner, "_ask_model", first), \
+                patch.object(inner, "_late_try", late), patch.object(inner, "RETRY_AFTER_S", (0.05,)), \
+                patch.object(inner, "_wait_in_line", wraps=inner._wait_in_line) as lined, patch("builtins.print"):
+            inner._write(chat, run, [], JA, 1, self.conv)
+        self.assertEqual((seen, lined.call_count), ([False], 1))
+
+    def test_only_the_newest_lines_keep_waiting(self):
+        runs = [inner._Writing() for _ in range(inner.WAITING_KEPT + 2)]
+        with patch.dict(inner._writing, dict(enumerate(runs)), clear=True):
+            for run in runs:
+                inner._wait_in_line(run)
+        self.assertEqual([r.dropped for r in runs], [True, True] + [False] * inner.WAITING_KEPT)
+        self.assertEqual([r.wake.is_set() for r in runs], [r.dropped for r in runs])
 
     def test_one_slot_server_translates_her_text_first(self):
         self.server.delay["translation"] = 0.5
@@ -551,6 +749,22 @@ class NoThoughtTests(_Home):
 
 
 class PrivateTests(_Home):
+    def test_asking_starts_like_her_last_message(self):
+        starts = []
+        for web in (True, False):
+            with self.subTest(web=web), patch.object(store, "load_web_access", return_value=web):
+                self.server.thought = f"{THOUGHT if web else '今日は少し寒いから、温かいお茶でも淹れようかしら。'}\nPRIVATE\n{WHY}"
+                self.client.post("/", json={"message": "ただいま", "conversation_id": self.conv}).get_data()
+                her = store.load_memory_raw(self.conv)[-1]["id"]
+                self.settle(her)
+                self.server.answer = "NO\n" + NO_LINE
+                self.assertEqual(self.ask(her).status_code, 200)
+                reply = json.loads(self.server.bodies["reply"][-1])["messages"]
+                asked = json.loads(self.server.bodies["ask"][-1])["messages"]
+                self.assertEqual(asked[0], reply[0])
+                starts.append(reply[0])
+        self.assertNotEqual(*starts)      # web access really changed the start
+
     def test_the_private_text_is_in_no_answer_to_the_page(self):
         self.server.delay["thought"] = 1     # her line reaches the page first
         self._private_stays_private('"inner_thought_pending": true')
@@ -683,6 +897,7 @@ class NeverBackTests(_Home):
                 self.assertEqual(call_log.current_job(), job)
                 self.assertFalse(thoughts.is_message_call())
                 self.assertFalse(thoughts.wants_native_thoughts())
+                self.assertTrue(thoughts.wants_native_reply())   # Google's own API (MH 2026-12-23)
             self.assertIn(job, google_tier.REPLIES_JOBS)    # the user is waiting
 
     def test_switch(self):
@@ -694,7 +909,174 @@ class NeverBackTests(_Home):
         self.assertTrue(inner.is_on())
 
 
+class NativeGoogleTests(unittest.TestCase):
+    """On Vertex and Gemini her thought goes through Google's own API, not the
+    OpenAI-style endpoint (MH 2026-12-23)."""
+
+    BASES = ("https://aiplatform.googleapis.com/v1/projects/p/locations/global/endpoints/openapi",
+             "https://generativelanguage.googleapis.com/v1beta/openai/")
+
+    def run_call(self, job, base, status=200):
+        import gemini_cache
+        gemini_cache._native_reply_refused.clear()
+        self.addCleanup(gemini_cache._native_reply_refused.clear)
+        posts = []
+
+        class Reply:
+            status_code, text = status, "secret words"
+
+            def json(self):
+                return {"candidates": [{"content": {"role": "model", "parts": [{"text": "x"}]},
+                                        "finishReason": "STOP"}]}
+
+        def post(url, **kwargs):
+            posts.append((url, kwargs["json"]))
+            return Reply()
+        client = llm.get_llm_for(base, "k", "google/gemini-3.8-flash", reasoning="low")
+        openai_style = []
+        said = io.StringIO()
+        with patch.object(gemini_cache.requests, "post", post), patch.object(gemini_cache, "should_handle", return_value=False), \
+                patch.object(llm.ChatOpenAI, "_generate", side_effect=lambda *a, **k: openai_style.append(1) or (_ for _ in ()).throw(ValueError("stop"))), \
+                contextlib.redirect_stdout(said), call_log.tag(job):
+            try:
+                client.invoke([{"role": "system", "content": "s"}, {"role": "user", "content": "u"}])
+            except ValueError:
+                pass
+        return posts, openai_style, said.getvalue()
+
+    def test_thoughts_use_googles_own_api(self):
+        for job in ("inner_thought", "thought_ask"):
+            for base in self.BASES:
+                with self.subTest(job=job, base=base):
+                    posts, openai_style, _ = self.run_call(job, base)
+                    self.assertEqual((len(posts), openai_style), (1, []))
+                    self.assertIn(":generateContent", posts[0][0])
+                    self.assertFalse(posts[0][1]["generationConfig"]["thinkingConfig"]["includeThoughts"])
+
+    def test_a_hung_cached_try_uses_up_the_time_of_the_next_route(self):
+        import gemini_cache
+        given = []
+
+        def generate(*_args, **kwargs):
+            given.append(kwargs["timeout"])
+            raise ValueError("stop")
+
+        def hung(*_args, **_kwargs):
+            time.sleep(0.6)
+        client = llm.get_llm_for(self.BASES[0], "k", "google/gemini-3.8-flash", reasoning="low")
+        for route in ("try_generate", "try_generate_native_flex"):
+            given.clear()
+            with self.subTest(route), patch.object(gemini_cache, "should_handle", return_value=route == "try_generate"), \
+                    patch.object(gemini_cache, route, hung), \
+                    patch.object(gemini_cache, "try_generate_native_reply", return_value=None), \
+                    patch.object(llm.ChatOpenAI, "_generate", generate), call_log.tag("translation"), \
+                    inner._time_limit(3):
+                used = client if route == "try_generate" else client.model_copy(update={"_amadeus_tier": "flex"})
+                object.__setattr__(used, "_amadeus_tier", "standard" if route == "try_generate" else "flex")
+                try:
+                    with self.assertRaises(ValueError):
+                        used._timed_generate([], None, None)
+                finally:
+                    object.__setattr__(client, "_amadeus_tier", "standard")
+            self.assertLess(given[0], 2.5)
+
+    def test_a_refused_thought_leaves_her_replies_on_googles_route(self):
+        import gemini_cache
+        self.run_call("inner_thought", self.BASES[0], status=404)
+        client = llm.get_llm_for(self.BASES[0], "k", "google/gemini-3.8-flash", reasoning="high")
+        with call_log.tag("reply"):
+            endpoint = gemini_cache._prepare_call(client, [{"role": "user", "content": "u"}])["endpoint"]
+        for refused_by, want in (("inner_thought", (False, True)), ("reply", (True, True))):
+            gemini_cache._native_reply_refused.clear()
+            with call_log.tag(refused_by):
+                gemini_cache._note_native_reply_refused(endpoint)
+            seen = []
+            for job in ("reply", "thought_ask"):
+                with call_log.tag(job):
+                    seen.append(gemini_cache._native_reply_skipped(endpoint))
+            self.assertEqual(tuple(seen), want, refused_by)
+
+    def test_no_google_route_logs_the_servers_words_around_a_thought(self):
+        import gemini_cache
+        refusal = type("R", (), {"status_code": 400, "text": "secret words"})()
+        client = llm.get_llm_for(self.BASES[0], "k", "google/gemini-3.8-flash", reasoning="low")
+        messages = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+        for job, shown in (("thought_ask", False), ("reply", True)):
+            with call_log.tag(job):
+                prep = gemini_cache._prepare_call(client, messages, preserve_video_meta=True)
+            entry = gemini_cache.CacheEntry.__new__(gemini_cache.CacheEntry)
+            entry.__dict__.update(name="c", prefix_len=0, expire_at=time.monotonic() + 9999, endpoint=prep["endpoint"])
+            said = io.StringIO()
+            with patch.object(gemini_cache.requests, "post", return_value=refusal), \
+                    patch.object(gemini_cache, "_find_matching_cache", return_value=entry), \
+                    contextlib.redirect_stdout(said), call_log.tag(job):
+                self.assertIsNone(gemini_cache.try_generate(client, messages))
+            self.assertIn("HTTP 400", said.getvalue())
+            self.assertEqual("secret" in said.getvalue(), shown)
+            said = io.StringIO()
+            with patch.object(gemini_cache.requests, "post", return_value=refusal), \
+                    patch.object(gemini_cache.google_tier, "tier_for", return_value="flex"), \
+                    contextlib.redirect_stdout(said), call_log.tag(job):
+                self.assertIsNone(gemini_cache.try_generate_native_flex(client, messages))
+            self.assertIn("HTTP 400", said.getvalue())
+            self.assertEqual("secret" in said.getvalue(), shown)
+
+    def test_a_used_up_day_is_seen_far_down_googles_answer(self):
+        import cloud_retry
+        import gemini_cache
+        for quota, daily in (("GenerateRequestsPerDayPerProjectPerModel-FreeTier", True),
+                             ("GenerateRequestsPerMinutePerProjectPerModel", False)):
+            body = json.dumps({"error": {"code": 429, "message": "You exceeded your current quota. " + "x" * 400,
+                                         "details": [{"violations": [{"quotaId": quota}]}]}})
+            exc = gemini_cache.GeminiHttpError(429, body[:300], response=type("R", (), {"text": body})())
+            self.assertEqual((cloud_retry.is_daily_quota(exc), inner._passing_trouble(exc)), (daily, not daily))
+            # Her replies: no wait for nothing, and the right words.
+            with patch.object(chat, "_invoke_prompt", side_effect=exc), patch.object(chat.time, "sleep") as slept, \
+                    patch.object(chat, "_forced_tool_cache_key", return_value=None), \
+                    patch.dict(chat._RATE_LIMIT_STATE, {"last_wait": -1e9}), patch("builtins.print"):
+                with self.assertRaises(gemini_cache.GeminiHttpError):
+                    chat._invoke_forced(object(), [])
+            self.assertEqual(slept.called, not daily)
+            self.assertEqual(inner.reply_errors.DAILY_QUOTA_TEXT[0] in str(inner.reply_errors.describe(exc, "Google")), daily)
+
+    def test_a_refusal_falls_back_without_logging_the_servers_words(self):
+        posts, openai_style, said = self.run_call("inner_thought", self.BASES[0], status=400)
+        self.assertEqual((len(posts), openai_style), (1, [1]))
+        self.assertIn("HTTP 400", said)
+        self.assertNotIn("secret", said)
+
+
 class CloudTests(unittest.TestCase):
+    def test_on_a_cloud_the_changing_note_goes_after_her_line(self):
+        note = chat._RIGHT_NOW_LABEL + "22:10"
+        start = [{"role": "system", "content": "s"}, {"role": "user", "content": "u"}]
+        for more in ([], [{"role": "system", "content": "card"}]):
+            wire = start + [{"role": "system", "content": note}] + more
+            got = inner.thought_messages(chat, wire, JA, ("old",), note_last=True)
+            self.assertEqual(got[:2], start)
+            self.assertEqual([m["role"] for m in got[2:]], ["assistant", "user"])
+            last = got[-1]["content"]
+            self.assertTrue(last.startswith(note))
+            self.assertEqual("card" in last, bool(more))
+            self.assertLess(last.index(note), last.index(inner.THOUGHT_PROMPT))
+            self.assertEqual(len(wire), 3 + len(more))      # the reply's own prompt is untouched
+        # The next turn's thought starts with everything up to this turn's line.
+        first = inner.thought_messages(chat, start + [{"role": "system", "content": note}], JA, note_last=True)
+        later = start + [{"role": "assistant", "content": first[2]["content"]}, {"role": "user", "content": "u2"},
+                         {"role": "system", "content": chat._RIGHT_NOW_LABEL + "22:11"}]
+        self.assertEqual(inner.thought_messages(chat, later, JA, note_last=True)[:3], first[:3])
+
+    def test_without_a_note_at_the_end_nothing_moves(self):
+        wire = [{"role": "system", "content": chat._RIGHT_NOW_LABEL + "x"}, {"role": "user", "content": "u"}]
+        self.assertEqual(inner.thought_messages(chat, wire, JA, note_last=True)[:2], wire)
+
+    def test_only_a_few_starts_are_remembered(self):
+        with patch.dict(inner._starts, clear=True):
+            for conv in range(inner.STARTS_KEPT + 3):
+                inner._remember_start(conv, False, ("r", "w"))
+            inner._remember_start(99, False, None)
+            self.assertEqual(list(inner._starts), list(range(3, inner.STARTS_KEPT + 3)))
+
     def test_reasoning_is_capped_on_cloud_only(self):
         asked = []
         for local, level, want in ((False, "high", ["low"]), (False, "off", []), (True, "high", [])):

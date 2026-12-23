@@ -58,6 +58,8 @@ _summary_refused = False
 # and not again until the app restarts.
 REPLY_FORMS = ("AmadeusPack", "AmadeusReply")
 FORM_AS_STRUCTURED_OUTPUT = True
+# Codes inside an answer that mean "down or overloaded right now".
+SERVER_TROUBLE = ("server_error", "internal_server_error", "server_is_overloaded", "overloaded_error", "slow_down")
 _format_refused = False
 _model_levels = {}
 _model_generation = None
@@ -67,6 +69,13 @@ _task = ContextVar("chatgpt_task", default=None)
 
 class ChatGPTError(chatgpt_auth.ChatGPTSignInError):
     """Safe to display. Stops the app's generic provider fallback ladders."""
+    passing = False   # worth another try later: ChatGPT is down or out of reach
+
+
+def _passing(text):
+    error = ChatGPTError(text)
+    error.passing = True
+    return error
 
 
 class _RejectedToken(ChatGPTError):
@@ -481,12 +490,13 @@ def _read_response(response):
             error = response.json().get("error")
         except (AttributeError, ValueError, RecursionError):
             error = None
-        raise _response_error(error, response.status_code) or ChatGPTError(
+        raise _response_error(error, response.status_code) or (
+            _passing if response.status_code >= 500 else ChatGPTError)(
             "ChatGPT couldn't answer this request. Please try again.")
     for event in _event_data(response):
         if (completed := _completed_response(event)) is not None:
             return completed
-    raise ChatGPTError("ChatGPT's reply ended early. Please try again.")
+    raise _passing("ChatGPT's reply ended early. Please try again.")
 
 
 def _completed_response(event):
@@ -495,7 +505,8 @@ def _completed_response(event):
         return event["response"]
     if kind in ("error", "response.failed", "response.incomplete"):
         error = (event.get("response") or {}).get("error") or event
-        raise _response_error(error) or ChatGPTError(
+        down = kind != "response.incomplete" and error.get("code") in SERVER_TROUBLE
+        raise _response_error(error) or (_passing if down else ChatGPTError)(
             "ChatGPT couldn't finish its reply. Please try again.")
     return None
 
@@ -517,7 +528,7 @@ async def _read_async_response(response):
         completed = _completed_response(json.loads("\n".join(data)))
         if completed is not None:
             return completed
-    raise ChatGPTError("ChatGPT's reply ended early. Please try again.")
+    raise _passing("ChatGPT's reply ended early. Please try again.")
 
 
 def _reasoning_summary(item) -> list:
@@ -703,7 +714,7 @@ class ChatGPTClient(ChatOpenAI):
         except chatgpt_auth.ChatGPTSignInError as exc:
             raise _call_error(exc, generation) from None
         except requests.RequestException:
-            raise ChatGPTError("Could not reach ChatGPT. Please try again.") from None
+            raise _passing("Could not reach ChatGPT. Please try again.") from None
         except (AttributeError, KeyError, TypeError, ValueError, RecursionError):
             raise ChatGPTError("ChatGPT sent an unreadable reply. Please try again.") from None
 

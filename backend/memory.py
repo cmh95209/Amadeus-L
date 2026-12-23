@@ -3350,6 +3350,8 @@ def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=
     # is on, her own thoughts only while "Show her thoughts" is.
     show_thoughts = not for_learning and _thoughts_shown()
     show_inner = not for_learning and _inner_thoughts_shown()
+    # Read before the rows: a thought saved in between must not go missing.
+    pending_thoughts = _pending_inner_thoughts() if show_inner else set()
     conn = _connect_db()
     c = conn.cursor()
 
@@ -3409,10 +3411,12 @@ def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=
                 shown_thoughts = _thoughts_for_ui(row[index]) if len(row) > index and row[index] else None
                 if shown_thoughts:
                     item[key] = shown_thoughts
-        if show_inner and row[1] == "assistant" and len(row) > 23 and row[23]:
-            inner = _inner_thought_for_ui(row[23], conv)
+        if show_inner and row[1] == "assistant":
+            inner = _inner_thought_for_ui(row[23], conv) if len(row) > 23 and row[23] else None
             if inner:
                 item["inner_thought"] = inner
+            elif row[0] in pending_thoughts:
+                item["inner_thought_pending"] = True
         if touch_outcomes is not None:
             if row[1] == "assistant" and row[16] is not None and row[5] and not row[2]:
                 item["translation_failed"] = True
@@ -4584,6 +4588,11 @@ def inner_thought_for_page(message_id: int):
 def _inner_thoughts_shown() -> bool:
     import inner_thoughts
     return inner_thoughts.is_on()
+
+
+def _pending_inner_thoughts() -> set:
+    import inner_thoughts
+    return inner_thoughts.pending_ids()
 
 
 def _inner_thought_for_ui(raw, conversation_id):

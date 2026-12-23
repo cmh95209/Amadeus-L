@@ -8,6 +8,10 @@ export type InnerThought = {
   /** Locked = null. */
   text: string | null;
   ja: string | null;
+  /** Why she let you read it, or (opened) why she first kept it. Never sent
+   *  for a locked one. */
+  reason: string;
+  reasonJa: string;
   /** She kept it private and then showed it when asked. */
   opened: boolean;
   /** She said no to the last asking. */
@@ -27,11 +31,12 @@ export function normalizeInnerThought(raw: unknown): InnerThought | undefined {
   const value = raw as Record<string, unknown>;
   const said = { answer: words(value.answer), answerJa: words(value.answer_ja) };
   if (value.locked === true) {
-    return { locked: true, text: null, ja: null, opened: false,
+    return { locked: true, text: null, ja: null, reason: "", reasonJa: "", opened: false,
              refused: value.refused === true, canAsk: value.can_ask === true, ...said };
   }
   const text = words(value.text) || words(value.ja);
   if (value.locked !== false || !text) return undefined;
-  return { locked: false, text, ja: words(value.ja) || null, opened: value.opened === true,
+  return { locked: false, text, ja: words(value.ja) || null,
+           reason: words(value.reason) || words(value.reason_ja), reasonJa: words(value.reason_ja), opened: value.opened === true,
            refused: false, canAsk: false, ...said };
 }

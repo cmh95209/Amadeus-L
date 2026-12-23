@@ -1051,10 +1051,52 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   font-size: 12px;
 }
 
-/* Her passing thought under her reply (Settings -> Show her thoughts). */
+/* Her passing thought under her message, folded (Settings -> Show her thoughts). */
 .inner-thought {
   margin-top: 6px;
-  padding: 2px 0 2px 12px;
+}
+
+.inner-thought-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px solid rgba(176, 150, 200, 0.22);
+  border-radius: 999px;
+  background: transparent;
+  color: #a99fba;
+  font-size: 12px;
+  line-height: 1.4;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.inner-thought-chip:hover,
+.inner-thought.open .inner-thought-chip {
+  border-color: rgba(176, 150, 200, 0.45);
+  background: rgba(140, 115, 175, 0.12);
+  color: #d5cae6;
+}
+
+.inner-thought-chip:focus-visible,
+.inner-thought-ask:focus-visible {
+  outline: 2px solid #6483ac;
+  outline-offset: 2px;
+}
+
+.inner-thought-chevron {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.inner-thought-lock {
+  flex: none;
+  opacity: 0.8;
+}
+
+.inner-thought-panel {
+  margin-top: 6px;
+  padding: 4px 0 4px 12px;
   border-left: 2px solid rgba(176, 150, 200, 0.4);
   color: #b3a9c4;
   font-size: 13px;
@@ -1062,7 +1104,7 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   animation: sources-in 0.16s ease-out;
 }
 
-.inner-thought p {
+.inner-thought-panel p {
   margin: 0;
   overflow-wrap: anywhere;
 }
@@ -1078,12 +1120,23 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   font-style: normal;
 }
 
+.inner-thought-reason {
+  margin-top: 6px;
+  color: #a1a9b6;
+  font-size: 12.5px;
+}
+
+.inner-thought-label {
+  color: #7f8896;
+  font-size: 11px;
+}
+
 .inner-thought-answer {
-  margin-top: 4px !important;
+  margin-top: 6px !important;
   color: #c9d0da;
 }
 
-.inner-thought.locked {
+.inner-thought.locked .inner-thought-panel {
   border-left-style: dashed;
   color: #8b95a3;
   font-size: 12px;
@@ -1094,11 +1147,6 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 8px;
-}
-
-.inner-thought-lock {
-  flex: none;
-  opacity: 0.8;
 }
 
 .inner-thought-ask {
@@ -1114,13 +1162,9 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   background: rgba(140, 115, 175, 0.18);
 }
 
-.inner-thought-ask:focus-visible {
-  outline: 2px solid #6483ac;
-  outline-offset: 2px;
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .inner-thought { animation: none; }
+  .inner-thought-panel { animation: none; }
+  .inner-thought-chip { transition: none; }
 }
 
 /* The model's reasoning, under the reply (Settings -> Show model reasoning): a quieter

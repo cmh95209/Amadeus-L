@@ -59,6 +59,8 @@ export type MemoryMessage = {
   sources?: SourceEntry[];
   /** What went through her mind as she said this (Show her thoughts ON). */
   inner_thought?: InnerThought;
+  /** It is still being written (waitForInnerThought fetches it). */
+  inner_thought_pending?: boolean;
   /** The model's reasoning for this message (Show model reasoning ON). */
   thoughts?: Thoughts;
   /** How the translation of this message was thought out (Show model reasoning ON). */
@@ -93,6 +95,7 @@ export type MessageReply = {
   sources?: SourceEntry[];
   /** Her passing thought behind this reply (Show her thoughts ON). */
   innerThought?: InnerThought;
+  innerThoughtPending?: boolean;
   /** The model's reasoning for this reply (Show model reasoning ON). */
   thoughts?: Thoughts;
   /** How its translation was thought out (Show model reasoning ON). */
@@ -105,22 +108,24 @@ export type MessageReply = {
 /** The thoughts a new line of hers arrived with, as fields of its chat row
  *  (each only present while its switch is on). */
 export function thoughtFields(
-  reply: { innerThought?: InnerThought; thoughts?: Thoughts; translationThoughts?: Thoughts },
-): Pick<MemoryMessage, "inner_thought" | "thoughts" | "translation_thoughts"> {
+  reply: { innerThought?: InnerThought; innerThoughtPending?: boolean; thoughts?: Thoughts; translationThoughts?: Thoughts },
+): Pick<MemoryMessage, "inner_thought" | "inner_thought_pending" | "thoughts" | "translation_thoughts"> {
   return {
     ...(reply.innerThought ? { inner_thought: reply.innerThought } : {}),
+    ...(reply.innerThoughtPending ? { inner_thought_pending: true } : {}),
     ...(reply.thoughts ? { thoughts: reply.thoughts } : {}),
     ...(reply.translationThoughts ? { translation_thoughts: reply.translationThoughts } : {}),
   };
 }
 
 /** The thoughts fields of a backend answer, normalized (absent when none). */
-function readThoughtFields(data: { inner_thought?: unknown; thoughts?: unknown; translation_thoughts?: unknown }) {
+export function readThoughtFields(data: { inner_thought?: unknown; inner_thought_pending?: unknown; thoughts?: unknown; translation_thoughts?: unknown }) {
   const innerThought = normalizeInnerThought(data.inner_thought);
   const thoughts = normalizeThoughts(data.thoughts);
   const translationThoughts = normalizeThoughts(data.translation_thoughts);
   return {
     ...(innerThought ? { innerThought } : {}),
+    ...(!innerThought && data.inner_thought_pending === true ? { innerThoughtPending: true } : {}),
     ...(thoughts ? { thoughts } : {}),
     ...(translationThoughts ? { translationThoughts } : {}),
   };
@@ -226,7 +231,7 @@ export type MessageTurn = {
    *  Show model reasoning on); undefined when none came. */
   textThoughts?: () => Thoughts | undefined;
   /** Her passing thought: written beside the display line, so it comes with it. */
-  textInnerThought?: () => InnerThought | undefined;
+  textInnerThought?: () => Pick<MessageReply, "innerThought" | "innerThoughtPending">;
 };
 
 /** What a live web-ON reply reports while it is being written. */
@@ -333,6 +338,7 @@ type VoiceFirstEvent = {
   message?: string;
   sources?: unknown;
   inner_thought?: unknown;
+  inner_thought_pending?: unknown;
   thoughts?: unknown;
   translation_thoughts?: unknown;
   doc_reads?: string;
@@ -433,7 +439,7 @@ export async function readVoiceFirstStream(
   let reply: MessageReply | null = null;
   let text = "";
   let textThoughts: Thoughts | undefined;
-  let textInnerThought: InnerThought | undefined;
+  let textInnerThought: Pick<MessageReply, "innerThought" | "innerThoughtPending"> = {};
   let replySettled = false;
   let textSettled = false;
 
@@ -464,7 +470,8 @@ export async function readVoiceFirstStream(
         } else if (event.phase === "text") {
           if (typeof event.response === "string") text = event.response;
           textThoughts = normalizeThoughts(event.translation_thoughts);
-          textInnerThought = normalizeInnerThought(event.inner_thought);
+          const { innerThought, innerThoughtPending } = readThoughtFields(event);
+          textInnerThought = { innerThought, innerThoughtPending };
           completed = typeof event.response === "string" && event.incomplete !== true;
           textFailed = event.translation_failed === true || !completed;
           if (event.message) hooks.onTranslationError?.(event.message);
@@ -1179,6 +1186,13 @@ export async function setShowInnerThoughts(on: boolean): Promise<boolean> {
     body: JSON.stringify({ on }),
   }));
   return data.on === true;
+}
+
+/** Wait for a thought that is still being written. "pending" = not yet, ask
+ *  again; undefined = there is none. */
+export async function waitForInnerThought(messageId: number): Promise<InnerThought | "pending" | undefined> {
+  const data = await parseResponse(await fetch(`${API_BASE}/messages/${messageId}/inner_thought`, { cache: "no-store" }));
+  return normalizeInnerThought(data.inner_thought) ?? (data.inner_thought_pending === true ? "pending" : undefined);
 }
 
 /** Ask her to show a thought she kept private. She may say no: that is an

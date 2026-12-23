@@ -42,6 +42,8 @@ import thoughts  # noqa: E402
 
 JA = "おかえり。今日は早かったのね。"
 THOUGHT = "あ、ちょっと嬉しいかも。顔に出てないといいけど。"
+WHY = "このくらいなら知られてもいいかな。"
+EN_WHY = "I don't mind you knowing this much."
 EN = {JA: "Welcome back. You're early today.", THOUGHT: "Oh, I'm a little happy. Hope it doesn't show."}
 YES_LINE = "……しょうがないわね、少しだけよ。"
 NO_LINE = "だめ。これは内緒。"
@@ -54,6 +56,7 @@ class _Server(ThreadingHTTPServer):
         super().__init__(("127.0.0.1", 0), _Handler)
         self.bodies = {"reply": [], "thought": [], "ask": [], "translation": []}
         self.thought = THOUGHT + "\nSHARE"
+        self.join_translation = False
         self.answer = "YES\n" + YES_LINE
         self.status = {}
         self.delay = {}
@@ -80,6 +83,8 @@ class _Handler(BaseHTTPRequestHandler):
             job = "translation"
             source = last.rpartition("Japanese line she spoke:")[2]
             text = next((en for ja, en in EN.items() if ja in source), "Fine, just a little.")
+            if WHY in source:
+                text = EN_WHY if THOUGHT not in source else text + (" " if server.join_translation else "\n") + EN_WHY
         else:
             job, text = "reply", JA
         server.bodies[job].append(raw)
@@ -137,6 +142,7 @@ class _Home(unittest.TestCase):
                   patch.object(chat, "get_llm", get_llm),
                   patch.object(llm, "context_limits", lambda *a, **k: context_window.ModelLimits(65536)),
                   patch.object(chat, "_right_now_note", return_value=True),
+                  patch.object(chat, "_own_server_one_task", return_value=False),
                   patch.object(chat, "maybe_schedule_trust_rescore", lambda: None),
                   patch.object(chat, "_save_memory_turn", lambda *a, **k: None),
                   patch.object(chat, "_note_reply_feelings", lambda: None),
@@ -150,10 +156,14 @@ class _Home(unittest.TestCase):
     def send(self, text="ただいま"):
         turn = chat.getOutputPackedVoiceFirst(text, conversation_id=self.conv)
         self.assertTrue(turn._en_event.wait(20))
+        self.settle(turn.assistant_id)
         return turn
 
+    def settle(self, message_id):
+        self.assertFalse(inner.wait(message_id, 20), "the thought never ended")
+
     def private(self):
-        self.server.thought = THOUGHT + "\nPRIVATE"
+        self.server.thought = f"{THOUGHT}\nPRIVATE\n{WHY}"
         return self.send().assistant_id
 
     def entry(self, message_id):
@@ -245,9 +255,11 @@ class ReplyTests(_Home):
         first = self.send().assistant_id
         _pack, new_id = chat.regenerateReply(self.conv)
         self.assertNotEqual(first, new_id)
+        self.settle(new_id)
         self.assertEqual(self.entry(new_id)["ja"], THOUGHT)
         self.server.thought = "猫の声、かわいかったな。\nSHARE"
         _pack, _user, her, _conv = chat.getOutputPacked("元気？", conversation_id=self.conv)
+        self.settle(her)
         self.assertEqual(self.entry(her)["ja"], "猫の声、かわいかったな。")
 
     def test_her_last_thoughts_are_only_in_the_thought_request(self):
@@ -283,7 +295,7 @@ class ReplyTests(_Home):
 
     def test_an_edited_line_loses_its_thought(self):
         turn = self.send()
-        store.set_inner_thought(turn.assistant_id, None)
+        inner.forget(turn.assistant_id)
         self.assertIsNone(self.entry(turn.assistant_id))
         self.assertIsNone(self.field(turn.assistant_id))
         self.assertEqual(store.recent_inner_thoughts(self.conv, turn.assistant_id + 1, 4), [])
@@ -336,20 +348,196 @@ class ReplyTests(_Home):
         self.assertEqual(turn.wait_en(0), EN[JA])
         self.assertIsNone(self.entry(turn.assistant_id))
 
-    def test_beside_the_translation_the_wait_has_its_own_limit(self):
-        self.server.delay["thought"] = 4
-        with patch.object(inner, "_main_is_own_server", return_value=False), \
-                patch.object(inner, "WAIT_AFTER_TEXT_S", 0.2), \
-                patch.object(inner, "WAIT_CLOUD_S", 0.2):
-            started = time.monotonic()
-            turn = self.send()
-            self.assertLess(time.monotonic() - started, 3.5)
-            for _ in range(100):                      # late, but not lost
-                if self.entry(turn.assistant_id):
-                    break
-                time.sleep(0.1)
-        self.assertEqual(self.entry(turn.assistant_id)["ja"], THOUGHT)
+    def test_her_text_never_waits_and_the_page_fetches_it_later(self):
+        self.server.delay["thought"] = 2
+        for own_server in (True, False):
+            with self.subTest(own_server=own_server), \
+                    patch.object(inner, "_main_is_own_server", return_value=own_server):
+                self.server.thought = ("猫の声、かわいかったな。" if own_server else THOUGHT) + "\nSHARE"
+                started = time.monotonic()
+                turn = chat.getOutputPackedVoiceFirst("ただいま", conversation_id=self.conv)
+                self.assertTrue(turn._en_event.wait(20))
+                self.assertLess(time.monotonic() - started, 1.9)
+                her = turn.assistant_id
+                self.assertEqual(api._thoughts_field(her), {"inner_thought_pending": True})
+                self.assertTrue(store.load_memory_raw(self.conv)[-1]["inner_thought_pending"])
+                got = self.client.get(f"/messages/{her}/inner_thought").get_json()
+                self.assertFalse(got["inner_thought"]["locked"])
+                self.assertNotIn("inner_thought_pending", got)
+        with patch.object(inner, "PAGE_WAIT_S", 0.05):
+            turn = chat.getOutputPackedVoiceFirst("疲れたよ", conversation_id=self.conv)
+            self.assertTrue(turn._en_event.wait(20))
+            got = self.client.get(f"/messages/{turn.assistant_id}/inner_thought").get_json()
+            self.assertEqual(got, {"assistant_id": turn.assistant_id, "inner_thought_pending": True})
+        self.settle(turn.assistant_id)
 
+    def test_a_hung_cloud_request_is_sent_once_more(self):
+        import summary_policy
+        self.server.delay = {"thought": 1.5}
+        real = time.sleep
+
+        def first_hangs(seconds):
+            self.server.delay = {}
+            real(seconds)
+        with patch.object(chat, "_is_local", return_value=False), \
+                patch.object(summary_policy, "is_main_local_provider", return_value=False), \
+                patch.object(inner, "CLOUD_TRY_S", 0.5), patch.object(time, "sleep", first_hangs):
+            context = type("Context", (), {"last_wire": [{"role": "user", "content": "ただいま"}]})()
+            her = store.append_message("assistant", EN[JA], conversation_id=self.conv, japanese=JA)
+            inner.start(context, JA, her, self.conv)
+            self.settle(her)
+            self.assertEqual(self.entry(her)["text"], EN[THOUGHT])
+            self.assertEqual(len(self.server.bodies["thought"]), 2)
+            self.server.delay = {"translation": 1.5}
+            self.assertEqual(inner._display(chat, THOUGHT), EN[THOUGHT])
+
+    def test_one_slot_server_translates_her_text_first(self):
+        self.server.delay["translation"] = 0.5
+        with patch.object(inner, "_main_is_own_server", return_value=True):
+            turn = chat.getOutputPackedVoiceFirst("ただいま", conversation_id=self.conv)
+            time.sleep(0.25)
+            self.assertEqual(self.server.bodies["thought"], [])
+            self.assertTrue(turn._en_event.wait(20))
+            self.settle(turn.assistant_id)
+        self.assertEqual(len(self.server.bodies["thought"]), 1)
+
+    def test_the_next_message_goes_before_a_thought_on_a_one_task_server(self):
+        for one_task, stage in ((True, "thought"), (True, "translation"), (False, "thought")):
+            with self.subTest(one_task=one_task, stage=stage), \
+                    patch.object(chat, "_own_server_one_task", return_value=one_task):
+                self.server.delay = {stage: 2}
+                self.server.bodies[stage].clear()
+                context = type("Context", (), {"last_wire": [{"role": "user", "content": "ただいま"}]})()
+                her = store.append_message("assistant", EN[JA], conversation_id=self.conv, japanese=JA)
+                inner.start(context, JA, her, self.conv)
+                until = time.monotonic() + 10
+                while not self.server.bodies[stage] and time.monotonic() < until:
+                    time.sleep(0.02)
+                self.assertTrue(self.server.bodies[stage])
+                started = time.monotonic()
+                job = inner.reply_jobs.claim(self.conv)
+                try:
+                    self.settle(her)
+                finally:
+                    inner.reply_jobs.finish(job)
+                if one_task:
+                    self.assertLess(time.monotonic() - started, 1.5)
+                    self.assertIsNone(self.entry(her))
+                else:
+                    self.assertEqual(self.entry(her)["ja"], THOUGHT)
+                self.assertEqual(inner.reply_jobs._yielding, set())
+        self.server.delay = {}
+
+    def test_a_message_before_the_thought_was_even_asked_for_drops_it(self):
+        after = threading.Event()
+        context = type("Context", (), {"last_wire": [{"role": "user", "content": "ただいま"}]})()
+        her = store.append_message("assistant", EN[JA], conversation_id=self.conv, japanese=JA)
+        with patch.object(chat, "_own_server_one_task", return_value=True), \
+                patch.object(inner, "_main_is_own_server", return_value=True):
+            inner.start(context, JA, her, self.conv, after=after)
+            inner.reply_jobs.finish(inner.reply_jobs.claim(self.conv))
+            after.set()
+            self.settle(her)
+        self.assertEqual(self.server.bodies["thought"], [])
+        self.assertIsNone(self.entry(her))
+
+    def test_a_thought_saved_while_the_chat_loads_is_still_announced(self):
+        her = self.send().assistant_id
+        store.set_inner_thought(her, None)     # as read just before it was saved
+        with patch.object(inner, "pending_ids", return_value={her}):
+            self.assertTrue(store.load_memory_raw(self.conv)[-1]["inner_thought_pending"])
+
+    def test_a_line_rewritten_meanwhile_gets_no_old_thought(self):
+        self.server.delay["thought"] = 0.6
+        turn = chat.getOutputPackedVoiceFirst("ただいま", conversation_id=self.conv)
+        self.assertTrue(turn._en_event.wait(20))
+        inner.forget(turn.assistant_id)
+        self.settle(turn.assistant_id)
+        self.assertIsNone(self.entry(turn.assistant_id))
+        self.assertEqual(self.client.get(f"/messages/{turn.assistant_id}/inner_thought").get_json(),
+                         {"assistant_id": turn.assistant_id})
+
+    def test_why_she_shares_it_comes_in_the_same_two_calls(self):
+        self.server.thought = f"{THOUGHT}\nSHARE\n{WHY}"
+        field = self.field(self.send().assistant_id)
+        self.assertEqual((field["text"], field["reason"], field["reason_ja"]), (EN[THOUGHT], EN_WHY, WHY))
+        self.assertEqual(len(self.server.bodies["thought"]), 1)
+        self.assertEqual(len(self.server.bodies["translation"]), 2)   # her line, then both together
+
+    def test_a_merged_translation_is_done_apart(self):
+        self.server.join_translation = True
+        self.server.thought = f"{THOUGHT}\nSHARE\n{WHY}"
+        field = self.field(self.send().assistant_id)
+        self.assertEqual((field["text"], field["reason"]), (EN[THOUGHT], EN_WHY))
+
+    def test_a_bad_reason_never_costs_the_thought(self):
+        for i, bad in enumerate(("……", "Because I like you.", "だからSHAREにしたの。", "あ、" * 300)):
+            with self.subTest(bad[:20]):
+                store.set_inner_thought(self.send().assistant_id, None)
+                self.server.thought = f"{THOUGHT}\nSHARE\n{bad}"
+                field = self.field(her := self.send().assistant_id)
+                self.assertEqual(field, {"locked": False, "text": EN[THOUGHT], "ja": THOUGHT})
+                store.set_inner_thought(her, None)
+
+
+class OtherLineTests(_Home):
+    """Greetings, touches and attachment reactions have one too."""
+
+    def check(self, message_id, *, job="thought"):
+        self.settle(message_id)
+        self.assertEqual(self.entry(message_id)["ja"], THOUGHT)
+        self.assertEqual(len(self.server.bodies["thought"]), 1)
+        asked = json.loads(self.server.bodies["thought"][0])["messages"]
+        said = json.loads(self.server.bodies["reply"][-1])["messages"]
+        self.assertEqual(asked[:len(said)], said)     # continues the prompt of that line
+        self.assertEqual(asked[len(said)]["content"], JA)
+
+    def test_greetings_and_their_new_versions(self):
+        store.append_message("user", "またね", conversation_id=self.conv)
+        store.append_message("assistant", "See you.", conversation_id=self.conv, japanese="またね。")
+        for mode in ("startup", "poke", "wake", "restart", "switch"):
+            with self.subTest(mode), patch.object(chat, "_greeting_time_lie_check", return_value=None):
+                self.server.bodies["thought"].clear()
+                _pack, her, _conv = chat.generate_greeting(mode, self.conv)
+                self.check(her)
+                store.set_inner_thought(her, None)
+        self.server.bodies["thought"].clear()
+        with patch.object(chat, "_greeting_time_lie_check", return_value=None):
+            _pack, again, _conv = chat.regenerate_greeting(her)
+        self.check(again)
+
+    def test_a_fixed_greeting_line_has_none(self):
+        with patch.object(chat, "_greeting_time_lie_check", return_value="wrong gap"):
+            _pack, her, _conv = chat.generate_greeting("startup", self.conv)
+        self.settle(her)
+        self.assertEqual(self.server.bodies["thought"], [])
+
+    def test_natural_touches(self):
+        store.append_message("user", "おはよう", conversation_id=self.conv)
+        pack, _event = chat.generate_touch_pack(
+            self.conv, lambda planned=None: (1, "(The user pats your head.)") if planned is None else None,
+            time.monotonic() + 30)
+        _event_id, her = store.append_touch_reaction(
+            self.conv, "head", "(The user pats your head.)", pack.assistant_reply_ENG, pack.assistant_reply_JPS)
+        chat.start_touch_thought(her, self.conv, pack)
+        self.check(her)
+
+    def test_attachment_reactions(self):
+        store.append_message("user", "見て", conversation_id=self.conv)
+        ctx = store.build_prompt_messages(conversation_id=self.conv, proactive=True)
+        with patch.object(chat.attachments, "note_reaction"):
+            _pack, her, _conv = chat._attach_line(self.conv, ctx, "(A picture is attached: cat.png)",
+                                                  chat.ATTACH_REACTION_INSTRUCTION)
+        self.check(her)
+
+    def test_off_means_none(self):
+        inner.save(False)
+        _pack, her, _conv = chat.generate_greeting("startup", self.conv)
+        self.assertFalse(inner.is_pending(her))
+        self.assertEqual(self.server.bodies["thought"], [])
+
+
+class NoThoughtTests(_Home):
     def test_no_thought_behind_a_line_the_app_wrote(self):
         with patch.object(thoughts, "shown_line_fixed", return_value=True):
             turn = self.send()
@@ -364,11 +552,25 @@ class ReplyTests(_Home):
 
 class PrivateTests(_Home):
     def test_the_private_text_is_in_no_answer_to_the_page(self):
+        self.server.delay["thought"] = 1     # her line reaches the page first
+        self._private_stays_private('"inner_thought_pending": true')
+
+    def test_nor_when_the_thought_is_ready_before_the_answer(self):
+        start = inner.start
+
+        def finished(context, line, message_id, conv, after=None):
+            start(context, line, message_id, conv)
+            inner.wait(message_id, 20)
+        with patch.object(inner, "start", finished):
+            self._private_stays_private('"inner_thought": {"locked": true')
+
+    def _private_stays_private(self, told):
         with patch("builtins.print") as log:
-            self.server.thought = THOUGHT + "\nPRIVATE"
+            self.server.thought = f"{THOUGHT}\nPRIVATE\n{WHY}"
             events = self.client.post("/", json={"message": "ただいま", "conversation_id": self.conv,
                                                  "voice_early": True}).get_data(as_text=True)
-        self.assertIn('"locked": true', events)
+            self.settle(store.load_memory_raw(self.conv)[-1]["id"])
+        self.assertIn(told, events)
         history = self.client.post("/getMemory", json={"conversation_id": self.conv}).get_data(as_text=True)
         her = store.load_memory_raw(self.conv)[-1]["id"]
         self.assertEqual(self.field(her), {"locked": True, "refused": False, "can_ask": True})
@@ -377,18 +579,39 @@ class PrivateTests(_Home):
         logged = "\n".join(str(call) for call in log.call_args_list)
         for where, text in {"events": events, "history": history, "refused": refused, "log": logged,
                             "field": json.dumps(self.field(her))}.items():
-            for secret in (THOUGHT, EN[THOUGHT], THOUGHT[:8]):
+            for secret in (THOUGHT, EN[THOUGHT], THOUGHT[:8], WHY, EN_WHY, "reason\":"):
                 self.assertNotIn(secret, text, where)
                 self.assertNotIn(json.dumps(secret)[1:-1], text, where)
         # Not even translated before she opens it.
         self.assertNotIn(json.dumps(THOUGHT)[1:-1], str(self.server.bodies["translation"]))
         self.assertEqual(self.entry(her)["ja"], THOUGHT)
 
+    def test_a_line_edited_while_she_decides_gets_no_old_thought(self):
+        for answer in ("YES\n" + YES_LINE, "NO\n" + NO_LINE):
+            with self.subTest(answer[:3]):
+                her = self.private()
+                self.server.answer = answer
+                self.server.bodies["ask"].clear()
+                self.server.delay = {"ask": 0.6}
+                got = []
+                asking = threading.Thread(target=lambda: got.append(self.ask(her)))
+                asking.start()
+                until = time.monotonic() + 10
+                while not self.server.bodies["ask"] and time.monotonic() < until:
+                    time.sleep(0.02)
+                inner.forget(her)
+                asking.join(20)
+                self.server.delay = {}
+                self.assertEqual(got[0].status_code, 409)
+                self.assertNotIn(THOUGHT, got[0].get_data(as_text=True))
+                self.assertIsNone(self.entry(her))
+
     def test_yes_opens_it_for_good_and_adds_nothing_to_the_chat(self):
         her = self.private()
         before = len(store.load_memory_raw(self.conv))
         shown = self.ask(her).get_json()["inner_thought"]
         self.assertEqual((shown["locked"], shown["opened"], shown["text"]), (False, True, EN[THOUGHT]))
+        self.assertEqual((shown["reason"], shown["reason_ja"]), (EN_WHY, WHY))   # only now
         self.assertEqual(shown["answer_ja"], YES_LINE)
         self.assertEqual(self.field(her), shown)
         self.assertEqual(self.ask(her).get_json()["inner_thought"], shown)   # no second asking
@@ -496,30 +719,37 @@ class CloudTests(unittest.TestCase):
 class ParsingTests(unittest.TestCase):
     def test_thought_labels(self):
         for raw, want in {
-                "嬉しい。\nSHARE": ("嬉しい。", True),
-                "嬉しい。\n\n**SHARE**": ("嬉しい。", True),
-                "嬉しい。 [SHARE]": ("嬉しい。", True),
-                "嬉しい。\nshared": ("嬉しい。", True),
-                "SHARE\n嬉しい。": ("嬉しい。", True),
-                "嬉しい。\nPRIVATE": ("嬉しい。", False),
-                "嬉しい。\nSHARE or PRIVATE": ("嬉しい。", False),
-                "Line 1: 嬉しい。\nLine 2: SHARE": ("嬉しい。", True),
+                "嬉しい。\nSHARE": ("嬉しい。", True, ""),
+                "嬉しい。\n\n**SHARE**": ("嬉しい。", True, ""),
+                "嬉しい。 [SHARE]": ("嬉しい。", True, ""),
+                "嬉しい。\nshared": ("嬉しい。", True, ""),
+                "SHARE\n嬉しい。": ("嬉しい。", True, ""),
+                "嬉しい。\nPRIVATE": ("嬉しい。", False, ""),
+                "嬉しい。\nSHARE or PRIVATE": ("嬉しい。", False, ""),
+                "Line 1: 嬉しい。\nLine 2: SHARE": ("嬉しい。", True, ""),
                 # What the built-in model wrote around it (live test 2026-12-23):
-                "うれしいな……。\n\nLine 1: 嬉しい。\nLine 2: SHARE": ("嬉しい。", True),
-                "うれしいな。\n\n「嬉しい。」\nPRIVATE": ("嬉しい。", False),
-                "嬉しい。\nSHARE\nあ、言いすぎたかな。": ("嬉しい。", True),
+                "うれしいな……。\n\nLine 1: 嬉しい。\nLine 2: SHARE": ("嬉しい。", True, ""),
+                "うれしいな。\n\n「嬉しい。」\nPRIVATE": ("嬉しい。", False, ""),
+                "嬉しい。\nSHARE\nあ、言いすぎたかな。": ("嬉しい。", True, "あ、言いすぎたかな。"),
+                # With her reason (line 3):
+                "嬉しい。\nSHARE\nいいかなって。": ("嬉しい。", True, "いいかなって。"),
+                "Line 1: 嬉しい。\nLine 2: PRIVATE\nLine 3: 理由：照れるから。": ("嬉しい。", False, "照れるから。"),
+                "嬉しい。\nPRIVATE: 照れるから。": ("嬉しい。", False, "照れるから。"),
+                "SHARE\n嬉しい。\nいいかなって。": ("嬉しい。", True, "いいかなって。"),
+                "嬉しい。\nSHARE\n\n「いいの。」\n\nもっと": ("嬉しい。", True, "いいの。"),
+                "嬉しい。\nSHARE: でもやっぱりPRIVATE": ("嬉しい。", False, "でもやっぱり"),
                 # Anything doubtful stays private:
-                "寂しい。\nSHARE\nPRIVATE": ("寂しい。", False),
-                "寂しい。\nSHARE\n\nWait, no: PRIVATE": ("寂しい。", False),
-                "寂しい。\nNOT SHARE": ("寂しい。", False),
-                "寂しい。\nI would not SHARE this": ("寂しい。", False),
-                "寂しい。\nDon't share": ("寂しい。", False),
-                "この写真、shareしてくれたの。\nPRIVATE": ("この写真、shareしてくれたの。", False),
-                "この写真、shareしてくれたの。\nSHARE": ("この写真、shareしてくれたの。", True),
-                "嬉しい。": ("嬉しい。", False),
-                "「嬉しい。」\nでも内緒。\nPRIVATE": ("「嬉しい。」でも内緒。", False),
-                "「嬉しい。」\nSHARE": ("嬉しい。", True),
-                "": ("", False)}.items():
+                "寂しい。\nSHARE\nPRIVATE": ("寂しい。", False, ""),
+                "寂しい。\nSHARE\n\nWait, no: PRIVATE": ("寂しい。", False, ""),
+                "寂しい。\nNOT SHARE": ("寂しい。", False, ""),
+                "寂しい。\nI would not SHARE this": ("寂しい。", False, ""),
+                "寂しい。\nDon't share": ("寂しい。", False, ""),
+                "この写真、shareしてくれたの。\nPRIVATE": ("この写真、shareしてくれたの。", False, ""),
+                "この写真、shareしてくれたの。\nSHARE": ("この写真、shareしてくれたの。", True, ""),
+                "嬉しい。": ("嬉しい。", False, ""),
+                "「嬉しい。」\nでも内緒。\nPRIVATE": ("「嬉しい。」でも内緒。", False, ""),
+                "「嬉しい。」\nSHARE": ("嬉しい。", True, ""),
+                "": ("", False, "")}.items():
             with self.subTest(raw):
                 self.assertEqual(inner.parse_thought(raw), want)
 

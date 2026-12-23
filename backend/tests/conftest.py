@@ -132,3 +132,13 @@ def _no_thoughts_collection_left():
     import thoughts
     yield
     thoughts.end()
+
+
+@pytest.fixture(autouse=True)
+def _no_passing_thoughts(request, monkeypatch):
+    """Her passing thought is one more model call in a thread that outlives the
+    line it belongs to: only its own tests have it on."""
+    if request.module.__name__.rpartition(".")[2] == "test_inner_thoughts":
+        return
+    import inner_thoughts
+    monkeypatch.setattr(inner_thoughts, "SHOW_DEFAULT", False)

@@ -38,6 +38,7 @@ import { NameListEditor, nameListProblem } from "./components/NameListEditor";
 import { SourcesBar } from "./components/SourcesBar";
 import { ThoughtsBar } from "./components/ThoughtsBar";
 import { InnerThoughtNote } from "./components/InnerThoughtNote";
+import type { InnerThought } from "./innerThought";
 import { ReplyRecoveryActions } from "./components/ReplyRecoveryActions";
 import { LinkedText } from "./components/LinkedText";
 import { InfoIcon, SettingsLabel } from "./components/InfoIcon";
@@ -238,6 +239,7 @@ import {
   getShowInnerThoughts,
   setShowInnerThoughts,
   askInnerThought,
+  waitForInnerThought,
   thoughtFields,
 } from "./api";
 import type {
@@ -517,6 +519,26 @@ export default function App() {
       setShowInnerBusy(false);
     }
   }
+  // Her thought is written after her line, and nothing waits for it: the
+  // message only says that one is coming, and it is added once it is there.
+  const awaitedThoughts = useRef(new Set<number>());
+  useEffect(() => {
+    if (!showInner) return;
+    for (const { id, inner_thought_pending: coming } of messages) {
+      if (id == null || !coming || awaitedThoughts.current.has(id)) continue;
+      awaitedThoughts.current.add(id);
+      void (async () => {
+        let thought: InnerThought | "pending" | undefined = "pending";
+        try {
+          for (let i = 0; i < 20 && thought === "pending"; i++) thought = await waitForInnerThought(id);
+        } catch { /* it shows with the next refresh of the chat */ }
+        awaitedThoughts.current.delete(id);
+        const found = thought === "pending" ? undefined : thought;
+        setMessages((current) => current.map((m) => m.id === id && m.role !== "user"
+          ? { ...m, inner_thought: found ?? m.inner_thought, inner_thought_pending: undefined } : m));
+      })();
+    }
+  }, [messages, showInner]);
   // Asking her to show a thought she kept private: her answer stays on it.
   const [askingThoughts, setAskingThoughts] = useState<number[]>([]);
   async function askThought(messageId: number) {
@@ -3055,7 +3077,7 @@ export default function App() {
       setMessages((current) => current.map((m) =>
         m.role === "assistant" && m.id === reply.assistantId
           ? { ...m, content: english, translating: false, translation: failed ? "failed" : undefined,
-              ...(textInner ? { inner_thought: textInner } : {}),
+              ...thoughtFields(textInner ?? {}),
               ...(textThoughts ? { translation_thoughts: textThoughts } : {}) }
           : m));
       if (pending && !acknowledged) {
@@ -4016,7 +4038,9 @@ export default function App() {
       if (!saved.japanese) return { ...message, content: saved.content };
       // Replay re-speaks the rewritten line.
       return { ...message, content: saved.content, japanese: saved.japanese, has_japanese: true,
-        audio_url: undefined, translation_failed: undefined };
+        audio_url: undefined, translation_failed: undefined,
+        // The thought belonged to the old line.
+        inner_thought: undefined, inner_thought_pending: undefined };
     }));
     setStatus("Message updated");
     cancelEdit();
@@ -6099,7 +6123,7 @@ export default function App() {
                       <div className="settings-toggle-text">
                         <div className="settings-label-line">
                           <span className="settings-label" id="show-inner-label">Show her thoughts</span>
-                          <InfoIcon>Shows what goes through her mind as she says something, under her message. She may keep a thought to herself; you can ask to see it, and she decides. It is written right after her reply and never changes what she says. It adds one or two short model calls to each reply, so her text can take a little longer.</InfoIcon>
+                          <InfoIcon>Adds a small button under her message that opens what went through her mind as she said it, and why she lets you read it. She may keep a thought to herself; you can ask to see it, and she decides. It is written right after her message, never changes what she says and does not hold her text back. It adds one or two short model calls to each message.</InfoIcon>
                         </div>
                       </div>
                       <button

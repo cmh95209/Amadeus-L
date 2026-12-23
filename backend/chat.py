@@ -146,6 +146,7 @@ class AmadeusPack(BaseModel):
     _thoughts: Optional[dict] = PrivateAttr(default=None)
     _translation_thoughts: Optional[dict] = PrivateAttr(default=None)
     _thoughts_fixed: bool = PrivateAttr(default=False)
+    _written_from: Optional[object] = PrivateAttr(default=None)   # the touch prompt's context (inner_thoughts.py)
     _awareness_token: str | None = PrivateAttr(default=None)
     _static_line: bool = PrivateAttr(default=False)
     _model_elapsed_s: float | None = PrivateAttr(default=None)
@@ -979,6 +980,15 @@ def _server_slots(base_url: str):
         slots = None
     _SLOTS_CACHE[base_url] = (slots, now)
     return slots
+
+
+def _own_server_one_task() -> bool:
+    """Her brain is the user's own local server and it is not known to run two
+    requests at once: extra calls there hold up her next reply."""
+    import summary_policy
+    if not summary_policy.is_main_local_provider() or builtin_llm.active():
+        return False
+    return (_server_slots(_llm_module._configured_server_url()) or 1) < 2
 
 
 def web_reading_plan():
@@ -3497,6 +3507,15 @@ def _save_thoughts(message_id, own, translation, *, job, reasoning, fixed=None):
     if translation:
         thoughts.save_for(message_id, translation, job=job, part="translation",
                           reasoning=_reasoning_level("translations"))
+
+
+def _start_line_thought(context, pack, message_id, conversation_id) -> None:
+    """Her passing thought behind a line that is no reply (greeting, touch or
+    attachment reaction). None behind a line the app wrote itself."""
+    if thoughts.shown_line_fixed() or getattr(pack, "_static_line", False):
+        return
+    inner_thoughts.start(context, (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG,
+                         message_id, conversation_id)
 
 
 def _message_thoughts(job, reasoning=None):
@@ -7340,8 +7359,9 @@ def generate_greeting(mode: str = "startup",
     # - prompt-only, never stored in memory. The correction retry reuses
     # the same prompt shape with the pointed correction as the tail line.
     device = client
+    written = {}   # what the latest call was written from, for her passing thought
     def _greeting_call(client, arrival_line):
-        ctx = store.build_prompt_messages(
+        ctx = written["context"] = store.build_prompt_messages(
             exclude_ids=exclude_ids, conversation_id=conversation_id, proactive=True)
         if isinstance(ctx, context_window.HistoryDraft):
             awareness_block = [{"role": "system", "_window_awareness": awareness_request}]
@@ -7521,6 +7541,7 @@ def generate_greeting(mode: str = "startup",
                              {"greeting_group": group or assistant_id},
                              pack.assistant_reply_JPS, pack.assistant_reply_ENG)
     print("[Amadeus] Greeting generated and stored (assistant id %d)." % assistant_id)
+    _start_line_thought(written.get("context"), pack, assistant_id, conv_id)
     return pack, assistant_id, conv_id
 
 # pre: message_id names a greeting row (see memory.load_greeting_row)
@@ -7673,6 +7694,7 @@ def _attach_line(conv, ctx, event_line, instruction, *, device=None):
     assistant_id, conv_id = _store_greeting_line(
         pack, conv, after_user_id=after_user_id, kind=store.GREETING_KIND_ATTACH, client=device)
     attachments.note_reaction(conv)
+    _start_line_thought(ctx, pack, assistant_id, conv_id)
     return pack, assistant_id, conv_id
 
 
@@ -8375,9 +8397,8 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
         _save_memory_turn(conv_now, "user", spoken, message_id=user_id)
         _save_memory_turn(conv_now, "assistant", her_line, message_id=assistant_id)
     _note_reply_feelings()
-    # Both lines go out together here, so her passing thought is written first.
     if not thoughts.shown_line_fixed():
-        inner_thoughts.write_now(context, her_line, assistant_id, conv_now)
+        inner_thoughts.start(context, her_line, assistant_id, conv_now)
     maybe_schedule_trust_rescore()
     return pack, user_id, assistant_id, conv_now
 
@@ -8674,10 +8695,9 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines, write_thought=
     the turn failed; the page then shows her line in the Japanese place with
     "Translate again" (POST /messages/<id>/translate). The turn's deferred
     side jobs run afterwards, whatever happened.
-    write_thought: starts her passing thought beside the translation
-    (inner_thoughts.start) - both are ready before the text goes out.
+    write_thought: starts her passing thought (inner_thoughts.start) before the
+    text goes out, so the page hears that one is coming; the text never waits.
     helper: whether `llm` is a helper, as it was when the caller made it."""
-    thought_ready = None
     jps = (turn.pack.assistant_reply_JPS or "").strip()
     started = timing.now()
     timing.start_reports()
@@ -8693,7 +8713,7 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines, write_thought=
         reply_jobs.remaining()
         reply_jobs.report("writing_english")
         if write_thought is not None:
-            thought_ready = write_thought()
+            write_thought()
         try:
             en = _translate_reply_en(llm, jps, context_lines)
         except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
@@ -8740,8 +8760,6 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines, write_thought=
     if en:
         # Saved before the page hears of the line (its "text" event).
         _save_thoughts(turn.assistant_id, None, translation, job="reply", reasoning=None)
-    if thought_ready is not None:
-        thought_ready()
     turn._set_en(final, failed=not en)
     turn._run_after_english()
 
@@ -8851,7 +8869,7 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
             llm = None
         # No thought behind a line the app wrote itself (the honesty net).
         write_thought = None if thoughts.shown_line_fixed() else (
-            lambda: inner_thoughts.start(context, her_line, assistant_id, conv_now))
+            lambda: inner_thoughts.start(context, her_line, assistant_id, conv_now, after=turn._en_event))
 
         def translate():
             try:
@@ -8960,8 +8978,8 @@ def regenerateReply(conversation_id=None):
                    reasoning=_reasoning_level("replies"))
     store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
     if not thoughts.shown_line_fixed():
-        inner_thoughts.write_now(context, (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG,
-                                 new_id, conv)
+        inner_thoughts.start(context, (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG,
+                             new_id, conv)
     return pack, new_id
 
 
@@ -9014,6 +9032,12 @@ def save_pack_thoughts(message_id, pack, *, job) -> None:
                    fixed=bool(getattr(pack, "_thoughts_fixed", False)))
 
 
+def start_touch_thought(message_id, conversation_id, pack) -> None:
+    """Her passing thought behind a saved natural touch reaction."""
+    if not getattr(pack, "_thoughts_fixed", False):
+        _start_line_thought(getattr(pack, "_written_from", None), pack, message_id, conversation_id)
+
+
 def _touch_pack(conversation_id, read_event, deadline, block_retries=0, *, client=None):
     with call_log.tag("touch_reaction"):
         internal_context = store.load_internal_context(conversation_id=conversation_id)
@@ -9059,7 +9083,9 @@ def _touch_pack(conversation_id, read_event, deadline, block_retries=0, *, clien
                 client, prepare(), "Touch", deadline=deadline, refresh=refresh, raise_unusable=True,
                 strict=True, on_attempt=started, loop_rescue=True,
             )
-            return _plain_display_pack(japanese, _voice_first_context_lines(context), keep_japanese=True), event
+            pack = _plain_display_pack(japanese, _voice_first_context_lines(context), keep_japanese=True)
+            pack._written_from = context
+            return pack, event
 
         tools = [_pack_tool()]
         bound = client.bind_tools(tools, tool_choice="required")
@@ -9099,7 +9125,9 @@ def _touch_pack(conversation_id, read_event, deadline, block_retries=0, *, clien
             ).assistant_reply_ENG.strip()
         if not _speaks_japanese(japanese) or not _display_line_ok(display, japanese):
             raise ValueError("Touch reaction returned unusable dialogue")
-        return AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display), event
+        pack = AmadeusPack(assistant_reply_JPS=japanese, assistant_reply_ENG=display)
+        pack._written_from = context
+        return pack, event
 
 
 

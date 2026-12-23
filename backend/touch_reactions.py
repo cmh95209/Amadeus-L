@@ -550,6 +550,7 @@ def natural_reaction(conversation_id, request, *, on_accepted=None, on_status=No
             # Her thoughts for the line, carried on the pack from where it was
             # written (thoughts.py); saved before the page hears of it.
             chat.save_pack_thoughts(reply["response_id"], pack, job="touch_reaction")
+            chat.start_touch_thought(reply["response_id"], conversation_id, pack)
             trace("saved", duration_s=f"{time.monotonic() - trace.started:.2f}")
             job.publish("preparing_voice")
             pending.result.set_result(reply)

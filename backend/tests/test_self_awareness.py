@@ -1331,6 +1331,7 @@ class StatusAndPromptTests(_AwarenessAppTests):
             return chat.AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=eng)
 
         for module, name, value in (
+                (chat.inner_thoughts, "is_on", lambda: False),
                 (chat, "_reply_llm", lambda **_: client),
                 (chat, "_translation_llm", lambda *a, **k: client),
                 (chat, "get_llm", lambda *a, **k: client),

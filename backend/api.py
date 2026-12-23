@@ -1279,19 +1279,28 @@ def _reply_payload(conv, user_id, assistant_id, display, spoken):
     }
 
 
+def _inner_thought_field(assistant_id):
+    if not inner_thoughts.is_on():
+        return {}
+    pending = inner_thoughts.is_pending(assistant_id)   # read first: it may be saved in between
+    if inner := memory.inner_thought_for_page(assistant_id):
+        return {"inner_thought": inner}
+    return {"inner_thought_pending": True} if pending else {}
+
+
 def _thoughts_field(assistant_id):
     """What goes under her message, each part only while its switch is on (no
     database read while it is off): "thoughts" / "translation_thoughts" = the
     model's reasoning (thoughts.py), "inner_thought" = her own passing thought
-    (inner_thoughts.py; a private one without its text)."""
+    (inner_thoughts.py; a private one without its text), "inner_thought_pending"
+    = it is still being written (GET /messages/<id>/inner_thought waits for it)."""
     if assistant_id is None:
         return {}
     fields = {}
     try:
         if thoughts.is_on():
             fields.update(memory.load_message_thoughts(assistant_id))
-        if inner_thoughts.is_on() and (inner := memory.inner_thought_for_page(assistant_id)):
-            fields["inner_thought"] = inner
+        fields.update(_inner_thought_field(assistant_id))
     except Exception as exc:  # noqa: BLE001 - showing thoughts never breaks a reply
         print(f"[Flask] Thoughts not read for message {assistant_id}: {type(exc).__name__}")
     return fields
@@ -2181,6 +2190,17 @@ def set_inner_thoughts():
     return jsonify(inner_thoughts.save(data["on"]))
 
 
+@application.route("/messages/<int:message_id>/inner_thought", methods=["GET"])
+def get_message_inner_thought(message_id):
+    """The thought of one message; waits a while for one still being written.
+    Neither field = there is none; "inner_thought_pending" = ask again."""
+    if inner_thoughts.is_on():
+        inner_thoughts.wait(message_id, inner_thoughts.PAGE_WAIT_S)
+    response = jsonify({"assistant_id": message_id, **_inner_thought_field(message_id)})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @application.route("/messages/<int:message_id>/ask_thought", methods=["POST"])
 def ask_thought(message_id):
     """Ask her to show a thought she kept private. Both of her answers are a
@@ -2291,7 +2311,7 @@ def edit_message(message_id):
                 if japanese is not None:
                     _unlink_voice(message_id)
                     result["japanese"] = japanese
-                    memory.set_inner_thought(message_id, None)   # it belonged to the old line
+                    inner_thoughts.forget(message_id)   # it belonged to the old line
             future.set_result((result, status))
         return jsonify(result), status
     except BaseException as exc:

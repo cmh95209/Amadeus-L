@@ -1,16 +1,22 @@
 """What is going through her mind as she says a line ("Show her thoughts").
 
-After her reply is final, ONE extra model call writes the passing thought
-behind it: Japanese, present tense, one or two short sentences. The reply call
-never sees any of this, so her replies are the same with the switch on or off.
-The page shows the thought together with the reply's text. This is not the
-model's own reasoning - that is thoughts.py ("Show model reasoning").
+After a line of hers is final (reply, greeting, natural touch or attachment
+reaction), ONE extra model call writes the passing thought behind it: Japanese,
+present tense, one or two short sentences, then her choice, then one sentence
+on why. The call for the line never sees any of this, so what she says is the
+same with the switch on or off. Nothing waits for the thought: the page shows
+a folded "Her thought" once it is there. This is not the model's own reasoning
+- that is thoughts.py ("Show model reasoning").
+
+No thought: lines the app wrote (fixed first-launch lines, the honesty net,
+pre-recorded touches) and her short "let me check" line during a web search.
 
 She decides herself whether the user may see it:
-  SHARE    shown under her message.
-  PRIVATE  the page only learns that a locked thought exists - never its text.
+  SHARE    under her message, with why she lets the user read it.
+  PRIVATE  the page only learns that a locked thought exists - never its text,
+           nor that there is a reason (MH: a reason alone can give it away).
            "Ask to see it" asks her (one call: YES / NO and a short line).
-           YES opens it for good; after a NO it can be asked again once the
+           YES opens it for good, with why she kept it at first; after a NO it can be asked again once the
            conversation has moved on (ASK_AGAIN_AFTER).
 An unclear label counts as PRIVATE. An unclear or failed answer to the asking
 leaves it locked and is NOT a refusal.
@@ -24,8 +30,9 @@ Rules (MH 2026-12-23):
   * What she reveals is her own choice in character; no topic is locked here.
   * Log lines carry fixed words, counts and ids only.
 
-Calls: 1 per reply, + 1 translation when she shares it (none when the user
-reads Japanese); 1 per asking, + up to 2 translations. Works on plain text on
+Calls: 1 per line of hers, + 1 translation (thought and reason together) when
+she shares it (none when the user reads Japanese); 1 per asking, + up to 2
+translations. A translation that comes back in another shape is done apart. Works on plain text on
 every brain (REFERENCE 33). The thought call continues the exact prompt her
 reply was written from, so a local server only reads the few new lines.
 """
@@ -39,12 +46,15 @@ import re
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
 
 import builtin_llm
 import call_log
+import chatgpt_llm
 import context_window
 import dot_lines
 import memory as store
+import reply_errors
 import reply_jobs
 
 # =============================================================================
@@ -53,13 +63,15 @@ import reply_jobs
 
 SETTING_FILE = "inner_thoughts.json"   # stored next to memory.db
 SHOW_DEFAULT = True                    # "Show her thoughts" starts on
-THOUGHT_TIMEOUT_CLOUD_S = 15.0         # all attempts together; then no thought
-THOUGHT_TIMEOUT_LOCAL_S = 60.0
+THOUGHT_TIMEOUT_CLOUD_S = 45.0         # all attempts together; then no thought
+THOUGHT_TIMEOUT_LOCAL_S = 120.0
+CLOUD_TRY_S = 15.0                     # one cloud request that hangs is cut off here and sent once more
+                                       # (usually 2-6 s; Vertex hung for 30 s, live test 2026-12-23)
 ASK_TIMEOUT_S = 60.0                   # her YES / NO; then it simply stays locked
 TRANSLATION_MAIN_MODEL_S = 10.0        # of those, kept for the main model when a helper hangs
 TRANSLATION_TIMEOUT_S = 30.0           # of a thought or her answer; then her Japanese is shown
-WAIT_AFTER_TEXT_S = 15.0               # her text is ready: wait this long for the thought
-WAIT_CLOUD_S = 5.0                     # the same on cloud (usually 1-2 s; a stall must not hold her text)
+TRANSLATION_FIRST_S = 120.0            # own local server: at most this long behind her text's translation
+PAGE_WAIT_S = 20.0                     # one request of the page waits this long for a thought
 ATTEMPTS = 2                           # an unusable answer is asked for once more
 CLOUD_REASONING = "low"                # at most this much reasoning per thought on cloud (a ChatGPT
                                        # sign-in always uses the level saved for it)
@@ -80,12 +92,16 @@ THOUGHT_PROMPT = (
     "has some thought. An ordinary moment gets a small everyday thought (something she notices, "
     "likes, wonders or finds funny), never invented drama. It is about this moment, never "
     "addressed to the user; think of the user as この人 or by name, never 彼 or 彼女. It may differ from what she says "
-    "aloud, but must fit it and not just repeat it. Use only what was really said in this text "
-    "chat. Do not mention rules, instructions, trust levels or numbers.\n"
+    "aloud, but must fit it and not just repeat it. Use only what was really said or "
+    "noted (a touch, an action) in this text chat. Do not mention rules, instructions, trust levels or numbers.\n"
     "Line 1: the thought itself, in words (not only dots or a sentence that trails off).\n"
     "Line 2: one word, her own choice: SHARE (she would be fine with the user seeing this "
     "thought) or PRIVATE (she would rather they did not know). Both are equally natural; it "
-    "depends on what the thought gives away and how close they are."
+    "depends on what the thought gives away and how close they are.\n"
+    "Line 3: only after that, one short sentence in Japanese, first person, in her own voice: why "
+    "she made that choice. She knows the user can read the thoughts she shares and can tell when she "
+    "keeps one to herself. For SHARE: why she lets them read this one. For PRIVATE: why she keeps "
+    "it to herself. It is only about the choice; it does not repeat or change the thought."
 )
 RECENT_PROMPT = "\nHer last few thoughts, do not repeat their wording: "
 ASK_PROMPT = (
@@ -107,15 +123,26 @@ ASK_PROMPT = (
 # end of the thought ("... [SHARE]").
 _LABEL_LINE = re.compile(r"^\W*(?:(?:choice|label|answer)\W+)?(SHARED?|PRIVATE)\W*$", re.IGNORECASE)
 _LABEL_END = re.compile(r"(?<![A-Za-z\s])\s*[\[(（【「*:：/ -]*(SHARED?|PRIVATE)[\])）】」*.。\s]*$")
+# Her choice and the reason on one line ("PRIVATE: ...").
+_LABEL_START = re.compile(r"^\W*(?:(?:[Cc]hoice|[Ll]abel|[Aa]nswer)\W+)?(SHARED?|PRIVATE)(?!\w)\W+(?=\w)")
+_REASON_TAG = re.compile(r"^\W*(?:理由|reason|why)\s*[:：]\s*", re.IGNORECASE)
 _LABEL_WORD = re.compile(r"(?<![A-Za-z])(SHARED?|PRIVATE)(?![A-Za-z])", re.IGNORECASE)
 _VERDICT = re.compile(r"^\W*(YES|NO)(?=$|[\s.。!！,、:：*」\-])", re.IGNORECASE)
 _VERDICT_WORD = re.compile(r"(?<![A-Za-z])(YES|NO)(?![A-Za-z])", re.IGNORECASE)
 _ENGLISH_START = re.compile(r"^[\x00-\x7f]*")
 _VERDICT_JA = {"はい": True, "いいえ": False}
-_LINE_TAG = re.compile(r"^\W*line\s*[12]\s*[:：.]\s*", re.IGNORECASE)
+_LINE_TAG = re.compile(r"^\W*line\s*[123]\s*[:：.]\s*", re.IGNORECASE)
 _QUOTES = {"「": "」", "『": "』", "（": "）", "(": ")", '"': '"', "“": "”"}
 _asking = set()
 _asking_lock = threading.Lock()
+_writing = {}                          # message id -> _Writing, while its thought is written
+_writing_lock = threading.Lock()
+
+
+class _Writing:
+    def __init__(self):
+        self.done = threading.Event()
+        self.dropped = False
 
 
 class AskError(Exception):
@@ -190,15 +217,21 @@ def _paragraphs(lines) -> list:
 
 
 def parse_thought(raw: str):
-    """(thought, shared) from her answer; ("", False) when there is no thought.
-    Anything but one clear SHARE counts as PRIVATE: every line is read, so a
-    second, different or doubtful choice ("not SHARE") keeps it private."""
-    labels, lines, chosen = set(), [], False
+    """(thought, shared, reason) from her answer; ("", False, "") when there is
+    no thought. Anything but one clear SHARE counts as PRIVATE: every line is
+    read, also the reason, so a second, different or doubtful choice ("not
+    SHARE") keeps it private. A missing reason is just ""."""
+    labels, lines, after, chosen, label_first = set(), [], [], False, False
     for line in (raw or "").splitlines():
         if _LINE_TAG.match(line):
             line = _LINE_TAG.sub("", line)
             if not chosen and not _LABEL_LINE.match(line):
                 lines = []   # "Line 1:" - what came before was only a draft
+        some = any(part.strip() for part in lines)
+        both = _LABEL_START.match(line) if some and not chosen and not _LABEL_LINE.match(line) else None
+        if both:   # "PRIVATE: because ..."
+            labels.add(both.group(1).upper().rstrip("D"))
+            line, chosen = line[both.end():], True
         found = _LABEL_LINE.match(line) or _LABEL_END.search(line)
         if found:
             labels.add(found.group(1).upper().rstrip("D"))
@@ -206,12 +239,18 @@ def parse_thought(raw: str):
         elif line.isascii() and _LABEL_WORD.search(line):
             labels.add("unclear")
             line = ""
-        if not chosen:   # after her choice comes no more of the thought
-            if line.strip() or not found:
-                lines.append(line)
-            chosen = bool(found) and any(part.strip() for part in lines)
-    texts = _paragraphs(lines)
-    return texts[-1] if texts else "", labels == {"SHARE"}
+        if chosen:   # after her choice comes no more of the thought
+            after.append("" if line.isascii() else line)
+            continue
+        if line.strip() or not found:
+            lines.append(line)
+        some = any(part.strip() for part in lines)
+        chosen = some and (bool(found) or label_first)
+        label_first = label_first or (bool(found) and not some)
+    texts, reasons = _paragraphs(lines), _paragraphs(after)
+    thought = texts[-1] if texts else ""
+    return (thought, labels == {"SHARE"},
+            _unquote(_REASON_TAG.sub("", reasons[0])) if thought and reasons else "")
 
 
 def parse_answer(raw: str):
@@ -278,10 +317,23 @@ def _answer_text(chat, reply) -> str:
     return text
 
 
+# Set while a thought must give way to the user's next message (_run): the
+# foreground generation it was started in.
+_gives_way = contextvars.ContextVar("inner_thought_gives_way", default=None)
+
+
+@contextmanager
 def _time_limit(seconds):
     """Every model call inside ends within this time. A job of its own: the
     reply's job is already done, and nothing here may report into it."""
-    return reply_jobs.work(reply_jobs.Job(0, None, time.monotonic() + seconds))
+    job = reply_jobs.Job(0, None, time.monotonic() + seconds)
+    generation = _gives_way.get()
+    with reply_jobs.work(job):
+        if generation is None:
+            yield
+        else:
+            with reply_jobs.yielding(job, generation):
+                yield
 
 
 def _as_note(chat, client) -> bool:
@@ -324,37 +376,92 @@ def _usable_thought(chat, text: str, line: str, recent=()) -> str:
     return ""
 
 
+def _usable_reason(chat, reason: str, thought: str) -> str:
+    """The reason, or "" when it is not one: it never costs the thought."""
+    if (len(_letters(reason)) < MIN_LETTERS or len(reason) > MAX_CHARS or _LABEL_WORD.search(reason)
+            or not chat._speaks_japanese(reason) or chat._degenerate_field(reason)
+            or chat._is_verbatim_echo(reason, thought)):
+        return ""
+    return reason
+
+
+def _hung(exc) -> bool:
+    return isinstance(exc, TimeoutError) or reply_errors.is_timeout(exc)
+
+
+def _translate(chat, text, context_lines) -> str:
+    def once(seconds):
+        with _time_limit(seconds):
+            return chat._translate_with_fallback(
+                text, list(context_lines), main_model_s=TRANSLATION_MAIN_MODEL_S, log_text=False)
+    import summary_policy
+    # A helper that hangs already leaves its turn to the main model.
+    if summary_policy.is_main_local_provider() or chat.helper_llm.effective_mode() != "same":
+        return once(TRANSLATION_TIMEOUT_S)
+    try:
+        return once(CLOUD_TRY_S)
+    except Exception as exc:  # noqa: BLE001
+        if not _hung(exc):
+            raise
+        return once(TRANSLATION_TIMEOUT_S)
+
+
 def _display(chat, text: str, context_lines=()) -> str:
     """The text in the user's language; "" when no translation came."""
     if chat._display_is_japanese():
         return text
     try:
-        with _time_limit(TRANSLATION_TIMEOUT_S):
-            shown = chat._translate_with_fallback(
-                text, list(context_lines), main_model_s=TRANSLATION_MAIN_MODEL_S, log_text=False)
+        shown = _translate(chat, text, context_lines)
         return shown if chat._display_line_ok(shown, text) and not chat._degenerate_field(shown) else ""
+    except reply_jobs.Cancelled:   # the user's next message goes first (_run)
+        raise
     except Exception as exc:  # noqa: BLE001 - her Japanese is shown instead
         print(f"{LOG_PREFIX}: translation failed ({type(exc).__name__})")
         return ""
 
 
+def _show(chat, entry, line) -> None:
+    """Put the thought and her reason into the user's language, in one call."""
+    thought, reason = entry["ja"], entry.get("reason")
+    context_lines = ["you: " + line[:300]]
+    if reason and not chat._display_is_japanese():
+        both = [part.strip() for part in _display(chat, f"{thought}\n{reason}", context_lines).splitlines()
+                if part.strip()]
+        if (len(both) == 2 and chat._display_line_ok(both[0], thought)
+                and chat._display_line_ok(both[1], reason)):
+            entry["text"], entry["reason_text"] = both
+            return
+    entry["text"] = _display(chat, thought, context_lines)
+    if reason:
+        entry["reason_text"] = _display(chat, reason, context_lines)
+
+
 def _write(chat, wire, line, message_id, conversation_id) -> None:
     started = time.monotonic()
     recent = store.recent_inner_thoughts(conversation_id, message_id, RECENT_THOUGHTS)
-    why, thought, shared = "", "", False
+    why, thought, shared, reason = "", "", False, ""
     with call_log.tag("inner_thought"):
         client = _client(chat)
         # Shown her last thoughts, the small built-in model copies them: there
         # only the check below keeps her from repeating herself.
         messages = thought_messages(chat, wire, line, () if builtin_llm.active() else recent,
                                     _as_note(chat, client))
-        limit = THOUGHT_TIMEOUT_LOCAL_S if chat._is_local(client) else THOUGHT_TIMEOUT_CLOUD_S
-        for _ in range(ATTEMPTS):
-            with _time_limit(limit - (time.monotonic() - started)):
-                reply_jobs.remaining()
-                reply = chat._invoke_reply_model(client, messages)
+        local = chat._is_local(client)
+        limit = THOUGHT_TIMEOUT_LOCAL_S if local else THOUGHT_TIMEOUT_CLOUD_S
+        for attempt in range(1, ATTEMPTS + 1):
+            left = limit - (time.monotonic() - started)
+            again = not local and attempt < ATTEMPTS   # a local server is only slow: never cut short
             try:
-                thought, shared = parse_thought(_answer_text(chat, reply))
+                with _time_limit(min(left, CLOUD_TRY_S) if again else left):
+                    reply_jobs.remaining()
+                    reply = chat._invoke_reply_model(client, messages)
+            except Exception as exc:  # noqa: BLE001
+                if not again or not _hung(exc):
+                    raise
+                why = "timed out"
+                continue
+            try:
+                thought, shared, reason = parse_thought(_answer_text(chat, reply))
                 why = _usable_thought(chat, thought, line, recent)
             except ValueError as exc:
                 why = str(exc)
@@ -364,34 +471,77 @@ def _write(chat, wire, line, message_id, conversation_id) -> None:
         print(f"{LOG_PREFIX}: none for message {message_id} ({why})")
         return
     entry = {"ja": thought, "shared": shared}
+    reason = _usable_reason(chat, reason, thought)
+    if reason:
+        entry["reason"] = reason
     # A private one is translated only once she opens it.
     if shared:
-        entry["text"] = _display(chat, thought, ["you: " + line[:300]])
-    store.set_inner_thought(message_id, entry)
+        _show(chat, entry, line)
+    if not _save(message_id, entry):
+        print(f"{LOG_PREFIX}: none for message {message_id} (her line was rewritten)")
+        return
     print(f"{LOG_PREFIX}: message {message_id} {'shared' if shared else 'private'} "
-          f"chars={len(thought)} time={time.monotonic() - started:.1f}s")
+          f"chars={len(thought)} reason={'yes' if reason else 'no'} time={time.monotonic() - started:.1f}s")
 
 
-def write(context, line, message_id, conversation_id) -> None:
-    """Write and save the thought behind her reply `line`, saved as
-    `message_id` and written from `context`. Never raises."""
+def _save(message_id, entry) -> bool:
+    """Save it, unless her line was rewritten while it was being written."""
+    with _writing_lock:
+        run = _writing.get(message_id)
+        if run is not None and run.dropped:
+            return False
+        store.set_inner_thought(message_id, entry)
+        return True
+
+
+def forget(message_id) -> None:
+    """Her line was rewritten: its thought goes, also one still being written."""
+    with _writing_lock:
+        run = _writing.get(message_id)
+        if run is not None:
+            run.dropped = True
+        store.set_inner_thought(message_id, None)
+
+
+def pending_ids() -> set:
+    """The messages whose thought is still being written."""
+    with _writing_lock:
+        return set(_writing)
+
+
+def is_pending(message_id) -> bool:
+    """Is the thought behind this message still being written?"""
+    with _writing_lock:
+        return message_id in _writing
+
+
+def wait(message_id, seconds) -> bool:
+    """Wait for a thought being written; True when it still is after `seconds`."""
+    with _writing_lock:
+        run = _writing.get(message_id)
+    return run is not None and not run.done.wait(seconds)
+
+
+@chatgpt_llm.deferred_translation
+def _run(run, generation, after, wire, line, message_id, conversation_id) -> None:
     try:
+        if after is not None:
+            after.wait(TRANSLATION_FIRST_S)
         import chat
-        wire = getattr(context, "last_wire", None)
-        line = (line or "").strip()
-        if not wire or not line or message_id is None or not is_on():
-            return
+        # One task at a time there: the user's next message must not wait for
+        # her thought, so it is dropped then and this line simply has none.
+        if chat._own_server_one_task():
+            _gives_way.set(generation)
         _write(chat, wire, line, message_id, conversation_id)
+    except reply_jobs.Cancelled:
+        print(f"{LOG_PREFIX}: none for message {message_id} (a new message came first)")
     except Exception as exc:  # noqa: BLE001 - her reply is already saved
         print(f"{LOG_PREFIX}: none for message {message_id} ({type(exc).__name__})")
-
-
-def _begin(*args):
-    """write() in its own thread, with this reply's job and time limit."""
-    worker = threading.Thread(target=contextvars.copy_context().run, args=(write, *args),
-                              daemon=True, name="inner-thought")
-    worker.start()
-    return worker
+    finally:
+        with _writing_lock:
+            if _writing.get(message_id) is run:
+                del _writing[message_id]
+        run.done.set()
 
 
 def _main_is_own_server() -> bool:
@@ -400,41 +550,33 @@ def _main_is_own_server() -> bool:
     return summary_policy.is_main_local_provider() and not builtin_llm.active()
 
 
-def write_now(context, line, message_id, conversation_id) -> None:
-    """Before a reply whose text and voice go out together: write the thought
-    and wait for it, WAIT_AFTER_TEXT_S (cloud: WAIT_CLOUD_S) at most. One that comes
-    later is still saved and shows with the next refresh of the chat."""
-    if not is_on():
-        return
+def start(context, line, message_id, conversation_id, after=None) -> None:
+    """Write the thought behind her line `line`, saved as `message_id` and
+    written from `context`, in the background. Nothing waits for it: the page
+    learns that one is coming (is_pending) and fetches it when it is there.
+    after: set once her line's translation is done. A local server of the
+    user's own may have one slot, so there her text goes first. Never raises."""
     try:
-        import summary_policy
-        limit = (WAIT_AFTER_TEXT_S if summary_policy.is_main_local_provider()
-                 else WAIT_CLOUD_S)
-        _begin(context, line, message_id, conversation_id).join(limit)
+        wire = getattr(context, "last_wire", None)
+        line = (line or "").strip()
+        if not wire or not line or message_id is None or not is_on():
+            return
+        run = _Writing()
+        # The wire is copied: the same context can be used for another call.
+        args = (run, reply_jobs.foreground_generation(), after if after is not None and _main_is_own_server() else None,
+                list(wire), line, message_id, conversation_id)
+        with _writing_lock:
+            _writing[message_id] = run
+        try:
+            threading.Thread(target=contextvars.copy_context().run, args=(_run, *args),
+                             daemon=True, name="inner-thought").start()
+        except BaseException:
+            with _writing_lock:
+                _writing.pop(message_id, None)
+            run.done.set()
+            raise
     except Exception as exc:  # noqa: BLE001
         print(f"{LOG_PREFIX}: not started ({type(exc).__name__})")
-
-
-def start(context, line, message_id, conversation_id):
-    """Beside the translation of her line. Returns wait(): call it before the
-    text goes out; it waits WAIT_AFTER_TEXT_S (cloud: WAIT_CLOUD_S) at most. A local server of the
-    user's own may have one slot: there the thought is written first, while
-    the reply's prompt is still loaded."""
-    def nothing():
-        return None
-    if not is_on():
-        return nothing
-    try:
-        if _main_is_own_server():
-            write_now(context, line, message_id, conversation_id)
-            return nothing
-        import summary_policy
-        limit = WAIT_AFTER_TEXT_S if summary_policy.is_main_local_provider() else WAIT_CLOUD_S
-        worker = _begin(context, line, message_id, conversation_id)
-    except Exception as exc:  # noqa: BLE001
-        print(f"{LOG_PREFIX}: not started ({type(exc).__name__})")
-        return nothing
-    return lambda: worker.join(limit)
 
 
 # ---------- asking to see a private one ---------------------------------------------
@@ -475,6 +617,7 @@ def ask(message_id: int) -> dict:
             return for_ui(entry, conversation_id)
         if not _may_ask(entry, conversation_id):
             raise AskError("She said no. Talk a little more before asking again.", 409)
+        before = dict(entry)
         started = time.monotonic()
         with call_log.tag("thought_ask"):
             messages = _ask_messages(chat, conversation_id, line, entry["ja"])
@@ -494,11 +637,14 @@ def ask(message_id: int) -> dict:
         entry["answer"] = {"ja": answer, "text": _display(chat, answer) if answer else ""}
         if verdict:
             entry["opened"] = True
-            entry["text"] = _display(chat, entry["ja"], ["you: " + line[:300]])
+            _show(chat, entry, line)
             entry.pop("refused_after", None)
         else:
             entry["refused_after"] = store.latest_user_message_id(conversation_id) or 0
-        store.set_inner_thought(message_id, entry)
+        with _writing_lock:   # as in forget: an edit meanwhile keeps its thought gone
+            if store.load_inner_thought(message_id) != (before, conversation_id, line):
+                raise AskError("Her message was changed in the meantime", 409)
+            store.set_inner_thought(message_id, entry)
         print(f"{LOG_PREFIX}: asked about message {message_id} - "
               f"{'opened' if verdict else 'kept private'} time={time.monotonic() - started:.1f}s")
         return for_ui(entry, conversation_id)
@@ -518,14 +664,16 @@ def _may_ask(entry, conversation_id) -> bool:
 
 def for_ui(entry, conversation_id) -> dict | None:
     """The only shape that leaves the backend. A locked thought is just
-    {"locked": True, ...}: no text, no length, nothing about it."""
+    {"locked": True, ...}: no text, no length, no word of a reason."""
     if not isinstance(entry, dict) or not isinstance(entry.get("ja"), str) or not entry["ja"].strip():
         return None
     answer = entry.get("answer") if isinstance(entry.get("answer"), dict) else {}
     said = {"answer": answer.get("text") or answer.get("ja") or "",
             "answer_ja": answer.get("ja") or ""} if answer else {}
     if entry.get("shared") is True or entry.get("opened") is True:
-        return {"locked": False, "text": entry.get("text") or entry["ja"], "ja": entry["ja"],
+        reason = entry.get("reason")
+        why = {"reason": entry.get("reason_text") or reason, "reason_ja": reason} if reason else {}
+        return {"locked": False, "text": entry.get("text") or entry["ja"], "ja": entry["ja"], **why,
                 **({"opened": True, **said} if entry.get("opened") is True else {})}
     refused = isinstance(entry.get("refused_after"), int)
     return {"locked": True, "refused": refused, "can_ask": _may_ask(entry, conversation_id),

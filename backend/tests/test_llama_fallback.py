@@ -48,7 +48,7 @@ function Get-VerifiedFile($url, $dest, $bytes, $sha, $label){
 }
 function Expand-ZipFile($zip, $dir){ }
 $TierTable = [pscustomobject]@{ llama_cpp = [pscustomobject]@{ release = "b1"; builds = [pscustomobject]@{
-    "cuda-13.4" = [pscustomobject]@{ files = @([pscustomobject]@{ name = "cuda.zip"; bytes = 1; sha256 = "x" }) }
+    "cuda-13.5" = [pscustomobject]@{ files = @([pscustomobject]@{ name = "cuda.zip"; bytes = 1; sha256 = "x" }) }
     "vulkan"    = [pscustomobject]@{ files = @([pscustomobject]@{ name = "vk.zip";   bytes = 1; sha256 = "y" }) } } } }
 """
 
@@ -88,14 +88,14 @@ class LlamaFallbackTests(unittest.TestCase):
     def test_failed_download_keeps_cuda_and_tries_no_vulkan(self):
         out = self.run_ps(
             "$script:FailDownload = $true\n"
-            "$c = [pscustomobject]@{ build = 'cuda-13.4' }\n"
+            "$c = [pscustomobject]@{ build = 'cuda-13.5' }\n"
             "$exe = Install-LlamaWithFallback $c\n"
             "'EXE=[' + $exe + ']'\n"
             "'BUILD=' + $c.build\n"
             "'FETCHED=' + ($script:Fetched -join ',')\n"
             "'LOG=' + ($script:Logged -join ' | ')\n")
         self.assertIn("EXE=[]", out)
-        self.assertIn("BUILD=cuda-13.4", out)
+        self.assertIn("BUILD=cuda-13.5", out)
         self.assertNotIn("vk.zip", out.split("FETCHED=")[1].splitlines()[0])
         self.assertNotIn("Vulkan) version of llama.cpp instead", out)
         self.assertIn("could not be downloaded right now", out)
@@ -109,7 +109,7 @@ class LlamaFallbackTests(unittest.TestCase):
             "    if ($build -ne 'vulkan') { throw ('llama.cpp (' + $build + ') would not start on this PC: driver too old') }\n"
             "    return 'C:\\vk\\llama-server.exe'\n"
             "}\n"
-            "$c = [pscustomobject]@{ build = 'cuda-13.4' }\n"
+            "$c = [pscustomobject]@{ build = 'cuda-13.5' }\n"
             "$exe = Install-LlamaWithFallback $c\n"
             "'EXE=' + $exe\n"
             "'BUILD=' + $c.build\n")
@@ -119,11 +119,11 @@ class LlamaFallbackTests(unittest.TestCase):
     def test_working_build_has_no_fallback(self):
         out = self.run_ps(
             "function Install-LlamaBuild($build){ return ('C:\\' + $build + '\\llama-server.exe') }\n"
-            "$c = [pscustomobject]@{ build = 'cuda-13.4' }\n"
+            "$c = [pscustomobject]@{ build = 'cuda-13.5' }\n"
             "'EXE=' + (Install-LlamaWithFallback $c)\n"
             "'BUILD=' + $c.build\n")
-        self.assertIn("EXE=C:\\cuda-13.4\\llama-server.exe", out)
-        self.assertIn("BUILD=cuda-13.4", out)
+        self.assertIn("EXE=C:\\cuda-13.5\\llama-server.exe", out)
+        self.assertIn("BUILD=cuda-13.5", out)
 
     def test_vulkan_download_failure_is_reported_too(self):
         # An AMD/Intel PC (build already Vulkan) with a failed download:
@@ -141,10 +141,10 @@ class LlamaFallbackTests(unittest.TestCase):
     def test_rerun_takes_the_build_from_the_card_again(self):
         out = self.run_ps(
             "$prev = [pscustomobject]@{ mode = 'builtin'; model = '12B'; build = 'vulkan'; chosen = 'then' }\n"
-            "$hw = [pscustomobject]@{ simulated = $false; choice = [pscustomobject]@{ offered = $true; model = '12B'; tier = '12-15'; build = 'cuda-13.4';\n"
+            "$hw = [pscustomobject]@{ simulated = $false; choice = [pscustomobject]@{ offered = $true; model = '12B'; tier = '12-15'; build = 'cuda-13.5';\n"
             "    context = 24576; kv_cache = 'q8_0'; voice_device = 'cuda'; history_default = 14000; vram_need_gb = 9.6 } }\n"
             "'BUILD=' + (Update-KeptChoice $prev $hw).build\n")
-        self.assertIn("BUILD=cuda-13.4", out)
+        self.assertIn("BUILD=cuda-13.5", out)
 
 
 class SavedChoiceTests(unittest.TestCase):

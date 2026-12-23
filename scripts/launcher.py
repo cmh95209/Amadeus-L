@@ -728,8 +728,13 @@ def memory_env() -> dict:
 
 
 def start_memory_sidecar() -> subprocess.Popen:
+    # A pid may have been reused since the last run. Remove old requests
+    # before spawning the only child that may consume them.
+    for stale in RUNTIME_DIR.glob("memory.stop.*"):
+        if stale.suffix[1:].isdigit():
+            stale.unlink(missing_ok=True)
     return start_process("cm-sidecar", [str(_cm_python()), str(CM_DIR / "cm_sidecar.py")],
-                         CM_DIR, memory_env())
+                         CM_DIR, {**memory_env(), "AMADEUS_MEMORY_CONTROL": str(RUNTIME_DIR)})
 
 
 def _cm_base_python() -> Path | None:
@@ -2267,6 +2272,9 @@ def clear_restart_files() -> None:
     run may have left one half-done)."""
     for target in (RESTART_REQUEST, RESTART_STATUS, SHUTDOWN_REQUEST, UPDATE_REQUEST,
                    VOICE_ENGINE_REQUEST, VOICE_ENGINE_STATUS,
+                   RUNTIME_DIR / "voice.session", RUNTIME_DIR / "memory.action",
+                   RUNTIME_DIR / "memory.available", RUNTIME_DIR / "memory.failed",
+                   RUNTIME_DIR / "memory.unloaded",
                    RUNTIME_DIR / UPDATE_DOWNLOAD_FAILED_NAME):
         try:
             target.unlink()
@@ -2490,6 +2498,9 @@ def restart_services(parts: dict, starters: dict, *, status_path: Path | None = 
         stop("memory")
         start("memory")
     else:
+        if new.get("memory") is not None:
+            terminate(new["memory"])
+            new["memory"] = None
         mark("memory", "off")
     has_voice = starters.get("voice") is not None
     if has_voice:
@@ -2590,11 +2601,13 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
                 say("  Starting without her model (load it in Settings -> Connection).")
     # AMADEUS_LAUNCHER_DIR: where Settings' Restart leaves its request (and
     # the sign for the backend that a launcher is there to restart it).
+    RUNTIME_DIR.mkdir(parents=True, exist_ok=True)
     clear_restart_files()
     backend_env = {"AMADEUS_LOAD_MODEL": "1" if load_model else "0",
                    "AMADEUS_LAUNCHER_DIR": str(RUNTIME_DIR),
                    "AMADEUS_LAUNCHER_SHUTDOWN": "1",
                    "AMADEUS_LAUNCHER_UPDATE": "1",
+                   "AMADEUS_SERVICE_CONTROL": "1",
                    "AMADEUS_LAUNCHER_VOICE_CONTROL": "1"}
     voice_extra = voice_speed_env(builtin)
     if voice_on_processor(builtin):
@@ -2649,17 +2662,17 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     # retries twice more before giving up. The installer sets it up; here
     # ensure_cm_sidecar() only repairs a missing or unfinished install.
     cm = None
-    cm_available = False
     cm_venv = _cm_venv()
     if not (_cm_python(cm_venv).exists() and _cm_marker(cm_venv).exists()) and \
             (CM_DIR / "cm_sidecar.py").exists():
         say("  Her memory needs a one-time setup first (a few minutes).")
-    if ensure_cm_sidecar():
+    cm_available = ensure_cm_sidecar()
+    if cm_available:
+        (RUNTIME_DIR / "memory.available").touch()
         begin("Her memory")
         cm_started = time.monotonic()
         cm = start_memory_sidecar()
         end("starting in the background")
-        cm_available = True
     else:
         say("  Her memory is not available - she works without long-term memory.")
 
@@ -2668,6 +2681,8 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
     backend = start_brain()
     wait_for_port("backend", BACKEND_PORT, backend, timeout=45)
     end(f"ready ({_secs(started)})")
+    decision_seen = decision_line()
+    say(decision_seen or "  Checking the decision model...")
     if load_model:
         say("  Her built-in model ... loading in the background "
             "(this window says when it is ready)")
@@ -2694,7 +2709,7 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
         wait_for_port("WebUI", FRONTEND_PORT, frontend, timeout=45)
     end(f"ready ({_secs(started)})")
 
-    if cm_available:
+    if cm is not None:
         begin("Her memory")
         for attempt in range(1, 4):
             try:
@@ -2716,6 +2731,10 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
                         + help_line(str(LOG_DIR), logs_folder=True))
                     cm = None
 
+    current = decision_line()
+    if current and current != decision_seen:
+        say(current)
+        decision_seen = current
     url = f"http://127.0.0.1:{FRONTEND_PORT}/"
 
     say("\n========================================")
@@ -2747,6 +2766,9 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
             say("\n  Shutting down from Settings...")
             note("Shutdown requested from Settings.")
             return   # main()'s cleanup stops every part; exit 0 closes the window
+        if cm_available and (RUNTIME_DIR / "memory.action").exists():
+            cm = handle_memory_action(cm, RUNTIME_DIR, start_memory_sidecar)
+            cm_warned = cm is not None and cm.poll() is not None
         voice_action = take_voice_engine_request()
         if voice_action:
             if voice_action == "stop":
@@ -2763,9 +2785,19 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
         asked, source = ("all" if take_restart_request() else None), "Settings"
         if asked is None:
             asked, source = read_console_key(), "the launcher window"
+        if asked and (RUNTIME_DIR / "memory.action").exists():
+            say("  Memory is changing state. Please wait before restarting.")
+            asked = None
         if asked:
             brain_only = asked == "brain"
             voice_wanted = voice_engine_enabled()
+            if asked == "all":
+                (RUNTIME_DIR / "memory.failed").unlink(missing_ok=True)
+                (RUNTIME_DIR / "memory.unloaded").unlink(missing_ok=True)
+                (RUNTIME_DIR / "voice.session").unlink(missing_ok=True)
+                VOICE_ENGINE_STATUS.unlink(missing_ok=True)
+            decision_seen = None
+            say("  Checking the decision model...")
             say(f"\n  Restarting from {source}: "
                 + ("her brain only..." if brain_only
                    else "her brain first, then her voice and memory..."))
@@ -2833,9 +2865,13 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
                 "works without long-term memory until the next start. "
                 f"Details: {LOG_DIR / 'cm-sidecar.log'}")
         # Her built-in model: say each load / unload / stop in this window.
-        if watch_model and time.monotonic() >= next_model_check:
+        if time.monotonic() >= next_model_check:
             next_model_check = time.monotonic() + MODEL_WATCH_SECONDS
-            now = builtin_model_status()
+            line = decision_line()
+            if line and line != decision_seen:
+                say(line)
+                decision_seen = line
+            now = builtin_model_status() if watch_model else None
             if now is not None:
                 line = describe_model_change(model_seen, now)
                 if line:
@@ -2852,6 +2888,78 @@ def run(no_browser: bool = False, simulate_vram_gb: int | None = None,
 # each change, so the window always says whether her model is running.
 # ---------------------------------------------------------------------------
 MODEL_WATCH_SECONDS = 2
+
+
+def handle_memory_action(proc, folder, start):
+    """Only control the launcher-owned child. Never kill a listener by port."""
+    import json
+    path = folder / "memory.action"
+    failed = folder / "memory.failed"
+    try:
+        cmd = json.loads(path.read_text(encoding="utf8"))
+        if not isinstance(cmd, dict) or not isinstance(cmd.get("at"), (int, float)) or time.time() - cmd["at"] > 660:
+            raise ValueError("expired request")
+        live = proc is not None and proc.poll() is None
+        if cmd.get("action") == "load":
+            if not live:
+                if cmd.get("pid"):
+                    raise RuntimeError("memory stopped during startup")
+                if port_open(CM_PORT):
+                    raise RuntimeError("memory port in use")
+                proc = start()
+                path.write_text(json.dumps({**cmd, "pid": proc.pid}), encoding="utf8")
+                say("  Starting memory and embedder...")
+                return proc
+            if not port_open(CM_PORT):
+                return proc
+            (folder / "memory.unloaded").unlink(missing_ok=True)
+            say("  Memory sidecar is online.")
+        elif cmd.get("action") == "unload":
+            if proc is None and port_open(CM_PORT):
+                raise RuntimeError("external memory service")
+            if proc is not None:
+                signal = folder / f"memory.stop.{proc.pid}"
+                if live:
+                    if not signal.exists():
+                        say("  Waiting for memory to finish its work...")
+                        signal.touch()
+                    return proc
+                signal.unlink(missing_ok=True)
+            proc = None
+            (folder / "memory.unloaded").touch()
+            say("  Memory and embedder are off.")
+        else:
+            raise ValueError("invalid request")
+        failed.unlink(missing_ok=True)
+    except (ValueError, OSError, RuntimeError) as exc:
+        note(f"Memory action failed: {exc}")
+        failed.touch()
+    path.unlink(missing_ok=True)
+    return proc
+
+
+def decision_line(timeout=0.7):
+    import json
+    import urllib.request
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{BACKEND_PORT}/system/status",
+                                    timeout=timeout) as response:
+            services = json.load(response)["services"]
+        data = services["decision"]
+        state = data["state"]
+        if state == "ready":
+            device = "GPU" if data.get("device") == "card" else "CPU"
+            if data.get("check") == "fallback":
+                return f"  Decision model ({device}): check failed, using fallback."
+            if data.get("check") == "ok":
+                return f"  Decision model ({device}): checking file recall."
+            return f"  Decision model ({device}): ready, self-test passed."
+        if state == "loading":
+            return "  Decision model: starting and checking file recall..."
+        return "  Decision model: " + {"off": "off", "not_installed": "not installed"}.get(
+            state, "unavailable") + ". Using fallback."
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
 
 def builtin_model_status(timeout: float = 2.0) -> dict | None:

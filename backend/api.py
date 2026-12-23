@@ -33,6 +33,9 @@ import transcribe
 import video
 import builtin_llm
 import builtin_server
+import decision_server
+import service_control
+import decision_install
 import ceremony
 import client_context
 import chatgpt_auth
@@ -172,7 +175,24 @@ def presence():
 # latest restart (restart_control.py).
 @application.route("/system/status", methods=["GET"])
 def system_status_route():
-    return jsonify(restart_control.system_status())
+    report = restart_control.system_status()
+    report["services"] = service_control.status(report)
+    return jsonify(report)
+
+
+@application.route("/system/service", methods=["POST"])
+def system_service_route():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({"message": "Expected a service and action."}), 400
+    try:
+        if service_control.request(data.get("part"), data.get("action")):
+            return jsonify({"ok": True})
+    except ValueError:
+        return jsonify({"message": "Invalid service request."}), 400
+    except (OSError, LookupError):
+        return jsonify({"message": "Service unavailable."}), 409
+    return jsonify({"message": "Service busy or unavailable."}), 409
 
 
 # pre: Amadeus was started by its launcher (AMADEUS_LAUNCHER_DIR is set)
@@ -182,7 +202,7 @@ def system_status_route():
 @application.route("/system/restart", methods=["POST"])
 def system_restart_route():
     try:
-        result = restart_control.request_restart()
+        result = service_control.restart()
     except OSError as exc:
         print("[Flask] Restart request failed:", repr(exc))
         return jsonify({"message": "Could not ask for a restart."}), 500
@@ -1957,6 +1977,54 @@ def set_web_video_mode():
     except ValueError as exc:
         return jsonify({"message": str(exc)}), 400
     return jsonify({"status": "ok", "mode": mode, "modes": list(youtube.MODES)})
+
+
+# The page sees these status fields only (not the server log or its port).
+_DECISION_FIELDS = ("state", "device", "note", "choice", "recommended", "installed")
+
+
+def _decision_status(info: dict) -> dict:
+    return {key: info.get(key) for key in _DECISION_FIELDS}
+
+
+# Settings -> Preferences -> File recall check (decision_server.py):
+# state ("not_installed" | "off" | "loading" | "ready" | "failed"), device
+# ("card" | "processor" | ""), note (why, in English words), the saved
+# choice ("auto" | "card" | "processor" | "off"), what auto means on this
+# PC, and whether the decision model's files are in place.
+@application.route("/decisionModel/download", methods=["GET", "POST"])
+def decision_download():
+    if not _from_this_pc():
+        return jsonify({"message": "Local access required"}), 403
+    if request.method == "POST":
+        if not origin_guard.is_local_page_origin(request.headers.get("Origin", "")):
+            return jsonify({"message": "Local page required"}), 403
+        if request.get_json(silent=True) != {"action": "install"}:
+            return jsonify({"message": "Invalid action"}), 400
+        decision_install.start()
+    return jsonify(decision_install.status())
+
+
+@application.route("/decisionModel", methods=["GET"])
+def get_decision_model():
+    return jsonify(_decision_status(decision_server.status()))
+
+
+# pre: body {"choice": "auto" | "card" | "processor" | "off"}
+# post: the choice is saved and the decision model is stopped / started on
+#       it in the background (recall uses the embedder meanwhile)
+@application.route("/decisionModel", methods=["POST"])
+def set_decision_model():
+    data = request.get_json(silent=True)
+    choice = data.get("choice") if isinstance(data, dict) else None
+    if not isinstance(choice, str) or choice.strip().lower() not in decision_server.CHOICES:
+        return jsonify({"message": "choice must be one of: "
+                        + ", ".join(decision_server.CHOICES)}), 400
+    try:
+        info = decision_server.set_choice(choice)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    return jsonify({"status": "ok", **_decision_status(info)})
 
 
 @application.route("/language", methods=["GET"])

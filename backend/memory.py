@@ -4038,6 +4038,9 @@ def remove_attachment_files(files) -> None:
             os.remove(full)
         except OSError:
             pass
+    if files:
+        import meaning   # late: meaning reads this module
+        meaning.forget_deleted_files()
 
 
 ATTACHMENT_COLUMNS = ("id, conversation_id, message_id, kind, name, mime, bytes, width, "

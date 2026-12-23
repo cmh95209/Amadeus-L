@@ -287,12 +287,12 @@ with an Apple chip, use the Mac installer for automatic model selection.
 
 ### Download the files
 
-**llama.cpp**, release **`b11400`**, from
-<https://github.com/ggml-org/llama.cpp/releases/tag/b11400>. Pick the build
+**llama.cpp**, release **`b13368`**, from
+<https://github.com/ggml-org/llama.cpp/releases/tag/b13368>. Pick the build
 for your system: the CUDA build for an NVIDIA card (also its `cudart-…`
 file, unpacked into the same folder as `llama-server` - on Linux copy the
 files out of the `cudart-…` folder next to `llama-server`), otherwise the
-Vulkan build. Linux uses the `…-bin-ubuntu-…` files (CUDA 13.4 needs NVIDIA
+Vulkan build. Linux uses the `…-bin-ubuntu-…` files (CUDA 13.5 needs NVIDIA
 driver 580 or newer, CUDA 12.8 needs 570 or newer). Unpack it into a
 `models/llama.cpp/` folder next to `Amadeus-Project/`.
 
@@ -345,7 +345,7 @@ with the real ones on your PC (forward slashes `/` work on Windows too):
   "model_ok": true,
   "server_exe": "C:/Users/YOU/Amadeus/models/llama.cpp/llama-server.exe",
   "server_ok": true,
-  "llama_release": "b11400",
+  "llama_release": "b13368",
   "build": "cuda-12.4",
   "tier": "12-15",
   "context": 24576,
@@ -369,11 +369,34 @@ installer uses):
 | 16-23 GB | `12B` | Gemma 4 12B (QAT) | `16-23` | 32768 | `f16` | `cuda` | 22000 | 11.0 |
 | 24 GB+ | `12B` | Gemma 4 12B (QAT) | `24-plus` | 49152 | `f16` | `cuda` | 32000 | 11.5 |
 
-- `build`: `cuda-12.4` (or `cuda-13.4`) for an NVIDIA card - on Linux
-  `cuda-12.8` or `cuda-13.4` - and `vulkan` otherwise.
+- `build`: `cuda-12.4` (or `cuda-13.5`) for an NVIDIA card - on Linux
+  `cuda-12.8` or `cuda-13.5` - and `vulkan` otherwise.
 - `voice_device`: `cpu` runs her voice on the processor, leaving the graphics
   card to her model. Without an NVIDIA card, always use `cpu`.
 - To go back to your own server or a cloud model, set `"mode": "custom"`.
 
 Start Amadeus the normal way. The first start loads her model, which can take
 a minute.
+
+## 11. Optional file recall check
+
+On the computer running Amadeus, open **Settings → Preferences → File recall check**.
+Review the [LiquidAI model license](https://huggingface.co/LiquidAI/d1-2B-GGUF/blob/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/LICENSE)
+and choose **Download** if you want the extra check. The model is a separate,
+optional download from LiquidAI and has its own commercial-use terms.
+Allow about 2.5 GB of free space. Keep Amadeus running until the download
+finishes. If the download fails, check your connection and disk space and
+choose **Retry**. You can keep chatting while it downloads.
+
+This works with cloud chat too. The file check uses the installed b13368
+server when available. On Windows x64, Linux x64 and Apple silicon, it can
+also download a compatible runtime without installing the main chat model.
+The two models use separate processes so you can switch the file check
+between the graphics card, processor and **Embedder only** independently.
+
+The recommended option keeps the extra model off on low-memory computers.
+If it is off, loading or too slow, Amadeus continues using the existing
+file search. Selecting **Embedder only** stops the extra model and keeps
+its files for later. To remove the optional download, close Amadeus first
+and remove only the downloaded files in `Amadeus-Project/decision_model/`.
+Leave the shared server in `models/llama.cpp/` in place.

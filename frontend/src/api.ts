@@ -661,7 +661,25 @@ export type RestartStatus = {
   parts: Record<"brain" | "voice" | "memory", PartState>;
 };
 
+export type ServiceName = "decision" | "builtin" | "memory" | "voice";
+export type ServiceAction = "load" | "unload";
+export type Services = {
+  control: boolean;
+  decision: Pick<DecisionModelStatus, "device" | "state"> & { check: "idle" | "ok" | "fallback" };
+  builtin: BuiltinServerState;
+  inUse: boolean;
+  memoryInstalled: boolean;
+};
+
+export async function serviceAction(part: ServiceName, action: ServiceAction) {
+  await parseResponse(await fetch(API_BASE + "/system/service", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ part, action }),
+  }));
+}
+
 export type SystemStatus = {
+  services?: Services;
   launcher: boolean;
   /** The launcher can shut everything down (Quit on the PC). */
   shutdown?: boolean;
@@ -954,6 +972,70 @@ export async function setWebVideoMode(mode: WebVideoMode): Promise<WebVideoMode>
     return mode;
   }
   return data.mode;
+}
+
+/** Settings -> Preferences -> File recall check (backend decision_server.py):
+ *  the decision model that picks which earlier file a message is about. */
+export type DownloadInfo = {
+  state: "idle" | "downloading" | "failed" | "done";
+  percent: number;
+  supported: boolean;
+};
+
+export async function decisionDownload(start: boolean): Promise<DownloadInfo> {
+  const response = await fetch(`${API_BASE}/decisionModel/download`, start ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "install" }),
+  } : { cache: "no-store" });
+  const info = await parseResponse(response);
+  if (!["idle", "downloading", "failed", "done"].includes(info?.state) ||
+      typeof info.supported !== "boolean" || !Number.isInteger(info.percent) ||
+      info.percent < 0 || info.percent > 100) {
+    throw new Error("Invalid download status");
+  }
+  return { state: info.state, percent: info.percent, supported: info.supported };
+}
+
+export type DecisionChoice = "auto" | "card" | "processor" | "off";
+export type DecisionModelStatus = {
+  state: "not_installed" | "off" | "loading" | "ready" | "failed";
+  device: "card" | "processor" | "";
+  note: string;
+  choice: DecisionChoice;
+  recommended: "card" | "processor" | "off";
+  installed: boolean;
+};
+
+const DECISION_STATES = ["not_installed", "off", "loading", "ready", "failed"];
+const DECISION_CHOICES = ["auto", "card", "processor", "off"];
+
+export function toDecisionModelStatus(data: Record<string, unknown>): DecisionModelStatus {
+  if (!DECISION_STATES.includes(data.state as string)) {
+    throw new Error("Backend returned an invalid file recall status");
+  }
+  const device = data.device === "card" || data.device === "processor" ? data.device : "";
+  const recommended = data.recommended === "card" || data.recommended === "processor" ? data.recommended : "off";
+  return {
+    state: data.state as DecisionModelStatus["state"],
+    device,
+    note: typeof data.note === "string" ? data.note : "",
+    choice: DECISION_CHOICES.includes(data.choice as string) ? data.choice as DecisionChoice : "auto",
+    recommended,
+    installed: data.installed === true,
+  };
+}
+
+export async function getDecisionModel(): Promise<DecisionModelStatus> {
+  return toDecisionModelStatus(await parseResponse(await fetch(`${API_BASE}/decisionModel`, { cache: "no-store" })));
+}
+
+export async function setDecisionModel(choice: DecisionChoice): Promise<DecisionModelStatus> {
+  return toDecisionModelStatus(await parseResponse(await fetch(`${API_BASE}/decisionModel`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ choice }),
+  })));
 }
 
 /** Settings -> Preferences: cross-tab memory (backend cross_tab.py). */

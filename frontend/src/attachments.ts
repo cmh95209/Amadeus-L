@@ -462,7 +462,7 @@ export type ReactionReply = {
   speechUrl?: string;
   assistantId?: number;
   conversationId?: number;
-  /** Her thinking for this line (Show her thinking on). */
+  /** Her thinking for this line (Show model reasoning on). */
   thoughts?: Thoughts;
   translationThoughts?: Thoughts;
 };

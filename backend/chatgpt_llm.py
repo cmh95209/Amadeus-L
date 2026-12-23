@@ -41,7 +41,7 @@ NO_MODELS = "There are no ChatGPT models available for this account."
 # A dropped or refused connection is sent once more before the user sees an
 # error. A reply that timed out already waited the whole timeout: not repeated.
 NETWORK_RETRIES = 1
-# "Show her thinking" (thoughts.py, MH 2026-12-17): ask for OpenAI's reasoning
+# "Show model reasoning" (thoughts.py, MH 2026-12-17): ask for OpenAI's reasoning
 # summary while one of her messages is collected (the switch only shows or
 # hides it). "" never asks. A plan that refuses the field is asked once more
 # without it, and not again until the app restarts.
@@ -536,7 +536,7 @@ def _chat_result(response, access_token, form=None):
     summary = []
     for item in response["output"]:
         if item["type"] == "reasoning":
-            summary.extend(_reasoning_summary(item))   # "Show her thinking" (thoughts.py)
+            summary.extend(_reasoning_summary(item))   # "Show model reasoning" (thoughts.py)
         if item["type"] == "message":
             text.extend(part["text"] for part in item["content"] if part["type"] == "output_text")
             # A refusal comes as its own part (structured output): kept as her

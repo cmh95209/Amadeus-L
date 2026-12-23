@@ -52,6 +52,7 @@ import reply_jobs
 import recall_diag
 import recall_policy
 import call_log
+import inner_thoughts
 import thoughts
 import cloud_retry
 import helper_llm
@@ -8368,6 +8369,9 @@ def getOutputPacked(user_message: str, attachment_ids=None, *, conversation_id=N
         _save_memory_turn(conv_now, "user", spoken, message_id=user_id)
         _save_memory_turn(conv_now, "assistant", her_line, message_id=assistant_id)
     _note_reply_feelings()
+    # Both lines go out together here, so her passing thought is written first.
+    if not thoughts.shown_line_fixed():
+        inner_thoughts.write_now(context, her_line, assistant_id, conv_now)
     maybe_schedule_trust_rescore()
     return pack, user_id, assistant_id, conv_now
 
@@ -8525,12 +8529,14 @@ def _user_hint_lines(jps: str = "") -> list:
     return lines
 
 
-def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> str:
+def _translate_reply_en(llm, jps: str, context_lines, language: str = None,
+                        log_text: bool = True) -> str:
     """Translate a Japanese source using a short excerpt of the conversation.
 
     Default to the display language. Voice playback can request another
     target via voice_lang. Japanese reuses the source without a model call.
     An unusable result returns an empty string for the caller to handle.
+    log_text=False keeps its words out of the log (inner_thoughts.py).
     """
     if not _usable_source(jps):
         return ""
@@ -8563,23 +8569,23 @@ def _translate_reply_en(llm, jps: str, context_lines, language: str = None) -> s
             {"role": "user", "content": "\n".join([*lines, part, f"{name} line:"])}], replies=pieces)
     en = _strip_thinking(content).strip().strip(chr(34)).strip()
     if not en:
-        print(f"[Amadeus] Voice-first: English backfill unusable (empty) - raw: {content[:120]!r}")
+        print(f"[Amadeus] Voice-first: English backfill unusable (empty) - raw: {content[:120] if log_text else '-'!r}")
         return ""
     if _META_TRANSLATION.search(en):
-        print(f"[Amadeus] Voice-first: English backfill unusable (a request, not a translation) - raw: {en[:120]!r}")
+        print(f"[Amadeus] Voice-first: English backfill unusable (a request, not a translation) - raw: {en[:120] if log_text else '-'!r}")
         return ""
     # A weaker model can echo the Japanese input back as the "translation";
     # that would put Japanese in the English box - treat it as a failure so
     # the real Japanese line is shown instead.
     if _has_japanese(en):
-        print(f"[Amadeus] Voice-first: translation unusable (has kana - likely a Japanese echo) - raw: {en[:120]!r}")
+        print(f"[Amadeus] Voice-first: translation unusable (has kana - likely a Japanese echo) - raw: {en[:120] if log_text else '-'!r}")
         return ""
     # The echo can still slip past the letter check when her Japanese line
     # happens to contain Latin words ("Alex", "AI", ...): a model that
     # repeats the line verbatim then "passes" as a translation. Compare
     # against her actual line instead of counting scripts.
     if _is_verbatim_echo(en, (jps or "").strip()):
-        print(f"[Amadeus] Voice-first: English backfill unusable (echoed the Japanese line) - raw: {en[:120]!r}")
+        print(f"[Amadeus] Voice-first: English backfill unusable (echoed the Japanese line) - raw: {en[:120] if log_text else '-'!r}")
         return ""
     for reply, seconds in pieces:
         thoughts.add_translation(reply, seconds)
@@ -8611,7 +8617,7 @@ def _translate_retry_wait(exc) -> float:
 
 
 @chatgpt_llm.deferred_translation
-def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
+def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines, write_thought=None) -> None:
     """Call 2, in a background thread: write the display line for the
     Japanese line call 1 already stored, then publish it (the stored row and
     the UI). A rate limit (429, not a daily quota) gets ONE wait and retry -
@@ -8621,7 +8627,10 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
     stores the Japanese line as the text (old clients keep working) and marks
     the turn failed; the page then shows her line in the Japanese place with
     "Translate again" (POST /messages/<id>/translate). The turn's deferred
-    side jobs run afterwards, whatever happened."""
+    side jobs run afterwards, whatever happened.
+    write_thought: starts her passing thought beside the translation
+    (inner_thoughts.start) - both are ready before the text goes out."""
+    thought_ready = None
     jps = (turn.pack.assistant_reply_JPS or "").strip()
     started = timing.now()
     timing.start_reports()
@@ -8634,6 +8643,8 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
         turn._wait_for_voice()
         reply_jobs.remaining()
         reply_jobs.report("writing_english")
+        if write_thought is not None:
+            thought_ready = write_thought()
         try:
             en = _translate_reply_en(llm, jps, context_lines)
         except (reply_jobs.Cancelled, chatgpt_llm.ChatGPTError):
@@ -8680,6 +8691,8 @@ def _backfill_english(turn: "VoiceFirstTurn", llm, context_lines) -> None:
     if en:
         # Saved before the page hears of the line (its "text" event).
         _save_thoughts(turn.assistant_id, None, translation, job="reply", reasoning=None)
+    if thought_ready is not None:
+        thought_ready()
     turn._set_en(final, failed=not en)
     turn._run_after_english()
 
@@ -8785,13 +8798,17 @@ def getOutputPackedVoiceFirst(user_message: str, attachment_ids=None, *, convers
             print("[Amadeus] Voice-first: model server unreachable for the English "
                   f"backfill: {exc!r}")
             llm = None
+        # No thought behind a line the app wrote itself (the honesty net).
+        write_thought = None if thoughts.shown_line_fixed() else (
+            lambda: inner_thoughts.start(context, her_line, assistant_id, conv_now))
+
         def translate():
             try:
                 if job is None:
-                    _backfill_english(turn, llm, context_lines)
+                    _backfill_english(turn, llm, context_lines, write_thought)
                 else:
                     with reply_jobs.work(job):
-                        _backfill_english(turn, llm, context_lines)
+                        _backfill_english(turn, llm, context_lines, write_thought)
             finally:
                 if judge_offer:
                     self_awareness.safe_call(judge_offer, turn._en_text)
@@ -8891,6 +8908,9 @@ def regenerateReply(conversation_id=None):
     _save_thoughts(new_id, turn_thoughts, turn_translation, job="reply",
                    reasoning=_reasoning_level("replies"))
     store.set_message_doc_reads(new_id, *attachments.take_turn_read_details())
+    if not thoughts.shown_line_fixed():
+        inner_thoughts.write_now(context, (pack.assistant_reply_JPS or "").strip() or pack.assistant_reply_ENG,
+                                 new_id, conv)
     return pack, new_id
 
 

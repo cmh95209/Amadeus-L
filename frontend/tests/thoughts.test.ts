@@ -45,7 +45,7 @@ const folded = renderToStaticMarkup(createElement(ThoughtsBar, {
   thoughts: { text: "**Plan**\n<b>hi</b>", kind: "summary", seconds: 4, tokens: 10 },
 }));
 assert.match(folded, /Reasoning summary/);   // a provider's summary is labelled plainly
-assert.doesNotMatch(folded, /Her thoughts/);
+assert.doesNotMatch(folded, /Model reasoning/);
 assert.match(folded, /aria-expanded="false"/);
 assert.doesNotMatch(folded, /aria-controls/);   // no panel to point at while folded
 assert.doesNotMatch(folded, /thoughts-panel/);
@@ -63,7 +63,7 @@ assert.match(open, /&lt;b&gt;hi&lt;\/b&gt;/);   // her text is text, never HTML
 const full = renderToStaticMarkup(createElement(ThoughtsBar, {
   thoughts: { text: "raw", kind: "full", seconds: null, tokens: null },
 }));
-assert.match(full, /Her thoughts/);
+assert.match(full, /Model reasoning/);
 assert.doesNotMatch(full, /Reasoning summary/);
 
 const quiet = renderToStaticMarkup(createElement(ThoughtsBar, {
@@ -82,7 +82,7 @@ const translation = renderToStaticMarkup(createElement(ThoughtsBar, {
   thoughts: { text: "how to say it", kind: "summary", seconds: 2, tokens: 50 }, part: "translation",
 }));
 assert.match(translation, /Translation reasoning/);
-assert.doesNotMatch(translation, /Reasoning summary|Her thoughts/);
+assert.doesNotMatch(translation, /Reasoning summary|Model reasoning/);
 assert.match(translation, /Show the translation reasoning/);
 const translationQuiet = renderToStaticMarkup(createElement(ThoughtsBar, {
   thoughts: { text: null, kind: null, seconds: 3.4, tokens: 90 }, part: "translation",

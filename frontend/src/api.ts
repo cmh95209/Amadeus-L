@@ -4,6 +4,7 @@ import { currentDevice } from "./clientContext";
 import type { ClientDevice } from "./clientContext";
 import { normalizeSources } from "./sources";
 import { normalizeThoughts, type Thoughts } from "./thoughts";
+import { normalizeInnerThought, type InnerThought } from "./innerThought";
 import type { SourceEntry } from "./sources";
 import type { PictureInfo, RecalledAttachment } from "./attachments";
 import type { TouchBurst, TouchMode } from "./touchBursts";
@@ -56,9 +57,11 @@ export type MemoryMessage = {
   is_greeting?: boolean;
   /** The web pages / live data her reply used (web access ON); shown under it. */
   sources?: SourceEntry[];
-  /** What she was thinking while writing this message (Show her thinking ON). */
+  /** What went through her mind as she said this (Show her thoughts ON). */
+  inner_thought?: InnerThought;
+  /** The model's reasoning for this message (Show model reasoning ON). */
   thoughts?: Thoughts;
-  /** How the translation of this message was thought out (Show her thinking ON). */
+  /** How the translation of this message was thought out (Show model reasoning ON). */
   translation_thoughts?: Thoughts;
   /** What she read of a long document for this reply ("Read: Document 1: notes + pages 54-55"). */
   doc_reads?: string;
@@ -88,9 +91,11 @@ export type MessageReply = {
   conversationId?: number;
   /** The web pages / live data the reply used (web-ON replies). */
   sources?: SourceEntry[];
-  /** Her thoughts for this reply (Show her thinking ON). */
+  /** Her passing thought behind this reply (Show her thoughts ON). */
+  innerThought?: InnerThought;
+  /** The model's reasoning for this reply (Show model reasoning ON). */
   thoughts?: Thoughts;
-  /** How its translation was thought out (Show her thinking ON). */
+  /** How its translation was thought out (Show model reasoning ON). */
   translationThoughts?: Thoughts;
   /** What she read of a long document ("" / absent when none). */
   docReads?: string;
@@ -98,21 +103,24 @@ export type MessageReply = {
 };
 
 /** The thoughts a new line of hers arrived with, as fields of its chat row
- *  (only present while Show her thinking is on). */
+ *  (each only present while its switch is on). */
 export function thoughtFields(
-  reply: { thoughts?: Thoughts; translationThoughts?: Thoughts },
-): Pick<MemoryMessage, "thoughts" | "translation_thoughts"> {
+  reply: { innerThought?: InnerThought; thoughts?: Thoughts; translationThoughts?: Thoughts },
+): Pick<MemoryMessage, "inner_thought" | "thoughts" | "translation_thoughts"> {
   return {
+    ...(reply.innerThought ? { inner_thought: reply.innerThought } : {}),
     ...(reply.thoughts ? { thoughts: reply.thoughts } : {}),
     ...(reply.translationThoughts ? { translation_thoughts: reply.translationThoughts } : {}),
   };
 }
 
 /** The thoughts fields of a backend answer, normalized (absent when none). */
-function readThoughtFields(data: { thoughts?: unknown; translation_thoughts?: unknown }) {
+function readThoughtFields(data: { inner_thought?: unknown; thoughts?: unknown; translation_thoughts?: unknown }) {
+  const innerThought = normalizeInnerThought(data.inner_thought);
   const thoughts = normalizeThoughts(data.thoughts);
   const translationThoughts = normalizeThoughts(data.translation_thoughts);
   return {
+    ...(innerThought ? { innerThought } : {}),
     ...(thoughts ? { thoughts } : {}),
     ...(translationThoughts ? { translationThoughts } : {}),
   };
@@ -215,8 +223,10 @@ export type MessageTurn = {
   /** True when a final reply or translation frame arrived. */
   complete: Promise<boolean>;
   /** After `text`: how that display line was thought out (voice-first,
-   *  Show her thinking on); undefined when none came. */
+   *  Show model reasoning on); undefined when none came. */
   textThoughts?: () => Thoughts | undefined;
+  /** Her passing thought: written beside the display line, so it comes with it. */
+  textInnerThought?: () => InnerThought | undefined;
 };
 
 /** What a live web-ON reply reports while it is being written. */
@@ -301,8 +311,7 @@ async function readMessageTurn(response: Response, hooks: StreamHooks): Promise<
     conversationId:
       typeof data.conversation_id === "number" ? data.conversation_id : undefined,
     sources: normalizeSources(data.sources),
-    thoughts: normalizeThoughts(data.thoughts),
-    translationThoughts: normalizeThoughts(data.translation_thoughts),
+    ...readThoughtFields(data),
     docReads: typeof data.doc_reads === "string" ? data.doc_reads : undefined,
     recalledAttachments: Array.isArray(data.recalled_attachments) ? data.recalled_attachments : undefined,
   };
@@ -323,6 +332,7 @@ type VoiceFirstEvent = {
   text?: string;
   message?: string;
   sources?: unknown;
+  inner_thought?: unknown;
   thoughts?: unknown;
   translation_thoughts?: unknown;
   doc_reads?: string;
@@ -349,9 +359,7 @@ function replyFromEvent(event: VoiceFirstEvent, response: string): MessageReply 
       typeof event.conversation_id === "number" ? event.conversation_id : undefined,
     ...(typeof event.doc_reads === "string" && event.doc_reads ? { docReads: event.doc_reads } : {}),
     ...(Array.isArray(event.recalled_attachments) ? { recalledAttachments: event.recalled_attachments } : {}),
-    ...(normalizeThoughts(event.thoughts) ? { thoughts: normalizeThoughts(event.thoughts) } : {}),
-    ...(normalizeThoughts(event.translation_thoughts)
-      ? { translationThoughts: normalizeThoughts(event.translation_thoughts) } : {}),
+    ...readThoughtFields(event),
   };
 }
 
@@ -425,6 +433,7 @@ export async function readVoiceFirstStream(
   let reply: MessageReply | null = null;
   let text = "";
   let textThoughts: Thoughts | undefined;
+  let textInnerThought: InnerThought | undefined;
   let replySettled = false;
   let textSettled = false;
 
@@ -455,6 +464,7 @@ export async function readVoiceFirstStream(
         } else if (event.phase === "text") {
           if (typeof event.response === "string") text = event.response;
           textThoughts = normalizeThoughts(event.translation_thoughts);
+          textInnerThought = normalizeInnerThought(event.inner_thought);
           completed = typeof event.response === "string" && event.incomplete !== true;
           textFailed = event.translation_failed === true || !completed;
           if (event.message) hooks.onTranslationError?.(event.message);
@@ -503,11 +513,12 @@ export async function readVoiceFirstStream(
 
   const resolvedReply = await replyPromise;
   return { reply: resolvedReply, text: textPromise, pending: pendingPromise,
-           translationFailed: failedPromise, complete, textThoughts: () => textThoughts };
+           translationFailed: failedPromise, complete, textThoughts: () => textThoughts,
+           textInnerThought: () => textInnerThought };
 }
 
 /** Rebuild display text from the stored Japanese reply (with how the new
- *  translation was thought out, while Show her thinking is on). */
+ *  translation was thought out, while Show model reasoning is on). */
 export async function translateMessage(
   messageId: number,
 ): Promise<{ text: string; translationThoughts?: Thoughts }> {
@@ -551,7 +562,7 @@ export type GreetingReply = {
    *  written: the backend dropped the line (not an error, no retry). */
   superseded?: boolean;
   busy?: boolean;
-  /** Her thoughts for the line and its translation's (Show her thinking ON). */
+  /** Her thoughts for the line and its translation's (Show model reasoning ON). */
   thoughts?: Thoughts;
   translationThoughts?: Thoughts;
 };
@@ -860,11 +871,14 @@ export async function getMemory(conversationId?: number | null, signal?: AbortSi
   const outcomes = Array.isArray(data.touch_outcomes) ? data.touch_outcomes as TouchOutcome[] : [];
   return placeTouchOutcomes(messages.map((m) => {
     const withSources = m.sources === undefined ? m : { ...m, sources: normalizeSources(m.sources) };
-    const { thoughts: rawThoughts, translation_thoughts: rawTranslation, ...rest } = withSources;
+    const { thoughts: rawThoughts, translation_thoughts: rawTranslation, inner_thought: rawInner,
+      ...rest } = withSources;
+    const inner = rawInner === undefined ? undefined : normalizeInnerThought(rawInner);
     const thoughts = rawThoughts === undefined ? undefined : normalizeThoughts(rawThoughts);
     const translation = rawTranslation === undefined ? undefined : normalizeThoughts(rawTranslation);
     return {
       ...rest,
+      ...(inner ? { inner_thought: inner } : {}),
       ...(thoughts ? { thoughts } : {}),
       ...(translation ? { translation_thoughts: translation } : {}),
     };
@@ -1053,10 +1067,10 @@ export async function setReasoning(levels: Partial<Record<ReasoningKey, Reasonin
   }));
 }
 
-// Settings -> Show her thinking (backend thoughts.py): off by default.
+// Settings -> Show model reasoning (backend thoughts.py): off by default.
 export async function getShowThoughts(signal?: AbortSignal): Promise<boolean> {
   const data = await parseResponse(await fetch(`${API_BASE}/show_thoughts`, { cache: "no-store", signal }));
-  if (typeof data.on !== "boolean") throw new Error("Could not read the Show her thinking setting");
+  if (typeof data.on !== "boolean") throw new Error("Could not read the Show model reasoning setting");
   return data.on;
 }
 
@@ -1067,6 +1081,31 @@ export async function setShowThoughts(on: boolean): Promise<boolean> {
     body: JSON.stringify({ on }),
   }));
   return data.on === true;
+}
+
+// Settings -> Show her thoughts (backend inner_thoughts.py): on by default.
+export async function getShowInnerThoughts(signal?: AbortSignal): Promise<boolean> {
+  const data = await parseResponse(await fetch(`${API_BASE}/inner_thoughts`, { cache: "no-store", signal }));
+  if (typeof data.on !== "boolean") throw new Error("Could not read the Show her thoughts setting");
+  return data.on;
+}
+
+export async function setShowInnerThoughts(on: boolean): Promise<boolean> {
+  const data = await parseResponse(await fetch(`${API_BASE}/inner_thoughts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on }),
+  }));
+  return data.on === true;
+}
+
+/** Ask her to show a thought she kept private. She may say no: that is an
+ *  answer, not an error (an error means she was not asked). */
+export async function askInnerThought(messageId: number): Promise<InnerThought> {
+  const data = await parseResponse(await fetch(`${API_BASE}/messages/${messageId}/ask_thought`, { method: "POST" }));
+  const thought = normalizeInnerThought(data.inner_thought);
+  if (!thought) throw new Error("Backend returned an invalid response");
+  return thought;
 }
 
 function readTouchMode(value: unknown): TouchMode {

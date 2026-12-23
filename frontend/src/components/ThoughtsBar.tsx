@@ -1,9 +1,9 @@
 import { useId, useState } from "react";
 import { NO_THINKING_LABEL, thoughtItOverLabel, thoughtLines, translationThoughtLabel, type Thoughts } from "../thoughts";
 
-// Her thinking under her reply (backend thoughts.py), shown only while
-// Settings -> Show her thinking is on. With text: a folded chip like the
-// sources bar - "Her thoughts" for the model's full thinking, "Reasoning
+// The model's reasoning under her reply (backend thoughts.py), shown only while
+// Settings -> Show model reasoning is on. With text: a folded chip like the
+// sources bar - "Model reasoning" for the full thinking, "Reasoning
 // summary" for a summary the provider wrote (MH 2026-12-17: a summary is not
 // her own voice, so it is labelled plainly); without text (the server only
 // reported that she thought): a quiet "She thought it over · N s" line; when
@@ -27,11 +27,11 @@ export function ThoughtsBar({ thoughts, part = "thoughts", defaultOpen = false }
   }
   const summary = thoughts.kind === "summary";
   const translation = part === "translation";
-  const chipLabel = translation ? "Translation reasoning" : summary ? "Reasoning summary" : "Her thoughts";
+  const chipLabel = translation ? "Translation reasoning" : summary ? "Reasoning summary" : "Model reasoning";
   const hideLabel = translation ? "Hide the translation reasoning"
-    : summary ? "Hide the reasoning summary" : "Hide her thoughts";
+    : summary ? "Hide the reasoning summary" : "Hide the model reasoning";
   const showLabel = translation ? "Show the translation reasoning"
-    : summary ? "Show the reasoning summary" : "Show what she was thinking";
+    : summary ? "Show the reasoning summary" : "Show the model reasoning";
   return (
     <div className={`thoughts${open ? " open" : ""}${summary ? " summary" : ""}${translation ? " translation" : ""}`}>
       <button
@@ -46,7 +46,7 @@ export function ThoughtsBar({ thoughts, part = "thoughts", defaultOpen = false }
         <span className="thoughts-chevron" aria-hidden="true">{open ? "▴" : "▾"}</span>
       </button>
       {open && (
-        // Her own words as the model wrote them: never translated by the page.
+        // As the model wrote it: never translated by the page.
         <div className="thoughts-panel" id={panelId} translate="no">
           {thoughtLines(thoughts.text).map((line, i) => line.heading
             ? <p key={i} className="thoughts-heading">{line.text}</p>

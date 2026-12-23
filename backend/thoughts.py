@@ -1,4 +1,7 @@
-"""Her thoughts in the chat (reasoning display, 2026-12-17).
+"""The model's reasoning in the chat ("Show model reasoning", 2026-12-17).
+
+Not to be confused with inner_thoughts.py: her own passing thoughts, in
+character ("Show her thoughts").
 
 Many model servers send the model's reasoning next to the reply: the built-in
 model and other llama.cpp servers ("reasoning_content", the FULL raw
@@ -6,7 +9,7 @@ thinking), OpenRouter ("reasoning" / "reasoning_details", full or a
 summary), and Google's native API (a "thought" part, always a SUMMARY -
 Google never returns the raw thinking). The app already receives that text;
 this module keeps it for the reply it belongs to so the chat page can show it
-under her bubble ("Her thoughts" for full thinking, "Reasoning summary" for a
+under her bubble ("Model reasoning" for full thinking, "Reasoning summary" for a
 summary), or "She thought it over" when the server only reports that
 thinking happened.
 
@@ -18,7 +21,7 @@ summary whenever that call thinks (wants_native_thoughts).
 Rules (MH 2026-12-17):
   * Saving follows the Reasoning setting, not the switch: whatever the model
     thought is kept (reasoning off -> the model does not think -> nothing).
-  * The switch "Show her thinking" (saved on the PC, ON by default) only
+  * The switch "Show model reasoning" (saved on the PC, OFF by default) only
     shows or hides what was kept.
   * No length limit of our own: the model's output-token limit already
     bounds its thinking.
@@ -56,7 +59,8 @@ import memory as store
 # =============================================================================
 
 SETTING_FILE = "show_thoughts.json"   # stored next to memory.db
-SHOW_DEFAULT = True                   # "Show her thinking" starts on (MH 2026-12-17)
+SHOW_DEFAULT = False                  # "Show model reasoning" starts off (2026-12-23: inner_thoughts.py is
+                                      # what new users see; a saved choice is kept)
 JOIN_SEPARATOR = "\n\n"               # between thoughts of several calls in one reply
 LOG_PREFIX = "[Amadeus] Thoughts"     # one privacy-safe line per saved interaction
 
@@ -77,7 +81,7 @@ def setting_path() -> str:
 
 
 def is_on() -> bool:
-    """Is "Show her thinking" on? A missing or broken file means the default (on)."""
+    """Is "Show model reasoning" on? A missing or broken file means the default (off)."""
     try:
         with open(setting_path(), encoding="utf-8") as fh:
             data = json.load(fh)

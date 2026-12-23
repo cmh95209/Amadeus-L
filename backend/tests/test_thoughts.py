@@ -89,8 +89,8 @@ def _add(message, seconds=0.0):
 
 
 class SwitchTests(_Home):
-    def test_on_by_default_and_saved_next_to_memory(self):
-        self.assertTrue(thoughts.is_on())                    # MH 2026-12-17: on when the update arrives
+    def test_off_by_default_and_saved_next_to_memory(self):
+        self.assertFalse(thoughts.is_on())                   # 2026-12-23: her own thoughts are what shows
         self.assertEqual(Path(thoughts.setting_path()).parent, Path(self.db).parent)
         self.assertEqual(thoughts.save(True), {"on": True})
         self.assertTrue(thoughts.is_on())
@@ -105,9 +105,9 @@ class SwitchTests(_Home):
         with self.assertRaises(ValueError):
             thoughts.save("yes")
         Path(thoughts.setting_path()).write_text("not json")
-        self.assertTrue(thoughts.is_on())                    # the default (on)
-        Path(thoughts.setting_path()).write_text('{"on": "false"}')
-        self.assertTrue(thoughts.is_on())
+        self.assertFalse(thoughts.is_on())                   # the default (off)
+        Path(thoughts.setting_path()).write_text('{"on": "true"}')
+        self.assertFalse(thoughts.is_on())
 
 
 class MainReplyTests(_Home):
@@ -481,13 +481,15 @@ class NeverBackToTheModelTests(_Home):
     CANARY = "CANARY-THOUGHT-7f3a"
     # The only functions that may name the thought columns in SQL.
     ALLOWED = {"load_memory_raw", "load_message_thoughts", "set_message_thoughts",
-               "_ensure_messages_table"}
+               "_ensure_messages_table",
+               # inner_thoughts.py: her passing thoughts, for the page and the next thought only
+               "set_inner_thought", "load_inner_thought", "recent_inner_thoughts"}
 
     def test_no_sql_reads_the_thought_columns(self):
         import ast
         import re
         backend = Path(store.__file__).parent
-        word = re.compile(r"\b(?:translation_)?thoughts\b")
+        word = re.compile(r"\b(?:(?:translation_)?thoughts|inner_thought)\b")
         star = re.compile(r"SELECT\s+(?:\w+\.)?\*", re.I)
         found = []
         for path in sorted(backend.glob("*.py")):
@@ -591,7 +593,7 @@ class ApiTests(_Home):
 
     def test_switch_routes(self):
         got = self.client.get("/show_thoughts")
-        self.assertEqual(got.get_json(), {"on": True})              # on by default
+        self.assertEqual(got.get_json(), {"on": False})             # off by default
         self.assertEqual(got.headers.get("Cache-Control"), "no-store")
         self.assertEqual(self.client.post("/show_thoughts", json={"on": False}).get_json(), {"on": False})
         self.assertFalse(thoughts.is_on())

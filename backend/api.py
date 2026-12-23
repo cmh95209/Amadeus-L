@@ -65,6 +65,7 @@ import reply_errors
 import reply_jobs
 import self_awareness
 import gemini_cache
+import inner_thoughts
 import thoughts
 import google_tier
 import helper_llm
@@ -1256,16 +1257,21 @@ def _reply_payload(conv, user_id, assistant_id, display, spoken):
 
 
 def _thoughts_field(assistant_id):
-    """{"thoughts": ..., "translation_thoughts": ...} with the parts her reply
-    has saved (thoughts.py) while "Show her thinking" is on, else {} (no
-    database read while it is off)."""
-    if assistant_id is None or not thoughts.is_on():
+    """What goes under her message, each part only while its switch is on (no
+    database read while it is off): "thoughts" / "translation_thoughts" = the
+    model's reasoning (thoughts.py), "inner_thought" = her own passing thought
+    (inner_thoughts.py; a private one without its text)."""
+    if assistant_id is None:
         return {}
+    fields = {}
     try:
-        return memory.load_message_thoughts(assistant_id)
+        if thoughts.is_on():
+            fields.update(memory.load_message_thoughts(assistant_id))
+        if inner_thoughts.is_on() and (inner := memory.inner_thought_for_page(assistant_id)):
+            fields["inner_thought"] = inner
     except Exception as exc:  # noqa: BLE001 - showing thoughts never breaks a reply
         print(f"[Flask] Thoughts not read for message {assistant_id}: {type(exc).__name__}")
-        return {}
+    return fields
 
 
 @application.route("/conversations/<int:conversation_id>/reply-status", methods=["GET"])
@@ -2074,7 +2080,7 @@ def set_reasoning():
 
 @application.route("/show_thoughts", methods=["GET"])
 def get_show_thoughts():
-    """Settings -> Show her thinking (thoughts.py): {"on": bool}."""
+    """Settings -> Show model reasoning (thoughts.py): {"on": bool}."""
     response = jsonify({"on": thoughts.is_on()})
     response.headers["Cache-Control"] = "no-store"
     return response
@@ -2086,6 +2092,40 @@ def set_show_thoughts():
     if not isinstance(data, dict) or not isinstance(data.get("on"), bool):
         return jsonify({"message": "Expected {\"on\": true|false}"}), 400
     return jsonify(thoughts.save(data["on"]))
+
+
+@application.route("/inner_thoughts", methods=["GET"])
+def get_inner_thoughts():
+    """Settings -> Show her thoughts (inner_thoughts.py): {"on": bool}."""
+    response = jsonify({"on": inner_thoughts.is_on()})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@application.route("/inner_thoughts", methods=["POST"])
+def set_inner_thoughts():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("on"), bool):
+        return jsonify({"message": "Expected {\"on\": true|false}"}), 400
+    return jsonify(inner_thoughts.save(data["on"]))
+
+
+@application.route("/messages/<int:message_id>/ask_thought", methods=["POST"])
+def ask_thought(message_id):
+    """Ask her to show a thought she kept private. Both of her answers are a
+    normal 200; an error means she was not asked and it stays locked."""
+    if not has_api_key():
+        return jsonify({"message": "No API key. Add one in Settings."}), 400
+    try:
+        shown = inner_thoughts.ask(message_id)
+    except inner_thoughts.AskError as exc:
+        return jsonify({"message": str(exc)}), exc.status
+    except Exception as exc:
+        # Fixed words: a provider's own error text can quote the request, and
+        # the request holds the private thought.
+        print("[Flask] Asking for her thought failed:", type(exc).__name__)
+        return jsonify({"message": "She could not be asked. Please try again."}), 502
+    return jsonify({"assistant_id": message_id, "inner_thought": shown})
 
 
 # The old Deep thinking switch (replaced 2026-10-20) - kept one release for
@@ -2180,6 +2220,7 @@ def edit_message(message_id):
                 if japanese is not None:
                     _unlink_voice(message_id)
                     result["japanese"] = japanese
+                    memory.set_inner_thought(message_id, None)   # it belonged to the old line
             future.set_result((result, status))
         return jsonify(result), status
     except BaseException as exc:

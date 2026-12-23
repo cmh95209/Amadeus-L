@@ -2170,6 +2170,9 @@ def _ensure_messages_table(c: sqlite3.Cursor) -> None:
     _add_column(c, "messages", "thoughts", "TEXT")
     # How the translation of this message was thought out (same JSON).
     _add_column(c, "messages", "translation_thoughts", "TEXT")
+    # The passing thought behind this line of hers (inner_thoughts.py): JSON.
+    # May be private - it leaves the backend only through inner_thoughts.for_ui.
+    _add_column(c, "messages", "inner_thought", "TEXT")
     # What she read of a long document for this reply ("Document 1: notes +
     # pages 54-55"), shown under the reply (attachments Phase 4b, 2026-10-29).
     _add_column(c, "messages", "doc_reads", "TEXT")
@@ -3343,8 +3346,10 @@ def _message_item(row) -> Dict[str, str]:
 def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=None) -> List[Dict[str, str]]:
     # conversation_id None means "the active session"
     conv = _active_conv_id(None) if conversation_id is None else int(conversation_id)
-    # Her thoughts go to the page only while "Show her thinking" is on.
+    # The model's reasoning goes to the page only while "Show model reasoning"
+    # is on, her own thoughts only while "Show her thoughts" is.
     show_thoughts = not for_learning and _thoughts_shown()
+    show_inner = not for_learning and _inner_thoughts_shown()
     conn = _connect_db()
     c = conn.cursor()
 
@@ -3361,7 +3366,7 @@ def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=
         "SELECT id, role, content, created_at, audio, japanese, active, conversation_id, "
         "greeting, greeting_group, greeting_kind, sources, aside, doc_reads, client, request_id, "
         "touch, touch_detail, reply_outcome, reply_to, recalled_attachments, thoughts, "
-        "translation_thoughts "
+        "translation_thoughts, inner_thought "
         "FROM messages WHERE conversation_id = ? ORDER BY id ASC",
         (conv,),
     )
@@ -3404,6 +3409,10 @@ def load_memory_raw(conversation_id=None, *, for_learning=False, touch_outcomes=
                 shown_thoughts = _thoughts_for_ui(row[index]) if len(row) > index and row[index] else None
                 if shown_thoughts:
                     item[key] = shown_thoughts
+        if show_inner and row[1] == "assistant" and len(row) > 23 and row[23]:
+            inner = _inner_thought_for_ui(row[23], conv)
+            if inner:
+                item["inner_thought"] = inner
         if touch_outcomes is not None:
             if row[1] == "assistant" and row[16] is not None and row[5] and not row[2]:
                 item["translation_failed"] = True
@@ -4492,6 +4501,92 @@ def load_message_thoughts(message_id: int) -> dict:
         if shown:
             found[key] = shown
     return found
+
+
+# ---------- her own passing thoughts (inner_thoughts.py) ----------
+# The stored text may be PRIVATE: only _inner_thought_for_ui's shape may go
+# to the page, and nothing here is used for prompts, learning or search.
+
+def set_inner_thought(message_id: int, entry: dict | None) -> None:
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        c.execute("UPDATE messages SET inner_thought = ? WHERE id = ? AND role = 'assistant'",
+                  (None if entry is None else json.dumps(entry, ensure_ascii=False), int(message_id)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _read_inner_thought(raw):
+    try:
+        entry = json.loads(raw) if raw else None
+    except (TypeError, ValueError):
+        return None
+    return entry if isinstance(entry, dict) and isinstance(entry.get("ja"), str) else None
+
+
+# post: (entry, conversation id, the line she said) or None when the message
+#       has no thought. Backend only: the entry holds the private text.
+def load_inner_thought(message_id: int):
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        row = c.execute("SELECT inner_thought, conversation_id, japanese, content FROM messages "
+                        "WHERE id = ? AND role = 'assistant'", (int(message_id),)).fetchone()
+    finally:
+        conn.close()
+    entry = _read_inner_thought(row[0]) if row else None
+    return (entry, row[1], row[2] or row[3] or "") if entry else None
+
+
+# post: her last `limit` thoughts of this conversation before the message,
+#       oldest first (only for writing the next one)
+def recent_inner_thoughts(conversation_id: int, before_id: int, limit: int) -> List[str]:
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        rows = c.execute("SELECT inner_thought FROM messages WHERE conversation_id = ? AND id < ? "
+                         "AND active = 1 AND inner_thought IS NOT NULL ORDER BY id DESC LIMIT ?",
+                         (int(conversation_id), int(before_id), int(limit))).fetchall()
+    finally:
+        conn.close()
+    entries = [_read_inner_thought(row[0]) for row in rows]
+    return [entry["ja"] for entry in reversed(entries) if entry]
+
+
+def user_messages_after(conversation_id: int, message_id: int) -> int:
+    """How many messages the user sent in this conversation after that id."""
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        return int(c.execute("SELECT COUNT(*) FROM messages WHERE conversation_id = ? AND id > ? "
+                             "AND role = 'user' AND touch IS NULL",
+                             (int(conversation_id), int(message_id))).fetchone()[0])
+    finally:
+        conn.close()
+
+
+# post: what the page may see of the message's thought, or None
+def inner_thought_for_page(message_id: int):
+    import inner_thoughts   # inner_thoughts.py imports this module
+    row = load_inner_thought(message_id)
+    return inner_thoughts.for_ui(row[0], row[1]) if row else None
+
+
+def _inner_thoughts_shown() -> bool:
+    import inner_thoughts
+    return inner_thoughts.is_on()
+
+
+def _inner_thought_for_ui(raw, conversation_id):
+    import inner_thoughts
+    entry = _read_inner_thought(raw)
+    return inner_thoughts.for_ui(entry, conversation_id) if entry else None
 
 
 def _thoughts_shown() -> bool:

@@ -1,4 +1,5 @@
-// Her thoughts under her reply (2026-12-17, backend thoughts.py).
+// The model's reasoning under her reply (2026-12-17, backend thoughts.py).
+// Her own passing thoughts are innerThought.ts.
 //
 // The server sends what the model thought while writing the reply, when it
 // sent any: the FULL raw thinking (built-in model, local servers, open

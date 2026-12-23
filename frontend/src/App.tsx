@@ -36,6 +36,7 @@ import { HelperModelSettings } from "./components/HelperModelSettings";
 import { NameListEditor, nameListProblem } from "./components/NameListEditor";
 import { SourcesBar } from "./components/SourcesBar";
 import { ThoughtsBar } from "./components/ThoughtsBar";
+import { InnerThoughtNote } from "./components/InnerThoughtNote";
 import { ReplyRecoveryActions } from "./components/ReplyRecoveryActions";
 import { LinkedText } from "./components/LinkedText";
 import { InfoIcon, SettingsLabel } from "./components/InfoIcon";
@@ -230,6 +231,9 @@ import {
   untranslatedState,
   getShowThoughts,
   setShowThoughts,
+  getShowInnerThoughts,
+  setShowInnerThoughts,
+  askInnerThought,
   thoughtFields,
 } from "./api";
 import type {
@@ -422,7 +426,7 @@ export default function App() {
   const [webToggling, setWebToggling] = useState(false);
   const [reasoning, setReasoningState] = useState<ReasoningInfo | null>(null);
   const [reasoningBusy, setReasoningBusy] = useState(false);
-  // Settings -> Show her thinking (backend thoughts.py); null = not read yet.
+  // Settings -> Show model reasoning (backend thoughts.py); null = not read yet.
   const [showThoughts, setShowThoughtsState] = useState<boolean | null>(null);
   const [showThoughtsBusy, setShowThoughtsBusy] = useState(false);
   // Read again at start, after the backend comes back (initialize) and each
@@ -449,16 +453,70 @@ export default function App() {
     const conv = displayedConvIdRef.current;
     const fresh = await getMemory(conv).catch(() => null);
     if (!fresh || conv !== displayedConvIdRef.current) return;
-    const byId = new Map(fresh.filter((m) => m.id != null && (m.thoughts || m.translation_thoughts))
+    const byId = new Map(fresh.filter((m) => m.id != null && (m.inner_thought || m.thoughts || m.translation_thoughts))
       .map((m) => [m.id, m]));
     setMessages((current) => current.map((m) => {
       const found = m.id != null ? byId.get(m.id) : undefined;
       return found ? {
         ...m,
+        ...(found.inner_thought ? { inner_thought: found.inner_thought } : {}),
         ...(found.thoughts ? { thoughts: found.thoughts } : {}),
         ...(found.translation_thoughts ? { translation_thoughts: found.translation_thoughts } : {}),
       } : m;
     }));
+  }
+
+  // Settings -> Show her thoughts (backend inner_thoughts.py): the same care
+  // as the switch above, one counter for reads and changes.
+  const [showInner, setShowInner] = useState<boolean | null>(null);
+  const [showInnerBusy, setShowInnerBusy] = useState(false);
+  const showInnerSeq = useRef(0);
+  const showInnerRef = useRef<boolean | null>(null);
+  useEffect(() => { showInnerRef.current = showInner; }, [showInner]);
+  function refreshShowInner() {
+    const seq = ++showInnerSeq.current;
+    getShowInnerThoughts().then((on) => {
+      if (seq !== showInnerSeq.current) return;
+      const was = showInnerRef.current;
+      setShowInner(on);
+      if (on && was === false) void mergeShownThoughts();
+    }).catch(() => {
+      if (seq === showInnerSeq.current) setShowInner((current) => current ?? false);
+    });
+  }
+  async function toggleShowInner() {
+    if (showInnerBusy || showInner === null) return;
+    const next = !showInner;
+    ++showInnerSeq.current;
+    setShowInner(next);
+    setShowInnerBusy(true);
+    try {
+      const on = await setShowInnerThoughts(next);
+      ++showInnerSeq.current;
+      setShowInner(on);
+      if (on) await mergeShownThoughts();
+    } catch (error) {
+      ++showInnerSeq.current;
+      setShowInner(!next);
+      setStatus(error instanceof Error ? error.message : "Could not change Show her thoughts");
+    } finally {
+      setShowInnerBusy(false);
+    }
+  }
+  // Asking her to show a thought she kept private: her answer stays on it.
+  const [askingThoughts, setAskingThoughts] = useState<number[]>([]);
+  async function askThought(messageId: number) {
+    if (askingThoughts.includes(messageId)) return;
+    setAskingThoughts((current) => [...current, messageId]);
+    try {
+      const thought = await askInnerThought(messageId);
+      setMessages((current) => current.map((m) =>
+        m.id === messageId && m.role !== "user" ? { ...m, inner_thought: thought } : m));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "She could not be asked. Please try again.");
+    } finally {
+      setAskingThoughts((current) => current.filter((id) => id !== messageId));
+    }
   }
 
   // Display-only, so it lives in this browser (no backend setting file).
@@ -1510,9 +1568,9 @@ export default function App() {
     return () => { cancelled = true; };
   }, [settingsOpen]);
 
-  // Show her thinking: read each time Settings opens (initialize() reads it at start).
+  // Show model reasoning, Show her thoughts: read each time Settings opens (initialize() reads it at start).
   useEffect(() => {
-    if (settingsOpen) refreshShowThoughts();
+    if (settingsOpen) { refreshShowThoughts(); refreshShowInner(); }
   }, [settingsOpen]);
 
   async function toggleCrossTab(key: "catch_up" | "search") {
@@ -2429,6 +2487,7 @@ export default function App() {
 
   async function initialize() {
     refreshShowThoughts();
+    refreshShowInner();
     try {
       const convs = await listConversations();
       const savedConv = readDisplayedConversation();
@@ -2851,8 +2910,7 @@ export default function App() {
           ...(englishPending ? { translation: "pending" as const } : {}),
           ...(englishFailed ? { translation: "failed" as const } : {}),
           ...(reply.sources && reply.sources.length > 0 ? { sources: reply.sources } : {}),
-          ...(reply.thoughts ? { thoughts: reply.thoughts } : {}),
-          ...(reply.translationThoughts ? { translation_thoughts: reply.translationThoughts } : {}),
+          ...thoughtFields(reply),
           ...(reply.docReads ? { doc_reads: reply.docReads } : {}),
           ...(reply.recalledAttachments?.length ? { recalled_attachments: reply.recalledAttachments } : {}),
         };
@@ -2913,9 +2971,11 @@ export default function App() {
         return;
       }
       const textThoughts = turn.textThoughts?.();
+      const textInner = turn.textInnerThought?.();
       setMessages((current) => current.map((m) =>
         m.role === "assistant" && m.id === reply.assistantId
           ? { ...m, content: english, translating: false, translation: failed ? "failed" : undefined,
+              ...(textInner ? { inner_thought: textInner } : {}),
               ...(textThoughts ? { translation_thoughts: textThoughts } : {}) }
           : m));
       if (pending && !acknowledged) {
@@ -3312,7 +3372,7 @@ export default function App() {
     } catch (error) {
       ++showThoughtsSeq.current;
       setShowThoughtsState(!next);
-      setStatus(error instanceof Error ? error.message : "Could not change Show her thinking");
+      setStatus(error instanceof Error ? error.message : "Could not change Show model reasoning");
     } finally {
       setShowThoughtsBusy(false);
     }
@@ -4946,6 +5006,11 @@ export default function App() {
                 !isEditing && (
                 <SourcesBar sources={message.sources} />
               )}
+              {message.role !== "user" && message.inner_thought && showInner && !isEditing && !message.translating && (
+                <InnerThoughtNote thought={message.inner_thought} showJapanese={japaneseShown}
+                  asking={messageId != null && askingThoughts.includes(messageId)}
+                  onAsk={messageId == null ? undefined : () => void askThought(messageId)} />
+              )}
               {message.role !== "user" && message.thoughts && showThoughts && !isEditing && (
                 <ThoughtsBar thoughts={message.thoughts} />
               )}
@@ -5923,16 +5988,35 @@ export default function App() {
                     </label>
                   </>
                 )}
+                <div className="settings-toggle-row">
+                      <div className="settings-toggle-text">
+                        <div className="settings-label-line">
+                          <span className="settings-label" id="show-inner-label">Show her thoughts</span>
+                          <InfoIcon>Shows what goes through her mind as she says something, under her message. She may keep a thought to herself; you can ask to see it, and she decides. It is written right after her reply and never changes what she says. It adds one or two short model calls to each reply, so her text can take a little longer.</InfoIcon>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`settings-toggle${showInner ? " on" : ""}`}
+                        onClick={() => void toggleShowInner()}
+                        aria-pressed={showInner === true}
+                        aria-labelledby="show-inner-label"
+                        disabled={showInner === null || showInnerBusy}
+                      >
+                        <span className="settings-toggle-knob" aria-hidden="true" />
+                        <span>{showInner ? "On" : "Off"}</span>
+                      </button>
+                </div>
                 {/* Shown in every mode (ChatGPT sends a reasoning summary too). */}
                 <div className="settings-toggle-row">
                       <div className="settings-toggle-text">
                         <div className="settings-label-line">
-                          <span className="settings-label" id="show-thoughts-label">Show her thinking</span>
-                          <InfoIcon>Shows what she was thinking under her messages, and how she worked out each translation. It is kept whenever Reasoning is on; this switch only shows or hides it. Local models show their full thinking; Google, ChatGPT and some cloud models send a summary, or just that she thought.</InfoIcon>
+                          <span className="settings-label" id="show-thoughts-label">Show model reasoning</span>
+                          <InfoIcon>Shows the AI model's own working notes under her messages and translations. This is technical text, not her thoughts. It is kept whenever Reasoning is on; this switch only shows or hides it. Local models show all of it; Google, ChatGPT and some cloud models send a summary, or just that the model was thinking.</InfoIcon>
                         </div>
                         {showThoughts && !chatgptMode && reasoning &&
                           reasoning[builtinMode ? "replies_builtin" : "replies_custom"] === "off" && (
-                          <span className="settings-help">Turn on Reasoning so she has thoughts to show.</span>
+                          <span className="settings-help">Turn on Reasoning so there is something to show.</span>
                         )}
                       </div>
                       <button

@@ -120,6 +120,7 @@ class TemporalContextTests(unittest.TestCase):
                      '_clear_pending_watch_memory': lambda: None,
                      # her thoughts (thoughts.py): nothing collected in this test
                      'call_log': call_log, 'thoughts': thoughts, 'time': time,
+                     'inner_thoughts': SimpleNamespace(write_now=lambda *a: None),
                      '_save_thoughts': lambda *a, **k: None, '_reasoning_level': lambda kind: None,
                      'close_aside': lambda: None,       # no hold-on line (web OFF)
                      # no pictures in this turn (attachments, 2026-10-26)

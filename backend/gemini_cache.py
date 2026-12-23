@@ -1346,8 +1346,7 @@ def try_generate(client, messages, stop=None, **kwargs) -> ChatResult | None:
         # to the standard OpenAI-compatible request without breaking the reply.
         # Avoid evicting a healthy cache when a video-specific 400 occurred.
         print(
-            f"[Amadeus] Prompt cache call fallback (HTTP {resp.status_code}): "
-            f"{(resp.text or '')[:160]}"
+            f"[Amadeus] Prompt cache call fallback (HTTP {resp.status_code}){_server_words(resp)}"
         )
         if resp.status_code == 404 or (resp.status_code == 400 and not has_video_url(messages)):
             _evict_entry(entry.name, delete_remote=False)
@@ -1378,15 +1377,24 @@ def _tool_round_in_flight(payload: dict) -> bool:
 
 
 def _native_reply_skipped(endpoint: "EndpointInfo") -> bool:
-    key = endpoint.identity
+    # What a thought was refused is no word on her replies: they may think at another level.
+    keys = [endpoint.identity, (*endpoint.identity, "quiet")][:2 if _is_quiet_job() else 1]
     with _lock:
-        until = _native_reply_refused.get(key)
-        if until is None:
-            return False
-        if time.monotonic() >= until:
+        for key in keys:
+            until = _native_reply_refused.get(key)
+            if until is not None and time.monotonic() < until:
+                return True
             _native_reply_refused.pop(key, None)
-            return False
-        return True
+        return False
+
+
+def _is_quiet_job() -> bool:
+    return call_log.current_job() in thoughts.NATIVE_QUIET_JOBS
+
+
+def _server_words(resp) -> str:
+    """The server's own words for the log; none around a private thought."""
+    return "" if _is_quiet_job() else f": {(resp.text or '')[:160]}"
 
 
 # A refusal that says the MODEL can't take the native route (not that this
@@ -1421,7 +1429,8 @@ def _contents_have_media(contents) -> bool:
 
 def _note_native_reply_refused(endpoint: "EndpointInfo") -> None:
     with _lock:
-        _native_reply_refused[endpoint.identity] = (
+        key = (*endpoint.identity, "quiet") if _is_quiet_job() else endpoint.identity
+        _native_reply_refused[key] = (
             time.monotonic() + NATIVE_REPLY_REFUSAL_COOLDOWN_S)
 
 
@@ -1514,7 +1523,7 @@ def try_generate_native_reply(client, messages, stop=None, **kwargs) -> ChatResu
             # The model refuses this route: today's route for a while, so
             # each reply does not pay for a failing try first.
             _note_native_reply_refused(endpoint)
-        print(f"[Amadeus] Native reply fallback (HTTP {resp.status_code}): {(resp.text or '')[:160]}")
+        print(f"[Amadeus] Native reply fallback (HTTP {resp.status_code}){_server_words(resp)}")
         return None
 
     try:
@@ -1606,8 +1615,7 @@ def try_generate_native_flex(client, messages, stop=None, **kwargs) -> ChatResul
 
     if resp.status_code != 200:
         print(
-            f"[Amadeus] Vertex native Flex fallback (HTTP {resp.status_code}): "
-            f"{(resp.text or '')[:160]}"
+            f"[Amadeus] Vertex native Flex fallback (HTTP {resp.status_code}){_server_words(resp)}"
         )
         return None
 

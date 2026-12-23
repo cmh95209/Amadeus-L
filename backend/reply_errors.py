@@ -198,9 +198,8 @@ def provider_reason(exc) -> str:
 
 
 def _is_daily_quota(exc) -> bool:
-    text = str(exc).lower()
-    return ("perday" in text or "per_day" in text or "daily quota" in text
-            or "daily limit" in text)
+    import cloud_retry   # the one rule for the whole app
+    return cloud_retry.is_daily_quota(exc)
 
 
 def describe(exc, who: str = "", model: str = "") -> str | None:

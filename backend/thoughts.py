@@ -117,6 +117,11 @@ def save(on) -> dict:
 # (it returns the thought summary; the OpenAI-style endpoint drops it).
 # Touch and attachment reactions too (MH 2026-12-17: "Do 1").
 NATIVE_JOBS = frozenset({"reply", "greeting", "touch_reaction", "attach_reaction"})
+# Her passing thought and "Ask to see it" (inner_thoughts.py, MH 2026-12-23):
+# Google's own API too, but their reasoning is never asked for or kept - it can
+# hold a private thought. MH: new calls on Vertex / Gemini use Google's own API,
+# not the OpenAI-style endpoint - put a new job in one of these two sets.
+NATIVE_QUIET_JOBS = frozenset({"inner_thought", "thought_ask"})
 # The jobs of her own message calls (chat._invoke_prompt): their thoughts are
 # collected inside an interaction (begin ... take). Triage, captions and the
 # like are other jobs and never collected.
@@ -124,9 +129,11 @@ MESSAGE_JOBS = frozenset({"other", "reply", "greeting", "touch_reaction", "attac
 
 
 def wants_native_reply() -> bool:
-    """Is this model call one of her messages (inside reply_call)? On Vertex /
-    Gemini it goes through Google's own API, switch on or off."""
-    return _call.get() is not None and call_log.current_job() in NATIVE_JOBS
+    """Is this model call one of her messages (inside reply_call), or her
+    passing thought? On Vertex / Gemini it goes through Google's own API,
+    switch on or off."""
+    job = call_log.current_job()
+    return job in NATIVE_QUIET_JOBS or (_call.get() is not None and job in NATIVE_JOBS)
 
 
 def wants_native_thoughts() -> bool:

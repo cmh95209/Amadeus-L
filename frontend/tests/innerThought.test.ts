@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { normalizeInnerThought, type InnerThought } from "../src/innerThought";
+import { HELD_POLLS, MAX_HELD, normalizeInnerThought, pollInnerThought, type InnerThought } from "../src/innerThought";
 import { InnerThoughtNote } from "../src/components/InnerThoughtNote";
 import { sendMessage, thoughtFields, waitForInnerThought } from "../src/api";
 
@@ -80,5 +80,34 @@ try {
 }
 assert.deepEqual(thoughtFields({ innerThought: shared }), { inner_thought: shared });
 assert.deepEqual(thoughtFields({}), {});
+
+// A late thought: held open only at first, then short asks, for over an hour.
+const poll = async (answer: (n: number) => InnerThought | "pending" | undefined) => {
+  const holds: boolean[] = [];
+  let slept = 0;
+  const got = await pollInnerThought(async (hold) => (holds.push(hold), answer(holds.length)), async (ms) => { slept += ms; });
+  return { got, asks: holds.length, holds: holds.filter(Boolean).length, slept };
+};
+assert.deepEqual(await poll(() => shared), { got: shared, asks: 1, holds: 1, slept: 0 });
+assert.deepEqual(await poll((n) => (n === 6 ? shared : "pending")), { got: shared, asks: 6, holds: HELD_POLLS, slept: 45_000 });
+const never = await poll(() => "pending");
+assert.equal(never.got, "pending");
+assert.ok(never.slept > 65 * 60_000 && never.asks < 120, JSON.stringify(never));
+assert.equal((await poll(() => undefined)).got, undefined);
+// A few failed asks (no Wi-Fi) do not end it; an app that stays away does.
+assert.equal((await poll((n) => { if (n < 6) throw new Error("offline"); return shared; })).got, shared);
+await assert.rejects(poll(() => { throw new Error("gone"); }), /gone/);
+// Many at once: only MAX_HELD of the whole page are ever held open.
+let open = 0, most = 0;
+await Promise.all(Array.from({ length: 8 }, () => {
+  let n = 0;
+  return pollInnerThought(async (hold) => {
+    if (hold) { open++; most = Math.max(most, open); }
+    await new Promise((done) => setTimeout(done, 2));
+    if (hold) open--;
+    return ++n > 4 ? shared : "pending";
+  }, async () => undefined);
+}));
+assert.equal(most, MAX_HELD);
 
 console.log("innerThought.test.ts: ok");

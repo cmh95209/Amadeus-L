@@ -3429,10 +3429,8 @@ def _is_daily_quota_exhausted(exc) -> bool:
     wording). Such a quota only resets with the daily reset, so waiting is
     provably futile - raise at once and let the honesty net serve the honest
     line. Short throttles (RPM/TPM bursts) are NOT daily quotas and keep the
-    full wait-and-retry."""
-    text = str(exc).lower()
-    return ("perday" in text or "per_day" in text
-            or "daily quota" in text or "daily limit" in text)
+    full wait-and-retry. One rule for the whole app: cloud_retry's."""
+    return cloud_retry.is_daily_quota(exc)
 
 def _forced_tool_choice_rejected(exc) -> bool:
     """True when a server refused a forced tool choice (tool_choice="required").
@@ -4438,6 +4436,7 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
         instructions = fixed + changing
         messages = _merge_leading_system_messages(instructions + history)
     if isinstance(context, context_window.HistoryDraft):
+        context.prompt_start = (rules_block, web_block)   # "Ask to see it" starts the same way
         messages[0] = {**_prompt_block(instructions), "_window_owner": context,
                        "_window_steady_content": _prompt_block(steady_blocks)["content"]}
     if notes:

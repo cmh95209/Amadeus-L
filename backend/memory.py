@@ -4567,6 +4567,18 @@ def recent_inner_thoughts(conversation_id: int, before_id: int, limit: int) -> L
     return [entry["ja"] for entry in reversed(entries) if entry]
 
 
+def is_shown_line(message_id: int) -> bool:
+    """Is this line of hers still in the chat (not deleted, not an older version)?"""
+    conn = _connect_db()
+    try:
+        c = conn.cursor()
+        _ensure_messages_table(c)
+        return c.execute("SELECT 1 FROM messages WHERE id = ? AND role = 'assistant' AND active = 1",
+                         (int(message_id),)).fetchone() is not None
+    finally:
+        conn.close()
+
+
 def user_messages_after(conversation_id: int, message_id: int) -> int:
     """How many messages the user sent in this conversation after that id."""
     conn = _connect_db()

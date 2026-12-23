@@ -40,3 +40,45 @@ export function normalizeInnerThought(raw: unknown): InnerThought | undefined {
            reason: words(value.reason) || words(value.reason_ja), reasonJa: words(value.reason_ja), opened: value.opened === true,
            refused: false, canAsk: false, ...said };
 }
+
+// A thought usually takes seconds, but after cloud trouble it is tried again
+// for an hour (inner_thoughts.py RETRY_AFTER_S). The backend holds the first
+// requests open; a browser allows about six connections, so only MAX_HELD of
+// the whole page may be held at once, and late ones are only asked for briefly.
+export const HELD_POLLS = 3;
+export const MAX_HELD = 2;
+const HOLD_MS = 20_000;            // inner_thoughts.py PAGE_WAIT_S
+const SOON_MS = 5_000;             // one of the first asks, but no room to hold it
+const QUICK_MS = 15_000;
+const QUICK_FOR_MS = 7 * 60_000;   // then once a minute
+const SLOW_MS = 60_000;
+export const GIVE_UP_MS = 70 * 60_000;
+const MAX_ERRORS = 20;             // in a row: a phone without Wi-Fi for a while
+let held = 0;
+
+/** Ask until the thought is there, there is none (undefined), or it took too
+ *  long ("pending"). `ask(true)` may be held open, `ask(false)` answers at once. */
+export async function pollInnerThought(
+  ask: (hold: boolean) => Promise<InnerThought | "pending" | undefined>,
+  sleep: (ms: number) => Promise<void> = (ms) => new Promise((done) => setTimeout(done, ms)),
+): Promise<InnerThought | "pending" | undefined> {
+  let waited = 0;
+  let errors = 0;
+  for (let i = 0; waited < GIVE_UP_MS; i++) {
+    const hold = i < HELD_POLLS && held < MAX_HELD;
+    const pause = hold ? 0 : i < HELD_POLLS ? SOON_MS : waited < QUICK_FOR_MS ? QUICK_MS : SLOW_MS;
+    if (pause) await sleep(pause);
+    waited += pause || HOLD_MS;
+    if (hold) held++;
+    try {
+      const found = await ask(hold);
+      if (found !== "pending") return found;
+      errors = 0;
+    } catch (error) {
+      if (++errors >= MAX_ERRORS) throw error;
+    } finally {
+      if (hold) held--;
+    }
+  }
+  return "pending";
+}

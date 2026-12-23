@@ -1190,8 +1190,9 @@ export async function setShowInnerThoughts(on: boolean): Promise<boolean> {
 
 /** Wait for a thought that is still being written. "pending" = not yet, ask
  *  again; undefined = there is none. */
-export async function waitForInnerThought(messageId: number): Promise<InnerThought | "pending" | undefined> {
-  const data = await parseResponse(await fetch(`${API_BASE}/messages/${messageId}/inner_thought`, { cache: "no-store" }));
+export async function waitForInnerThought(messageId: number, hold = true): Promise<InnerThought | "pending" | undefined> {
+  const data = await parseResponse(await fetch(
+    `${API_BASE}/messages/${messageId}/inner_thought${hold ? "" : "?wait=0"}`, { cache: "no-store" }));
   return normalizeInnerThought(data.inner_thought) ?? (data.inner_thought_pending === true ? "pending" : undefined);
 }
 

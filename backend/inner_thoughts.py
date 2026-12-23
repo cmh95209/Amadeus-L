@@ -30,11 +30,22 @@ Rules (MH 2026-12-23):
   * What she reveals is her own choice in character; no topic is locked here.
   * Log lines carry fixed words, counts and ids only.
 
+A cloud that hangs or is down is tried again quietly for an hour
+(RETRY_AFTER_S), from the same saved prompt: the thought is then late instead
+of missing. Late ones go one at a time. Not on a local server, not after the
+line was rewritten, replaced or deleted, not with the day's quota used up, and
+not once the switch is off. A restart of the app ends the waiting.
+
+On Vertex / Gemini these calls go through Google's own API like her replies
+(thoughts.NATIVE_JOBS, MH 2026-12-23), never the OpenAI-style endpoint first.
+
 Calls: 1 per line of hers, + 1 translation (thought and reason together) when
 she shares it (none when the user reads Japanese); 1 per asking, + up to 2
 translations. A translation that comes back in another shape is done apart. Works on plain text on
 every brain (REFERENCE 33). The thought call continues the exact prompt her
-reply was written from, so a local server only reads the few new lines.
+reply was written from, so a local server only reads the few new lines. On a
+cloud the RIGHT NOW note moves behind her line (thought_messages), so each
+thought reuses the prompt of the one before it, apart from the replies' own.
 """
 from __future__ import annotations
 
@@ -51,6 +62,7 @@ from contextlib import contextmanager
 import builtin_llm
 import call_log
 import chatgpt_llm
+import cloud_retry
 import context_window
 import dot_lines
 import memory as store
@@ -65,8 +77,15 @@ SETTING_FILE = "inner_thoughts.json"   # stored next to memory.db
 SHOW_DEFAULT = True                    # "Show her thoughts" starts on
 THOUGHT_TIMEOUT_CLOUD_S = 45.0         # all attempts together; then no thought
 THOUGHT_TIMEOUT_LOCAL_S = 120.0
-CLOUD_TRY_S = 15.0                     # one cloud request that hangs is cut off here and sent once more
-                                       # (usually 2-6 s; Vertex hung for 30 s, live test 2026-12-23)
+CLOUD_TRY_S = 25.0                     # one cloud request that hangs is cut off here and sent once more
+                                       # (6-12 s on a 90k prompt; Vertex hung for 30 s, 2026-12-23)
+# The cloud had trouble: quietly tried again this long after the first try
+# ended, for an hour. The page waits longer (innerThought.ts GIVE_UP_MS).
+RETRY_AFTER_S = (60.0, 180.0, 360.0, 600.0, 1200.0, 1800.0, 2700.0, 3600.0)
+WAITING_KEPT = 20                      # thoughts waiting for a later try (each holds its whole prompt)
+STARTS_KEPT = 8                        # chats whose last prompt start "Ask to see it" remembers
+SHARED_TROUBLE_S = 30.0                # another thought just failed: this one's turn is skipped, not sent
+TRANSLATION_TRY_S = 15.0               # the same cut for one translation request (about 2 s)
 ASK_TIMEOUT_S = 60.0                   # her YES / NO; then it simply stays locked
 TRANSLATION_MAIN_MODEL_S = 10.0        # of those, kept for the main model when a helper hangs
 TRANSLATION_TIMEOUT_S = 30.0           # of a thought or her answer; then her Japanese is shown
@@ -137,12 +156,17 @@ _asking = set()
 _asking_lock = threading.Lock()
 _writing = {}                          # message id -> _Writing, while its thought is written
 _writing_lock = threading.Lock()
+_starts = {}                           # chat -> (local server?, (rules, web block)) of her last message
+_later_turn = threading.Lock()         # one late try at a time
+_trouble_at = float("-inf")            # when a thought last failed on cloud trouble
 
 
 class _Writing:
     def __init__(self):
         self.done = threading.Event()
         self.dropped = False
+        self.waiting = False
+        self.wake = threading.Event()   # set with dropped: ends the wait for a later try
 
 
 class AskError(Exception):
@@ -344,14 +368,35 @@ def _as_note(chat, client) -> bool:
     return chat._right_now_note() and chat._is_local(client)
 
 
-def thought_messages(chat, wire, line: str, recent=(), as_note=False) -> list:
-    """The prompt her reply was written from, her line, then the request."""
+def _split_changing(chat, messages):
+    """(the chat so far, the text of the RIGHT NOW note and what came after it)."""
+    at = next((i for i in range(len(messages) - 1, 0, -1)
+               if messages[i]["role"] == "system" and isinstance(messages[i].get("content"), str)
+               and messages[i]["content"].startswith(chat._RIGHT_NOW_LABEL)), None)
+    tail = messages[at:] if at else []
+    if not tail or any(m["role"] == "assistant" or not isinstance(m.get("content"), str) for m in tail):
+        return messages, ""
+    return messages[:at], "\n\n".join(m["content"] for m in tail)
+
+
+def thought_messages(chat, wire, line: str, recent=(), as_note=False, note_last=False) -> list:
+    """The prompt her reply was written from, her line, then the request.
+    note_last (cloud): the RIGHT NOW note goes after her line. It is new every
+    time, and a cloud reuses a prompt only up to the first change: with the
+    note before her line the next thought reused only the instructions, after
+    it about 89% (live 2026-12-23, Gemini 4 Argon and 3.8 Flash). A local
+    server reads on from her reply's own prompt, so there it stays put.
+    Never send the reply's tools along: a thought that shared the replies'
+    cache cost the next reply its reuse (3 of 3, same day)."""
     messages = [m for m in context_window.provider_messages(wire)
                 if isinstance(m, dict) and m.get("role") in ("system", "user", "assistant")
                 and not m.get("tool_calls")]
     text = THOUGHT_PROMPT
     if recent:
         text += RECENT_PROMPT + " / ".join(recent)
+    if note_last:
+        messages, note = _split_changing(chat, messages)
+        text = f"{note}\n\n{text}" if note else text
     messages.append({"role": "assistant", "content": dot_lines.prompt_line(line)})
     messages.append({"role": "system", "content": chat._RIGHT_NOW_LABEL + text}
                     if as_note else {"role": "user", "content": text})
@@ -389,6 +434,23 @@ def _hung(exc) -> bool:
     return isinstance(exc, TimeoutError) or reply_errors.is_timeout(exc)
 
 
+def _passing_trouble(exc) -> bool:
+    """Is it likely to work a little later? Not for a refused key or request."""
+    if isinstance(exc, reply_jobs.Cancelled):
+        return False
+    if isinstance(exc, chatgpt_llm.ChatGPTError):
+        return exc.passing
+    if cloud_retry.is_daily_quota(exc):
+        return False
+    status = reply_errors.http_status(exc)
+    if status is None and isinstance(exc, ValueError) and exc.args and isinstance(exc.args[0], dict):
+        status = exc.args[0].get("code")   # an error inside an HTTP 200 (OpenRouter)
+    if isinstance(status, int):
+        return status in (408, 429) or status >= 500
+    return _hung(exc) or any(cls.__name__ in ("APIConnectionError", "ConnectError", "ConnectionError")
+                             for cls in type(exc).__mro__)
+
+
 def _translate(chat, text, context_lines) -> str:
     def once(seconds):
         with _time_limit(seconds):
@@ -399,7 +461,7 @@ def _translate(chat, text, context_lines) -> str:
     if summary_policy.is_main_local_provider() or chat.helper_llm.effective_mode() != "same":
         return once(TRANSLATION_TIMEOUT_S)
     try:
-        return once(CLOUD_TRY_S)
+        return once(TRANSLATION_TRY_S)
     except Exception as exc:  # noqa: BLE001
         if not _hung(exc):
             raise
@@ -436,27 +498,40 @@ def _show(chat, entry, line) -> None:
         entry["reason_text"] = _display(chat, reason, context_lines)
 
 
-def _write(chat, wire, line, message_id, conversation_id) -> None:
+class _TryLater(Exception):
+    """The cloud had passing trouble (its __cause__)."""
+
+
+def _ask_model(chat, wire, line, message_id, conversation_id, later=False):
+    """One round: (why it is unusable or "", thought, shared, reason). Raises
+    when the model could not be reached (_TryLater: worth a later try).
+    later: a quiet try after a failed round; None when her brain is a local
+    server by now."""
     started = time.monotonic()
     recent = store.recent_inner_thoughts(conversation_id, message_id, RECENT_THOUGHTS)
     why, thought, shared, reason = "", "", False, ""
     with call_log.tag("inner_thought"):
         client = _client(chat)
+        local = chat._is_local(client)
+        if local and later:
+            return None
         # Shown her last thoughts, the small built-in model copies them: there
         # only the check below keeps her from repeating herself.
         messages = thought_messages(chat, wire, line, () if builtin_llm.active() else recent,
-                                    _as_note(chat, client))
-        local = chat._is_local(client)
+                                    _as_note(chat, client), note_last=not local)
         limit = THOUGHT_TIMEOUT_LOCAL_S if local else THOUGHT_TIMEOUT_CLOUD_S
         for attempt in range(1, ATTEMPTS + 1):
             left = limit - (time.monotonic() - started)
-            again = not local and attempt < ATTEMPTS   # a local server is only slow: never cut short
+            # A local server is only slow: never cut short. A later try gets the whole time.
+            again = not local and not later and attempt < ATTEMPTS
             try:
                 with _time_limit(min(left, CLOUD_TRY_S) if again else left):
                     reply_jobs.remaining()
                     reply = chat._invoke_reply_model(client, messages)
             except Exception as exc:  # noqa: BLE001
                 if not again or not _hung(exc):
+                    if not local and _passing_trouble(exc):
+                        raise _TryLater from exc
                     raise
                 why = "timed out"
                 continue
@@ -467,6 +542,62 @@ def _write(chat, wire, line, message_id, conversation_id) -> None:
                 why = str(exc)
             if not why:
                 break
+    return why, thought, shared, reason
+
+
+def _still_wanted(run, message_id) -> bool:
+    return not run.dropped and is_on() and store.is_shown_line(message_id)
+
+
+def _late_try(chat, run, wire, line, message_id, conversation_id):
+    """One quiet later try, after those of other lines. None = not wanted any more."""
+    global _trouble_at
+    with _later_turn:
+        if not _still_wanted(run, message_id):
+            return None
+        if time.monotonic() - _trouble_at < SHARED_TROUBLE_S:
+            raise _TryLater from TimeoutError("another thought just failed")
+        try:
+            return _ask_model(chat, wire, line, message_id, conversation_id, later=True)
+        except _TryLater:
+            _trouble_at = time.monotonic()
+            raise
+
+
+def _wait_in_line(run) -> None:
+    """A long outage: only the newest lines keep waiting."""
+    with _writing_lock:
+        run.waiting = True
+        waiting = [other for _, other in sorted(_writing.items()) if other.waiting and not other.dropped]
+        for old in waiting[:-WAITING_KEPT]:
+            old.dropped = True
+            old.wake.set()
+
+
+def _write(chat, run, wire, line, message_id, conversation_id) -> None:
+    started = time.monotonic()
+    first_ended, found = None, None
+    for after in (*RETRY_AFTER_S, None):
+        try:
+            if first_ended is None:
+                found = _ask_model(chat, wire, line, message_id, conversation_id)
+            else:
+                found = _late_try(chat, run, wire, line, message_id, conversation_id)
+            break
+        except _TryLater as exc:
+            cause = exc.__cause__
+        if after is None:
+            raise cause
+        _wait_in_line(run)
+        first_ended = first_ended or time.monotonic()
+        pause = max(0.0, first_ended + after - time.monotonic())
+        print(f"{LOG_PREFIX}: message {message_id} tried again in {pause:.0f}s ({type(cause).__name__})")
+        run.wake.wait(pause)
+        run.waiting = False   # its turn: no longer one to drop
+    if found is None:
+        print(f"{LOG_PREFIX}: none for message {message_id} (no longer needed)")
+        return
+    why, thought, shared, reason = found
     if why:
         print(f"{LOG_PREFIX}: none for message {message_id} ({why})")
         return
@@ -500,6 +631,7 @@ def forget(message_id) -> None:
         run = _writing.get(message_id)
         if run is not None:
             run.dropped = True
+            run.wake.set()
         store.set_inner_thought(message_id, None)
 
 
@@ -532,7 +664,7 @@ def _run(run, generation, after, wire, line, message_id, conversation_id) -> Non
         # her thought, so it is dropped then and this line simply has none.
         if chat._own_server_one_task():
             _gives_way.set(generation)
-        _write(chat, wire, line, message_id, conversation_id)
+        _write(chat, run, wire, line, message_id, conversation_id)
     except reply_jobs.Cancelled:
         print(f"{LOG_PREFIX}: none for message {message_id} (a new message came first)")
     except Exception as exc:  # noqa: BLE001 - her reply is already saved
@@ -550,6 +682,16 @@ def _main_is_own_server() -> bool:
     return summary_policy.is_main_local_provider() and not builtin_llm.active()
 
 
+def _remember_start(conversation_id, local, start) -> None:
+    if start is None:
+        return
+    with _writing_lock:
+        _starts.pop(conversation_id, None)
+        _starts[conversation_id] = (local, start)
+        while len(_starts) > STARTS_KEPT:
+            _starts.pop(next(iter(_starts)))
+
+
 def start(context, line, message_id, conversation_id, after=None) -> None:
     """Write the thought behind her line `line`, saved as `message_id` and
     written from `context`, in the background. Nothing waits for it: the page
@@ -561,6 +703,8 @@ def start(context, line, message_id, conversation_id, after=None) -> None:
         line = (line or "").strip()
         if not wire or not line or message_id is None or not is_on():
             return
+        import chat
+        _remember_start(conversation_id, chat._is_local(chat._reply_llm()), getattr(context, "prompt_start", None))
         run = _Writing()
         # The wire is copied: the same context can be used for another call.
         args = (run, reply_jobs.foreground_generation(), after if after is not None and _main_is_own_server() else None,
@@ -591,9 +735,13 @@ def _ask_messages(chat, conversation_id, line, thought):
         changing.append({"role": "system", "content": request})
     else:
         context.append({"role": "user", "content": request})
-    rules = chat._PLAIN_RULES_JA if chat._is_local(client) else chat._PACK_RULES_JA_ONLY
-    return chat._ordered_prompt(chat._lang_rules(rules) if chat._is_local(client) else rules,
-                                chat.NO_WEB_BLOCK, changing, context, right_now=note,
+    local = chat._is_local(client)
+    # The start of her last message here, so the server knows it already.
+    known_local, start = _starts.get(conversation_id, (None, None))
+    if start is None or known_local != local:
+        start = (chat._lang_rules(chat._PLAIN_RULES_JA) if local else chat._PACK_RULES_JA_ONLY,
+                 chat.NO_WEB_BLOCK)
+    return chat._ordered_prompt(*start, changing, context, right_now=note,
                                 conversation_id=conversation_id, label_clients=True)
 
 

@@ -1,9 +1,3 @@
-const version_name = "121726";
-const is_developer_build = true;
-
-const build = is_developer_build ? "Developer Build" : "Release Build";
-
-
 import { FormEvent, Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
 import { ArchivedConversation, ConversationActions, ConversationSection, GroupEditor } from "./components/ChatOrganization";
@@ -3350,7 +3344,7 @@ export default function App() {
     // Keyboard and menu picks have no pointer lifecycle. Keep a timed hold
     // on the avatar only, retaining the original hold_ms for the chat.
     if (!animated) {
-      const procedural = figureMode !== "classic" && cueRating(cue) === "general";
+      const procedural = figureMode !== "classic";
       if (procedural || (recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
         const visual = procedural && holdMs ? { ...cue, phase: "hold_start" as const, durationMs: holdMs } : cue;
         const result = pulseAvatar("touch", { ...visual, motionGroup: motion });
@@ -4384,6 +4378,11 @@ export default function App() {
             <Live2DCharacter
               ref={characterRef}
               figureMode={figureMode}
+              // Only for this page. The saved choice is tried again on the next load.
+              onFigureError={() => {
+                setFigureMode("classic");
+                setStatus("Her new look could not be shown, so she is wearing her classic one.");
+              }}
               onSpeechError={setStatus}
               voicePlayback={voicePlayback}
               voiceVolume={voiceVolume}
@@ -5087,7 +5086,7 @@ export default function App() {
         )}
         <div className="build-label">
           <span className="build-dot" aria-hidden="true" />
-          {build} - {version_name}
+          DEVELOPER BUILD
         </div>
       </section>
 
@@ -6378,8 +6377,8 @@ export default function App() {
                     setFigureMode(view);
                     try { localStorage.setItem(MODE_KEY, view); } catch { /* session only */ }
                   }}>
-                    <option value="full">Kurisu 04 · Full body</option>
                     <option value="portrait">Kurisu 04 · Portrait</option>
+                    <option value="full">Kurisu 04 · Full body</option>
                     <option value="classic">Classic Live2D</option>
                   </select>
                   {figureMode !== "classic" && (
@@ -6402,7 +6401,7 @@ export default function App() {
                       <select id="kurisu-finish" value={kurisuLook.finish}
                         onChange={event => changeAppearance({ finish: event.target.value === "original" ? "original" : "reserved" })}>
                         <option value="reserved">Reserved · Soft light</option>
-                        <option value="original">Original</option>
+                        <option value="original">Original · Bright light</option>
                       </select>
                     </div>
                   </>

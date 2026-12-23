@@ -1,22 +1,16 @@
 import type { CubismModel } from "@framework/model/cubismmodel";
 import type { AvatarBackend, AvatarCapabilities, PulseResult, ResolvedCue, ResolvedState, ResetReason } from "../avatar/backend";
 import type { Rating } from "../avatar/contract";
-import { clamp, emotionDimensions } from "../avatar/emotionDims";
+import { clamp } from "../avatar/emotionDims";
+import { cueRating } from "../avatar/ratings";
 import { KurisuController } from "../live2d/KurisuController";
 import { TouchResponse } from "./TouchResponse";
 import { appearance } from "./appearance";
+import { activityFaces, FACE_POSES, faceFor, facePresence, loadFaces, type Expression, type Face } from "./faces";
 import { camera, type Mode } from "./view";
 
 export type Stage = { canvas: HTMLCanvasElement; frame: (dt: number) => void };
 const root = "/live2d/Kurisu04/";
-const faces = ["calm", "pleased", "thinking", "annoyed", "flustered", "working", "waiting", "alert", "soft", "proud"] as const;
-type Face = typeof faces[number];
-type Expression = {
-  FadeInTime: number;
-  FadeOutTime: number;
-  Parameters: { Id: string; Value: number; Blend: "Multiply" | "Overwrite" }[];
-};
-
 const gestures = new Map([
   ["nod", "nod"], ["shake", "shake"], ["tilt", "tilt"], ["wave", "hello"],
   ["bow", "nod"], ["lean in", "InThePicture"], ["turn away", "shy"],
@@ -34,12 +28,6 @@ const glance = new Map<string, [number, number]>([
   ["picture", [0, -0.48]], ["down", [0, -0.5]], ["up", [0, 0.44]], ["chat box", [0, -0.33]],
   ["away L", [-0.53, 0.06]], ["away R", [0.53, 0.06]], ["user", [0, 0]], ["screen", [0, 0]],
 ]);
-const activityFaces = new Map<string, Face>([
-  ["thinking", "thinking"], ["looking at your picture", "thinking"], ["working", "working"],
-  ["writing diary", "working"], ["searching", "working"], ["reading", "working"],
-  ["waiting", "waiting"], ["waiting for your reply", "waiting"], ["listening", "soft"],
-  ["perking up", "alert"], ["greeting", "pleased"], ["relaxed", "calm"],
-]);
 const poses = new Set(["head tilt", "head turn", "slouch", "lean in", "lean back", "turn away", "relaxed"]);
 
 function motion(cue: ResolvedCue): string | undefined {
@@ -52,6 +40,7 @@ function motion(cue: ResolvedCue): string | undefined {
       if (["shy", "playful"].includes(cue.id)) return "shy";
       if (["surprised", "shocked"].includes(cue.id)) return "oh";
       if (["happy", "content", "grateful"].includes(cue.id)) return "Pleased";
+      if (["sad", "lonely", "melancholy", "hurt", "disappointed"].includes(cue.id)) return "sigh";
       return "nod";
     case "activity":
       if (cue.id === "looking at your picture") return "OnePhoto";
@@ -63,6 +52,8 @@ function motion(cue: ResolvedCue): string | undefined {
 }
 
 function supports(cue: ResolvedCue) {
+  // Touches of every rating have a reaction. For the rest, the director uses its general fallbacks.
+  if (cue.group !== "touch" && cue.group !== "emotionDimensions" && cueRating(cue) !== "general") return false;
   switch (cue.group) {
     case "touch": return TouchResponse.supports(cue);
     case "speech": case "gaze": case "emotion": case "emotionDimensions": return true;
@@ -73,25 +64,11 @@ function supports(cue: ResolvedCue) {
   }
 }
 
-function expressionFor(c: ResolvedState["channels"]): Face {
-  const id = c.emotion?.id ?? "";
-  if (["flustered", "shy", "bashful", "embarrassed"].includes(id)) return "flustered";
-  if (["proud", "smug", "determined"].includes(id)) return "proud";
-  if (["angry", "annoyed", "irritated", "exasperated", "pouting"].includes(id)) return "annoyed";
-  if (["startled", "surprised", "shocked", "excited", "curious"].includes(id)) return "alert";
-  if (["focused", "serious", "thoughtful", "skeptical"].includes(id)) return "thinking";
-  const face = activityFaces.get(c.activity?.id ?? "");
-  if (face === "soft" && appearance().finish === "reserved") return "calm";
-  if (face && face !== "calm") return face;
-  const dims = c.emotion ? emotionDimensions(c.emotion) : c.emotionDimensions?.dimensions;
-  return (dims?.valence ?? 0) > 0.35 ? "pleased" : (dims?.valence ?? 0) < -0.2 ? "soft" : "calm";
-}
-
 export class Kurisu04Backend implements AvatarBackend<Stage> {
   private readonly touch = new TouchResponse();
   private controller?: KurisuController;
   private pending?: AbortController;
-  private caps: AvatarCapabilities = { parameterIds: [], maxRating: "general", supports };
+  private caps: AvatarCapabilities = { parameterIds: [], maxRating: "adult", supports };
   private state?: ResolvedState;
   private indices = new Map<string, number>();
   private expressions = new Map<Face, Expression>();
@@ -104,6 +81,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   private tilt = 0;
   private lean = 0;
   private energy = 0;
+  private facePose = { x: 0, y: 0, tilt: 0, gazeY: 0 };
   private postureTime = 0;
   private postureIndex = 0;
 
@@ -116,7 +94,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       (model, priority, dt) => this.animate(model, priority, dt),
       ids => {
         this.indices = new Map(ids.map((id, i) => [id, i]));
-        this.caps = { parameterIds: ids, maxRating: "general", supports };
+        this.caps = { parameterIds: ids, maxRating: "adult", supports };
       });
     controller.camera = camera[this.mode];
     controller.afterPhysics = model => this.touch.apply(true, (id, value) => {
@@ -125,13 +103,9 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     });
     this.controller = controller;
     try {
-      const loaded = await Promise.all(faces.map(async name => {
-        const response = await fetch(root + "expressions/" + name + ".exp3.json", { signal: pending.signal });
-        if (!response.ok) throw new Error("Could not load expression " + name);
-        return [name, await response.json() as Expression] as const;
-      }));
+      const expressions = await loadFaces(root, pending.signal);
       if (pending.signal.aborted) return;
-      this.expressions = new Map(loaded);
+      this.expressions = expressions;
       await controller.initialize();
     } catch (error) {
       if (pending.signal.aborted) return;
@@ -161,8 +135,8 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     }
   }
 
-  playReaction(cues: readonly ResolvedCue[], rating: Rating): PulseResult {
-    if (rating !== "general") return "blocked";
+  // The director has already checked the rating against the adult switch.
+  playReaction(cues: readonly ResolvedCue[], _rating: Rating): PulseResult {
     const contact = cues.find(cue => cue.group === "touch");
     if (contact) {
       if (!TouchResponse.supports(contact)) return "unsupported";
@@ -199,7 +173,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       const i = this.indices.get(id);
       if (i !== undefined) model.addParameterValueByIndex(i, value);
     };
-    const face = expressionFor(c);
+    const face = faceFor(c);
     const reserved = appearance().finish === "reserved";
     for (const [name, preset] of this.expressions) {
       const active = name === face;
@@ -208,10 +182,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       const w = clamp(old + (active ? dt : -dt) / Math.max(length, 0.01));
       this.weights.set(name, w);
       if (!w) continue;
-      // The persistent mood source can send a very weak cue for minutes.
-      // Let it color the idle pose without turning it into a full reaction.
-      const intensity = reserved && name !== "calm" ? clamp(c.emotion?.strength ?? 0.8) : 1;
-      const weight = w * w * (3 - 2 * w) * gain * intensity;
+      const weight = w * w * (3 - 2 * w) * facePresence(name, this.state, priority > 1);
       for (const p of preset.Parameters) {
         const i = this.indices.get(p.Id);
         if (i === undefined) continue;
@@ -230,6 +201,16 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     const posture = c.posture?.id;
     this.tilt += ((posture === "head tilt" ? 7 : face === "thinking" ? -3.7 : 0) - this.tilt) * smooth;
     this.lean += ((posture === "lean in" ? 4 : posture === "lean back" ? -3 : 0) - this.lean) * smooth;
+    const held = FACE_POSES[face], share = held ? facePresence(face, this.state, false) : 0;
+    for (const key of ["x", "y", "tilt", "gazeY"] as const) {
+      this.facePose[key] += ((held?.[key] ?? 0) * share - this.facePose[key]) * smooth;
+    }
+    // Full size at both liveliness steps. facePresence() already scales it.
+    const poseGain = priority > 1 ? 0.22 : 1;
+    add("ParamAngleX", this.facePose.x * poseGain);
+    add("ParamAngleY", this.facePose.y * poseGain);
+    add("ParamAngleZ", this.facePose.tilt * poseGain);
+    add("ParamEyeBallY", this.facePose.gazeY * poseGain);
     add("ParamEyeBallX", this.x * gain);
     add("ParamEyeBallY", this.y * gain);
     add("ParamAngleX", (this.x * 10 + 2.2 * Math.sin(0.86 * t) + (posture === "turn away" || posture === "head turn" ? 9 : 0)) * gain);
@@ -249,14 +230,14 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       const read = (id: string) => model.getParameterValueByIndex(this.indices.get(id)!);
       const mouth = read("ParamMouthForm");
       const rest = -0.54 + 0.14 * this.energy;
-      set("ParamMouthForm", clamp(rest + (mouth > 0 ? 0.96 : 0.4) * mouth, -0.93, 0.52));
+      set("ParamMouthForm", clamp(rest + (mouth > 0 ? 1.25 : 0.6) * mouth, -0.93, 0.52));
       set("ParamSmirk", read("ParamSmirk") * 0.21);
       set("ParamCheek", Math.min(0.23, read("ParamCheek") * 0.25));
       set("ParamShine", read("ParamShine") * 0.24);
       set("ParamIrisSize", read("ParamIrisSize") * 0.6 - 0.045);
       for (const side of ["L", "R"]) {
         const lid = "ParamEye" + side + "Open";
-        if (priority <= 1) set(lid, 1 - (1 - read(lid)) * 0.58);
+        if (priority <= 1) set(lid, 1 - (1 - read(lid)) * 0.9);
         add("ParamBrow" + side + "Angle", 0.16);
         add("ParamBrow" + side + "Y", -0.056);
       }
@@ -291,6 +272,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     this.controller?.resetMotion();
     this.state = undefined;
     this.weights.clear();
+    this.facePose = { x: 0, y: 0, tilt: 0, gazeY: 0 };
     this.nextVariant.clear();
     this.x = this.y = this.tilt = this.lean = this.energy = this.postureTime = this.postureIndex = this.seconds = 0;
   }
@@ -301,7 +283,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     this.controller = undefined;
     this.indices.clear();
     this.expressions.clear();
-    this.caps = { parameterIds: [], maxRating: "general", supports };
+    this.caps = { parameterIds: [], maxRating: "adult", supports };
     this.reset(0, "scene");
   }
 }

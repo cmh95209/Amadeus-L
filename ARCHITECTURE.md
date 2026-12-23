@@ -399,7 +399,7 @@ memory data in an issue, log paste or test fixture.
 | `gallery.ts`, `components/GalleryModal.tsx`, `components/ViewerActions.tsx`, `modalFocus.ts` | main-toolbar Gallery modal: category tabs, chat filter, Amadeus labels, pagination, detached cleanup, viewer navigation, and modal focus trapping |
 | `chatSearch.ts`, `searchHighlight.ts`, `searchCaseFold.ts`, `components/ChatSearchBar.tsx` | Telegram/WhatsApp-style chat search bar, Unicode case-folding highlight matcher, and cross-chat / meaning results |
 | `components/DeleteMessageDialog.tsx` | in-app confirmation dialog when deleting a message that has attachments (keep-in-Gallery choice) |
-| `sources.ts`, `components/SourcesBar.tsx` | the "where this came from" chips |
+| `sources.ts`, `components/SourcesBar.tsx` | the "where this came from" chips, with her own reason beside a search she decided on herself (`chat._add_search_why`: written in the tool call, translated in the background when it is in another language) |
 | `thoughts.ts`, `components/ThoughtsBar.tsx` | "Model reasoning" (full thinking) or "Reasoning summary" (a provider's summary), and "Translation reasoning", folded under her message, or "She thought it over · N s", while Show model reasoning is on |
 | `innerThought.ts`, `components/InnerThoughtNote.tsx` | What went through her mind: a shared thought folded behind "Her thought" (with why she let you read it), a private one as a locked chip with "Ask to see it" and her answer |
 | `providers.ts`, `components/ModelPicker.tsx`, `components/HelperModelSettings.tsx` | Settings: model provider, main model, and optional background helper model |

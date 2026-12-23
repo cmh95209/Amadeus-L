@@ -3228,6 +3228,8 @@ def sources_for_ui(sources) -> list:
             used = [u for u in (_safe_link(x) for x in entry.get("used") or []) if u]
             if used:
                 item["used"] = used
+            if isinstance(entry.get("why"), str) and entry["why"].strip():
+                item["why"] = entry["why"].strip()[:_SOURCE_TEXT_MAX]   # her own reason (chat._search_why)
             if entry.get("reused"):
                 item["reused"] = True
             out.append(item)

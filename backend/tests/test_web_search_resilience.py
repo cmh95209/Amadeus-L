@@ -9,6 +9,8 @@ Covers, with a faked LLM and a faked DuckDuckGo search (no server, no network):
      honest line instead of her pre-search announcement;
   4. the normal search flow still works end to end (regression).
 """
+import threading
+import time
 import sys
 import unittest
 from pathlib import Path
@@ -248,6 +250,97 @@ class WebLoopFlowTests(unittest.TestCase):
         ms.assert_called_once_with("Alyosha character")
         self.assertIn("Web search results for 'Alyosha character'",
                       log[1][-1]["content"])
+
+    def test_her_reason_for_a_search_is_kept_with_it(self):
+        for lang, why, want in (("en", "They sound curious, and so am I.", "They sound curious, and so am I."),
+                                ("en", None, None), ("en", 7, None), ("en", "Alyosha character", None),
+                                ("en", "so " * 200, None),
+                                ("ja", "気になるから。", "気になるから。"), ("zh", "我也很好奇。", "我也很好奇。")):
+            def handler(convo):
+                if len(convo) <= len(MESSAGES):
+                    args = {"query": "Alyosha character", **({} if why is None else {"why": why})}
+                    return FakeReply(tool_calls=[{"name": "web_search", "args": args, "id": "1"}])
+                return FakeReply(tool_calls=pack_call(eng="Alyosha is a character."))
+            with self.subTest(lang=lang, why=str(why)[:20]), \
+                    patch.object(chat.display_lang, "get", return_value=lang), \
+                    patch.object(chat.store, "load_deep_thinking", return_value=False), \
+                    patch.object(chat, "_ensure_english", side_effect=lambda pack, *_: pack), \
+                    patch.object(chat, "_run_web_search", return_value="1. Alyosha - some text.") as ran:
+                chat._turn.sources = []
+                chat._getResponsePackedWithWebSearch(FakeLLM(handler, []), MESSAGES)
+                ran.assert_called_once_with("Alyosha character")
+                self.assertEqual(chat.take_turn_sources()[0].get("why"), want)
+
+    def _reason(self, lang, why, answer="", *, slots=None, own_server=False):
+        """Her reason as shown, and the translation requests it took."""
+        import summary_policy
+        asked = []
+
+        class Translator:
+            def invoke(self, messages, *_a, **_k):
+                asked.append(messages[0]["content"])
+                if isinstance(answer, Exception):
+                    raise answer
+                return FakeReply(content=answer)
+        source = {}
+        with patch.object(chat.display_lang, "get", return_value=lang), \
+                patch.object(chat, "_translation_llm", return_value=Translator()), \
+                patch.object(chat, "_server_slots", return_value=slots), \
+                patch.object(chat.builtin_llm, "active", return_value=False), \
+                patch.object(chat.helper_llm, "effective_mode", return_value="same"), \
+                patch.object(summary_policy, "is_main_local_provider", return_value=own_server):
+            chat._add_search_why(source, why, "Alyosha character")
+            for thread in threading.enumerate():
+                if thread.name == "search-why":
+                    thread.join(10)
+        return source["why"], asked
+
+    def test_a_reason_in_another_language_is_translated(self):
+        for lang, why, answer in (("zh", "気になるから、調べたいの。", "因为我很好奇，想查一查。"),
+                                  ("zh", "I want to know more about this.", "因为我很好奇，想查一查。"),
+                                  ("en", "気になるから、調べたいの。", "I'm curious, so I want to look."),
+                                  ("ja", "I want to know more about this.", "気になるから、調べたいの。")):
+            with self.subTest(lang=lang, why=why):
+                shown, asked = self._reason(lang, why, answer)
+                self.assertEqual(shown, answer)
+                self.assertEqual(len(asked), 1)
+                self.assertIn(why, asked[0])
+
+    def test_a_readable_reason_needs_no_translation(self):
+        for lang, why in (("en", "I'm curious."), ("ja", "気になるから。"), ("zh", "因为我很好奇，想查一查。")):
+            with self.subTest(lang):
+                self.assertEqual(self._reason(lang, why), (why, []))
+
+    def test_a_reason_without_a_usable_translation_stays_hidden(self):
+        why = "気になるから、調べたいの。"
+        for answer in (why, "I'm curious, so I want to look.", "", TimeoutError(), RuntimeError("down")):
+            with self.subTest(str(answer)):
+                self.assertEqual(self._reason("zh", why, answer)[0], "")
+
+    def test_a_one_task_server_is_not_asked_to_translate(self):
+        why, answer = "気になるから、調べたいの。", "因为我很好奇，想查一查。"
+        for slots in (1, None):    # None: the server does not say
+            self.assertEqual(self._reason("zh", why, answer, slots=slots, own_server=True), ("", []))
+        self.assertEqual(self._reason("zh", why, answer, slots=2, own_server=True)[0], answer)
+
+    def test_the_search_does_not_wait_for_the_translation(self):
+        release = threading.Event()
+        source = {}
+        with patch.object(chat.display_lang, "get", return_value="zh"), \
+                patch.object(chat, "_translate_search_why", lambda *_: release.wait(10)):
+            started = time.monotonic()
+            chat._add_search_why(source, "気になるから、調べたいの。", "Alyosha character")
+            self.assertLess(time.monotonic() - started, 5)
+            release.set()
+        self.assertEqual(source, {"why": ""})
+
+    def test_the_reason_is_asked_for_in_the_readers_language(self):
+        for lang, name in (("en", "English"), ("ja", "Japanese"), ("ta", "Tamil")):
+            with self.subTest(lang), patch.object(chat.display_lang, "get", return_value=lang):
+                parameters = chat._web_search_tool()["function"]["parameters"]
+                self.assertIn(f"written in {name}", parameters["properties"]["why"]["description"])
+                self.assertEqual(parameters["required"], ["query"])   # a search without one still runs
+                self.assertEqual(list(parameters["properties"]), ["query", "why"])
 
     def test_explicit_request_skips_judgement_call(self):
         log = []

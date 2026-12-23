@@ -129,6 +129,13 @@ const nothing = renderToStaticMarkup(createElement(SourcesBar, {
   sources: normalizeSources([{ kind: "search", query: "q", read: null, results: [] }]),
 }));
 assert.match(nothing, /Searched the web/);
+// Why she looked it up, only for a search she chose herself.
+const chosen = normalizeSources([{ kind: "search", query: "q", results: [], read: null, why: " I want to know too. " },
+  { kind: "search", query: "r", results: [], read: null, why: 5 }]);
+assert.deepEqual(searchQueries(chosen), [{ query: "q", reused: false, why: "I want to know too." }, { query: "r", reused: false }]);
+const reasons = renderToStaticMarkup(createElement(SourcesBar, { sources: chosen, defaultOpen: true }));
+assert.equal(reasons.match(/sources-why/g)?.length, 1);
+assert.match(reasons, /I want to know too\./);
 
 // --- Links the user sent (2026-10-26): opened or not, and why not.
 const sent = normalizeSources([

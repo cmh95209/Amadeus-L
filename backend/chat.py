@@ -221,11 +221,86 @@ WEB_SEARCH_TOOL = {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "A short, specific search query."},
+                # Shown with the search under her reply; written in the same call.
+                "why": {"type": "string", "description": (
+                    "After the query, written in English (not Japanese): one short sentence, first person, in your own voice - "
+                    "what makes you want to look this up now, not the query again in other words. The user can read it.")},
             },
             "required": ["query"],
         },
     },
 }
+SEARCH_WHY_MAX_CHARS = 300   # longer = not one short sentence, dropped
+SEARCH_WHY_TRANSLATE_S = 10.0   # a reason in another language: translated within this time, else not shown
+
+
+def _web_search_tool() -> dict:
+    """The search tool, its "why" asked for in the language the user reads
+    (English readers: WEB_SEARCH_TOOL unchanged)."""
+    if display_lang.get() == "en":
+        return WEB_SEARCH_TOOL
+    tool = json.loads(json.dumps(WEB_SEARCH_TOOL))
+    why = tool["function"]["parameters"]["properties"]["why"]
+    why["description"] = why["description"].replace(
+        "in English (not Japanese)",
+        "in Japanese" if _display_is_japanese() else f"in {_display_name()}{_script_hint()} (not Japanese)")
+    return tool
+
+
+def _search_why(value, query: str) -> str:
+    """Her reason for a search, in whatever language she wrote it; "" when it
+    is unusable (missing, too long, the query again). It never costs the
+    search."""
+    text = " ".join(value.split()).strip("\"'「」“” ") if isinstance(value, str) else ""
+    if (not _usable_source(text) or len(text) > SEARCH_WHY_MAX_CHARS
+            or _degenerate_field(text) or _is_verbatim_echo(text, query)):
+        return ""
+    return text
+
+
+def _search_why_readable(text: str) -> bool:
+    """Is her reason in the language the user reads?"""
+    return _has_japanese(text) if _display_is_japanese() else _display_line_ok(text)
+
+
+def _add_search_why(source: dict, why: str, query: str) -> None:
+    """Put her reason with its search. In another language (small models often
+    write Japanese for a Chinese reader) it is translated while the search
+    runs; the reply never waits for it, and without a translation in time
+    nothing is shown."""
+    source["why"] = ""     # the key is there from the start: only its value changes later
+    if _search_why_readable(why):
+        source["why"] = why
+        return
+    try:
+        threading.Thread(target=copy_context().run, args=(_translate_search_why, source, why, query),
+                         daemon=True, name="search-why").start()
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Amadeus] Search reason: not translated ({type(exc).__name__})")
+
+
+@chatgpt_llm.deferred_translation
+def _translate_search_why(source: dict, why: str, query: str) -> None:
+    try:
+        # One task at a time: it would hold up her reply and push her prompt
+        # out of the server's memory.
+        if helper_llm.effective_mode() == "same" and _own_server_one_task():
+            return
+        name = _display_name()
+        # A job of its own: its short limit must not touch the reply's.
+        with reply_jobs.work(reply_jobs.Job(0, None, time.monotonic() + SEARCH_WHY_TRANSLATE_S)), \
+                call_log.tag("translation"):
+            text = _translate_sections(_translation_llm(), why, lambda part: [{"role": "user", "content": (
+                f"Translate this sentence into natural {name}{_script_hint()}. It is Amadeus's own reason for a "
+                "web search: keep her voice, the first person and the meaning. "
+                f"Output ONLY the {name} sentence - no quotes, no commentary.\n\n{part}")}])
+        shown = _search_why(text, query)
+        if shown and _search_why_readable(shown):
+            source["why"] = shown
+        else:
+            print("[Amadeus] Search reason: translation unusable")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[Amadeus] Search reason: translation failed ({type(exc).__name__})")
 
 
 # Standing instruction injected into her system prompt whenever the web toggle is ON.
@@ -2460,8 +2535,9 @@ def _log_search_ranking(attempts):
         print(f"[Amadeus] Search ranking: engine order (reason: {reason})")
 
 
-def _web_search_with_content(query: str) -> str:
-    """Run the search and reader within one budget, then save the lookup."""
+def _web_search_with_content(query: str, why: str = "") -> str:
+    """Run the search and reader within one budget, then save the lookup.
+    why: her own reason, when she decided on the search herself."""
     query = _guard_query(query)
     if _is_clock_query(query):
         print("[Amadeus] Web search skipped (clock query - her RIGHT NOW note has it)")
@@ -2485,6 +2561,8 @@ def _web_search_with_content(query: str) -> str:
     initial_count = len(results)
     source = {"kind": "search", "query": query, "read": None, "results": [],
               "engine": getattr(_turn, "engine", None), "outcomes": []}
+    if why:
+        _add_search_why(source, why, query)
     _record_source(source)
     if results:
         _progress("found", f"Found {len(results)} page{'s' if len(results) != 1 else ''}")
@@ -6113,7 +6191,7 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
     # stage 1; in the changing part of the prompt, so the cache holds).
     convo = live_lookup.add_turn_note(list(messages), _RIGHT_NOW_LABEL)
     # reread_lookup only when this chat has earlier lookups to reopen.
-    tools = (([] if local else [pack_tool]) + [WEB_SEARCH_TOOL, live_lookup.GET_WEATHER_TOOL]
+    tools = (([] if local else [pack_tool]) + [_web_search_tool(), live_lookup.GET_WEATHER_TOOL]
              + ([REREAD_LOOKUP_TOOL] if _recent_lookups() else []))
     tool_llm = llm.bind_tools(tools, tool_choice="auto" if local else "required")
 
@@ -6414,8 +6492,9 @@ def _web_search_loop(llm, messages) -> "AmadeusPack":
             query = args.get("query", "")
             if call.get("name") == "web_search":
                 search_ran = True
+                why = _search_why(args.get("why"), query)
                 searches.append((query, source_tags.tagged(
-                    source_tags.WEB_OWN, _web_search_with_content(query))))
+                    source_tags.WEB_OWN, _web_search_with_content(query, **({"why": why} if why else {})))))
             elif call.get("name") == "reread_lookup":
                 search_ran = True
                 lid = args.get("lookup", args.get("id"))

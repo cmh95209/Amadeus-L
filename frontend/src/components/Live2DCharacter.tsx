@@ -267,7 +267,13 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         setBroken(false);
       }).catch((error) => {
         console.error("Character initialization failed:", error);
-        if (!gone) giveUp();
+        if (gone) return;
+        // A phone can lose one download or the drawing area while it loads.
+        // Try the new model once more before Classic takes over.
+        if (figureMode !== "classic" && (lost || backend.isContextLost() || !redraws.current.length)) {
+          lost = true;   // when the page is hidden, onBack() tries later
+          redraw();
+        } else giveUp();
       });
 
       return () => {

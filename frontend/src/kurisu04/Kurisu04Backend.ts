@@ -73,6 +73,8 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   private indices = new Map<string, number>();
   private expressions = new Map<Face, Expression>();
   private weights = new Map<Face, number>();
+  // Kept while a face fades, so a mood that ends never flares up first.
+  private strengths = new Map<Face, number>();
   private nextVariant = new Map<string, number>();
   private speechLevel?: number;
   private seconds = 0;
@@ -173,7 +175,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       const i = this.indices.get(id);
       if (i !== undefined) model.addParameterValueByIndex(i, value);
     };
-    const face = faceFor(c);
+    const look = faceFor(c), face = look.face;
     const reserved = appearance().finish === "reserved";
     for (const [name, preset] of this.expressions) {
       const active = name === face;
@@ -182,7 +184,10 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       const w = clamp(old + (active ? dt : -dt) / Math.max(length, 0.01));
       this.weights.set(name, w);
       if (!w) continue;
-      const weight = w * w * (3 - 2 * w) * facePresence(name, this.state, priority > 1);
+      let strength = this.strengths.get(name) ?? look.strength;
+      if (active) strength = old ? strength + (look.strength - strength) * smooth : look.strength;
+      this.strengths.set(name, strength);
+      const weight = w * w * (3 - 2 * w) * facePresence({ face: name, strength }, this.state, priority > 1);
       for (const p of preset.Parameters) {
         const i = this.indices.get(p.Id);
         if (i === undefined) continue;
@@ -201,7 +206,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     const posture = c.posture?.id;
     this.tilt += ((posture === "head tilt" ? 7 : face === "thinking" ? -3.7 : 0) - this.tilt) * smooth;
     this.lean += ((posture === "lean in" ? 4 : posture === "lean back" ? -3 : 0) - this.lean) * smooth;
-    const held = FACE_POSES[face], share = held ? facePresence(face, this.state, false) : 0;
+    const held = FACE_POSES[face], share = held ? facePresence(look, this.state, false) : 0;
     for (const key of ["x", "y", "tilt", "gazeY"] as const) {
       this.facePose[key] += ((held?.[key] ?? 0) * share - this.facePose[key]) * smooth;
     }
@@ -272,6 +277,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     this.controller?.resetMotion();
     this.state = undefined;
     this.weights.clear();
+    this.strengths.clear();
     this.facePose = { x: 0, y: 0, tilt: 0, gazeY: 0 };
     this.nextVariant.clear();
     this.x = this.y = this.tilt = this.lean = this.energy = this.postureTime = this.postureIndex = this.seconds = 0;

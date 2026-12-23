@@ -1,6 +1,6 @@
-# Live2D motion study
+# Classic model: runtime movement
 
-This change targets Amadeus-L v3.5.1 (main at `ef61f76`). It adds a runtime pose layer to the existing 1381 × 3383 model. The artwork, compiled model, seven motion clips, SDK, saved preferences and backend stay unchanged.
+This page is about the Classic model only. A runtime pose layer moves the existing 1381 × 3383 model. Its artwork, compiled model and seven motion clips are the original ones.
 
 ## Try it
 
@@ -23,4 +23,4 @@ source.pulse(++sequence, { group: "gesture", id: "nod" });
 
 `PerformancePose.ts` filters movement in seconds. `KurisuMesh.ts` projects the current drawable vertices into reusable buffers during drawing, including the eye and mouth masks. Its dimensions, anchors and drawable IDs are specific to this export. If the rig changes, check those values before enabling the adapter. The supported turns are small frontal movements. No side-view or new hand artwork is synthesized.
 
-Run `npm test` in `frontend` for the repository tests. The new checks in `tests/motions.test.ts` cover gesture duration, 30 and 60 Hz behavior, hand timing, reaction priority, Off, draw errors and restoration of Core buffers.
+Run `npm test` in `frontend` for the repository tests. The checks in `tests/motions.test.ts` cover gesture duration, 30 and 60 Hz behavior, hand timing, reaction priority, Off, draw errors and restoration of Core buffers.

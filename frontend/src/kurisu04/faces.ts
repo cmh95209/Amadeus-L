@@ -59,6 +59,8 @@ const ACTIVITY_FACES: [Face, readonly string[]][] = [
 const flat = (rows: [Face, readonly string[]][]) => new Map(rows.flatMap(([face, ids]) => ids.map(id => [id, face] as const)));
 const emotionFaces = flat(EMOTION_FACES);
 export const activityFaces = flat(ACTIVITY_FACES);
+// What she is doing right now shows over her background mood.
+const BUSY = new Set<Face | undefined>(["thinking", "working", "alert"]);
 
 export async function loadFaces(root: string, signal: AbortSignal): Promise<Map<Face, Expression>> {
   const authored = await Promise.all(AUTHORED.map(async name => {
@@ -75,21 +77,25 @@ export async function loadFaces(root: string, signal: AbortSignal): Promise<Map<
   return new Map<Face, Expression>([...authored, ...added]);
 }
 
-export function faceFor(channels: ResolvedState["channels"]): Face {
+type Look = { face: Face; strength: number };
+
+/** Her face, and how strongly she feels it. An activity has no strength of its own. */
+export function faceFor(channels: ResolvedState["channels"]): Look {
+  const strength = clamp(channels.emotion?.strength ?? 0.8);
+  const activity = activityFaces.get(channels.activity?.id ?? "");
+  if (activity && BUSY.has(activity)) return { face: activity, strength: 0.8 };
   const named = emotionFaces.get(channels.emotion?.id ?? "");
-  if (named) return named;
-  const face = activityFaces.get(channels.activity?.id ?? "");
-  if (face === "soft" && appearance().finish === "reserved") return "calm";
-  if (face && face !== "calm") return face;
+  if (named) return { face: named, strength };
+  const face = activity === "soft" && appearance().finish === "reserved" ? "calm" : activity;
+  if (face && face !== "calm") return { face, strength: 0.8 };
   // The kind of emotion picks the face. facePresence() handles how strong it is.
   const valence = (channels.emotion ? emotionDimensions({ ...channels.emotion, strength: 1 }) : channels.emotionDimensions?.dimensions)?.valence ?? 0;
-  return valence > FACE_TUNABLES.pleasedFrom ? "pleased" : valence < FACE_TUNABLES.worriedFrom ? "worried" : "calm";
+  return { face: valence > FACE_TUNABLES.pleasedFrom ? "pleased" : valence < FACE_TUNABLES.worriedFrom ? "worried" : "calm", strength };
 }
 
 /** Share of a face to draw this frame, before its own fade. */
-export function facePresence(face: Face, state: ResolvedState, inClip: boolean): number {
+export function facePresence({ face, strength }: Look, state: ResolvedState, inClip: boolean): number {
   const share = FACE_TUNABLES.presence[state.preferences.liveliness] * (inClip ? FACE_TUNABLES.clipShare : 1);
   if (face === "calm" || appearance().finish !== "reserved") return share;
-  const strength = clamp(state.channels.emotion?.strength ?? 0.8) ** FACE_TUNABLES.reservedCurve;
-  return clamp(share * strength * FACE_TUNABLES.reservedBoost);
+  return clamp(share * strength ** FACE_TUNABLES.reservedCurve * FACE_TUNABLES.reservedBoost);
 }

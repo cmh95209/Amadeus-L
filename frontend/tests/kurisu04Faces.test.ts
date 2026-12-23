@@ -80,38 +80,65 @@ for (const mode of ["portrait", "full"] as const) {
 const expressions = await loadFaces("/live2d/Kurisu04/", new AbortController().signal);
 const FACE = ["MouthForm", "BrowLY", "BrowRY", "BrowLAngle", "BrowRAngle", "EyeLOpen", "EyeROpen"].map((id) => "Param" + id);
 const ids = [...new Set([...FACE, ...[...expressions.values()].flatMap((face) => face.Parameters.map(({ Id }) => Id))])];
-function show(cues: readonly Cue[]) {
+function pose(cues: readonly Cue[]) {
   const rig = new Kurisu04Backend("portrait");
-  const now = ids.map((id) => /Eye[LR]Open/.test(id) ? 1 : 0);
+  const now: number[] = [];
   const model = {
     getParameterValueByIndex: (i: number) => now[i],
     setParameterValueByIndex: (i: number, value: number, weight = 1) => { now[i] += (value - now[i]) * weight; },
     addParameterValueByIndex: (i: number, value: number) => { now[i] += value; },
     multiplyParameterValueByIndex: (i: number, value: number, weight = 1) => { now[i] *= 1 + (value - 1) * weight; },
   };
-  const channels: ResolvedState["channels"] = {};
-  for (const cue of cues) if (cue.group === "emotion") channels.emotion = cue;
   const inside = rig as unknown as {
     indices: Map<string, number>; expressions: typeof expressions;
     state: ResolvedState; animate(model: unknown, priority: number, dt: number): void;
   };
   inside.indices = new Map(ids.map((id, i) => [id, i]));
   inside.expressions = expressions;
-  inside.state = { epoch: 0, channels, preferences: { liveliness: "subtle", adult: false }, micro: { ...REST_POSE, eyeOpen: 1 } };
-  inside.animate(model, 1, 10);
-  return { face: faceFor(channels), values: FACE.map((id) => now[ids.indexOf(id)]) };
+  const step = (next: readonly Cue[], seconds: number) => {
+    const channels: ResolvedState["channels"] = {};
+    for (const cue of next) if (cue.group === "emotion" || cue.group === "activity") Object.assign(channels, { [cue.group]: cue });
+    inside.state = { epoch: 0, channels, preferences: { liveliness: "subtle", adult: false }, micro: { ...REST_POSE, eyeOpen: 1 } };
+    ids.forEach((id, i) => { now[i] = /Eye[LR]Open/.test(id) ? 1 : 0; });
+    inside.animate(model, 1, seconds);
+    return { face: faceFor(channels).face, values: FACE.map((id) => now[ids.indexOf(id)]) };
+  };
+  return { step, ...step(cues, 10) };
 }
 const still = { mood: 0, irritation: 0, worry: 0, playfulness: 0 };
-const looks = Object.entries({
-  calm: show([]),
-  happy: show(moodCues({ ...still, mood: 50 })),
-  sad: show(moodCues({ ...still, mood: -50 })),
-  worried: show(moodCues({ ...still, worry: 50 })),
-  irritated: show(moodCues({ ...still, irritation: 50 })),
-});
-assert.deepEqual(looks.map(([, look]) => look.face), ["calm", "pleased", "sad", "worried", "annoyed"]);
-looks.forEach(([name, look], i) => looks.slice(i + 1).forEach(([other, next]) => {
-  const distance = Math.hypot(...look.values.map((value, k) => value - next.values[k]));
-  assert.ok(distance > 0.2, `${name} and ${other} look alike in Reserved (${distance.toFixed(2)})`);
-}));
+// 15 is the weakest mood that is sent at all.
+for (const level of [15, 50, 100]) {
+  const looks = Object.entries({
+    calm: pose([]),
+    happy: pose(moodCues({ ...still, mood: level })),
+    sad: pose(moodCues({ ...still, mood: -level })),
+    worried: pose(moodCues({ ...still, worry: level })),
+    irritated: pose(moodCues({ ...still, irritation: level })),
+  });
+  assert.deepEqual(looks.map(([, look]) => look.face), ["calm", "pleased", "sad", "worried", "annoyed"]);
+  looks.forEach(([name, look], i) => looks.slice(i + 1).forEach(([other, next]) => {
+    const distance = Math.hypot(...look.values.map((value, k) => value - next.values[k]));
+    assert.ok(distance > 0.2, `${name} and ${other} look alike at ${level} (${distance.toFixed(2)})`);
+  }));
+}
+
+// She still looks thoughtful while thinking in a low mood, at the usual strength.
+const thinking: Cue = { group: "activity", id: "thinking" };
+const mood = moodCues({ ...still, mood: -15 });
+assert.equal(pose([...mood, thinking]).face, "thinking");
+assert.deepEqual(pose([...mood, thinking]).values, pose([thinking]).values);
+assert.equal(pose([...mood, { group: "activity", id: "waiting for your reply" }]).face, "sad");
+
+// A mood that ends only fades. It never gets stronger first.
+const rest = pose([]).values;
+const recovering = pose(mood);
+const away = (values: number[]) => Math.abs(values[FACE.indexOf("ParamBrowLAngle")] - rest[FACE.indexOf("ParamBrowLAngle")]);
+let last = away(recovering.values);
+assert.ok(last > 0.2);
+for (let i = 0; i < 40; i++) {
+  const next = away(recovering.step([], 1 / 60).values);
+  assert.ok(next <= last + 1e-6, "a fading mood flares up");
+  last = next;
+}
+assert.ok(last < 0.02);
 console.log("PASS: Kurisu 04 default view, touch coverage, 18+ gate, aiming and distinct mood faces");

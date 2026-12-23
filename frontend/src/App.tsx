@@ -740,7 +740,10 @@ export default function App() {
   const [shownCount, setShownCount] = useState(MESSAGE_WINDOW);
   const earlierScroll = useRef<{ height: number; top: number } | null>(null);
   const composerRef = useRef<ComposerBoxHandle>(null);
-  const [figureMode, setFigureMode] = useState(readMode);
+  const [chosenFigure, setChosenFigure] = useState(readMode);
+  // The chosen model could not be shown. Classic stands in until the next load or choice.
+  const [figureFailed, setFigureFailed] = useState(false);
+  const figureMode = figureFailed ? "classic" : chosenFigure;
   const kurisuLook = useSyncExternalStore(observeAppearance, appearance, appearance);
   const characterRef = useRef<Live2DCharacterHandle>(null);
   const thinkingSource = useRef<AvatarSource | null>(null);
@@ -4378,9 +4381,8 @@ export default function App() {
             <Live2DCharacter
               ref={characterRef}
               figureMode={figureMode}
-              // Only for this page. The saved choice is tried again on the next load.
               onFigureError={() => {
-                setFigureMode("classic");
+                setFigureFailed(true);
                 setStatus("Her new look could not be shown, so she is wearing her classic one.");
               }}
               onSpeechError={setStatus}
@@ -6372,15 +6374,19 @@ export default function App() {
 
                 <div className="settings-field">
                   <label htmlFor="figure-mode">Character view</label>
-                  <select id="figure-mode" value={figureMode} onChange={event => {
+                  <select id="figure-mode" value={chosenFigure} onChange={event => {
                     const view = event.target.value as Mode;
-                    setFigureMode(view);
+                    setChosenFigure(view);
+                    setFigureFailed(false);
                     try { localStorage.setItem(MODE_KEY, view); } catch { /* session only */ }
                   }}>
                     <option value="portrait">Kurisu 04 · Portrait</option>
                     <option value="full">Kurisu 04 · Full body</option>
                     <option value="classic">Classic Live2D</option>
                   </select>
+                  {figureFailed && (
+                    <small>Her new look could not be shown, so she is wearing her classic one.</small>
+                  )}
                   {figureMode !== "classic" && (
                     <small>Kurisu 04 by @linaqruf_ × Astra · STEINS;GATE fan model</small>
                   )}

@@ -17,7 +17,8 @@ import type { VoicePlayback } from "../audio/voicePacing";
 import { AvatarDirector, type AvatarSource, type SceneScope } from "../avatar/director";
 import { MoodSource } from "../avatar/moodSource";
 import { readAvatarPreferences } from "../avatar/preferences";
-import { Live2DBackend } from "../live2d/Live2DBackend";
+import { AvatarSwitch } from "../kurisu04/AvatarSwitch";
+import type { Mode } from "../kurisu04/view";
 
 import type { PulseResult } from "../avatar/backend";
 
@@ -46,6 +47,9 @@ const REDRAW_LIMIT = 3;
 const REDRAW_WINDOW_MS = 60_000;
 
 type Live2DCharacterProps = {
+  figureMode?: Mode;
+  /** The chosen model cannot be shown on this device. Never called for Classic. */
+  onFigureError?: () => void;
   onSpeechError?: (message: string) => void;
   /** Settings -> Preferences -> Voice playback. */
   voicePlayback?: VoicePlayback;
@@ -70,6 +74,8 @@ function openSpeechSource(director: AvatarDirector): AvatarSource {
 const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
   function Live2DCharacter(
     {
+      figureMode = "classic",
+      onFigureError,
       onSpeechError,
       voicePlayback = "smooth",
       voiceVolume = 100,
@@ -82,6 +88,8 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
   ) {
     const onErrorRef = useRef(onSpeechError);
     onErrorRef.current = onSpeechError;
+    const onFigureErrorRef = useRef(onFigureError);
+    onFigureErrorRef.current = onFigureError;
     const onPreparingRef = useRef(onVoicePreparing);
     onPreparingRef.current = onVoicePreparing;
     const onPendingRef = useRef(onPendingSpeech);
@@ -96,7 +104,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     voiceEnabledRef.current = voiceEnabled;
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [{ backend, director, mood }] = useState(() => {
-      const backend = new Live2DBackend();
+      const backend = new AvatarSwitch(figureMode);
       const director = new AvatarDirector(backend);
       director.setPreferences(readAvatarPreferences());
       return { backend, director, mood: new MoodSource(director) };
@@ -216,6 +224,14 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       let gone = false;
       let lost = false;
       let asked = false;
+      // A model this device cannot draw gives way to Classic. Only Classic
+      // itself ends at the "bring her back" button.
+      const giveUp = () => {
+        if (figureMode !== "classic" && onFigureErrorRef.current) {
+          redraws.current = [];
+          onFigureErrorRef.current();
+        } else setBroken(true);
+      };
 
       // Draw her again on a fresh canvas, once the page is in view.
       const redraw = () => {
@@ -224,7 +240,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         const now = Date.now();
         redraws.current = redraws.current.filter((t) => now - t < REDRAW_WINDOW_MS);
         if (redraws.current.length >= REDRAW_LIMIT) {
-          setBroken(true);
+          giveUp();
           return;
         }
         redraws.current.push(now);
@@ -245,12 +261,19 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       document.addEventListener("visibilitychange", onBack);
       window.addEventListener("pageshow", onBack);
 
+      backend.choose(figureMode);
       void backend.init({ canvas, frame: (dt) => director.frame(dt) }).then(() => {
         if (gone) return;
         setBroken(false);
       }).catch((error) => {
         console.error("Character initialization failed:", error);
-        if (!gone) setBroken(true);
+        if (gone) return;
+        // A phone can lose one download or the drawing area while it loads.
+        // Try the new model once more before Classic takes over.
+        if (figureMode !== "classic" && (lost || backend.isContextLost() || !redraws.current.length)) {
+          lost = true;   // when the page is hidden, onBack() tries later
+          redraw();
+        } else giveUp();
       });
 
       return () => {
@@ -260,12 +283,12 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         window.removeEventListener("pageshow", onBack);
         backend.destroy();
       };
-    }, [backend, director, drawing]);
+    }, [backend, director, drawing, figureMode]);
 
     return (
       <>
         <canvas
-          key={drawing}
+          key={figureMode + drawing}
           ref={canvasRef}
           className="live2d-canvas"
           // A lost canvas shows the browser's white "sad page" box.

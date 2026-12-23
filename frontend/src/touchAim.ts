@@ -11,21 +11,29 @@ type StageRect = Pick<DOMRectReadOnly, "left" | "top" | "width" | "height">;
 type PressPoint = Pick<PointerEvent, "clientX" | "clientY" | "pointerType">;
 
 const percent = (value: string) => parseFloat(value) / 100;
-// Match CSS hit order: higher layers win, then later buttons on the same layer.
-const spots = (Object.keys(interactions) as InteractionName[]).map((name) => {
-  const position = interactions[name].position;
-  return {
-    name, x: percent(position.left), y: percent(position.top),
-    halfWidth: percent(position.width) / 2, halfHeight: percent(position.height) / 2,
-    layer: "zIndex" in position ? position.zIndex : 0,
-  };
-}).reverse().sort((a, b) => b.layer - a.layer);
+type SpotPosition = { left: string; top: string; width: string; height: string; zIndex?: number };
+
+/** Hit areas of one model. A spot without a position cannot be aimed at. */
+export function aimSpots(positionOf: (name: InteractionName) => SpotPosition | undefined) {
+  // Match CSS hit order: higher layers win, then later buttons on the same layer.
+  return (Object.keys(interactions) as InteractionName[]).flatMap((name) => {
+    const position = positionOf(name);
+    return position ? [{
+      name, x: percent(position.left), y: percent(position.top),
+      halfWidth: percent(position.width) / 2, halfHeight: percent(position.height) / 2,
+      layer: position.zIndex ?? 0,
+    }] : [];
+  }).reverse().sort((a, b) => b.layer - a.layer);
+}
+const classicSpots = aimSpots((name) => interactions[name].position);
 
 export function allowsNearestSpot(pointerType: string): boolean {
   return pointerType === "touch" || pointerType === "pen";
 }
 
-export function resolveTouchSpot(stage: StageRect, point: PressPoint): InteractionName | undefined {
+export function resolveTouchSpot(
+  stage: StageRect, point: PressPoint, spots = classicSpots,
+): InteractionName | undefined {
   if (stage.width <= 0 || stage.height <= 0) return;
   const x = (point.clientX - stage.left) / stage.width;
   const y = (point.clientY - stage.top) / stage.height;

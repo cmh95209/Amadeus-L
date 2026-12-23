@@ -123,6 +123,8 @@ export type Touch = {
   zone: CueId<"touchZone">;
   kind: CueId<"touchKind">;
   phase: CueId<"touchPhase">;
+  /** Menu holds have a known duration. Direct presses end on hold_release. */
+  durationMs?: number;
   side?: "left" | "right";
   point?: Point;
   legacySpot?: TouchSpot;

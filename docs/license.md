@@ -51,6 +51,10 @@ permission from the rights holders.
   `memory_sidecar/lib/` and run inside the sidecar process (`127.0.0.1:9870`).
   Compatible with AGPL-3.0 under Section 13 of both licenses. See
   `memory_sidecar/LICENSE-NOTE.md`.
+- **Kurisu 04** ([Linaqruf](https://github.com/Linaqruf/kurisu-04) × Astra) —
+  unofficial STEINS;GATE fan model in `frontend/public/live2d/Kurisu04/`. Free to
+  use, edit and share with credit to @linaqruf_; it must not be sold, also not as
+  part of a paid bundle. See `LICENSE.md` and `CHANGES.md` in that folder.
 - **Live2D Cubism SDK** (`frontend/cubism/`) — proprietary runtime and
   framework by Live2D Inc. Governed by Live2D's own license agreements;
   combined with Amadeus-L under the Section 7 exception in [NOTICE](../NOTICE).

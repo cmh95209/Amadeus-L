@@ -416,7 +416,13 @@ memory data in an issue, log paste or test fixture.
 | `../public/icons/amadeus-logo.png` | logo in the desktop header |
 | `scripts/build_emoji_data.mjs` (under `frontend/`) | builds the picker's Unicode emoji data and localized search names |
 | `i18n.ts`, `lang/*.json` | page text in every display language |
-| `live2d/`, `components/Live2DCharacter.tsx` | her Live2D model |
+| `live2d/`, `components/Live2DCharacter.tsx` | her Live2D model: loading, drawing, motions; falls back to Classic when the chosen model cannot be shown |
+| `live2d/PerformancePose.ts`, `live2d/KurisuMesh.ts` | Classic model: head, brow and body movement added while drawing |
+| `kurisu04/AvatarSwitch.ts`, `kurisu04/Kurisu04Backend.ts` | Kurisu 04 (default) or Classic behind the avatar director; Kurisu 04 motions, gaze, speech |
+| `kurisu04/view.ts`, `kurisu04/appearance.ts` | Kurisu 04 camera and hit areas, saved view, outfit and lighting choices |
+| `kurisu04/faces.ts`, `kurisu04/TouchResponse.ts` | Kurisu 04 faces per emotion and activity, touch reactions per zone |
+| `kurisu04/Wardrobe.ts`, `kurisu04/coatArt.ts`, `kurisu04/RestPose.ts` | Kurisu 04 lab coat, colours and resting arms |
+| `../public/live2d/Kurisu04/` | Kurisu 04 model files, the artist's terms (`LICENSE.md`) and our changes (`CHANGES.md`) |
 | `avatar/contract.ts`, `avatar/ratings.ts`, `avatar/fallbacks.ts`, `avatar/emotionDims.ts` | versioned cue vocabulary, content ratings and fallbacks |
 | `avatar/director.ts`, `avatar/backend.ts`, `avatar/microLife.ts` | scoped cue ownership, backend interface, and procedural eyes and breathing |
 | `avatar/preferences.ts`, `components/AdultContentDialog.tsx` | browser-local liveliness and the adult content switch with age confirmation |

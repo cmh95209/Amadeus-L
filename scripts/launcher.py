@@ -10,6 +10,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -678,6 +679,8 @@ def _cm_marker(venv: Path) -> Path:
 CM_SETUP_LABEL = "Setting up her memory (one time, about 1.3 GB)"
 CM_CPU_TORCH = "torch==2.14.1"
 CM_CPU_INDEX = "https://download.pytorch.org/whl/cpu"
+CM_MAC_LIBOMP = "lib/python3*/site-packages/torch/lib/libomp.dylib"
+CM_MAC_THREADS = "4"   # same as cm_sidecar.py's own default
 
 
 def _pip_install_sidecar(passthrough: bool = False, *, venv: Path | None = None) -> bool:
@@ -727,32 +730,42 @@ def memory_env() -> dict:
     return {"HF_HOME": str(cache)} if cache is not None else {}
 
 
+_cm_omp_folder: tempfile.TemporaryDirectory | None = None
+
+
+def mac_openmp_env() -> dict:
+    """macOS: one OpenMP library for her memory service.
+
+    torch and faiss each bring their own libomp.dylib, and two copies in one
+    process crash while the embedder loads. A private folder holding a link to
+    torch's copy goes first in the library path, so both use that one. Only
+    that file is in the folder, so no other library is replaced. Without
+    torch's copy she still starts, on one thread.
+    """
+    global _cm_omp_folder
+    if sys.platform != "darwin":
+        return {}
+    env, threads = {}, CM_MAC_THREADS
+    try:
+        lib = next(iter(sorted(_cm_venv().glob(CM_MAC_LIBOMP))), None)
+        if lib is None:
+            raise FileNotFoundError("torch's libomp.dylib is missing")
+        if _cm_omp_folder is None:   # kept for the whole launcher session
+            folder = tempfile.TemporaryDirectory(prefix="amadeus-omp-")
+            (Path(folder.name) / lib.name).symlink_to(lib.resolve(strict=True))
+            _cm_omp_folder = folder
+        env["DYLD_LIBRARY_PATH"] = os.pathsep.join(
+            filter(None, [_cm_omp_folder.name, os.environ.get("DYLD_LIBRARY_PATH", "")]))
+    except OSError as error:
+        note(f"Her memory runs on one thread ({error}).")
+        threads = "1"
+    return {**env, **dict.fromkeys(
+        ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"), threads)}
+
+
 def start_memory_sidecar() -> subprocess.Popen:
-    # Shared OpenMP for macOS. Previous configuration: original
-    env = memory_env()
-    if sys.platform == "darwin":
-        import tempfile
-        # Keep a private directory alive for the whole launcher session.
-        global _cm_omp_directory
-        lib = _cm_venv() / "lib/python3.13/site-packages/torch/lib/libomp.dylib"
-        try:
-            if not lib.is_file():
-                raise FileNotFoundError(str(lib))
-            folder = globals().get("_cm_omp_directory")
-            if folder is None:
-                folder = tempfile.TemporaryDirectory(prefix="amadeus-omp-")
-                (Path(folder.name) / lib.name).symlink_to(lib.resolve(strict=True))
-                _cm_omp_directory = folder
-            paths = [folder.name, os.environ.get("DYLD_LIBRARY_PATH", "")]
-            env["DYLD_LIBRARY_PATH"] = os.pathsep.join(filter(None, paths))
-            threads = "4"
-        except OSError as error:
-            print(f"Memory OpenMP setup failed ({error}), using one thread.")
-            threads = "1"
-        env.update(OMP_NUM_THREADS=threads, OMP_THREAD_LIMIT=threads,
-                   OPENBLAS_NUM_THREADS=threads, MKL_NUM_THREADS=threads)
     return start_process("cm-sidecar", [str(_cm_python()), str(CM_DIR / "cm_sidecar.py")],
-                         CM_DIR, env)
+                         CM_DIR, {**memory_env(), **mac_openmp_env()})
 
 
 def _cm_base_python() -> Path | None:

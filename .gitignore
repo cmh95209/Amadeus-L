@@ -49,6 +49,7 @@ backend/data/transcript_vectors.sqlite3*
 backend/data/memory.json
 backend/data/self_awareness.json
 backend/data/meaning_self_vectors.json*
+backend/data/file_vectors.sqlite3*
 backend/data/stats.db
 backend/data/active_conversation.txt
 backend/data/web_access.txt

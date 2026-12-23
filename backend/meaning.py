@@ -28,6 +28,9 @@ import urllib.request
 from array import array
 from collections import OrderedDict
 from concurrent.futures import Future, TimeoutError as FutureTimeout
+from operator import mul
+
+import file_vectors
 
 # =============================================================================
 # TUNABLES
@@ -515,16 +518,22 @@ def _embed(texts, timeout, *, with_fingerprint=False, background=False):
         return None
 
 
-def _set_fingerprint(fingerprint) -> None:
+def _set_fingerprint(fingerprint) -> bool:
     """Remember the sidecar's embedding fingerprint; another one (a new model)
-    makes the cached note-line vectors useless."""
-    global _fingerprint
+    makes the cached note-line and file vectors useless (then True)."""
+    global _fingerprint, _desc_gen
     if not fingerprint:
-        return
+        return False
     with _lock:
+        changed = _fingerprint is not None and fingerprint != _fingerprint
         if fingerprint != _fingerprint:
             _note_vecs.clear()
             _fingerprint = fingerprint
+    if changed:
+        with _desc_lock:
+            _desc_gen += 1
+            _desc_cache.clear()
+    return changed
 
 
 def _disk_enabled() -> bool:
@@ -724,24 +733,61 @@ def _warm() -> bool:
     return True
 
 
+def _recent_file_descriptions() -> list:
+    """Every file description the recall checks may compare with
+    (recall_judge, cross_files), newest first."""
+    import attachments
+    import cross_files
+    import memory as store
+    import recall_judge
+    from datetime import datetime, timedelta
+    days = max(cross_files.DAYS, recall_judge.IN_CHAT_DAYS)
+    since = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
+    rows = store.attachments_where(
+        "conversation_id IS NOT NULL AND message_id IS NOT NULL AND created_at >= ?",
+        (since,),
+    )[-DESC_KEEP:]
+    return [attachments.describe(r).strip() for r in reversed(rows)]
+
+
 def _warm_recent_file_descriptions() -> None:
-    """Best-effort startup warming of recent attachment descriptions so live
-    cross-chat recall is already cached before the user's first message."""
+    """Best-effort startup warming, so that the file descriptions are ready
+    before the user's first message."""
     try:
-        import attachments
-        import cross_files
-        import memory as store
-        from datetime import datetime, timedelta
-        since = (datetime.now() - timedelta(days=cross_files.DAYS)).strftime("%Y-%m-%d")
-        rows = store.attachments_where(
-            "conversation_id IS NOT NULL AND message_id IS NOT NULL AND created_at >= ?",
-            (since,),
-        )[-cross_files.MAX_FILES:]
-        descs = [attachments.describe(r) for r in rows]
+        descs = _recent_file_descriptions()
         if descs:
             warm_descriptions(descs)
     except Exception:
         pass
+
+
+def _forget_unused(delay) -> None:
+    global _forgetting, _forget_again
+    time.sleep(delay)
+    _forgetting = False                # a deletion from here on gets its own pass
+    try:
+        keep = _recent_file_descriptions()
+        known = set(keep)
+        with _desc_lock:
+            _desc_pending[:] = [d for d in _desc_pending if d in known]
+            _forget_again = _desc_warming      # the request in progress may still save one
+        file_vectors.keep_only(_file_vectors_path(), keep)
+    except Exception as exc:
+        print("[Amadeus] Saved file vectors not cleaned:", type(exc).__name__)
+
+
+def forget_deleted_files(delay=None) -> None:
+    """Drop the saved vectors of deleted, renamed and old files, in the
+    background (needs no sidecar): at start-up and after files are deleted."""
+    global _forgetting
+    if not _started or not _disk_enabled() or _forgetting:
+        return
+    _forgetting = True
+    try:
+        threading.Thread(target=_forget_unused, args=(FORGET_DELAY_S if delay is None else delay,),
+                         daemon=True, name="file-vector-forget").start()
+    except RuntimeError:
+        _forgetting = False
 
 
 def start() -> None:
@@ -752,6 +798,7 @@ def start() -> None:
     _started = True
 
     threading.Thread(target=_warm_loop, daemon=True, name="meaning-warm").start()
+    forget_deleted_files(FORGET_AT_START_S)
 
 
 def _warm_loop(sleep=time.sleep) -> None:
@@ -776,7 +823,8 @@ def use_embedder(fn) -> None:
 
 
 def reset() -> None:
-    global _embed_fn, _started, _ready, _self_ready, _desc_gen, _fetch_failed_at
+    global _embed_fn, _started, _ready, _self_ready, _desc_gen, _fetch_failed_at, _live_at
+    _live_at = None
     _embed_fn, _started, _ready, _self_ready, _fetch_failed_at = None, False, False, False, None
     _examples.clear()
     _recent_vecs.clear()
@@ -823,6 +871,7 @@ def prime_queries(texts, timeout, *, turn=None, stage="latest"):
     ok = False
     try:
         if missing:
+            _live_search()
             wait = min(TIMEOUT, timeout)
             if turn is not None and _embed_fn is None:
                 try:
@@ -853,6 +902,7 @@ def _vec(text: str):
         v = _recent_vecs.get(text)
     if v is not None:
         return v
+    _live_search()
     vecs = _embed([text], TIMEOUT)
     if not vecs:
         return None
@@ -861,7 +911,7 @@ def _vec(text: str):
 
 
 def _dot(a, b) -> float:
-    return float(sum(x * y for x, y in zip(a, b)))
+    return float(sum(map(mul, a, b)))
 
 
 def _batch_cosines(vectors, count):
@@ -1215,13 +1265,25 @@ _desc_lock = threading.Lock()
 _desc_pending = []             # deduplicated FIFO of descriptions queued for background warming
 _desc_warming = False
 _desc_gen = 0
-DESC_KEEP = 400                # file descriptions remembered (they never change)
+_forgetting = False             # a clean-up of the saved vectors is waiting
+_forget_again = False          # ... and once more when the queue is empty
+_live_at = None                # monotonic time of the last search a message waited for
+DESC_KEEP = 4000               # file descriptions remembered (4 KB each); more than any one check compares
 BATCH_TIMEOUT = 4.0            # synchronous batch cap (tests / explicit blocking calls)
-DESC_WARM_CHUNK = 8            # small background chunk so CPU yields quickly to /context
+# One description per request: a message's own search waits for the request in
+# progress, and 4 at once (2-3 s) made 211 of 268 searches time out (measured
+# 2026-12-23, 1000 files). One takes about 0.6 s.
+DESC_WARM_CHUNK = 1
+DESC_WARM_GAP_S = 0.1          # pause after each request, for the other background users
+DESC_WARM_HOLD_S = 4.0         # no new request this long after a message's search (its next ones follow)
 DESC_WARM_TIMEOUT = 15.0       # generous per-chunk timeout (never abandon live sidecar work)
 DESC_WARM_RETRY_S = 2.0        # pause between retries when sidecar embedder is busy
-DESC_WARM_MAX_RETRIES = 12     # bounded retry cap per chunk when embedder stays busy
-DESC_WARM_MAX_PENDING = 400    # cap queued warming items
+DESC_WARM_BUSY_MAX_S = 1800.0  # busy this long without a gap -> give up until the next message
+DESC_WARM_MAX_RETRIES = 3      # a failing chunk is skipped after this many tries
+DESC_WARM_MAX_SKIPPED = 3      # this many skipped in a row -> give up until the next message
+DESC_WARM_MAX_PENDING = 4000   # cap queued warming items
+FORGET_DELAY_S = 3.0           # deletions close together share one clean-up
+FORGET_AT_START_S = 15.0       # after the app itself has started
 DESC_NONBLOCKING = True        # live HTTP replies never block on uncached descriptions
 
 
@@ -1229,17 +1291,85 @@ def _store_descs(pairs, gen: int) -> None:
     with _desc_lock:
         if gen != _desc_gen:
             return
-        _desc_cache.update(pairs)
+        for text, vector in pairs:
+            _desc_cache[text] = vector if isinstance(vector, array) else array("f", vector)
         while len(_desc_cache) > DESC_KEEP:
             _desc_cache.pop(next(iter(_desc_cache)))
 
 
+def _file_vectors_path() -> str:
+    return os.path.join(os.path.dirname(_disk_cache_path()), file_vectors.FILE_NAME)
+
+
+def _keep_descs(texts, got, gen, *, waiting=False) -> bool:
+    """Remember freshly made vectors, in memory and on disk (`waiting`: a
+    reply waits, so the disk write goes to the background). `got` is what
+    _embed(with_fingerprint=True) returned."""
+    fingerprint = None
+    if isinstance(got, tuple) and len(got) == 2:
+        fingerprint, got = got
+    if not isinstance(got, list) or len(got) != len(texts):
+        return False
+    if fingerprint and _embed_fn is None:
+        if _set_fingerprint(fingerprint):
+            with _desc_lock:
+                gen = _desc_gen        # another embedder: the old vectors just went
+        if _disk_enabled():
+            args = (_file_vectors_path(), fingerprint, list(zip(texts, got)))
+            if waiting:
+                threading.Thread(target=file_vectors.save, args=args, daemon=True,
+                                 name="file-vector-save").start()
+            else:
+                file_vectors.save(*args)
+    _store_descs(zip(texts, got), gen)
+    return True
+
+
+def _take_saved(tried: set) -> None:
+    """Move the queued descriptions that are saved on disk into memory."""
+    with _desc_lock:
+        gen = _desc_gen                # before the fingerprint: a change in between drops the result
+    fingerprint = _fingerprint
+    if not fingerprint or not _disk_enabled():
+        return
+    with _desc_lock:
+        ask = [d for d in _desc_pending if d not in _desc_cache and (fingerprint, d) not in tried]
+    if ask:
+        tried.update((fingerprint, d) for d in ask)
+        found = file_vectors.load(_file_vectors_path(), fingerprint, ask)
+        # Newest first in the queue: stored last, so the newest are dropped last.
+        _store_descs([(d, found[d]) for d in reversed(ask) if d in found], gen)
+
+
+def _live_search() -> None:
+    """A message's search starts: the background preparation holds back."""
+    global _live_at
+    _live_at = time.monotonic()
+
+
+def _wait_for_live() -> None:
+    while (at := _live_at) is not None:
+        left = at + DESC_WARM_HOLD_S - time.monotonic()
+        if left <= 0:
+            return
+        time.sleep(min(left, 0.5))
+
+
 def _desc_warm_worker() -> None:
-    global _desc_warming
-    busy_retries = 0
+    """Prepare the queue in small requests. A busy sidecar (it is learning, or
+    a reply needs it) is waited for; a chunk that keeps failing is skipped; a
+    sidecar that stopped answering ends the run. Whatever is dropped is queued
+    again by the next message that needs it."""
+    global _desc_warming, _forget_again
+    busy_since = None
+    failures = skipped = 0
+    tried = set()
     exited_cleanly = False
     try:
         while True:
+            _take_saved(tried)
+            _wait_for_live()
+            _take_saved(tried)         # what was queued meanwhile
             with _desc_lock:
                 gen = _desc_gen
                 chunk = []
@@ -1250,46 +1380,55 @@ def _desc_warm_worker() -> None:
                 if not chunk:
                     _desc_warming = False
                     exited_cleanly = True
-                    return
-            got = _embed(chunk, DESC_WARM_TIMEOUT, background=True)
-            if got is EMBED_BUSY:
-                busy_retries += 1
-                if busy_retries <= DESC_WARM_MAX_RETRIES:
-                    with _desc_lock:
-                        if gen == _desc_gen:
-                            existing = set(_desc_pending)
-                            requeue = [c for c in chunk if c not in _desc_cache and c not in existing]
-                            _desc_pending[:0] = requeue
-                    time.sleep(DESC_WARM_RETRY_S)
-                    continue
-                busy_retries = 0
+                    again, _forget_again = _forget_again, False
+            if not chunk:
+                if again:
+                    forget_deleted_files()
+                return
+            got = _embed(chunk, DESC_WARM_TIMEOUT, with_fingerprint=True, background=True)
+            if got is not EMBED_BUSY and _keep_descs(chunk, got, gen):
+                busy_since, failures, skipped = None, 0, 0
+                time.sleep(DESC_WARM_GAP_S)
                 continue
-            busy_retries = 0
-            if isinstance(got, list) and len(got) == len(chunk):
-                _store_descs(zip(chunk, got), gen)
+            if got is EMBED_BUSY:
+                busy_since = busy_since or time.monotonic()
+                stop = time.monotonic() - busy_since > DESC_WARM_BUSY_MAX_S
+                again = True
+            else:
+                busy_since = None
+                failures += 1
+                again = failures < DESC_WARM_MAX_RETRIES
+                if not again:
+                    failures, skipped = 0, skipped + 1
+                stop = skipped >= DESC_WARM_MAX_SKIPPED
+            with _desc_lock:
+                if gen == _desc_gen:
+                    if stop:
+                        _desc_pending.clear()
+                    elif again:
+                        waiting = set(_desc_pending)
+                        _desc_pending[:0] = [c for c in chunk if c not in _desc_cache and c not in waiting]
+            if not stop:
+                time.sleep(DESC_WARM_RETRY_S)
     finally:
         if not exited_cleanly:
             with _desc_lock:
                 _desc_warming = False
 
 
-def warm_descriptions(descriptions) -> bool:
+def warm_descriptions(descriptions, *, first=False) -> bool:
     """Queue uncached file descriptions for background warming via sidecar
-    background admission. Returns True when a background worker is running."""
+    background admission (`first`: before the ones already waiting). Returns
+    True when a background worker is running."""
     global _desc_warming
     if not ENABLED:
         return False
-    cleaned = [((d or "").strip()) for d in (descriptions or ())]
+    cleaned = list(dict.fromkeys((d or "").strip() for d in (descriptions or ())))
     start_worker = False
     with _desc_lock:
-        pending_set = set(_desc_pending)
-        for d in cleaned:
-            if not d or d in _desc_cache or d in pending_set:
-                continue
-            if len(_desc_pending) >= DESC_WARM_MAX_PENDING:
-                break
-            _desc_pending.append(d)
-            pending_set.add(d)
+        new = [d for d in cleaned if d and d not in _desc_cache]
+        order = new + _desc_pending if first else _desc_pending + new
+        _desc_pending[:] = list(dict.fromkeys(order))[:DESC_WARM_MAX_PENDING]
         if _desc_pending and not _desc_warming:
             _desc_warming = True
             start_worker = True
@@ -1305,18 +1444,47 @@ def warm_descriptions(descriptions) -> bool:
     return running
 
 
+def warm_new_description(description) -> None:
+    """A file just got its description: prepare it before the next message
+    needs it. Before the examples are ready the start-up pass covers it."""
+    if available() and _embed_fn is None:
+        warm_descriptions([description], first=True)
+
+
+def missing_descriptions(descriptions) -> list:
+    """The descriptions that are not prepared yet ([] while the embedder is off)."""
+    if not available():
+        return []
+    with _desc_lock:
+        return [d for d in dict.fromkeys((d or "").strip() for d in descriptions)
+                if d and d not in _desc_cache]
+
+
+def prepare_now(descriptions, timeout) -> bool:
+    """Prepare a few descriptions while a reply waits, `timeout` s at most."""
+    texts = [d for d in ((d or "").strip() for d in descriptions) if d]
+    if not texts or timeout <= 0 or not available():
+        return False
+    _live_search()
+    with _desc_lock:
+        gen = _desc_gen
+    got = _embed(texts, min(TIMEOUT, timeout), with_fingerprint=True)
+    return got is not EMBED_BUSY and _keep_descs(texts, got, gen, waiting=True)
+
+
 def _use_nonblocking(block) -> bool:
     if block is not None:
         return not block
     return bool(DESC_NONBLOCKING and _embed_fn is None)
 
 
-def fits(text: str, descriptions, *, block=None, cached_only=False):
+def fits(text: str, descriptions, *, block=None, cached_only=False, partial=False):
     """[how close the message is to each description (0..1)], or None.
     On live HTTP calls (block=False), never stalls a reply on uncached file
     descriptions: queues background chunked warming and returns None until
     every non-empty candidate description is cached (avoiding partial-set
-    margin inflation)."""
+    margin inflation). With `partial` the uncached ones come back as None in
+    the list instead - only for a caller that compares no margins."""
     if cached_only and not available():
         return None
     v = cached_vector(text) if cached_only else _vec(text)
@@ -1326,20 +1494,26 @@ def fits(text: str, descriptions, *, block=None, cached_only=False):
     with _desc_lock:
         gen = _desc_gen
         snapshot = {d: _desc_cache.get(d) for d in descs if d}
-    missing = list(dict.fromkeys(d for d in descs if d and snapshot.get(d) is None))
+        if len(_desc_cache) >= DESC_KEEP:      # full: the ones in use are dropped last
+            for d, vec in snapshot.items():
+                if vec is not None:
+                    _desc_cache[d] = _desc_cache.pop(d)
+    missing = [d for d, vec in snapshot.items() if vec is None]
     if missing:
         if _use_nonblocking(block):
-            warm_descriptions(missing)
-            return None
-        for i in range(0, len(missing), 64):
-            chunk = missing[i:i + 64]
-            got = _embed(chunk, BATCH_TIMEOUT)
-            if not got or len(got) != len(chunk):
+            warm_descriptions(reversed(missing), first=True)    # newest file first
+            if not partial:
                 return None
-            _store_descs(zip(chunk, got), gen)
-            for item, vec in zip(chunk, got):
-                snapshot[item] = vec
-    return [(_dot(v, vec) if (vec := snapshot.get(d)) is not None else 0.0) for d in descs]
+        else:
+            for i in range(0, len(missing), 64):
+                chunk = missing[i:i + 64]
+                got = _embed(chunk, BATCH_TIMEOUT)
+                if not got or len(got) != len(chunk):
+                    return None
+                _store_descs(zip(chunk, got), gen)
+                for item, vec in zip(chunk, got):
+                    snapshot[item] = vec
+    return [0.0 if not d else None if snapshot[d] is None else _dot(v, snapshot[d]) for d in descs]
 
 
 def asks_to_look_again(text: str):

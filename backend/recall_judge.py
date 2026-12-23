@@ -38,6 +38,9 @@ ENABLED = True              # False = the embedder alone (today's recall)
 SHORTLIST_K = 4
 SHORTLIST_MIN = 0.30        # embedder fit to enter the shortlist (message alone or with the messages before)
 IN_CHAT_DAYS = 30           # files of this chat considered (the embedder alone: 48 h)
+IN_CHAT_MAX = 2000          # the newest of them, at most (keep below meaning.DESC_KEEP)
+PREPARE_NOW_MAX = 2         # file descriptions still missing: this few are prepared while the reply waits,
+PREPARE_MIN_S = 0.7         # one by one after the searches, while this much time is left (one takes about 0.6 s)
 PICK_P = 0.60               # judge probability to accept a file
 LOOK_P = 0.60               # "look at it again now" -> the real file
 VERIFY_P = 0.50             # a word-rule match is kept when the judge does not say "none" this strongly
@@ -71,6 +74,7 @@ Q_LOOK = ("Does the user's newest message ask Amadeus to look at, read, watch or
 Q_FOLLOW = "Is the user's newest message still about this earlier shared file? {f}"
 Q_HINT = ("Would it feel natural for Amadeus to be reminded of this earlier shared file because of what the "
           "user is talking about right now? {f}")
+NOT_READY = "descriptions not ready"     # the log's reason
 NONE_ONE = "not about this file"
 NONE_MANY = "The newest message is not about any of these files"
 KINDS = ("picture", "document", "video")
@@ -163,20 +167,45 @@ def _search_scores(query, descs, budget, stage):
         return None
     if not meaning.prime_queries([query], left, turn=budget.turn, stage=stage):
         return None
-    # Never retry an evicted vector or synchronously encode file descriptions.
-    return meaning.fits(query, descs, block=False, cached_only=True)
+    # Never retry an evicted vector or wait for file descriptions here: the
+    # ones not ready are queued and come back as None.
+    return meaning.fits(query, descs, block=False, cached_only=True, partial=True)
+
+
+def _prepare_missing(descs, searches, budget) -> None:
+    """With the time the searches left over, prepare one or two file
+    descriptions still missing (newest first) and fill in their scores.
+    `searches` = [(query, its scores)]; the scores are changed in place.
+    budget.unready = how many could not be compared."""
+    def unready():
+        return list(dict.fromkeys(d for i, d in enumerate(descs) if any(s[i] is None for _, s in searches)))
+    missing = unready()
+    if budget and 0 < len(missing) <= PREPARE_NOW_MAX:
+        for desc in reversed(missing):
+            left = budget.prep_left()
+            if meaning.missing_descriptions([desc]) and (
+                    left < PREPARE_MIN_S or not meaning.prepare_now([desc], left)):
+                break
+            for query, scores in searches:
+                got = meaning.fits(query, [desc], block=False, cached_only=True, partial=True)
+                if got and got[0] is not None:
+                    scores[:] = [got[0] if d == desc else s for d, s in zip(descs, scores)]
+        missing = unready()
+    if budget:
+        budget.unready = len(missing)
 
 
 def shortlist(turn, conv, newest_id, now, budget=None) -> list | None:
     """[(row, fit)]: the files of this chat (IN_CHAT_DAYS) and of other chats
-    (cross_files, while cross-chat search is on) the message fits best."""
+    (cross_files, while cross-chat search is on) the message fits best.
+    budget.unready = how many descriptions could not be compared yet."""
     import attachments
     import cross_files
     import cross_tab
     since = (now - timedelta(days=IN_CHAT_DAYS)).strftime("%Y-%m-%d")
     rows = list(store.attachments_where(
         "conversation_id = ? AND message_id IS NOT NULL AND message_id != ? AND created_at >= ?",
-        (int(conv), int(newest_id), since)))
+        (int(conv), int(newest_id), since)))[-IN_CHAT_MAX:]
     if cross_files.ENABLED and cross_tab.search_on():
         rows += cross_files._candidates(conv, now)
     if not rows:
@@ -187,25 +216,30 @@ def shortlist(turn, conv, newest_id, now, budget=None) -> list | None:
     a = _search_scores(query, descs, budget, "latest")
     if a is None:
         if budget:
+            # (nothing was compared, so no file description is to blame)
             recall_activity.record(newest_id, "shortlist", 0,
                                    reason="budget" if budget.prep_left() <= 0 else "embedder",
                                    prep=budget.total - budget.left())
         return None
     b = [0.0] * len(rows)
-    best, runner = sorted(a + [0.0], reverse=True)[:2]
+    searches = [(query, a)]
+    best, runner = sorted([s or 0.0 for s in a] + [0.0], reverse=True)[:2]
     if len(newest) <= CONTEXT_CHARS // 2 or best < DIRECT_FIT or best - runner < DIRECT_MARGIN:
         joined = _context_query(turn)
         if joined:
             contextual = _search_scores(joined, descs, budget, "context")
             if contextual is not None:
                 b = contextual
+                searches.append((joined, b))
             elif best < SHORTLIST_MIN:
                 if budget:
                     recall_activity.record(newest_id, "shortlist", 0,
                                            reason="budget" if budget.prep_left() < CONTEXT_MIN_S else "embedder",
-                                           prep=budget.total - budget.left())
+                                           prep=budget.total - budget.left(),
+                                           unready=sum(s is None for s in a))
                 return None  # incomplete search cannot establish a confident "none"
-    scored = sorted(((max(x, y), i) for i, (x, y) in enumerate(zip(a, b))), reverse=True)
+    _prepare_missing(descs, searches, budget)
+    scored = sorted(((max(x or 0.0, y or 0.0), i) for i, (x, y) in enumerate(zip(a, b))), reverse=True)
     return [(rows[i], s) for s, i in scored[:SHORTLIST_K] if s >= SHORTLIST_MIN]
 
 
@@ -243,7 +277,8 @@ def _other_chat_row(row) -> dict:
 # ---- the turn's judgement ----------------------------------------------------
 
 def decide(conv, newest_id, text, now=None):
-    """The judgement for this turn (asked once, then remembered), or None:
+    """The judgement for this turn (asked once, then remembered), or None
+    (also when nothing fits but some files could not be compared yet):
     {"kind": "words", "kept": {kind: rows}} | {"kind": "own"} |
     {"kind": "pick", "row", "other", "mode", "p"} | {"kind": "hint", "row"} |
     {"kind": "none"}; each with the "state" it was asked about (and the
@@ -319,6 +354,7 @@ class _Budget:
         reserve = JUDGE_RESERVE_CARD_S if dev == "card" else JUDGE_RESERVE_PROCESSOR_S
         self.reserve = min(reserve, self.total / 4)
         self.turn = 0
+        self.unready = 0               # file descriptions the shortlist could not compare
         self.spent = 0.0
         self._since = None
 
@@ -357,13 +393,16 @@ def _ask(state, questions, budget):
         probs = a["pick"]["probabilities"]
         key = max(probs, key=probs.get)
         outcome = key if probs[key] >= PICK_P else "none"
+        if outcome == "none" and budget.unready:
+            reason = NOT_READY         # the right file may be one of those
     candidate, fit = None, None
     if hasattr(budget, "short") and budget.short:
         index = int(outcome.split("_")[1]) - 1 if outcome.startswith("file_") else 0
         row, fit = budget.short[index]
         candidate = row.get("id")
     recall_activity.record(budget.turn, outcome, time.monotonic() - start, reason=reason,
-                           candidate=candidate, fit=fit, prep=budget.total - left)
+                           candidate=candidate, fit=fit, prep=budget.total - left,
+                           unready=budget.unready)
     return a
 
 
@@ -416,6 +455,8 @@ def _decide(turn, conv, newest_id, now, budget=None):
                                           "the message is about this file (") + f"recall judge p={probs[key]:.2f})")
             return {"kind": "pick", "row": row, "other": other, "mode": mode, "p": float(probs[key]),
                     "state": state}
+        if budget and budget.unready:
+            return None                # "none" of the ready files only
         top, fit = short[0]
         hint_min = cross_files.HINT_MIN if HINT_MIN is None else HINT_MIN
         if (cross_files.HINTS and int(top["conversation_id"]) != conv and fit >= hint_min
@@ -431,6 +472,10 @@ def _decide(turn, conv, newest_id, now, budget=None):
                 row = _other_chat_row(top)
                 attachments._log_recall(row, f"memory hint from another chat (recall judge p={h['hint']['noul']:.2f})")
                 return {"kind": "hint", "row": row, "state": state}
+    elif budget and budget.unready:
+        recall_activity.record(newest_id, "shortlist", 0, reason=NOT_READY,
+                               prep=budget.total - budget.left(), unready=budget.unready)
+        return None
     return {"kind": "none", "state": state}
 
 

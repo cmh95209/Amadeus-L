@@ -2690,6 +2690,11 @@ def save_caption(attachment_id, caption: str) -> None:
         conn.commit()
     finally:
         conn.close()
+    try:                               # ready for the next message's file recall
+        for row in store.attachments_where("id = ?", (int(attachment_id),)):
+            meaning.warm_new_description(describe(row))
+    except Exception as exc:
+        print("[Amadeus] File description not prepared:", type(exc).__name__)
 
 
 SUMMARY_PROMPT = ("Summarize this document in ONE short English sentence (at most 25 words) "

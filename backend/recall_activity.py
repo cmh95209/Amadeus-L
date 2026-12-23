@@ -9,7 +9,7 @@ _recent = deque(maxlen=HISTORY)
 _checks = _passed = 0
 
 
-def record(turn, outcome, elapsed, *, reason="", candidate=None, fit=None, prep=0):
+def record(turn, outcome, elapsed, *, reason="", candidate=None, fit=None, prep=0, unready=0):
     global _checks, _passed
     item = {"turn": int(turn or 0), "outcome": outcome, "reason": reason,
             "ms": round(elapsed * 1000), "prep": round(prep * 1000), "at": time.time()}
@@ -17,6 +17,8 @@ def record(turn, outcome, elapsed, *, reason="", candidate=None, fit=None, prep=
         item["candidate"] = int(candidate)
     if fit is not None:
         item["fit"] = round(fit, 3)
+    if unready:
+        item["unready"] = int(unready)
     with _lock:
         _checks += 1
         _passed += int(not reason)

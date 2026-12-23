@@ -8627,12 +8627,12 @@ def _translate_in_time(jps: str, context_lines) -> str:
         return ""
 
 
-def _translate_with_fallback(jps: str, context_lines) -> str:
+def _translate_with_fallback(jps: str, context_lines, **options) -> str:
     """The display line from the translation model. When that is a helper and
-    it fails, the main model writes it."""
+    it fails, the main model writes it. `options` go to _translate_reply_en."""
     helper = helper_llm.effective_mode() != "same"
     try:
-        return _translate_reply_en(_translation_llm(), jps, context_lines)
+        return _translate_reply_en(_translation_llm(), jps, context_lines, **options)
     except (reply_jobs.Cancelled, reply_jobs.Deadline, chatgpt_llm.ChatGPTError):
         raise
     except Exception as exc:
@@ -8642,7 +8642,8 @@ def _translate_with_fallback(jps: str, context_lines) -> str:
         print("[Amadeus] Helper translation failed, using the main model:", type(exc).__name__)
         reply_jobs.remaining()
         return _translate_reply_en(
-            get_llm(API_KEY, LLM_Model, reasoning=_reasoning_level("translations")), jps, context_lines)
+            get_llm(API_KEY, LLM_Model, reasoning=_reasoning_level("translations")), jps, context_lines,
+            **options)
 
 
 def _translate_retry_wait(exc) -> float:

@@ -1445,6 +1445,24 @@ class TranslationThoughtsTests(_Saved):
         self.assertEqual(got["translation_thoughts"]["text"], "second try")
         self.assertFalse(thoughts.active())
 
+    def test_translate_again_keeps_the_main_models_reasoning_when_the_helper_fails(self):
+        her = self.her_row("こんにちは", "こんにちは")
+
+        def translate(client, _jps, _ctx):
+            if client == "helper":
+                raise RuntimeError("down")
+            _translated("the main model's try")
+            return "Hello"
+        with patch.object(chat.helper_llm, "effective_mode", return_value="provider_model"), \
+             patch.object(chat, "_translation_llm", return_value="helper"), \
+             patch.object(chat, "get_llm", return_value="main"), \
+             patch.object(chat, "_translate_reply_en", side_effect=translate), \
+             patch.object(store, "build_prompt_messages", return_value=[]), \
+             patch("builtins.print"):
+            self.assertEqual(chat.retranslate_message(her), "Hello")
+        self.assertEqual(self.saved(her), (None, "the main model's try"))
+        self.assertFalse(thoughts.active())
+
 
 if __name__ == "__main__":
     unittest.main()

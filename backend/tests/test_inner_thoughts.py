@@ -207,6 +207,23 @@ class ReplyTests(_Home):
         self.assertEqual(len(self.server.bodies["thought"]), 1)
         self.assertEqual(len(self.server.bodies["translation"]), 2)
 
+    def test_a_failing_helper_leaves_her_thought_to_the_main_model(self):
+        asked = []
+
+        def translate(client, jps, _lines, **options):
+            asked.append((client, options))
+            if client == "helper":
+                raise RuntimeError("down")
+            return EN[jps]
+        with patch.object(chat.helper_llm, "effective_mode", return_value="provider_model"), \
+             patch.object(chat, "_translation_llm", return_value="helper"), \
+             patch.object(chat, "get_llm", return_value="main"), \
+             patch.object(chat, "_translate_reply_en", side_effect=translate), \
+             patch("builtins.print"):
+            self.assertEqual(inner._display(chat, THOUGHT), EN[THOUGHT])
+        # Her words stay out of the log on both tries.
+        self.assertEqual(asked, [("helper", {"log_text": False}), ("main", {"log_text": False})])
+
     def test_japanese_readers_need_no_translation(self):
         display_lang.set("ja")
         turn = self.send()

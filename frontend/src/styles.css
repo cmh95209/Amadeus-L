@@ -1051,6 +1051,155 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   font-size: 12px;
 }
 
+/* Her passing thought under her reply (Settings -> Show her thoughts). */
+.inner-thought {
+  margin-top: 6px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid rgba(176, 150, 200, 0.4);
+  color: #b3a9c4;
+  font-size: 13px;
+  line-height: 1.5;
+  animation: sources-in 0.16s ease-out;
+}
+
+.inner-thought p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.inner-thought-text {
+  font-style: italic;
+}
+
+.inner-thought-japanese {
+  display: block;
+  opacity: 0.75;
+  font-size: 12px;
+  font-style: normal;
+}
+
+.inner-thought-answer {
+  margin-top: 4px !important;
+  color: #c9d0da;
+}
+
+.inner-thought.locked {
+  border-left-style: dashed;
+  color: #8b95a3;
+  font-size: 12px;
+}
+
+.inner-thought-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.inner-thought-lock {
+  flex: none;
+  opacity: 0.8;
+}
+
+.inner-thought-ask {
+  padding: 3px 10px;
+  border: 1px solid rgba(176, 150, 200, 0.35);
+  border-radius: 999px;
+  background: transparent;
+  color: #c4b8d8;
+  font-size: 12px;
+}
+
+.inner-thought-ask:hover {
+  background: rgba(140, 115, 175, 0.18);
+}
+
+.inner-thought-ask:focus-visible {
+  outline: 2px solid #6483ac;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inner-thought { animation: none; }
+}
+
+/* The model's reasoning, under the reply (Settings -> Show model reasoning): a quieter
+   chip than the sources one, opening a panel of plain text. */
+.thoughts {
+  margin-top: 6px;
+}
+
+.thoughts-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  background: transparent;
+  color: #8b95a3;
+  font-size: 12px;
+  font-style: italic;
+  line-height: 1.4;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.thoughts-chip:hover,
+.thoughts.open .thoughts-chip {
+  border-color: rgba(150, 140, 197, 0.35);
+  background: rgba(110, 100, 160, 0.1);
+  color: #d8dee7;
+}
+
+.thoughts-chip:focus-visible {
+  outline: 2px solid #6483ac;
+  outline-offset: 2px;
+}
+
+.thoughts-chevron {
+  font-size: 10px;
+  font-style: normal;
+  opacity: 0.7;
+}
+
+.thoughts-panel {
+  /* Shown whole (MH 2026-12-17): no inner scroll box. */
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-left: 2px solid rgba(150, 140, 197, 0.3);
+  border-radius: 0 8px 8px 0;
+  background: rgba(255, 255, 255, 0.02);
+  color: #a8b1be;
+  font-size: 12.5px;
+  line-height: 1.55;
+  animation: sources-in 0.16s ease-out;
+}
+
+.thoughts-panel p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.thoughts-heading {
+  margin-top: 4px !important;
+  color: #c9d0da;
+  font-weight: 600;
+}
+
+.thoughts-quiet {
+  margin: 6px 2px 0;
+  color: #7c8796;
+  font-size: 11.5px;
+  font-style: italic;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thoughts-panel { animation: none; }
+  .thoughts-chip { transition: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .sources-panel, .web-status { animation: none; }
   .web-status-spinner { animation: none; }

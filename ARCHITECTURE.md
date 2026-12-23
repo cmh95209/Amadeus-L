@@ -291,7 +291,7 @@ memory data in an issue, log paste or test fixture.
 | `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
 | `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `token_ratios.json` beside the active memory database (normally `data/`) |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
-| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels, background usage limits and bounded cloud triage. Sign-in reserves reply space locally because the provider excludes output limits |
+| `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels (with OpenAI's reasoning summary for Show model reasoning; her forced reply forms are asked as structured output so she can think, turned back into the same form call), background usage limits and bounded cloud triage. Sign-in reserves reply space locally because the provider excludes output limits |
 | `origin_guard.py` | browser origin, host and route checks |
 | `prompt_reuse.py` | optional NInfer reuse of earlier requests by preserving prior notes (disabled) |
 | `providers.py` | the provider list in Settings, per-provider keys and connection tests using each provider's reply format |
@@ -301,8 +301,10 @@ memory data in an issue, log paste or test fixture.
 | `connection_memory.py` | remembers the main model and prompt cap per connection (and the last custom address), so switching back to a provider restores its setup |
 | `helper_budget.py` | resolves input room on the receiving model and fits helper requests, including tool and reply costs |
 | `helper_llm.py` | optional Helper Model routing for background & routine jobs (`same` / `provider_model` / `builtin` / `custom_server`), chosen per connection; the main model stands in for a provider helper its server does not have |
-| `gemini_cache.py` | explicit context caching and native `:generateContent` video/Flex transport for Google Vertex AI and Gemini API (`cachedContents`, `fileData`/`inlineData`, TTL refresh, fallback) |
+| `gemini_cache.py` | explicit context caching and native `:generateContent` video/Flex transport for Google Vertex AI and Gemini API (`cachedContents`, `fileData`/`inlineData`, TTL refresh, fallback); also her reply, greeting, hold-on line and touch / attachment reactions over native `:generateContent` by default, with Google's thought summary whenever the call thinks and a fallback to the OpenAI-style route (`try_generate_native_reply`) |
 | `cloud_retry.py` | waits and retries when a cloud provider answers busy (429/503) |
+| `thoughts.py` | "Model reasoning": the per-message collector of the model's reasoning text / thinking tokens for every message she writes (reply, greeting, touch and attachment reactions, hold-on line) and, kept apart, for its translation (rolled back for thrown-away attempts); saved whenever the model thought (Reasoning setting) with the row (`messages.thoughts`, `messages.translation_thoughts`) with one privacy-safe log line; which calls are her messages (`reply_call`, routes her Google reply and greeting natively); the "Show model reasoning" switch (`show_thoughts.json`, off by default) only shows or hides - never sent back to a model |
+| `inner_thoughts.py` | "Show her thoughts" (`inner_thoughts.json`, on by default): after her reply is final, one extra call writes what goes through her mind as she says it (`messages.inner_thought`), beside the translation; the reply call never sees it. She marks it SHARE or PRIVATE; a private one never leaves the backend (`for_ui`) until she says YES to "Ask to see it" (`POST /messages/<id>/ask_thought`). Tunables, prompts, answer reading and time limits |
 | `reply_errors.py` | plain error messages when a reply cannot be completed |
 | `builtin_llm.py` | talking to the built-in model (mode, file choice, fixed alias) |
 | `builtin_server.py` | starting/stopping the built-in llama-server on :8091 |
@@ -398,6 +400,8 @@ memory data in an issue, log paste or test fixture.
 | `chatSearch.ts`, `searchHighlight.ts`, `searchCaseFold.ts`, `components/ChatSearchBar.tsx` | Telegram/WhatsApp-style chat search bar, Unicode case-folding highlight matcher, and cross-chat / meaning results |
 | `components/DeleteMessageDialog.tsx` | in-app confirmation dialog when deleting a message that has attachments (keep-in-Gallery choice) |
 | `sources.ts`, `components/SourcesBar.tsx` | the "where this came from" chips |
+| `thoughts.ts`, `components/ThoughtsBar.tsx` | "Model reasoning" (full thinking) or "Reasoning summary" (a provider's summary), and "Translation reasoning", folded under her message, or "She thought it over · N s", while Show model reasoning is on |
+| `innerThought.ts`, `components/InnerThoughtNote.tsx` | What went through her mind: a shared thought in italics under her message, a private one as a locked chip with "Ask to see it" and her answer |
 | `providers.ts`, `components/ModelPicker.tsx`, `components/HelperModelSettings.tsx` | Settings: model provider, main model, and optional background helper model |
 | `components/ChatGPTConnection.tsx`, `components/ChatGPTComposerPicker.tsx` | ChatGPT sign-in, consent, model and reasoning controls |
 | `components/InfoIcon.tsx` | shared Settings info tooltips and labels |

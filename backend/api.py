@@ -68,6 +68,8 @@ import reply_errors
 import reply_jobs
 import self_awareness
 import gemini_cache
+import inner_thoughts
+import thoughts
 import google_tier
 import connection_memory
 import helper_llm
@@ -657,7 +659,8 @@ def _emit_aside(emit, assistant_id, pack):
 
     reply_jobs.effect(register, revoke)
     emit({"phase": "aside", "assistant_id": assistant_id, "response": pack.assistant_reply_ENG,
-          "japanese": pack.assistant_reply_JPS, "speech_id": speech_id})
+          "japanese": pack.assistant_reply_JPS, "speech_id": speech_id,
+          **_thoughts_field(assistant_id)})
 
 
 def _web_stream(work, finish, with_aside: bool, job=None):
@@ -883,7 +886,8 @@ def remove_attachment(attachment_id):
             _register_speech(speech_id, pack.assistant_reply_JPS, assistant_id)
             out["reaction"] = {"response": pack.assistant_reply_ENG,
                                "japanese": pack.assistant_reply_JPS, "speech_id": speech_id,
-                               "assistant_id": assistant_id, "conversation_id": conv_id}
+                               "assistant_id": assistant_id, "conversation_id": conv_id,
+                               **_thoughts_field(assistant_id)}
     return jsonify(out)
 
 
@@ -1202,7 +1206,8 @@ def attachments_react():
     _register_speech(speech_id, pack.assistant_reply_JPS, assistant_id)
     return jsonify({"status": "ok", "response": pack.assistant_reply_ENG,
                     "japanese": pack.assistant_reply_JPS, "speech_id": speech_id,
-                    "assistant_id": assistant_id, "conversation_id": conv_id})
+                    "assistant_id": assistant_id, "conversation_id": conv_id,
+                    **_thoughts_field(assistant_id)})
 
 
 @application.route("/attachments/reactionSetting", methods=["GET"])
@@ -1270,7 +1275,26 @@ def _reply_payload(conv, user_id, assistant_id, display, spoken):
         "conversation_id": conv,
         "sources": memory.sources_for_ui(memory.load_message_sources(assistant_id)),
         **memory.load_message_read_details(assistant_id),
+        **_thoughts_field(assistant_id),
     }
+
+
+def _thoughts_field(assistant_id):
+    """What goes under her message, each part only while its switch is on (no
+    database read while it is off): "thoughts" / "translation_thoughts" = the
+    model's reasoning (thoughts.py), "inner_thought" = her own passing thought
+    (inner_thoughts.py; a private one without its text)."""
+    if assistant_id is None:
+        return {}
+    fields = {}
+    try:
+        if thoughts.is_on():
+            fields.update(memory.load_message_thoughts(assistant_id))
+        if inner_thoughts.is_on() and (inner := memory.inner_thought_for_page(assistant_id)):
+            fields["inner_thought"] = inner
+    except Exception as exc:  # noqa: BLE001 - showing thoughts never breaks a reply
+        print(f"[Flask] Thoughts not read for message {assistant_id}: {type(exc).__name__}")
+    return fields
 
 
 @application.route("/conversations/<int:conversation_id>/reply-status", methods=["GET"])
@@ -1467,7 +1491,8 @@ def _voice_first_events(turn, content, started):
     yield {"phase": "voice", "speech_id": speech_id, "user_id": turn.user_id,
              "assistant_id": turn.assistant_id, "conversation_id": turn.conv_id,
              "japanese": turn.pack.assistant_reply_JPS,
-             **memory.load_message_read_details(turn.assistant_id)}
+             **memory.load_message_read_details(turn.assistant_id),
+             **_thoughts_field(turn.assistant_id)}
     # In early-voice mode on a processor, translation waits until speech finishes.
     # A rate limit can also put translation into its own background retry.
     pending = getattr(turn, "en_pending", None)
@@ -1492,7 +1517,9 @@ def _voice_first_events(turn, content, started):
              # True: no display line - "response" is her Japanese line (old
              # clients show it); the page shows "Translate again" instead.
              "translation_failed": failed, "incomplete": incomplete,
-             **({"message": error} if error else {})}
+             **({"message": error} if error else {}),
+             # Now with the display line's own thoughts (chat._backfill_english).
+             **_thoughts_field(turn.assistant_id)}
 
 @application.route("/speech/<speech_id>", methods=["GET"])
 def speech(speech_id):
@@ -1824,7 +1851,7 @@ def _touch_result(conversation_id, burst, mode, *, on_accepted=None, on_status=N
         )
         if owns_speech:
             reply = {**reply, "speech_id": _mint_speech_id_text(reply["japanese"], reply["response_id"])}
-        return {"status": "ok", **reply}, 200
+        return {"status": "ok", **reply, **_thoughts_field(reply.get("response_id"))}, 200
     except touch_menu.LockedMenuItem as exc:
         trace("failed", error_type=type(exc).__name__)
         return {"message": str(exc)}, 400
@@ -2122,6 +2149,56 @@ def set_reasoning():
     return get_reasoning()
 
 
+@application.route("/show_thoughts", methods=["GET"])
+def get_show_thoughts():
+    """Settings -> Show model reasoning (thoughts.py): {"on": bool}."""
+    response = jsonify({"on": thoughts.is_on()})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@application.route("/show_thoughts", methods=["POST"])
+def set_show_thoughts():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("on"), bool):
+        return jsonify({"message": "Expected {\"on\": true|false}"}), 400
+    return jsonify(thoughts.save(data["on"]))
+
+
+@application.route("/inner_thoughts", methods=["GET"])
+def get_inner_thoughts():
+    """Settings -> Show her thoughts (inner_thoughts.py): {"on": bool}."""
+    response = jsonify({"on": inner_thoughts.is_on()})
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@application.route("/inner_thoughts", methods=["POST"])
+def set_inner_thoughts():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("on"), bool):
+        return jsonify({"message": "Expected {\"on\": true|false}"}), 400
+    return jsonify(inner_thoughts.save(data["on"]))
+
+
+@application.route("/messages/<int:message_id>/ask_thought", methods=["POST"])
+def ask_thought(message_id):
+    """Ask her to show a thought she kept private. Both of her answers are a
+    normal 200; an error means she was not asked and it stays locked."""
+    if not has_api_key():
+        return jsonify({"message": "No API key. Add one in Settings."}), 400
+    try:
+        shown = inner_thoughts.ask(message_id)
+    except inner_thoughts.AskError as exc:
+        return jsonify({"message": str(exc)}), exc.status
+    except Exception as exc:
+        # Fixed words: a provider's own error text can quote the request, and
+        # the request holds the private thought.
+        print("[Flask] Asking for her thought failed:", type(exc).__name__)
+        return jsonify({"message": "She could not be asked. Please try again."}), 502
+    return jsonify({"assistant_id": message_id, "inner_thought": shown})
+
+
 # The old Deep thinking switch (replaced 2026-10-20) - kept one release for
 # older pages: "on" = her replies above Off for the active brain.
 @application.route("/getDeepThinking", methods=["GET"])
@@ -2214,6 +2291,7 @@ def edit_message(message_id):
                 if japanese is not None:
                     _unlink_voice(message_id)
                     result["japanese"] = japanese
+                    memory.set_inner_thought(message_id, None)   # it belonged to the old line
             future.set_result((result, status))
         return jsonify(result), status
     except BaseException as exc:
@@ -2284,7 +2362,8 @@ def translate_message(message_id):
     except Exception as exc:
         print("[Flask] Translate again failed:", repr(exc))
         return _llm_error_response(exc)
-    return jsonify({"assistant_id": message_id, "response": english})
+    return jsonify({"assistant_id": message_id, "response": english,
+                    **_thoughts_field(message_id)})
 
 
 @application.route("/regenerate", methods=["POST"])
@@ -3754,6 +3833,7 @@ def _serve_wake_up(conv, device):
             "conversation_id": conv_id,
             "ceremony": memory.CEREMONY_DONE,
             "kind": kind,
+            **_thoughts_field(assistant_id),
         })
     finally:
         _wake_gate.release()
@@ -3880,6 +3960,7 @@ def greet():
         "assistant_id": assistant_id,
         "conversation_id": conv_id,
         "ceremony": memory.CEREMONY_DONE,
+        **_thoughts_field(assistant_id),
     })
 
 
@@ -3954,6 +4035,7 @@ def greet_conversation(conversation_id):
         "speech_id": speech_id,
         "assistant_id": assistant_id,
         "conversation_id": conv_id,
+        **_thoughts_field(assistant_id),
     })
 
 
@@ -3996,6 +4078,7 @@ def poke_conversation(conversation_id):
         "speech_id": speech_id,
         "assistant_id": assistant_id,
         "conversation_id": conv_id,
+        **_thoughts_field(assistant_id),
     })
 
 
@@ -4049,4 +4132,5 @@ def regenerate_greeting_route(message_id):
         "speech_id": speech_id,
         "assistant_id": assistant_id,
         "conversation_id": conv_id,
+        **_thoughts_field(assistant_id),
     })

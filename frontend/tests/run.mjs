@@ -26,6 +26,8 @@ try {
     "voiceFirst.test.ts",
     "replyRecovery.test.ts",
     "sources.test.ts",
+    "thoughts.test.ts",
+    "innerThought.test.ts",
     "linkText.test.ts",
     "webStream.test.ts",
     "attachments.test.ts",

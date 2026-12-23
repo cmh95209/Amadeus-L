@@ -84,7 +84,7 @@ class MeaningNonBlockingWarmTests(unittest.TestCase):
                 time.sleep(0.02)
             self.assertAlmostEqual(meaning.fit("check cat", "orange cat photo", block=False), 0.5)
 
-        # Unified cap stays at DESC_KEEP (400), never shrunk to 200 by fit()
+        # Unified cap stays at DESC_KEEP, never shrunk to 200 by fit()
         meaning._store_descs([(f"k{i}", [1.0, 0.0]) for i in range(250)], meaning._desc_gen)
         with patch.object(meaning, "_vec", return_value=[1.0, 0.0]), \
              patch.object(meaning, "_embed", return_value=[[1.0, 0.0]]):

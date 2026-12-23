@@ -3,6 +3,8 @@ import { codedMessage } from "./i18n";
 import { currentDevice } from "./clientContext";
 import type { ClientDevice } from "./clientContext";
 import { normalizeSources } from "./sources";
+import { normalizeThoughts, type Thoughts } from "./thoughts";
+import { normalizeInnerThought, type InnerThought } from "./innerThought";
 import type { SourceEntry } from "./sources";
 import type { PictureInfo, RecalledAttachment } from "./attachments";
 import type { TouchBurst, TouchMode } from "./touchBursts";
@@ -55,6 +57,14 @@ export type MemoryMessage = {
   is_greeting?: boolean;
   /** The web pages / live data her reply used (web access ON); shown under it. */
   sources?: SourceEntry[];
+  /** What went through her mind as she said this (Show her thoughts ON). */
+  inner_thought?: InnerThought;
+  /** It is still being written (waitForInnerThought fetches it). */
+  inner_thought_pending?: boolean;
+  /** The model's reasoning for this message (Show model reasoning ON). */
+  thoughts?: Thoughts;
+  /** How the translation of this message was thought out (Show model reasoning ON). */
+  translation_thoughts?: Thoughts;
   /** What she read of a long document for this reply ("Read: Document 1: notes + pages 54-55"). */
   doc_reads?: string;
   recalled_attachments?: RecalledAttachment[];
@@ -83,10 +93,43 @@ export type MessageReply = {
   conversationId?: number;
   /** The web pages / live data the reply used (web-ON replies). */
   sources?: SourceEntry[];
+  /** Her passing thought behind this reply (Show her thoughts ON). */
+  innerThought?: InnerThought;
+  innerThoughtPending?: boolean;
+  /** The model's reasoning for this reply (Show model reasoning ON). */
+  thoughts?: Thoughts;
+  /** How its translation was thought out (Show model reasoning ON). */
+  translationThoughts?: Thoughts;
   /** What she read of a long document ("" / absent when none). */
   docReads?: string;
   recalledAttachments?: RecalledAttachment[];
 };
+
+/** The thoughts a new line of hers arrived with, as fields of its chat row
+ *  (each only present while its switch is on). */
+export function thoughtFields(
+  reply: { innerThought?: InnerThought; innerThoughtPending?: boolean; thoughts?: Thoughts; translationThoughts?: Thoughts },
+): Pick<MemoryMessage, "inner_thought" | "inner_thought_pending" | "thoughts" | "translation_thoughts"> {
+  return {
+    ...(reply.innerThought ? { inner_thought: reply.innerThought } : {}),
+    ...(reply.innerThoughtPending ? { inner_thought_pending: true } : {}),
+    ...(reply.thoughts ? { thoughts: reply.thoughts } : {}),
+    ...(reply.translationThoughts ? { translation_thoughts: reply.translationThoughts } : {}),
+  };
+}
+
+/** The thoughts fields of a backend answer, normalized (absent when none). */
+export function readThoughtFields(data: { inner_thought?: unknown; inner_thought_pending?: unknown; thoughts?: unknown; translation_thoughts?: unknown }) {
+  const innerThought = normalizeInnerThought(data.inner_thought);
+  const thoughts = normalizeThoughts(data.thoughts);
+  const translationThoughts = normalizeThoughts(data.translation_thoughts);
+  return {
+    ...(innerThought ? { innerThought } : {}),
+    ...(!innerThought && data.inner_thought_pending === true ? { innerThoughtPending: true } : {}),
+    ...(thoughts ? { thoughts } : {}),
+    ...(translationThoughts ? { translationThoughts } : {}),
+  };
+}
 
 // On the PC the backend is at 127.0.0.1:5050. Opened from another device through
 // Tailscale (`tailscale serve`, https), the backend is the same host on port 8443.
@@ -184,6 +227,11 @@ export type MessageTurn = {
   translationFailed: Promise<boolean>;
   /** True when a final reply or translation frame arrived. */
   complete: Promise<boolean>;
+  /** After `text`: how that display line was thought out (voice-first,
+   *  Show model reasoning on); undefined when none came. */
+  textThoughts?: () => Thoughts | undefined;
+  /** Her passing thought: written beside the display line, so it comes with it. */
+  textInnerThought?: () => Pick<MessageReply, "innerThought" | "innerThoughtPending">;
 };
 
 /** What a live web-ON reply reports while it is being written. */
@@ -268,6 +316,7 @@ async function readMessageTurn(response: Response, hooks: StreamHooks): Promise<
     conversationId:
       typeof data.conversation_id === "number" ? data.conversation_id : undefined,
     sources: normalizeSources(data.sources),
+    ...readThoughtFields(data),
     docReads: typeof data.doc_reads === "string" ? data.doc_reads : undefined,
     recalledAttachments: Array.isArray(data.recalled_attachments) ? data.recalled_attachments : undefined,
   };
@@ -288,6 +337,10 @@ type VoiceFirstEvent = {
   text?: string;
   message?: string;
   sources?: unknown;
+  inner_thought?: unknown;
+  inner_thought_pending?: unknown;
+  thoughts?: unknown;
+  translation_thoughts?: unknown;
   doc_reads?: string;
   recalled_attachments?: RecalledAttachment[];
   translation_failed?: boolean;
@@ -312,6 +365,7 @@ function replyFromEvent(event: VoiceFirstEvent, response: string): MessageReply 
       typeof event.conversation_id === "number" ? event.conversation_id : undefined,
     ...(typeof event.doc_reads === "string" && event.doc_reads ? { docReads: event.doc_reads } : {}),
     ...(Array.isArray(event.recalled_attachments) ? { recalledAttachments: event.recalled_attachments } : {}),
+    ...readThoughtFields(event),
   };
 }
 
@@ -384,6 +438,8 @@ export async function readVoiceFirstStream(
 
   let reply: MessageReply | null = null;
   let text = "";
+  let textThoughts: Thoughts | undefined;
+  let textInnerThought: Pick<MessageReply, "innerThought" | "innerThoughtPending"> = {};
   let replySettled = false;
   let textSettled = false;
 
@@ -413,6 +469,9 @@ export async function readVoiceFirstStream(
           (resolvePending as (() => void) | null)?.();
         } else if (event.phase === "text") {
           if (typeof event.response === "string") text = event.response;
+          textThoughts = normalizeThoughts(event.translation_thoughts);
+          const { innerThought, innerThoughtPending } = readThoughtFields(event);
+          textInnerThought = { innerThought, innerThoughtPending };
           completed = typeof event.response === "string" && event.incomplete !== true;
           textFailed = event.translation_failed === true || !completed;
           if (event.message) hooks.onTranslationError?.(event.message);
@@ -461,16 +520,21 @@ export async function readVoiceFirstStream(
 
   const resolvedReply = await replyPromise;
   return { reply: resolvedReply, text: textPromise, pending: pendingPromise,
-           translationFailed: failedPromise, complete };
+           translationFailed: failedPromise, complete, textThoughts: () => textThoughts,
+           textInnerThought: () => textInnerThought };
 }
 
-/** Rebuild display text from the stored Japanese reply. */
-export async function translateMessage(messageId: number): Promise<string> {
+/** Rebuild display text from the stored Japanese reply (with how the new
+ *  translation was thought out, while Show model reasoning is on). */
+export async function translateMessage(
+  messageId: number,
+): Promise<{ text: string; translationThoughts?: Thoughts }> {
   const data = await parseResponse(await fetch(`${API_BASE}/messages/${messageId}/translate`, {
     method: "POST",
   }));
   if (typeof data.response !== "string") throw new Error("Backend returned an invalid response");
-  return data.response;
+  const { translationThoughts } = readThoughtFields(data);
+  return { text: data.response, ...(translationThoughts ? { translationThoughts } : {}) };
 }
 
 /** A reply shown without its display line: still waiting for a retry, or
@@ -505,6 +569,9 @@ export type GreetingReply = {
    *  written: the backend dropped the line (not an error, no retry). */
   superseded?: boolean;
   busy?: boolean;
+  /** Her thoughts for the line and its translation's (Show model reasoning ON). */
+  thoughts?: Thoughts;
+  translationThoughts?: Thoughts;
 };
 
 async function fetchGreetingReport(
@@ -575,6 +642,7 @@ async function fetchGreetingReport(
     ceremony,
     kind: typeof data.kind === "string" ? data.kind : undefined,
     wait: data.wait === true,
+    ...readThoughtFields(data),
   };
 }
 
@@ -661,7 +729,25 @@ export type RestartStatus = {
   parts: Record<"brain" | "voice" | "memory", PartState>;
 };
 
+export type ServiceName = "decision" | "builtin" | "memory" | "voice";
+export type ServiceAction = "load" | "unload";
+export type Services = {
+  control: boolean;
+  decision: Pick<DecisionModelStatus, "device" | "state"> & { check: "idle" | "ok" | "fallback" };
+  builtin: BuiltinServerState;
+  inUse: boolean;
+  memoryInstalled: boolean;
+};
+
+export async function serviceAction(part: ServiceName, action: ServiceAction) {
+  await parseResponse(await fetch(API_BASE + "/system/service", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ part, action }),
+  }));
+}
+
 export type SystemStatus = {
+  services?: Services;
   launcher: boolean;
   /** The launcher can shut everything down (Quit on the PC). */
   shutdown?: boolean;
@@ -808,9 +894,20 @@ export async function getMemory(conversationId?: number | null, signal?: AbortSi
   const data = await parseResponse(response);
   const messages: MemoryMessage[] = Array.isArray(data.messages) ? data.messages : [];
   const outcomes = Array.isArray(data.touch_outcomes) ? data.touch_outcomes as TouchOutcome[] : [];
-  return placeTouchOutcomes(messages.map((m) =>
-    m.sources === undefined ? m : { ...m, sources: normalizeSources(m.sources) }
-  ), outcomes);
+  return placeTouchOutcomes(messages.map((m) => {
+    const withSources = m.sources === undefined ? m : { ...m, sources: normalizeSources(m.sources) };
+    const { thoughts: rawThoughts, translation_thoughts: rawTranslation, inner_thought: rawInner,
+      ...rest } = withSources;
+    const inner = rawInner === undefined ? undefined : normalizeInnerThought(rawInner);
+    const thoughts = rawThoughts === undefined ? undefined : normalizeThoughts(rawThoughts);
+    const translation = rawTranslation === undefined ? undefined : normalizeThoughts(rawTranslation);
+    return {
+      ...rest,
+      ...(inner ? { inner_thought: inner } : {}),
+      ...(thoughts ? { thoughts } : {}),
+      ...(translation ? { translation_thoughts: translation } : {}),
+    };
+  }), outcomes);
 }
 
 /** A touch reaction still running in the chat (shown again after a reload). */
@@ -956,6 +1053,70 @@ export async function setWebVideoMode(mode: WebVideoMode): Promise<WebVideoMode>
   return data.mode;
 }
 
+/** Settings -> Preferences -> File recall check (backend decision_server.py):
+ *  the decision model that picks which earlier file a message is about. */
+export type DownloadInfo = {
+  state: "idle" | "downloading" | "failed" | "done";
+  percent: number;
+  supported: boolean;
+};
+
+export async function decisionDownload(start: boolean): Promise<DownloadInfo> {
+  const response = await fetch(`${API_BASE}/decisionModel/download`, start ? {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ action: "install" }),
+  } : { cache: "no-store" });
+  const info = await parseResponse(response);
+  if (!["idle", "downloading", "failed", "done"].includes(info?.state) ||
+      typeof info.supported !== "boolean" || !Number.isInteger(info.percent) ||
+      info.percent < 0 || info.percent > 100) {
+    throw new Error("Invalid download status");
+  }
+  return { state: info.state, percent: info.percent, supported: info.supported };
+}
+
+export type DecisionChoice = "auto" | "card" | "processor" | "off";
+export type DecisionModelStatus = {
+  state: "not_installed" | "off" | "loading" | "ready" | "failed";
+  device: "card" | "processor" | "";
+  note: string;
+  choice: DecisionChoice;
+  recommended: "card" | "processor" | "off";
+  installed: boolean;
+};
+
+const DECISION_STATES = ["not_installed", "off", "loading", "ready", "failed"];
+const DECISION_CHOICES = ["auto", "card", "processor", "off"];
+
+export function toDecisionModelStatus(data: Record<string, unknown>): DecisionModelStatus {
+  if (!DECISION_STATES.includes(data.state as string)) {
+    throw new Error("Backend returned an invalid file recall status");
+  }
+  const device = data.device === "card" || data.device === "processor" ? data.device : "";
+  const recommended = data.recommended === "card" || data.recommended === "processor" ? data.recommended : "off";
+  return {
+    state: data.state as DecisionModelStatus["state"],
+    device,
+    note: typeof data.note === "string" ? data.note : "",
+    choice: DECISION_CHOICES.includes(data.choice as string) ? data.choice as DecisionChoice : "auto",
+    recommended,
+    installed: data.installed === true,
+  };
+}
+
+export async function getDecisionModel(): Promise<DecisionModelStatus> {
+  return toDecisionModelStatus(await parseResponse(await fetch(`${API_BASE}/decisionModel`, { cache: "no-store" })));
+}
+
+export async function setDecisionModel(choice: DecisionChoice): Promise<DecisionModelStatus> {
+  return toDecisionModelStatus(await parseResponse(await fetch(`${API_BASE}/decisionModel`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ choice }),
+  })));
+}
+
 /** Settings -> Preferences: cross-tab memory (backend cross_tab.py). */
 export type CrossTab = { catch_up: boolean; search: boolean };
 
@@ -993,6 +1154,54 @@ export async function setReasoning(levels: Partial<Record<ReasoningKey, Reasonin
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(levels),
   }));
+}
+
+// Settings -> Show model reasoning (backend thoughts.py): off by default.
+export async function getShowThoughts(signal?: AbortSignal): Promise<boolean> {
+  const data = await parseResponse(await fetch(`${API_BASE}/show_thoughts`, { cache: "no-store", signal }));
+  if (typeof data.on !== "boolean") throw new Error("Could not read the Show model reasoning setting");
+  return data.on;
+}
+
+export async function setShowThoughts(on: boolean): Promise<boolean> {
+  const data = await parseResponse(await fetch(`${API_BASE}/show_thoughts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on }),
+  }));
+  return data.on === true;
+}
+
+// Settings -> Show her thoughts (backend inner_thoughts.py): on by default.
+export async function getShowInnerThoughts(signal?: AbortSignal): Promise<boolean> {
+  const data = await parseResponse(await fetch(`${API_BASE}/inner_thoughts`, { cache: "no-store", signal }));
+  if (typeof data.on !== "boolean") throw new Error("Could not read the Show her thoughts setting");
+  return data.on;
+}
+
+export async function setShowInnerThoughts(on: boolean): Promise<boolean> {
+  const data = await parseResponse(await fetch(`${API_BASE}/inner_thoughts`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ on }),
+  }));
+  return data.on === true;
+}
+
+/** Wait for a thought that is still being written. "pending" = not yet, ask
+ *  again; undefined = there is none. */
+export async function waitForInnerThought(messageId: number): Promise<InnerThought | "pending" | undefined> {
+  const data = await parseResponse(await fetch(`${API_BASE}/messages/${messageId}/inner_thought`, { cache: "no-store" }));
+  return normalizeInnerThought(data.inner_thought) ?? (data.inner_thought_pending === true ? "pending" : undefined);
+}
+
+/** Ask her to show a thought she kept private. She may say no: that is an
+ *  answer, not an error (an error means she was not asked). */
+export async function askInnerThought(messageId: number): Promise<InnerThought> {
+  const data = await parseResponse(await fetch(`${API_BASE}/messages/${messageId}/ask_thought`, { method: "POST" }));
+  const thought = normalizeInnerThought(data.inner_thought);
+  if (!thought) throw new Error("Backend returned an invalid response");
+  return thought;
 }
 
 function readTouchMode(value: unknown): TouchMode {
@@ -1044,6 +1253,8 @@ type TouchEvent = {
   job_id?: string;
   step?: string;
   text?: string;
+  thoughts?: unknown;
+  translation_thoughts?: unknown;
 };
 
 function readTouchSuperseded(data: TouchEvent): TouchSuperseded {
@@ -1070,6 +1281,7 @@ function readTouchReply(data: TouchEvent, conversationId: number): TouchReply {
     assistantId: data.response_id,
     conversationId,
     audioRelUrl,
+    ...readThoughtFields(data),
   }, detail: Array.isArray(data.touch_detail) ? data.touch_detail : undefined,
     ...(data.translation_failed === true ? { translationFailed: true } : {}) };
 }
@@ -1606,10 +1818,29 @@ export type ProviderListing = {
   vertex: VertexInfo;
   /** This client may see saved keys (the PC / the user's own tunnel). */
   can_reveal: boolean;
+  /** The custom address in use, or the last one used ("" = none yet). */
+  custom_address: string;
+  /** The model last used on each connection ("auto", "vertex" or its address). */
+  remembered_models: Record<string, string>;
 };
 
 /** What a provider's server answered (or tried to). */
+export type LocalModelInfo = {
+  engine: "basalt" | "strata";
+  context: number | null;
+  output: number | null;
+  state: string;
+  media: string[];
+  levels: string[];
+  minimum: boolean;
+};
+
 export type ProviderProbe = {
+  /** The Custom address this answer came from (set by the page). */
+  address?: string;
+  local_models?: Record<string, LocalModelInfo>;
+  /** Models on another local server (llama.cpp) that can't switch thinking off. */
+  always_think?: string[];
   reachable: boolean;
   models: string[];
   /** The server is up but says it is still loading its model. */
@@ -1654,6 +1885,10 @@ function vertexInfo(data: unknown): VertexInfo {
 
 function probeFrom(data: Record<string, unknown>): ProviderProbe {
   return {
+    ...(data.local_models && typeof data.local_models === "object"
+      ? { local_models: data.local_models as Record<string, LocalModelInfo> } : {}),
+    ...(Array.isArray(data.always_think)
+      ? { always_think: data.always_think.filter((m): m is string => typeof m === "string") } : {}),
     reachable: data.reachable === true,
     models: Array.isArray(data.models)
       ? data.models.filter((m): m is string => typeof m === "string")
@@ -1679,6 +1914,10 @@ export async function getProviders(): Promise<ProviderListing> {
     providers,
     active: typeof data.active === "string" ? data.active : "auto",
     address: typeof data.address === "string" ? data.address : "",
+    custom_address: typeof data.custom_address === "string" ? data.custom_address : "",
+    remembered_models: Object.fromEntries(
+      Object.entries((data.remembered_models ?? {}) as Record<string, unknown>)
+        .filter((entry): entry is [string, string] => typeof entry[1] === "string")),
     vertex: vertexInfo(data.vertex),
     can_reveal: data.can_reveal === true,
   };
@@ -1958,6 +2197,8 @@ export interface HelperSettings {
   modes: HelperMode[];
   builtin_available: boolean;
   active_for_main: boolean;
+  /** The server does not have the helper model: the main model stands in. */
+  missing: boolean;
 }
 
 export interface HelperTestResult {
@@ -1992,6 +2233,7 @@ function parseHelperSettings(data: Record<string, unknown>, errMsg: string): Hel
     modes: modes.length > 0 ? modes : HELPER_MODES,
     builtin_available: data.builtin_available === true,
     active_for_main: data.active_for_main !== false,
+    missing: data.missing === true,
   };
 }
 
@@ -2121,6 +2363,8 @@ export type BuiltinModel = {
   /** Where her pictures are read: "card" / "processor" ("" without pictures). */
   picturesWhere: string;
   picturesNote: string;
+  /** Her model has thinking levels but can't switch thinking off. */
+  alwaysReasons: boolean;
   /** The vision file name she runs with ("" without pictures). */
   picturesFile: string;
   /** Every chat-model GGUF in her models folder. */
@@ -2160,6 +2404,7 @@ function toBuiltinModel(data: Record<string, unknown>): BuiltinModel {
     picturesWhere: typeof server.pictures_where === "string" ? server.pictures_where : "",
     picturesNote: typeof server.pictures_note === "string" ? server.pictures_note : "",
     picturesFile: typeof server.pictures_file === "string" ? server.pictures_file : "",
+    alwaysReasons: server.always_reasons === true,
     files: Array.isArray(data.files)
       ? (data.files as Record<string, unknown>[])
           .filter((f) => typeof f.name === "string")

@@ -1,4 +1,5 @@
-import type { PartState, RestartStatus, SystemStatus } from "./api";
+import type { BrainMode, HelperSettings, PartState, ProviderListing, RestartStatus, SystemStatus } from "./api";
+import { providerForAddress } from "./providers";
 
 /** Settings -> System (2026-11-01): what each of her parts is doing, in
  *  plain words, and when a restart this page asked for is finished. */
@@ -6,7 +7,7 @@ import type { PartState, RestartStatus, SystemStatus } from "./api";
 export type PartName = "brain" | "voice" | "memory";
 
 export const PART_TITLES: Record<PartName, { title: string; detail: string }> = {
-  brain: { title: "Her brain", detail: "chat and memory store (the backend)" },
+  brain: { title: "Amadeus backend", detail: "Chat and memory storage" },
   voice: { title: "Her voice", detail: "GPT-SoVITS" },
   memory: { title: "Her long-term memory", detail: "CharacterMemory" },
 };
@@ -61,3 +62,39 @@ export function formatElapsed(ms: number): string {
 /** How long the page waits for her brain to answer again before it says
  *  something went wrong. */
 export const RESTART_GIVE_UP_MS = 4 * 60 * 1000;
+
+export type ModelRole = { provider: string; name: string; builtin?: boolean; shared?: boolean };
+export type ModelRoles = { main: ModelRole; helper: ModelRole | null };
+
+/** Saved routing only. Provider URLs, accounts and draft Connection edits
+ *  must never appear in the System panel. */
+export function modelRoles(
+  brain: Pick<BrainMode, "mode" | "model_label">,
+  providers: Pick<ProviderListing, "active" | "providers"> | null,
+  model: string,
+  helper: Pick<HelperSettings, "mode" | "model" | "server_url"> | null,
+): ModelRoles {
+  const local = { provider: "llama.cpp", name: brain.model_label, builtin: true };
+  const label = (id?: string) => {
+    if (id === "vertex") return "Google Vertex AI";
+    if (id === "gemini") return "Google Gemini";
+    return providers?.providers.find(row => row.id === id)?.label || "Custom Model";
+  };
+  const main: ModelRole = brain.mode === "builtin" ? local : {
+    provider: brain.mode === "chatgpt" ? "ChatGPT" : label(providers?.active),
+    name: model === "No Model Selected." ? "" : model.trim(),
+  };
+  // helper_llm.effective_mode always follows a built-in main model.
+  if (main.builtin || helper?.mode === "same" ||
+      (helper?.mode === "provider_model" && !helper.model.trim())) {
+    return { main, helper: { ...main, shared: true } };
+  }
+  if (!helper) return { main, helper: null };
+  if (helper.mode === "builtin") return { main, helper: local };
+  if (helper.mode === "provider_model") {
+    return { main, helper: { provider: main.provider, name: helper.model.trim() } };
+  }
+  const id = helper.server_url && providerForAddress(providers?.providers ?? [], helper.server_url);
+  return { main, helper: { provider: id && id !== "custom" ? label(id) : "Different server",
+                           name: id ? helper.model.trim() : "" } };
+}

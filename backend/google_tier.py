@@ -47,6 +47,8 @@ GEMINI_HOST = "generativelanguage.googleapis.com"
 # invisible/background jobs use the "background" tier.
 REPLIES_JOBS = frozenset({
     "reply",
+    "inner_thought",
+    "thought_ask",
     "greeting",
     "touch_reaction",
     "attach_reaction",

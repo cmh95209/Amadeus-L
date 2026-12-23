@@ -1,4 +1,6 @@
+import contextvars
 import asyncio
+import functools
 import hashlib
 import ipaddress
 import os
@@ -6,6 +8,7 @@ import socket
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from pathlib import Path
 from typing import ClassVar
@@ -24,7 +27,10 @@ import summary_policy
 import chatgpt_llm
 import cloud_retry
 import context_window
+import local_server_caps
+import local_reasoning
 import gemini_cache
+import thoughts
 import google_tier
 import memory
 import reply_jobs
@@ -39,8 +45,8 @@ import vertex_priority
 #
 #  The address of your model server is read from the small text file
 #  "llm_server.txt" that sits right next to this file (in the backend/ folder).
-#  Unsloth picks a new port whenever it restarts, so if the saved address is
-#  not answering we automatically probe the usual ports (8888, 8000).
+#  Auto mode and legacy Unsloth setups follow moving ports. Explicit
+#  connections stay on their selected server even while it is unavailable.
 #
 # =============================================================================
 
@@ -77,7 +83,31 @@ def _configured_server_url() -> str:
     return DEFAULT_SERVER_URL
 
 
+_last_found = ("", "")   # (what the user set, the address it led to)
+
+
+def server_in_use() -> str:
+    """_configured_server_url(), but the address the last request went to when
+    that one was found on a local port. "" = auto-detect has not looked yet.
+    Never probes a port itself."""
+    configured = _configured_server_url()
+    asked, found = _last_found
+    if asked == configured:
+        return found
+    if configured == DEFAULT_SERVER_URL and not memory.load_llm_server():
+        return ""
+    return configured
+
+
 def _server_url() -> str:
+    global _last_found
+    asked = _configured_server_url()
+    found = _find_server_url()
+    _last_found = (asked, found)
+    return found
+
+
+def _find_server_url() -> str:
     # 0) Built-in mode: only the launcher's own llama-server - never another
     #    local server found on the usual ports (see builtin_llm).
     if builtin_llm.active():
@@ -97,13 +127,16 @@ def _server_url() -> str:
     if configured.lower().startswith("https://") and not _is_local_host(configured):
         return configured
 
-    candidates = []
-    if configured:
-        candidates.append(configured)
-    for port in CANDIDATE_PORTS:
-        url = f"http://localhost:{port}/v1"
-        if url not in candidates:
-            candidates.append(url)
+    if not configured:
+        return autodetect_url()
+    # Legacy Unsloth installations followed a moving port before provider
+    # selection existed. An explicit custom address stays pinned.
+    candidates = [configured]
+    if configured in {f"http://localhost:{port}/v1" for port in CANDIDATE_PORTS}:
+        import providers
+        if providers._read_provider_file() != "custom":
+            candidates.extend(f"http://localhost:{p}/v1" for p in CANDIDATE_PORTS
+                              if configured != f"http://localhost:{p}/v1")
 
     # 2) Pick the first candidate whose port is open. If none is open, fall
     #    back to the configured/known URL so the usual error still surfaces.
@@ -118,12 +151,46 @@ def _server_url() -> str:
     return configured or DEFAULT_SERVER_URL
 
 
+_engine_on_8080 = False   # it named itself, and the port has stayed open since
+_engine_checked = 0.0
+AUTO_PORT_TIMEOUT = 0.3   # this PC answers in milliseconds, a closed port uses all of it
+AUTO_RECHECK_S = 5.0      # one reply asks for the address several times
+
+
+def _engine_answers_on_8080() -> bool:
+    """8080 is also used by unrelated web applications. Check identity before
+    offering it to auto mode, without sending any saved key or prompt."""
+    global _engine_on_8080, _engine_checked
+    if not _port_alive("127.0.0.1", 8080, timeout=AUTO_PORT_TIMEOUT):
+        _engine_on_8080 = False
+        return False
+    if _engine_on_8080 and time.monotonic() - _engine_checked < AUTO_RECHECK_S:
+        return True
+    try:
+        response = requests.get("http://127.0.0.1:8080/v1/models", timeout=1, allow_redirects=False)
+        if response.status_code != 429 and response.status_code < 500:
+            _engine_on_8080 = response.status_code == 200 and bool(
+                local_server_caps.catalog(response.json().get("data")))
+    except (requests.Timeout, requests.ConnectionError):
+        pass   # busy or loading: still the server it was
+    except (requests.RequestException, ValueError, AttributeError):
+        _engine_on_8080 = False
+    _engine_checked = time.monotonic()
+    return _engine_on_8080
+
+
 def autodetect_url() -> str:
     """The first usual local port that answers (Settings -> provider "Local
-    (auto-detect)"), ignoring the saved address; the default when none does."""
+    (auto-detect)"), ignoring the saved address; the default when none does.
+    An engine already found on 8080 is kept while it is there."""
+    remembered = _engine_on_8080
+    if remembered and _engine_answers_on_8080():
+        return "http://127.0.0.1:8080/v1"
     for port in CANDIDATE_PORTS:
-        if _port_alive("localhost", port):
+        if _port_alive("localhost", port, timeout=AUTO_PORT_TIMEOUT):
             return f"http://localhost:{port}/v1"
+    if not remembered and _engine_answers_on_8080():
+        return "http://127.0.0.1:8080/v1"
     return DEFAULT_SERVER_URL
 
 
@@ -344,6 +411,43 @@ def _right_now_note_as_user(messages):
     return out
 
 
+class LocalModelMismatch(ValueError):
+    """The server does not have the chosen model, or answered as another one."""
+
+
+LOCAL_MODEL_MISSING = "This server does not list the chosen model. Refresh the model list in Settings."
+# How servers say "I have no such model" (with HTTP 400 or 404).
+_MODEL_UNKNOWN_WORDS = ("not found", "not a valid model", "invalid model", "model_not_found",
+                        "does not exist", "no such model", "unknown model")
+
+
+def says_model_missing(exc) -> bool:
+    """The server answered that it does not have the model it was asked for."""
+    if isinstance(exc, LocalModelMismatch):
+        return True
+    if getattr(exc, "status_code", None) not in (400, 404):
+        return False
+    text = str(exc).lower()
+    # OpenRouter's answer for a withdrawn model. Its other "no endpoints found"
+    # answers are about one request (pictures, tools), not the model.
+    return ("no endpoints found for " in text
+            or "model" in text and any(word in text for word in _MODEL_UNKNOWN_WORDS))
+
+
+def _notes_missing_helper(call):
+    """A helper model the server does not have hands its work to the main one."""
+    @functools.wraps(call)
+    def wrapped(self, *args, **kwargs):
+        try:
+            return call(self, *args, **kwargs)
+        except Exception as exc:
+            if says_model_missing(exc) and not self._amadeus_connection_test:
+                import helper_llm
+                helper_llm.note_failure(str(self.openai_api_base or ""), self.model_name, exc)
+            raise
+    return wrapped
+
+
 class _ThoughtFreeChatOpenAI(ChatOpenAI):
     """ChatOpenAI whose replies never carry an inline Gemma 4 thought block
     (builtin_llm.strip_thoughts). Most calls go through _generate. Local touch
@@ -381,6 +485,30 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
     _amadeus_tier: str = PrivateAttr(default="standard")
     _amadeus_reasoning: str = PrivateAttr(default="off")
     _amadeus_managed: bool = PrivateAttr(default=False)
+    _amadeus_connection_test: bool = PrivateAttr(default=False)
+
+    def _verify_test_model(self, served):
+        if (self._amadeus_connection_test and isinstance(served, str) and served
+                and served != self.model_name and _is_local_host(str(self.openai_api_base or ""))):
+            _, profile = self._local_profile()
+            if profile["engine"] in local_server_caps.ENGINES:
+                raise LocalModelMismatch(
+                    f"The server answered as {served[:150]}. Choose the loaded model in Settings.")
+
+    def _local_profile(self, wait=False):
+        """(server properties, capabilities) for a local address. Built-in never
+        probes another service."""
+        base_url = str(self.openai_api_base or "")
+        props = listed = None
+        if self._amadeus_builtin:
+            import builtin_server
+            props = builtin_server.template_props()   # read once, when it loaded
+        else:
+            props = context_window.local_server_properties(
+                base_url, self.model_name, wait=wait, api_key=_client_key(self))
+            listed = context_window.local_listing(base_url, self.model_name, props)
+        return props, local_server_caps.profile(
+            self.model_name, props, builtin=self._amadeus_builtin, listed=listed)
 
     def _get_request_payload(self, input_, *, stop=None, **kwargs):
         preserve_video_meta = bool(kwargs.pop("_preserve_video_meta", False))
@@ -412,18 +540,23 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 payload = {**payload, "messages": clean_msgs}
         extra = payload.get("extra_body")
         base_url = str(self.openai_api_base or "")
-        if (self._amadeus_builtin or not isinstance(extra, dict)
-                or "thinking_budget_tokens" not in extra or not _is_local_host(base_url)):
+        if not isinstance(extra, dict) or not _is_local_host(base_url):
             return payload
-
-        # Select the field when sending, so a cached client can recover when
-        # the local server finishes starting. Leave its shared options intact.
-        props = context_window.local_server_properties(base_url, self.model_name, wait=True)
-        build = (props or {}).get("build_info")
-        if isinstance(build, str) and build.lower().startswith("ninfer "):
-            extra = dict(extra)
-            extra.setdefault("thinking_budget", extra.pop("thinking_budget_tokens"))
-            payload["extra_body"] = extra
+        # Resolve after binding: retries, helpers and cached clients must all use
+        # their own effective switch.
+        props, profile = self._local_profile(wait=True)
+        if profile["engine"] == "basalt" and (props or {}).get("model_missing"):
+            raise LocalModelMismatch(LOCAL_MODEL_MISSING)
+        _request_frames.set((base_url, self.model_name, profile["frames"]))
+        payload["extra_body"] = local_reasoning.adapt(extra, self._amadeus_reasoning, profile)
+        switch = extra.get("chat_template_kwargs")
+        if profile["minimum"] and isinstance(switch, dict) and switch.get("enable_thinking") is False:
+            # Short calls (hold-on line, page notes, summaries, Settings test)
+            # keep their own room when the model has to think a little.
+            key = "max_completion_tokens" if "max_completion_tokens" in payload else "max_tokens"
+            cap = payload.get(key)
+            if isinstance(cap, int) and cap < local_reasoning.SMALL_OUTPUT:
+                payload[key] = cap + local_reasoning.MINIMUM_BUDGET
         return payload
 
     async def ainvoke_single(self, messages, *, timeout, **kwargs):
@@ -447,18 +580,20 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         error = None
         timings = usage = finish_reason = None
         text = ""
-        thoughts = []
+        thought_bits = []
         has_tool_call = False
         try:
             payload = self._get_request_payload(messages, **{**kwargs, "stream": True})
             # llama-server and other OpenAI-style servers send token counts in a
             # stream only when asked (the [Timing] and call-log lines need them).
             payload["stream_options"] = {**(payload.get("stream_options") or {}), "include_usage": True}
+            visible_text = _output_filter(self)
             async with self.root_async_client.with_options(
                 http_client=openai.DefaultAsyncHttpxClient(), max_retries=0, timeout=timeout,
             ) as sdk:
                 async with await sdk.chat.completions.create(**payload) as stream:
                     async for event in stream:
+                        self._verify_test_model(getattr(event, "model", None))
                         timings = getattr(event, "timings", None) or timings
                         usage = event.usage or usage
                         if not event.choices:
@@ -471,7 +606,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                         reasoning = (getattr(delta, "reasoning_content", None)
                                      or getattr(delta, "reasoning", None))
                         if isinstance(reasoning, str) and reasoning:
-                            thoughts.append(reasoning)
+                            thought_bits.append(reasoning)
                         if getattr(delta, "tool_calls", None) or getattr(delta, "function_call", None):
                             # A plain line never takes a tool call: stop now, not after the cap.
                             has_tool_call = True
@@ -479,13 +614,22 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                             break
                         if delta.content:
                             text += delta.content
-                            abort_check(builtin_llm.strip_thoughts(text))
+                            abort_check(visible_text(builtin_llm.strip_thoughts(text)))
             if finish_reason is None:
                 raise ValueError("plain reply stream ended before completion")
+            # Sanitize the visible channel independently of any reasoning metadata.
+            text = visible_text(text)
             metadata = {"finish_reason": finish_reason}
             if has_tool_call:
                 metadata["unexpected_tool_call"] = True
-            return AIMessage(content=builtin_llm.strip_thoughts(text), response_metadata=metadata)
+            extra = {}
+            thought_text = "".join(thought_bits).strip()
+            if thought_text:
+                # Kept for "Her thoughts" (thoughts.py), like _keep_reasoning_text.
+                extra["reasoning"] = thought_text
+                extra["reasoning_kind"] = "full"
+            return AIMessage(content=builtin_llm.strip_thoughts(text), response_metadata=metadata,
+                             additional_kwargs=extra)
         except (reply_jobs.Cancelled, asyncio.CancelledError) as exc:
             error = type(exc).__name__
             raise
@@ -497,7 +641,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 timing.note_server_report({
                     "timings": timings,
                     "usage": usage.model_dump() if hasattr(usage, "model_dump") else usage,
-                    "choices": [{"message": {"reasoning_content": "".join(thoughts)}}],
+                    "choices": [{"message": {"reasoning_content": "".join(thought_bits)}}],
                 })
             call_log.emit(
                 job=call_log.current_job(), provider=provider,
@@ -671,6 +815,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                     error_kind=err_kind,
                 )
             self._apply_extra_body(committed)
+            thoughts.note_raw(result, time.monotonic() - t0)   # her main reply's answer
             return result
 
         def _spawn(number):
@@ -678,12 +823,14 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             committed = {}
 
             def worker():
+                started = time.monotonic()
                 try:
                     box["result"] = self._generate_once(messages, stop, run_manager,
                                                         committed, **kwargs)
                 except Exception as exc:
                     box["error"] = exc
                 finally:
+                    box["seconds"] = time.monotonic() - started
                     box["committed"] = committed
                     box["reports"] = timing.take_reports()
                     box["done"] = True
@@ -730,6 +877,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             )
             if err is not None:
                 raise err
+            thoughts.note_raw(first_box["result"], first_box.get("seconds"))
             return first_box["result"]
 
         # It has not answered in time: send the same request again.
@@ -796,15 +944,22 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
             resent=True,
             sends=2,
         )
+        # Her thoughts come from the attempt that won, with its own time.
+        thoughts.note_raw(winner["result"], winner.get("seconds"))
         return winner["result"]
 
-    def _timed_generate(self, messages, stop, run_manager, **kwargs):
+    def _with_time_left(self, kwargs):
+        """The request timeout, capped to what is left of the reply's time."""
         left = reply_jobs.remaining()
         if left is not None:
             timeout = kwargs.get("timeout", self.request_timeout)
             # The SDK honors a per-request timeout. Allow for its configured retry.
             budget = left / (1 + (self.max_retries or 0))
             kwargs["timeout"] = min(timeout, budget) if isinstance(timeout, (int, float)) else budget
+        return kwargs
+
+    def _timed_generate(self, messages, stop, run_manager, **kwargs):
+        kwargs = self._with_time_left(kwargs)
         try:
             if self._busy_retry and gemini_cache.should_handle(self):
                 cached_result = gemini_cache.try_generate(self, messages, stop=stop, **kwargs)
@@ -823,6 +978,19 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
                 )
                 if flex_result is not None:
                     return flex_result
+            if self._busy_retry and thoughts.wants_native_reply():
+                # Her main reply on Vertex / Gemini goes through Google's own
+                # API (MH 2026-12-17): the thought summary can come back, and
+                # Google's own stop reason. None = today's OpenAI-style route.
+                native_result = gemini_cache.try_generate_native_reply(
+                    self, messages, stop=stop, **kwargs
+                )
+                if native_result is not None:
+                    if gemini_cache.should_handle(self):
+                        gemini_cache.maybe_warm(self, messages, stop=stop, **kwargs)
+                    return native_result
+                # The native try may have used time: the fallback gets what is left.
+                kwargs = self._with_time_left(kwargs)
             result = super()._generate(messages, stop=stop, run_manager=run_manager, **kwargs)
             if self._busy_retry and gemini_cache.should_handle(self):
                 gemini_cache.maybe_warm(self, messages, stop=stop, **kwargs)
@@ -830,6 +998,7 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
         finally:
             reply_jobs.check_cancelled()
 
+    @_notes_missing_helper
     def _generate_once(self, messages, stop, run_manager, committed=None,
                        share_client=False, **kwargs):
         """One attempt at the request: the call itself plus the two
@@ -935,14 +1104,18 @@ class _ThoughtFreeChatOpenAI(ChatOpenAI):
     def _create_chat_result(self, response, generation_info=None):
         # Speed log: hand the server's own report (llama-server "timings" /
         # cloud "usage") to the stopwatch. Never lets a failure through.
+        self._verify_test_model(response.get("model") if isinstance(response, dict)
+                                else getattr(response, "model", None))
         timing.note_server_report(response)
         result = super()._create_chat_result(response, generation_info)
-        _keep_reasoning_text(response, result)
+        _keep_reasoning_text(response, result, base_url=str(self.openai_api_base or ""),
+                             model=str(getattr(self, "model_name", "") or ""))
         _log_vertex_tier(self, response, generation_info, result)
+        visible_text = _output_filter(self)
         for gen in result.generations:
             message = getattr(gen, "message", None)
             if message is not None and isinstance(message.content, str):
-                cleaned = builtin_llm.strip_thoughts(message.content)
+                cleaned = visible_text(builtin_llm.strip_thoughts(message.content))
                 if cleaned != message.content:
                     message.content = cleaned
                     if hasattr(gen, "text"):
@@ -977,6 +1150,7 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
     touch deadline.
     """
 
+    @_notes_missing_helper
     def _generate(self, messages, stop=None, run_manager=None, **kwargs):
         t0 = time.monotonic()
         base_url = str(getattr(self, "openai_api_base", "") or "")
@@ -994,12 +1168,16 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
         if cloud:
             messages = _right_now_note_as_user(messages)
 
-        def run_once():
+        def time_left():
             left = reply_jobs.remaining()
             call_kwargs = dict(kwargs)
             if left is not None:
                 cur_to = call_kwargs.get("timeout", self.request_timeout)
                 call_kwargs["timeout"] = min(cur_to, left) if isinstance(cur_to, (int, float)) else left
+            return call_kwargs
+
+        def run_once():
+            call_kwargs = time_left()
             if cloud and gemini_cache.should_handle(self):
                 cached = gemini_cache.try_generate(self, messages, stop=stop, **call_kwargs)
                 if cached is not None:
@@ -1011,19 +1189,35 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
                 )
                 if flex_res is not None:
                     return flex_res
+            if cloud and thoughts.wants_native_reply():
+                # Her touch reaction on Vertex / Gemini through Google's own
+                # API, as her reply (MH 2026-12-17): its thought summary comes
+                # back. None = today's route with the time that is left.
+                native_res = gemini_cache.try_generate_native_reply(
+                    self, messages, stop=stop, **call_kwargs
+                )
+                if native_res is not None:
+                    return native_res
+                call_kwargs = time_left()
             return ChatOpenAI._generate(self, messages, stop=stop, run_manager=run_manager, **call_kwargs)
+
+        def noted(result):
+            # Her thinking (thoughts.py): the answer that is used, kept even
+            # when the reply form turns it into fields (cloud touch reactions).
+            thoughts.note_raw(result, time.monotonic() - t0)
+            return result
 
         try:
             if not cloud:
-                return run_once()
+                return noted(run_once())
             host = base_url.split("//", 1)[-1].split("/")[0]
             try:
-                return cloud_retry.call_with_retry(
+                return noted(cloud_retry.call_with_retry(
                     run_once,
                     profile="foreground",
                     on_wait=_busy_on_wait,
                     label=host,
-                )
+                ))
             except Exception as exc:
                 if (self._amadeus_tier != "standard"
                         and google_tier.is_tier_rejection(exc)):
@@ -1038,9 +1232,9 @@ class _SingleCallChatOpenAI(_ThoughtFreeChatOpenAI):
                         single_call_timeout=self.request_timeout,
                         tier="standard",
                     )
-                    return ChatOpenAI._generate(
+                    return noted(ChatOpenAI._generate(
                         fallback, messages, stop=stop, run_manager=run_manager, **kwargs
-                    )
+                    ))
                 raise
         except Exception as exc:
             err_kind = type(exc).__name__
@@ -1137,7 +1331,23 @@ def _log_vertex_tier(client, response, generation_info, result) -> None:
         pass
 
 
-def _keep_reasoning_text(response, result) -> None:
+# Closed model families whose makers only ever hand out a SUMMARY of the
+# hidden thinking: through OpenRouter their reasoning text is a summary even
+# when not marked "reasoning.summary", so it shows as "Reasoning summary", not
+# as her thoughts. Only on OpenRouter (a local server may use the same names
+# for open models), and never for the open-weight families below.
+SUMMARY_REASONING_MODEL_PREFIXES = ("openai/", "google/", "anthropic/")
+FULL_REASONING_MODEL_MARKERS = ("gpt-oss", "gemma")
+
+
+def _summary_only_model(base_url: str, model: str) -> bool:
+    model = (model or "").lower()
+    return ("openrouter.ai" in (base_url or "").lower()
+            and model.startswith(SUMMARY_REASONING_MODEL_PREFIXES)
+            and not any(marker in model for marker in FULL_REASONING_MODEL_MARKERS))
+
+
+def _keep_reasoning_text(response, result, base_url: str = "", model: str = "") -> None:
     """langchain-openai drops the reasoning text some servers send next to
     the reply (OpenRouter "reasoning" / "reasoning_details", llama.cpp and
     DeepSeek "reasoning_content"). Keep it on the message
@@ -1150,17 +1360,24 @@ def _keep_reasoning_text(response, result) -> None:
         for gen, choice in zip(result.generations, choices):
             msg = (choice or {}).get("message") or {}
             text = msg.get("reasoning") or msg.get("reasoning_content")
+            details = [item for item in msg.get("reasoning_details") or [] if isinstance(item, dict)]
             if not (isinstance(text, str) and text.strip()):
                 parts = []
-                for item in msg.get("reasoning_details") or []:
-                    if isinstance(item, dict):
-                        piece = item.get("summary") or item.get("text")
-                        if isinstance(piece, str) and piece.strip():
-                            parts.append(piece.strip())
+                for item in details:
+                    piece = item.get("summary") or item.get("text")
+                    if isinstance(piece, str) and piece.strip():
+                        parts.append(piece.strip())
                 text = "\n".join(parts)
             message = getattr(gen, "message", None)
             if message is not None and isinstance(text, str) and text.strip():
                 message.additional_kwargs["reasoning"] = text.strip()
+                # "Her thoughts" (thoughts.py) labels a summary as one:
+                # OpenRouter marks it in reasoning_details ("reasoning.summary"),
+                # and some model families only ever send one; everything else
+                # here is the model's own raw thinking.
+                summary = (any(item.get("type") == "reasoning.summary" for item in details)
+                           or _summary_only_model(base_url, str(data.get("model") or model or "")))
+                message.additional_kwargs["reasoning_kind"] = "summary" if summary else "full"
     except Exception:
         pass
 
@@ -1171,6 +1388,9 @@ _RESET_HOOKS = []
 def register_reset_hook(fn) -> None:
     if fn not in _RESET_HOOKS:
         _RESET_HOOKS.append(fn)
+
+
+register_reset_hook(gemini_cache.reset_native_reply_refusals)
 
 
 def reset_llm():
@@ -1249,6 +1469,7 @@ def context_limits(client, options=None, *, wait=False):
         local=_is_local_host(base_url),
         builtin_window=builtin_llm.context_window() if builtin else None,
         options=options, wait=wait,
+        api_key=_client_key(client) if _is_local_host(base_url) and not builtin else None,
     )
 
 
@@ -1266,13 +1487,13 @@ def usable_prompt_cap(configured, default, limits, reply_allowance):
 def context_budget_info(client, *, wait=False):
     core, options = context_window.client_options(client)
     builtin = bool(getattr(core, "_amadeus_builtin", False))
+    limits = context_limits(core, options, wait=wait)
     if builtin:
         configured, default = builtin_llm.total_budget_info()
     else:
         configured = memory.load_context_budget()
-        default = (context_window.DEFAULT_TOTAL_CAP_LOCAL if is_local_server(core)
-                   else context_window.DEFAULT_TOTAL_CAP_CLOUD)
-    return configured, default, context_limits(core, options, wait=wait)
+        default = context_window.automatic_cap(limits, local=is_local_server(core))
+    return configured, default, limits
 
 
 def _is_openrouter_host(base_url: str) -> bool:
@@ -1284,6 +1505,23 @@ def _is_gemini_host(base_url: str) -> bool:
     Vertex AI (the same models, signed in with a JSON key - vertex_auth)."""
     return ("generativelanguage.googleapis.com" in base_url
             or "aiplatform.googleapis.com" in base_url)
+
+
+def _learn_minimum(base_url, facts, headers):
+    """Let each model's own template say whether it always thinks. One that
+    can't be read keeps what an earlier check found, else the guess."""
+    names = [name for name, fact in facts.items() if fact["state"] not in ("starting", "failed")]
+    if not names:
+        return
+    with ThreadPoolExecutor(max_workers=min(4, len(names))) as pool:
+        answers = pool.map(lambda name: context_window.read_template_props(base_url, name, headers), names)
+        for name, props in zip(names, answers):
+            fact = facts[name]
+            before = context_window.listed_local_model(base_url, name)
+            if before and before["engine"] != fact["engine"]:
+                before = None
+            fact["minimum"] = local_server_caps.always_thinks(
+                name, props, engine=fact["engine"], listed=before)
 
 
 def test_server(base_url: str, api_key: str = "", timeout: float = 5.0) -> dict:
@@ -1335,11 +1573,28 @@ def test_server(base_url: str, api_key: str = "", timeout: float = 5.0) -> dict:
         return {"reachable": True, "models": [], "loading": False,
                 "error": "Server reply was not JSON"}
     models = []
-    for item in (data.get("data") if isinstance(data, dict) else None) or []:
+    rows = data.get("data") if isinstance(data, dict) else None
+    if _is_local_host(base_url) and isinstance(rows, list) and rows and all(
+            isinstance(row, dict) and row.get("owned_by") in local_server_caps.ENGINES for row in rows):
+        facts = local_server_caps.catalog(rows)
+        _learn_minimum(base_url, facts, headers)
+        context_window.remember_local_models(base_url, facts)
+        return {"reachable": True, "models": list(facts), "local_models": facts,
+                "loading": bool(facts) and all(f["state"] == "starting" for f in facts.values()),
+                "error": None}
+    if _is_local_host(base_url):
+        context_window.remember_local_models(base_url, {})
+    for item in rows or []:
         mid = item.get("id") if isinstance(item, dict) else None
         if isinstance(mid, str):
             models.append(mid)
-    return {"reachable": True, "models": models, "loading": False, "error": None}
+    result = {"reachable": True, "models": models, "loading": False, "error": None}
+    if _is_local_host(base_url) and len(models) == 1 and rows[0].get("owned_by") == "llamacpp":
+        # llama.cpp with one model: its template answers for it.
+        props = context_window.read_template_props(base_url, models[0], headers)
+        if local_server_caps.always_thinks(models[0], props):
+            result["always_think"] = models
+    return result
 
 
 def _test_vertex(base_url: str, headers: dict, timeout: float) -> dict:
@@ -1443,6 +1698,28 @@ def reply_timeout(reasoning=None):
     return THINKING_REPLY_TIMEOUT if reasoning in THINKING_BUDGETS else REPLY_TIMEOUT
 
 
+def _client_key(client):
+    key = getattr(client, "openai_api_key", None)
+    return key.get_secret_value() if hasattr(key, "get_secret_value") else None
+
+
+# (address, model, framed) of the request this thread or task sent last.
+_request_frames = contextvars.ContextVar("request_frames", default=None)
+
+
+def _output_filter(client):
+    """Removes Muse Glimmer's message frames, and nothing for other models."""
+    base_url = str(getattr(client, "openai_api_base", None) or "")
+    if (not isinstance(client, _ThoughtFreeChatOpenAI) or client._amadeus_builtin
+            or not _is_local_host(base_url)):
+        return lambda text: text
+    # The server's details can be forgotten while it writes the reply.
+    sent = _request_frames.get() == (base_url, client.model_name, True)
+    if sent or client._local_profile()[1]["frames"]:
+        return local_server_caps.visible_text
+    return lambda text: text
+
+
 def summary_output_allowance(client, visible_tokens):
     """Vertex charges its reasoning tokens against the same output limit."""
     if "aiplatform.googleapis.com" in str(getattr(client, "openai_api_base", "") or ""):
@@ -1475,6 +1752,7 @@ async def _stream_local_summary(client, payload):
 def invoke_local_summary(client, messages, max_tokens):
     cancellation = reply_jobs.background_cancellation() or reply_jobs.BackgroundCancellation()
     payload = client._get_request_payload(messages, stream=True, max_tokens=max_tokens)
+    visible_text = _output_filter(client)
 
     async def run():
         loop, task = asyncio.get_running_loop(), asyncio.current_task()
@@ -1485,7 +1763,7 @@ def invoke_local_summary(client, messages, max_tokens):
     error = None
     try:
         text, finish_reason = asyncio.run(run())
-        return builtin_llm.strip_thoughts(text), finish_reason
+        return visible_text(builtin_llm.strip_thoughts(text)), finish_reason
     except (reply_jobs.Cancelled, asyncio.CancelledError):
         error = "Cancelled"
         raise reply_jobs.Cancelled() from None
@@ -1766,4 +2044,5 @@ def client_for(base_url: str, api_key: str, model: str, reasoning: str = None,
                               timeout=_test_client_timeout(timeout),
                               max_tokens=max_tokens,
                               tier=google_tier.tier_for(base_url, model, "settings_test"))
+    client._amadeus_connection_test = True
     return client

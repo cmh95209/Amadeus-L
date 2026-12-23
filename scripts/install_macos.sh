@@ -526,12 +526,12 @@ clone_or_update() {
 # ============================================================================
 # >>> MAC TIER TABLE (copy of the Mac parts of scripts/local_llm_tiers.json -
 #     tests/test_llm_tiers.py keeps the two equal)
-LLAMA_RELEASE="b11400"
+LLAMA_RELEASE="b13368"
 MAC_BUILD="metal-arm64"
 MAC_MIN_RAM_GB=16
 DISK_HEADROOM_GB=2
 # llama.cpp for Apple chips (Metal): name bytes sha256
-MAC_BUILD_FILES="llama-b11400-bin-macos-arm64.tar.gz 11920419 91effd009b38c8f3feb60c2256ff10e8b560f0b40915e104ad23d3daa469e9b1"
+MAC_BUILD_FILES="llama-b13368-bin-macos-arm64.tar.gz 17629551 615d610946ca893197d29d6fe4fced29db4a65aafc06c6883617902cdf8b066c"
 # id min_ram_gb model context kv_cache history_default memory_need_gb
 MAC_TIERS="mac-16 16 12B-Q3 16384 q4_0 6000 8.5
 mac-24 24 12B 24576 q8_0 14000 11.6

@@ -57,12 +57,14 @@ Endpoints:
 Run: started by the launcher (first run creates venv/ and pip-installs
 requirements.txt); or directly: venv/Scripts/python.exe cm_sidecar.py
 """
+import importlib.util
 import json, math, os, random, re, shutil, sys, threading, time, urllib.request
 from collections import OrderedDict
 from contextvars import ContextVar
 from datetime import datetime
 from typing import Optional
 from urllib.error import HTTPError
+from urllib.parse import quote
 
 # ============================== TUNABLES =====================================
 EMBED_MAX_TEXTS = 64
@@ -102,6 +104,21 @@ PROMPT_SECTION_ORDER = (
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJECT_ROOT = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(HERE, "lib"))   # vendored character_memory 0.1.2
+
+def _backend_module(name):
+    """One stdlib-only backend module by path. The backend folder itself stays
+    off sys.path: its other modules need the app's own Python packages."""
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(PROJECT_ROOT, "backend", name + ".py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module   # local_reasoning imports local_server_caps
+    spec.loader.exec_module(module)
+    return module
+
+
+# The same rules as the app for local engines and models that always think.
+local_server_caps = _backend_module("local_server_caps")
+local_reasoning = _backend_module("local_reasoning")
 
 # Detached-process home defaults (WORKING_BRIEF 2026-09-30 gotcha b):
 # processes spawned outside a full user session lack USERPROFILE/HOME, which
@@ -208,6 +225,37 @@ def _read_app_llm():
             _read(KEY_FILE, ""))
 
 
+def _connection_id():
+    """The connection in use (mirror of backend/connection_memory.py)."""
+    try:
+        with open(LLM_MODE_FILE, encoding="utf-8-sig") as f:
+            if json.load(f).get("mode") == "chatgpt":
+                return "chatgpt"
+    except (OSError, ValueError, AttributeError, RecursionError):
+        pass
+    try:
+        with open(SERVER_FILE, encoding="utf-8-sig") as f:
+            server = f.read().strip().lower().rstrip("/")
+    except OSError:
+        server = ""
+    if not server:
+        return "auto"
+    return "vertex" if "aiplatform.googleapis.com" in server else server
+
+
+def _choice_for_connection(raw):
+    """The helper chosen on this connection (mirror of helper_llm.load_raw)."""
+    connection = _connection_id()
+    saved = raw.get("by_connection")
+    own = saved.get(connection) if isinstance(saved, dict) else None
+    if isinstance(own, dict):
+        return own
+    if (raw.get("connection") in (None, "", connection)
+            or raw.get("mode") in ("builtin", "custom_server")):
+        return raw
+    return {}
+
+
 def _read_helper_llm():
     """Read backend/data/helper_llm.json (mirror of backend/helper_llm.py)."""
     path = os.path.join(os.path.dirname(KEY_FILE), "helper_llm.json")
@@ -218,6 +266,7 @@ def _read_helper_llm():
         return {"mode": "same", "model": "", "server_url": "", "api_key": ""}
     if not isinstance(raw, dict):
         return {"mode": "same", "model": "", "server_url": "", "api_key": ""}
+    raw = _choice_for_connection(raw)
     mode = str(raw.get("mode") or "same").strip().lower()
     if mode not in ("same", "provider_model", "builtin", "custom_server"):
         mode = "same"
@@ -256,6 +305,33 @@ def _learning_mode():
     return main_mode, config
 
 
+# How long the main model stands in before a missing helper is tried again.
+HELPER_RECHECK_S = 600
+HELPER_RECHECK_LOCAL_S = 60
+_missing_helper = {}     # {(server, model): when to try it again}
+
+
+def _helper_is_missing(settings):
+    """This helper is not on the main server: learn with the main model for
+    now. False when `settings` already are the main model's."""
+    server, model, _ = settings
+    if (_learning_mode()[0] != "custom" or _read_helper_llm()["mode"] != "provider_model"
+            or model == _read_app_llm()[1]):
+        return False
+    _missing_helper[(server, model)] = time.monotonic() + (
+        HELPER_RECHECK_LOCAL_S if _is_local_host(server) else HELPER_RECHECK_S)
+    log("helper model is not on this server - learning with the main model for now")
+    return True
+
+
+def _says_model_missing(exc):
+    status = getattr(exc, "status_code", None)
+    text = str(exc).lower()
+    return status in (400, 404) and ("no endpoints found for " in text or "model" in text and any(
+        word in text for word in ("not found", "not a valid model", "invalid model", "model_not_found",
+                                  "does not exist", "no such model", "unknown model")))
+
+
 def _learning_provider():
     mode, config = _learning_mode()
     helper_fn = globals().get("_read_helper_llm")
@@ -278,7 +354,8 @@ def _learning_provider():
             hm = helper["model"]
             if "aiplatform.googleapis.com" in server and "/" not in hm:
                 hm = "google/" + hm
-            model = hm
+            if _missing_helper.get((server, hm), 0) <= time.monotonic():
+                model = hm
         return server, model, key
     raise LearningUnavailable()
 
@@ -928,31 +1005,65 @@ class NonThinkingLLM(OpenAICompatibleLLM):
         # max_retries=0: the SDK retries nothing; the 429 backoff above is
         # Amadeus's (a shallow copy - the base class' client is untouched).
         self._client = self._client.with_options(max_retries=0)
-        self._budget_field = "thinking_budget_tokens"
-        self._budget_field_expires = 0.0
+        self._budget_field = "thinking_budget_tokens"   # names NInfer in the call log
+        self._profile = local_server_caps.profile(self.config.model, None)
+        self._profile_expires = 0.0
 
-    def _local_budget_field(self) -> str:
-        if time.monotonic() < self._budget_field_expires:
-            return self._budget_field
+    def _local_profile(self) -> dict:
+        """What this local server and model understand. A failed check keeps the
+        last answer and asks again soon."""
+        if time.monotonic() < self._profile_expires:
+            return self._profile
+        model = self.config.model
         root = self.config.base_url.rstrip("/").removesuffix("/v1")
-        try:
+
+        def read(url, key=None):
             # The same local-only, no-redirect transport used by the bridge.
-            # /props contains the build identifier and needs no credentials.
-            with _bridge_http.open(root + "/props", timeout=_LOCAL_PROPS_TIMEOUT) as response:
-                props = json.load(response)
-        except Exception as exc:
-            if isinstance(exc, HTTPError) and exc.code in (401, 403, 404, 405):
-                props = {}
-            else:
-                self._budget_field_expires = time.monotonic() + _LOCAL_PROPS_RETRY
-                return self._budget_field
-        build = props.get("build_info") if isinstance(props, dict) else None
-        if isinstance(build, str) and build.lower().startswith("ninfer "):
-            self._budget_field = "thinking_budget"
-        else:
-            self._budget_field = "thinking_budget_tokens"
-        self._budget_field_expires = time.monotonic() + _LOCAL_PROPS_TTL
-        return self._budget_field
+            if key:
+                url = urllib.request.Request(url, headers={"Authorization": "Bearer " + key})
+            with _bridge_http.open(url, timeout=_LOCAL_PROPS_TIMEOUT) as response:
+                data = json.load(response)
+            return data if isinstance(data, dict) else {}
+
+        def read_props(query=""):
+            # The build identifier needs no credentials on most servers.
+            try:
+                return read(root + "/props" + query)
+            except HTTPError as exc:
+                if exc.code not in (401, 403) or not self.config.api_key:
+                    raise
+            return read(root + "/props" + query, self.config.api_key)
+
+        def listing():
+            # Names the engine when /props cannot, and the reasoning levels.
+            try:
+                return local_server_caps.catalog(read(
+                    root + "/v1/models", self.config.api_key).get("data")).get(model)
+            except Exception:
+                return None
+
+        props = {}
+        try:
+            try:
+                props = read_props()
+                if (local_server_caps.engine_of(props) == "basalt"
+                        and props.get("model_alias") != model):
+                    # Basalt shows its current model by default.
+                    props = {"build_info": "basalt"}
+                    props = read_props("?model=" + quote(model, safe=""))
+            except HTTPError as exc:
+                if exc.code not in (401, 403, 404, 405):
+                    raise
+                props = props or None   # unreadable: a fresh listing may stand in
+        except Exception:
+            self._profile_expires = time.monotonic() + _LOCAL_PROPS_RETRY
+            return self._profile
+        known = props is None or local_server_caps.engine_of(props) in local_server_caps.ENGINES
+        self._profile = local_server_caps.profile(model, props, listed=listing() if known else None)
+        self._budget_field = ("thinking_budget" if self._profile["engine"] == "ninfer"
+                              else "thinking_budget_tokens")
+        self._profile_expires = time.monotonic() + _LOCAL_PROPS_TTL
+        return self._profile
 
     def chat(self, messages, *, temperature=None, max_tokens=None):
         level = _learning_reasoning()
@@ -983,11 +1094,15 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 raise LearningUnavailable()
 
         def attempt():
-            if ("thinking_budget_tokens" in body and _is_local_host(server)
-                    and _learning_mode()[0] == "custom"):
-                field = self._local_budget_field()
-                if field != "thinking_budget_tokens":
-                    body[field] = body.pop("thinking_budget_tokens")
+            if _is_local_host(server) and _learning_mode()[0] in ("custom", "builtin"):
+                profile = self._local_profile()
+                adapted = local_reasoning.adapt(body, level, profile)
+                if level == "off" and profile["minimum"] and kw["max_tokens"]:
+                    # It thinks a little even when off: keep the extraction's own room.
+                    kw["max_tokens"] += local_reasoning.MINIMUM_BUDGET
+                if adapted is not body:
+                    body.clear()
+                    body.update(adapted)
             # A connection can change while the capability probe is waiting.
             ensure_current_provider()
             # Vertex AI rejects Flex on /chat/completions; use native :generateContent instead.
@@ -1047,7 +1162,10 @@ class NonThinkingLLM(OpenAICompatibleLLM):
                 text_out, report_dict = resp
                 resp = report_dict
                 return text_out or ""
-            return resp.choices[0].message.content or ""
+            text = resp.choices[0].message.content or ""
+            framed = (_is_local_host(server) and _learning_mode()[0] == "custom"
+                      and self._profile["frames"])
+            return local_server_caps.visible_text(text) if framed else text
         except Exception as exc:
             err_kind = type(exc).__name__
             raise
@@ -1206,13 +1324,26 @@ def _is_auth_rejection(exc):
 
 def _extract_with_current_llm(collect):
     settings = _learning_provider()
+    try:
+        return _extract_with(settings, collect)
+    except Exception as exc:
+        if not _says_model_missing(exc) or not _helper_is_missing(settings):
+            raise
+        return _extract_with(_learning_provider(), collect)
+
+
+def _extract_with(settings, collect):
     server, model, key = settings
     local = _is_local_host(server)
     if not model or (not local and not key):
         raise LearningUnavailable()
     try:
-        if local and not llm_ready(server, model, key, raise_auth=True)[0]:
-            raise LearningUnavailable()
+        if local:
+            ready, listed = llm_ready(server, model, key, raise_auth=True)
+            if not ready and listed and _helper_is_missing(settings):
+                return _extract_with(_learning_provider(), collect)
+            if not ready:
+                raise LearningUnavailable()
         return collect(get_llm(settings))
     except Exception as exc:
         if not _is_auth_rejection(exc):
@@ -1400,7 +1531,9 @@ def _build_engine():
                 except ValueError as e:
                     log(f"dropping queued turn for chat {item.chat_id} ({e})")
             _engine_state.update(status="ready", ready=True, seconds=time.time()-t0)
-            threading.Thread(target=_run_learning_worker, daemon=True, name="cm-learning").start()
+            global _learning_thread
+            _learning_thread = threading.Thread(target=_run_learning_worker, daemon=True, name="cm-learning")
+            _learning_thread.start()
             log(f"== memory engine ready in {time.time()-t0:.0f}s ==")
         except Exception as e:
             error = type(e).__name__
@@ -1457,9 +1590,14 @@ def _start_background_extract(chat_id: str, *, urgent: bool = False) -> bool:
         _extract_condition.notify()
         return True
 
+_learning_thread = None
+_draining = threading.Event()
+
+
 def _run_learning_worker():
     initialized = False
-    while True:
+    draining = globals().get("_draining")
+    while not draining or not draining.is_set():
         chat_id = None
         try:
             if not initialized:
@@ -1509,13 +1647,16 @@ def _run_learning_worker():
                 continue
 
             with _extract_condition:
-                if not _extract_requests:
+                if not _extract_requests and not (draining and draining.is_set()):
                     _extract_condition.wait(_learning_jobs.seconds_until_due())
         except Exception as exc:
             log(f"learning worker error={type(exc).__name__}")
             if chat_id is not None:
                 _start_background_extract(chat_id)
-            time.sleep(UNAVAILABLE_DELAY)
+            if draining:
+                draining.wait(UNAVAILABLE_DELAY)
+            else:
+                time.sleep(UNAVAILABLE_DELAY)
 
 
 # --------------------------------------------------------------------------- #
@@ -2010,6 +2151,7 @@ def extract_now(chat_id: Optional[str] = None, min_new: int = 0):
 
 class EmbedIn(BaseModel):
     texts: list
+    recall_turn: int | None = None
     wait_seconds: float = EMBED_ADMISSION_MAX_SECONDS
     background: bool = False
 
@@ -2052,9 +2194,14 @@ def embed_endpoint(req: EmbedIn):
     texts = [str(t or "")[:EMBED_MAX_CHARS] for t in (req.texts or [])][:EMBED_MAX_TEXTS]
     if not texts:
         return {"ok": True, "vectors": []}
+    trace = getattr(req, "recall_turn", None)
+    started = time.monotonic()
+    queued = processing = 0.0
+    status = "error"
     try:
         cached = _emb.get_cached(texts)
         if cached is not None:
+            status = "hit"
             return {
                 "ok": True,
                 "embedding_fingerprint": _emb.wire_fingerprint,
@@ -2075,13 +2222,28 @@ def embed_endpoint(req: EmbedIn):
             finally:
                 _embed_admission.release()
         wait = min(EMBED_ADMISSION_MAX_SECONDS, max(0.0, req.wait_seconds))
+        waiting = time.monotonic()
         with _embed_admission.encode(wait) as admitted:
+            queued = time.monotonic() - waiting
             if not admitted:
+                status = "busy"
                 return {"ok": False, "note": "embedder busy"}
-            return {"ok": True, **_encode_wire(texts)}
+            encoding = time.monotonic()
+            try:
+                result = _encode_wire(texts)
+                status = "ok"
+                return {"ok": True, **result}
+            finally:
+                processing = time.monotonic() - encoding
     except Exception as e:
-        log(f"embed failed: {e!r}")
+        if trace is None:
+            log(f"embed failed: {e!r}")
         return {"ok": False, "note": "embed failed"}
+    finally:
+        if trace is not None:
+            log(f"recall embed turn={int(trace)} chars={sum(map(len, texts))} status={status} "
+                f"queue_ms={round(queued*1000)} process_ms={round(processing*1000)} "
+                f"total_ms={round((time.monotonic()-started)*1000)}")
 
 
 @app.get("/memories")
@@ -2101,6 +2263,23 @@ def memories_endpoint():
     return out
 
 
+def watch_unload(server, stop_dir):
+    # No network shutdown endpoint. Only honor a request for this child.
+    signal = os.path.join(stop_dir, f"memory.stop.{os.getpid()}")
+    while not os.path.isfile(signal):
+        time.sleep(0.4)
+    # Drain queued saves before closing admission. Uvicorn waits for
+    # active HTTP handlers, then the worker finishes its current job.
+    while not _engine_state["ready"]:
+        if _engine_state["status"] == "failed":
+            with _queue_lock:
+                if not _pending_saves:
+                    break
+            return
+        time.sleep(0.4)
+    server.should_exit = True
+
+
 if __name__ == "__main__":
     import uvicorn
     log(f"== sidecar service up in {time.time()-t_start:.0f}s; serving on "
@@ -2118,4 +2297,14 @@ if __name__ == "__main__":
         _timer.start()
     else:
         _engine_thread.start()
-    uvicorn.run(app, host=HOST, port=PORT, log_level="warning")
+    server = uvicorn.Server(uvicorn.Config(app, host=HOST, port=PORT, log_level="warning"))
+    stop_dir = os.getenv("AMADEUS_MEMORY_CONTROL")
+    if stop_dir:
+        threading.Thread(target=watch_unload, args=(server, stop_dir), daemon=True,
+                         name="cm-unload").start()
+    server.run()
+    if stop_dir and _learning_thread:
+        _draining.set()
+        with _extract_condition:
+            _extract_condition.notify_all()
+        _learning_thread.join()

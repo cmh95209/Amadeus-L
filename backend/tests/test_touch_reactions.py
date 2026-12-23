@@ -28,6 +28,10 @@ class TouchReactionTests(_Base):
         recall = patch.object(self.chat.cross_tab, "prepare_search", return_value=None)
         self.local_recall = recall.start()
         self.addCleanup(recall.stop)
+        # Her passing thought is one more call after the line (test_inner_thoughts.py).
+        quiet = patch.object(self.chat.inner_thoughts, "is_on", return_value=False)
+        quiet.start()
+        self.addCleanup(quiet.stop)
 
     def burst(self, **changes):
         return {"spot": "head", "count": 4, "elapsed_ms": 620, "since_ms": 2100,
@@ -349,6 +353,8 @@ class TouchReactionTests(_Base):
                                           (queued["job_id"], "queued", "belly", None)])
                         release.set()
                         self.assertIn(b'"phase": "reply"', second.get_data())
+                    # Its request must be over before the test's database goes.
+                    self.assertTrue(any(b'"phase": "reply"' in frame for frame in frames))
             finally:
                 release.set()
         self.assertEqual(self.touch_jobs(), [])

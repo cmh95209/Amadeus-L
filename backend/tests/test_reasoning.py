@@ -29,6 +29,11 @@ for _p in (BACKEND, Path(__file__).resolve().parent):
         sys.path.insert(0, str(_p))
 
 import builtin_server  # noqa: E402
+import subprocess
+import urllib.request
+from urllib.parse import quote
+import local_reasoning
+import local_server_caps
 import llm  # noqa: E402
 import memory  # noqa: E402
 import timing  # noqa: E402
@@ -315,7 +320,8 @@ class OtherPartsTests(unittest.TestCase):
         scope = {"OpenAICompatibleLLM": FakeLLM, "time": clock, "json": json, "HTTPError": HTTPError,
                  "_bridge_http": http, "_learning_reasoning": level, "_learning_mode": mode,
                  "_is_local_host": lambda _: True, "_sidecar_priority_headers": lambda _: {},
-                 "_learning_provider": lambda: (server, "m", "")}
+                 "_learning_provider": lambda: (server, "m", ""), "quote": quote,
+                 "urllib": urllib, "local_server_caps": local_server_caps, "local_reasoning": local_reasoning}
         exec(compile(ast.Module(body=nodes, type_ignores=[]), "cm_sidecar.py", "exec"), scope)
         client = scope["NonThinkingLLM"](SimpleNamespace(base_url=server, model="m", api_key="unsloth",
                                                          temperature=0, max_tokens=100))
@@ -324,13 +330,7 @@ class OtherPartsTests(unittest.TestCase):
             self.assertEqual(client.chat([]), "{}")
             return sdk.chat.completions.create.call_args.kwargs["extra_body"]
 
-        self.assertEqual(body(), {"chat_template_kwargs": {"enable_thinking": False}})
         level.return_value = "low"
-        mode.return_value = ("builtin", {})
-        self.assertEqual(body()["thinking_budget_tokens"], 512)
-        http.open.assert_not_called()
-
-        mode.return_value = ("custom", {})
         self.assertEqual(body()["thinking_budget_tokens"], 512)
         clock.now = 104.0
         self.assertEqual(body()["thinking_budget_tokens"], 512)
@@ -347,7 +347,7 @@ class OtherPartsTests(unittest.TestCase):
         self.assertEqual(body()["thinking_budget_tokens"], 512)
         clock.now = 229.0
         self.assertEqual(body()["thinking_budget_tokens"], 512)
-        self.assertEqual(http.open.call_count, 4)
+        self.assertEqual(http.open.call_count, 5)   # no /props: the model list may name the engine
 
         # A provider switch while /props is in flight must stop extraction.
         def switch_provider(*args, **kwargs):
@@ -361,6 +361,77 @@ class OtherPartsTests(unittest.TestCase):
         with self.assertRaises(scope["LearningUnavailable"]):
             client.chat([])
         sdk.chat.completions.create.assert_not_called()
+
+        # Basalt, Strata and Muse Glimmer follow the same rules as her replies.
+        scope["_learning_provider"] = lambda: (server, model, "")
+        create = sdk.chat.completions.create
+
+        def learn(name, setting, *answers):
+            nonlocal model
+            model, level.return_value = name, setting
+            create.reset_mock()
+            http.open.reset_mock()
+            http.open.side_effect = [io.BytesIO(json.dumps(a).encode()) if isinstance(a, dict) else a
+                                     for a in answers]
+            helper = scope["NonThinkingLLM"](SimpleNamespace(
+                base_url=server, model=name, api_key="unsloth", temperature=0, max_tokens=100))
+            text = helper.chat([])
+            sent = create.call_args.kwargs
+            return sent["extra_body"], sent["max_tokens"], text
+
+        model = "muse-glimmer"
+        basalt = {"build_info": "basalt 0.10.0", "model_alias": model}
+        create.return_value.choices[0].message.content = (
+            'to=self<|message|>private<|eom|>to=user<|message|>{"a": 1}<|eot|>')
+        minimum = {"reasoning_effort": "low", "reasoning_budget_tokens": 128}
+        self.assertEqual(learn(model, "off", basalt), (minimum, 228, '{"a": 1}'))
+        self.assertEqual(learn(model, "high", basalt)[:2],
+                         ({"reasoning_effort": "high", "reasoning_budget_tokens": 2048}, 2148))
+        # Its framing is kept for a model that never writes any.
+        self.assertEqual(learn("a/b", "off", basalt, {"build_info": "basalt", "model_alias": "a/b"}),
+                         ({"chat_template_kwargs": {"enable_thinking": False}}, 100,
+                          create.return_value.choices[0].message.content))
+        self.assertEqual(http.open.call_args_list[1].args[0], "http://127.0.0.1:1234/props?model=a%2Fb")
+        self.assertEqual(learn("qwen", "low", {"build_info": "Strata 0.2.36"})[0],
+                         {"reasoning_effort": "low", "reasoning_budget_tokens": 512})
+        self.assertEqual(learn("muse-glimmer", "high", basalt, {"data": [
+            {"owned_by": "basalt", "id": "muse-glimmer", "reasoning": {"supported_efforts": ["low", "medium"]}}]})[0],
+                         {"reasoning_effort": "medium", "reasoning_budget_tokens": 2048})
+        for unknown in ({"build_info": "b11400"}, TimeoutError()):
+            self.assertEqual(learn("gemma", "off", unknown)[0],
+                             {"chat_template_kwargs": {"enable_thinking": False}})
+        # Her built-in model: its template decides, and llama.cpp removes any framing itself.
+        mode.return_value = ("builtin", {})
+        for template, sent, cap in (
+                ("{{ enable_thinking }}", {"chat_template_kwargs": {"enable_thinking": False}}, 100),
+                ("{{ reasoning_effort_map[reasoning_effort] }}",
+                 {"chat_template_kwargs": {"reasoning_effort": "low"}, "thinking_budget_tokens": 128}, 228)):
+            self.assertEqual(learn("amadeus-builtin", "off", {"build_info": "b13368", "chat_template": template}),
+                             (sent, cap, create.return_value.choices[0].message.content))
+            http.open.assert_called_once()
+        mode.return_value = ("custom", {})
+        locked = HTTPError(server + "/props", 401, "key", None, None)
+        self.assertEqual(learn("muse-glimmer", "off", locked, locked,
+                               {"data": [{"owned_by": "basalt", "id": "muse-glimmer"}]})[0], minimum)
+        # With its key, a locked server names a Muse hidden behind an alias.
+        hidden = dict(basalt, model_alias="main", model_path="C:/m/muse-glimmer-30b.gguf")
+        self.assertEqual(learn("main", "off", locked, hidden, {"data": []}), (minimum, 228, '{"a": 1}'))
+        first, second = (call.args[0] for call in http.open.call_args_list[:2])
+        self.assertEqual((first, second.full_url), (server.removesuffix("/v1") + "/props",) * 2)
+        self.assertEqual(second.get_header("Authorization"), "Bearer unsloth")
+        self.assertEqual(learn("gemma", "low", {"build_info": "b11400"})[0],
+                         {"chat_template_kwargs": {"enable_thinking": True}, "thinking_budget_tokens": 512})
+
+    def test_memory_helper_loads_the_shared_rules_without_the_app(self):
+        """The helper has its own Python: these two files may only need the standard library."""
+        source = (BACKEND.parent / "memory_sidecar" / "cm_sidecar.py").read_text(encoding="utf-8")
+        node = next(n for n in ast.parse(source).body if getattr(n, "name", "") == "_backend_module")
+        code = ("import importlib.util, os, sys\nPROJECT_ROOT = sys.argv[1]\n" + ast.unparse(node)
+                + "\nc = _backend_module('local_server_caps'); r = _backend_module('local_reasoning')"
+                + "\nassert r.ENGINES is c.ENGINES")
+        done = subprocess.run([sys.executable, "-I", "-S", "-c", code, str(BACKEND.parent)],
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
 
 
 if __name__ == "__main__":

@@ -511,6 +511,8 @@ class HelperLlmTests(unittest.TestCase):
             encoding="utf-8",
         )
         ns = _load_sidecar_funcs(
+            "_connection_id",
+            "_choice_for_connection",
             "_read_helper_llm",
             "_sidecar_background_tier",
             "_sidecar_tier_headers",
@@ -519,6 +521,8 @@ class HelperLlmTests(unittest.TestCase):
             "_learning_provider",
             extra_ns={
                 "KEY_FILE": os.path.join(self._tmp.name, "api_key.txt"),
+                "SERVER_FILE": os.path.join(self._tmp.name, "llm_server.txt"),
+                "LLM_MODE_FILE": os.path.join(self._tmp.name, "local_llm.json"),
             },
         )
         vertex_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"

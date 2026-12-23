@@ -5,6 +5,8 @@
 export type SearchSource = {
   kind: "search";
   query: string;
+  /** Why she looked it up, in her own words (only a search she chose herself). */
+  why?: string;
   results: { title: string; url: string; date?: string }[];
   /** The page she read in full (null when none could be read). */
   read: string | null;
@@ -116,6 +118,7 @@ export function normalizeSources(raw: unknown): SourceEntry[] {
       out.push({
         kind: "search",
         query: typeof e.query === "string" ? e.query : "",
+        ...(typeof e.why === "string" && e.why.trim() ? { why: e.why.trim() } : {}),
         results,
         read: isWebLink(e.read) ? e.read.trim() : null,
         ...(used.length ? { used } : {}),
@@ -259,12 +262,13 @@ export function sourceLinks(entries: SourceEntry[]): SourceLink[] {
 
 /** The searches she ran (non-empty queries, each once); `reused` = answered
  *  from her saved notes of an earlier lookup instead of a new search. */
-export function searchQueries(entries: SourceEntry[]): { query: string; reused: boolean }[] {
-  const out: { query: string; reused: boolean }[] = [];
+export function searchQueries(entries: SourceEntry[]): { query: string; reused: boolean; why?: string }[] {
+  const out: { query: string; reused: boolean; why?: string }[] = [];
   for (const e of entries) {
     const q = e.kind === "search" ? e.query.trim() : "";
     if (q && !out.some((x) => x.query === q)) {
-      out.push({ query: q, reused: e.kind === "search" && e.reused === true });
+      out.push({ query: q, reused: e.kind === "search" && e.reused === true,
+        ...(e.kind === "search" && e.why ? { why: e.why } : {}) });
     }
   }
   return out;

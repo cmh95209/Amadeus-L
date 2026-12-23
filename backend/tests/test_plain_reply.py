@@ -595,11 +595,49 @@ class PlainReplyTests(unittest.TestCase):
         self.assertIn(draft, str(translator.invoke.call_args_list[0]))
         self.assertIn(JA, str(translator.invoke.call_args_list[1]))
 
-    def test_two_step_pack_propagates_translation_deadline(self):
-        with patch.object(chat, "_plain_reply", return_value=JA), \
-                patch.object(chat, "_translate_reply_en", side_effect=chat.reply_jobs.Deadline), \
-                patch.object(chat, "_translation_llm"), self.assertRaises(chat.reply_jobs.Deadline):
+    def test_two_step_pack_propagates_an_expired_reply(self):
+        job = chat.reply_jobs.Job(1, None, time.monotonic() - 1)
+        with patch.object(chat, "_plain_reply", return_value=JA), chat.reply_jobs.work(job), \
+                patch.object(chat, "_translate_reply_en") as translate, \
+                self.assertRaises(chat.reply_jobs.Deadline):
             chat._two_step_pack(None, [], [], "Test")
+        translate.assert_not_called()
+
+    def test_the_english_repair_leaves_time_to_save_her_line(self):
+        kept = AmadeusPack(assistant_reply_JPS=JA, assistant_reply_ENG=JA)
+        for seconds, tried in ((100, 1), (chat.TRANSLATION_SAVE_S - 1, 0)):
+            limits = []
+
+            def repair(*_, **__):
+                limits.append(chat.reply_jobs.remaining())
+                raise TimeoutError()
+
+            job = chat.reply_jobs.Job(1, None, time.monotonic() + seconds)
+            with patch.object(chat.display_lang, "get", return_value="en"), chat.reply_jobs.work(job), \
+                    patch.object(chat, "_repair_translation", side_effect=repair):
+                pack = chat._ensure_english(kept, None)
+            self.assertEqual((pack.assistant_reply_JPS, pack.assistant_reply_ENG), (JA, JA))
+            self.assertEqual(len(limits), tried)
+            self.assertTrue(all(left <= seconds - chat.TRANSLATION_SAVE_S for left in limits))
+
+    def test_a_translation_that_takes_too_long_keeps_her_line(self):
+        def slow(*_):
+            limits.append(chat.reply_jobs.remaining())
+            raise chat.reply_jobs.Deadline()
+
+        for pack in (lambda: chat._two_step_pack(None, [], [], "Test"),
+                     lambda: chat._plain_display_pack(JA, [])):
+            limits = []
+            job = chat.reply_jobs.Job(1, None, time.monotonic() + 100)
+            deadline = job.deadline
+            with patch.object(chat.display_lang, "get", return_value="en"), \
+                    patch.object(chat, "_plain_reply", return_value=JA), chat.reply_jobs.work(job), \
+                    patch.object(chat, "_translate_reply_en", side_effect=slow), \
+                    patch.object(chat, "_translation_llm"):
+                result = pack()
+            self.assertEqual((result.assistant_reply_JPS, result.assistant_reply_ENG), (JA, JA))
+            self.assertLessEqual(limits[0], 100 - chat.TRANSLATION_SAVE_S)
+            self.assertEqual(job.deadline, deadline)
 
     def test_attach_reaction_propagates_translation_deadline(self):
         with patch.object(store, "latest_user_message_id", return_value=1), \
@@ -685,15 +723,18 @@ class GreetingTests(unittest.TestCase):
         self.assertEqual(pack.assistant_reply_ENG, "Welcome back. What were you up to today?")
         self.assertEqual(fake.tools, 0)
 
-    def test_local_greeting_translation_sdk_timeout_does_not_retry(self):
+    def test_local_greeting_survives_a_translation_sdk_timeout(self):
         request = httpx.Request("POST", "https://model.example/v1/chat/completions")
-        fake = _GreetFake([JA, openai.APITimeoutError(request=request)])
-        job = chat.reply_jobs.Job(1, None, time.monotonic() + 60)
-        with patch.object(chat, "reply_timeout", return_value=600), chat.reply_jobs.work(job):
-            with self.assertRaises(TimeoutError):
-                self.greet(fake)
-        self.assertEqual(fake.calls, 2)
-        self.assertTrue(all(0 < timeout <= 60 for timeout in fake.timeouts))
+        for seconds, calls in ((60, 2), (10, 1)):   # 10 s: only time left to save her line
+            fake = _GreetFake([JA] + [openai.APITimeoutError(request=request)])
+            job = chat.reply_jobs.Job(1, None, time.monotonic() + seconds)
+            with patch.object(chat, "reply_timeout", return_value=600), chat.reply_jobs.work(job):
+                pack = self.greet(fake)
+            self.assertEqual((pack.assistant_reply_JPS, pack.assistant_reply_ENG), (JA, JA))
+            self.assertEqual(fake.calls, calls)
+            self.assertTrue(all(0 < timeout <= seconds for timeout in fake.timeouts))
+            # Translating leaves time to save her line.
+            self.assertTrue(all(t <= seconds - chat.TRANSLATION_SAVE_S for t in fake.timeouts[1:]))
 
 
 class TranslationGuardTests(unittest.TestCase):

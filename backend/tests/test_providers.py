@@ -318,7 +318,7 @@ class ActivateTests(_TempData):
         memory.save_api_key("sk-or-test")
         providers.save_provider_key("groq", "gsk-test")
         result = providers.activate("groq")
-        self.assertEqual(result, {"id": "groq", "address": "https://api.groq.com/openai/v1"})
+        self.assertEqual(result, {"id": "groq", "address": "https://api.groq.com/openai/v1", "model": ""})
         self.assertEqual(memory.load_llm_server(), "https://api.groq.com/openai/v1")
         self.assertEqual(memory.load_api_key(), "gsk-test")
         self.assertEqual(providers.active_id(), "groq")

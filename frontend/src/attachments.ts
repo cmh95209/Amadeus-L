@@ -4,6 +4,8 @@
 // sits "on her desk" until you take it off. See backend/attachments.py.
 import { API_BASE } from "./api";
 import { currentDevice } from "./clientContext";
+import { normalizeThoughts, type Thoughts } from "./thoughts";
+import { normalizeInnerThought, type InnerThought } from "./innerThought";
 
 /** One picture as the backend describes it (a sent one has a number + turn). */
 export type PictureInfo = {
@@ -412,6 +414,10 @@ function reactionFrom(data: Record<string, unknown> | undefined | null): Reactio
       ? `${API_BASE}/speech/${encodeURIComponent(data.speech_id)}` : undefined,
     assistantId: typeof data.assistant_id === "number" ? data.assistant_id : undefined,
     conversationId: typeof data.conversation_id === "number" ? data.conversation_id : undefined,
+    innerThought: normalizeInnerThought(data.inner_thought),
+    innerThoughtPending: data.inner_thought_pending === true,
+    thoughts: normalizeThoughts(data.thoughts),
+    translationThoughts: normalizeThoughts(data.translation_thoughts),
   };
 }
 
@@ -459,6 +465,11 @@ export type ReactionReply = {
   speechUrl?: string;
   assistantId?: number;
   conversationId?: number;
+  /** Her thinking for this line (Show model reasoning on). */
+  thoughts?: Thoughts;
+  translationThoughts?: Thoughts;
+  innerThought?: InnerThought;
+  innerThoughtPending?: boolean;
 };
 
 /** Her line about cards waiting to be sent; null when she stays quiet (the

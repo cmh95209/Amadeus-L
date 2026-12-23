@@ -49,6 +49,7 @@ backend/data/transcript_vectors.sqlite3*
 backend/data/memory.json
 backend/data/self_awareness.json
 backend/data/meaning_self_vectors.json*
+backend/data/file_vectors.sqlite3*
 backend/data/stats.db
 backend/data/active_conversation.txt
 backend/data/web_access.txt
@@ -65,6 +66,8 @@ backend/data/picker.json
 backend/data/gif_search.txt
 # The greeting cooldown choice (Settings -> Preferences, user setting)
 backend/data/greeting_cooldown.txt
+# The File recall check choice (Settings -> Preferences, user setting)
+backend/data/decision_device.txt
 # The Vertex "Priority" switch (Settings -> Custom Model, user setting)
 backend/data/vertex_priority.txt
 # Google Vertex / Gemini explicit prompt cache setting (Settings -> Custom Model)
@@ -73,6 +76,7 @@ backend/data/gemini_cache.json
 backend/data/token_ratios.json
 backend/data/google_tier.json
 backend/data/helper_llm.json
+backend/data/connection_memory.json
 # Character memory sidecar data (user data)
 backend/data/character_memory/
 backend/generated/
@@ -127,5 +131,7 @@ UsefulInfo/
 .runtime/
 # The launcher's and services' logs (scripts/launcher.py)
 /logs/
+# The decision model's llama-server builds and model file (decision_server.py)
+/decision_model/
 # Manual .bak_* snapshots made while editing (never commit these)
 *.bak_*

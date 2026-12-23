@@ -104,6 +104,11 @@ _transcript_vectors.start(_store.PATH_TO_MEMORY, _store.DATA_DIR, _cross_tab.sea
 import builtin_server as _builtin_server
 _builtin_server.start_at_launch()
 
+# The decision model (File recall check, Settings -> Preferences): starts in
+# the background after her model; recall uses the embedder until it is ready.
+import decision_server as _decision_server
+_decision_server.start_at_launch()
+
 # Her voice: one short throw-away line once the engine is up, so the first
 # real reply is not the slowest. Skipped when the user turned her voice engine off.
 import tts as _tts

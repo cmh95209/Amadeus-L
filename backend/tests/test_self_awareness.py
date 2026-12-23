@@ -1331,6 +1331,7 @@ class StatusAndPromptTests(_AwarenessAppTests):
             return chat.AmadeusPack(assistant_reply_JPS=jps, assistant_reply_ENG=eng)
 
         for module, name, value in (
+                (chat.inner_thoughts, "is_on", lambda: False),
                 (chat, "_reply_llm", lambda **_: client),
                 (chat, "_translation_llm", lambda *a, **k: client),
                 (chat, "get_llm", lambda *a, **k: client),
@@ -1429,6 +1430,8 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         super().setUp()
         chat, store = self.chat, self.memory
         self.conv = store.load_active_conversation()
+        # These tests read the newest prompt and thread: no thought after a reply.
+        self.override(chat.inner_thoughts, "is_on", return_value=False)
         self.now = datetime.now().astimezone()
         self.version, self.commit = "3.4.0", SHA_A
         self.mode, self.local, self.display = "typed", False, "en"

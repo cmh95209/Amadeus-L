@@ -322,13 +322,47 @@ class RuntimePathTests(unittest.TestCase):
         self.assertEqual(prepare.args[1][:3], [str(python), "-m", "venv"])
         self.assertEqual(prepare.kwargs["extra_env"], env)
         self.assertEqual(pip.kwargs["extra_env"], env)
-        with patch.object(self.launcher, "start_process") as start:
+        with patch.object(self.launcher, "start_process") as start, \
+                patch.object(self.launcher.sys, "platform", "linux"):
             self.launcher.start_memory_sidecar()
         self.assertEqual(start.call_args.args[3], {
             **env, "AMADEUS_MEMORY_CONTROL": str(self.launcher.RUNTIME_DIR),
         })
         self.record("hf_home.txt", cache / "stale")
         self.assertEqual(self.launcher.memory_env(), {})
+
+    def test_mac_memory_service_uses_one_openmp_library(self):
+        venv = self.root / "cm-venv"
+        threads = ("OMP_NUM_THREADS", "OMP_THREAD_LIMIT", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS")
+
+        def start():
+            with patch.object(self.launcher, "start_process") as process:
+                self.launcher.start_memory_sidecar()
+            return process.call_args.args[3]
+
+        with patch.object(self.launcher, "_cm_venv", return_value=venv), \
+                patch.object(self.launcher, "note") as note, \
+                patch.dict(os.environ, {"DYLD_LIBRARY_PATH": "/existing"}):
+            for other in ("win32", "linux"):
+                with patch.object(self.launcher.sys, "platform", other):
+                    self.assertEqual(self.launcher.mac_openmp_env(), {})
+            with patch.object(self.launcher.sys, "platform", "darwin"):
+                env = start()
+                self.assertNotIn("DYLD_LIBRARY_PATH", env)
+                self.assertEqual({env[name] for name in threads}, {"1"})
+                note.assert_called_once()
+                lib = venv / "lib/python3.13/site-packages/torch/lib/libomp.dylib"
+                lib.parent.mkdir(parents=True)
+                lib.touch()
+                # Links need extra rights on Windows. Only the call matters here.
+                with patch.object(Path, "symlink_to") as link:
+                    first, second = start(), start()
+                self.addCleanup(self.launcher._cm_omp_folder.cleanup)
+                link.assert_called_once_with(lib.resolve())
+        self.assertEqual(first, second)
+        self.assertEqual({first[name] for name in threads}, {"4"})
+        self.assertEqual(first["DYLD_LIBRARY_PATH"],
+                         os.pathsep.join([self.launcher._cm_omp_folder.name, "/existing"]))
 
     def test_settings_handoff_cleans_up_before_exit_75(self):
         order = Mock()

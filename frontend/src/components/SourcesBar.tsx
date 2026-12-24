@@ -154,6 +154,10 @@ export function SourcesBar({ sources, defaultOpen = false }: {
                   )}
                 </span>
               ))}
+              {/* In her words, already in the user's language: the page never translates it. */}
+              {queries.map((q) => q.why && (
+                <p key={`why ${q.query}`} className="sources-why" translate="no">{q.why}</p>
+              ))}
             </div>
           )}
           {links.length > 0 ? (

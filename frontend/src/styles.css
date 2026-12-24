@@ -917,6 +917,16 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   white-space: nowrap;
 }
 
+.sources-why {
+  flex-basis: 100%;
+  margin: 0;
+  color: #a1a9b6;
+  font-size: 12.5px;
+  font-style: italic;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .sources-list {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
@@ -1066,6 +1076,199 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   margin: 2px;
   color: #8b95a3;
   font-size: 12px;
+}
+
+/* Her passing thought under her message, folded (Settings -> Show her thoughts). */
+.inner-thought {
+  margin-top: 6px;
+}
+
+.inner-thought-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px solid rgba(176, 150, 200, 0.22);
+  border-radius: 999px;
+  background: transparent;
+  color: #a99fba;
+  font-size: 12px;
+  line-height: 1.4;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.inner-thought-chip:hover,
+.inner-thought.open .inner-thought-chip {
+  border-color: rgba(176, 150, 200, 0.45);
+  background: rgba(140, 115, 175, 0.12);
+  color: #d5cae6;
+}
+
+.inner-thought-chip:focus-visible,
+.inner-thought-ask:focus-visible {
+  outline: 2px solid #6483ac;
+  outline-offset: 2px;
+}
+
+.inner-thought-chevron {
+  font-size: 10px;
+  opacity: 0.7;
+}
+
+.inner-thought-lock {
+  flex: none;
+  opacity: 0.8;
+}
+
+.inner-thought-panel {
+  margin-top: 6px;
+  padding: 4px 0 4px 12px;
+  border-left: 2px solid rgba(176, 150, 200, 0.4);
+  color: #b3a9c4;
+  font-size: 13px;
+  line-height: 1.5;
+  animation: sources-in 0.16s ease-out;
+}
+
+.inner-thought-panel p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.inner-thought-text {
+  font-style: italic;
+}
+
+.inner-thought-japanese {
+  display: block;
+  opacity: 0.75;
+  font-size: 12px;
+  font-style: normal;
+}
+
+.inner-thought-reason {
+  margin-top: 6px;
+  color: #a1a9b6;
+  font-size: 12.5px;
+}
+
+.inner-thought-label {
+  color: #7f8896;
+  font-size: 11px;
+}
+
+.inner-thought-answer {
+  margin-top: 6px !important;
+  color: #c9d0da;
+}
+
+.inner-thought.locked .inner-thought-panel {
+  border-left-style: dashed;
+  color: #8b95a3;
+  font-size: 12px;
+}
+
+.inner-thought-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.inner-thought-ask {
+  padding: 3px 10px;
+  border: 1px solid rgba(176, 150, 200, 0.35);
+  border-radius: 999px;
+  background: transparent;
+  color: #c4b8d8;
+  font-size: 12px;
+}
+
+.inner-thought-ask:hover {
+  background: rgba(140, 115, 175, 0.18);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inner-thought-panel { animation: none; }
+  .inner-thought-chip { transition: none; }
+}
+
+/* The model's reasoning, under the reply (Settings -> Show model reasoning): a quieter
+   chip than the sources one, opening a panel of plain text. */
+.thoughts {
+  margin-top: 6px;
+}
+
+.thoughts-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px dashed rgba(255, 255, 255, 0.1);
+  border-radius: 999px;
+  background: transparent;
+  color: #8b95a3;
+  font-size: 12px;
+  font-style: italic;
+  line-height: 1.4;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.thoughts-chip:hover,
+.thoughts.open .thoughts-chip {
+  border-color: rgba(150, 140, 197, 0.35);
+  background: rgba(110, 100, 160, 0.1);
+  color: #d8dee7;
+}
+
+.thoughts-chip:focus-visible {
+  outline: 2px solid #6483ac;
+  outline-offset: 2px;
+}
+
+.thoughts-chevron {
+  font-size: 10px;
+  font-style: normal;
+  opacity: 0.7;
+}
+
+.thoughts-panel {
+  /* Shown whole (MH 2026-12-17): no inner scroll box. */
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-left: 2px solid rgba(150, 140, 197, 0.3);
+  border-radius: 0 8px 8px 0;
+  background: rgba(255, 255, 255, 0.02);
+  color: #a8b1be;
+  font-size: 12.5px;
+  line-height: 1.55;
+  animation: sources-in 0.16s ease-out;
+}
+
+.thoughts-panel p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.thoughts-heading {
+  margin-top: 4px !important;
+  color: #c9d0da;
+  font-weight: 600;
+}
+
+.thoughts-quiet {
+  margin: 6px 2px 0;
+  color: #7c8796;
+  font-size: 11.5px;
+  font-style: italic;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thoughts-panel { animation: none; }
+  .thoughts-chip { transition: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1429,6 +1632,8 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   font-size: 13px;
 }
 
+.model-role .system-part-name { overflow-wrap: anywhere; }
+
 .system-part-name small {
   color: #7d8899;
   font-size: 11px;
@@ -1442,6 +1647,33 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
 
 .system-part.tone-busy .system-part-state { color: #e5b94f; }
 .system-part.tone-bad .system-part-state { color: #e88a84; }
+
+.system-part.tone-warning .system-dot { background: #e5b94f; }
+.system-part.tone-warning .system-part-state { color: #e5b94f; }
+.system-part-state { max-width: 8rem; overflow-wrap: anywhere; }
+.system-part:has(.service-controls) { row-gap: 3px; }
+.system-part:has(.service-controls) .system-dot { grid-row: 1 / 3; }
+.system-part:has(.service-controls) .system-part-state {
+  grid-area: 2 / 2;
+  max-width: none;
+  text-align: start;
+}
+.service-controls {
+  grid-area: 1 / 3 / 3;
+  justify-self: end;
+}
+.service-controls button {
+  background: #232d3a;
+  color: #dbe5f1;
+  border: 1px solid #455166;
+  padding: 7px 12px;
+  border-radius: 7px;
+  font-size: 12px;
+  min-height: 36px;
+  cursor: pointer;
+}
+.service-controls button:enabled:hover { background: #354457; }
+.service-controls button:disabled { opacity: .55; cursor: default; }
 
 .system-note {
   margin: 0;
@@ -1979,7 +2211,7 @@ html.rtl .touch-menu-row > span { unicode-bidi: plaintext; }
   padding: 0 clamp(18px, 3vw, 48px) 12px;
   color: #818c9d;
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
-  font-size: 12px;
+  font-size: 9px;
   line-height: 16px;
   letter-spacing: 0.16em;
   pointer-events: none;

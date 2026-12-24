@@ -183,11 +183,11 @@ GRID = [
     ("nvidia", 32, 32, "610.88", "", "", (True, "12B", "cuda", "cuda-12.4", False)),
     ("nvidia", 48, 64, "610.88", "", "", (True, "12B", "cuda", "cuda-12.4", False)),
     # The tester's PC (2026-11-10): a driver 58x reports CUDA 13.0, which
-    # cannot run a 13.4 build - the newest build it CAN run is 12.4.
+    # cannot run a 13.5 build - the newest build it CAN run is 12.4.
     ("nvidia", 6, 32, "581.0", "13.0", "", (True, "12B-Q3", "cpu", "cuda-12.4", True)),
     ("nvidia", 12, 32, "581.0", "13.0", "", (True, "12B", "cuda", "cuda-12.4", False)),
-    # A driver that reports CUDA 13.4 runs the 13.4 build.
-    ("nvidia", 32, 32, "580.10", "13.4", "", (True, "12B", "cuda", "cuda-13.4", False)),
+    # A driver that reports CUDA 13.5 runs the 13.5 build.
+    ("nvidia", 32, 32, "580.10", "13.5", "", (True, "12B", "cuda", "cuda-13.5", False)),
     # CUDA version unreadable: the driver-number rule, minus the 13.x builds.
     ("nvidia", 32, 32, "590.0", "", "", (True, "12B", "cuda", "cuda-12.4", False)),
     ("nvidia", 32, 32, "576.02", "", "", (True, "12B", "cuda", "cuda-12.4", False)),
@@ -198,16 +198,16 @@ GRID = [
     ("intel", 12, 16, "", "", "", (True, "12B", "cpu", "vulkan", False)),
     ("nvidia-unverified", 24, 32, "", "", "", (True, "12B", "cpu", "vulkan", False)),
     ("nvidia", 8, -1, "610.88", "", "", (True, "12B-Q3", "cpu", "cuda-12.4", False)),   # memory unknown
-    # CUDA minor-version compatibility via the build's NATIVE code (the 13.4
-    # build holds native sm_86/sm_89/sm_120/sm_121 code; 12.4 holds
-    # sm_50..sm_90). A build runs when the card's generation is in its list
+    # CUDA minor-version compatibility via the build's NATIVE code (the 13.5
+    # build holds native sm_86/sm_89/sm_103/sm_120/sm_121 code; 12.4 holds
+    # sm_86/sm_89). A build runs when the card's generation is in its list
     # even if the driver's CUDA version is below the build's.
-    ("nvidia", 32, 32, "610.88", "13.3", "12.0", (True, "12B", "cuda", "cuda-13.4", False)),   # RTX 5090: 13.3 < 13.4 but sm_120 is native in 13.4
-    ("nvidia", 6, 32, "581.0", "13.0", "7.5", (True, "12B-Q3", "cpu", "cuda-12.4", True)),     # RTX 2060: sm_75 not native in 13.4, 13.0 >= 12.4
-    ("nvidia", 12, 32, "581.0", "13.0", "8.6", (True, "12B", "cuda", "cuda-13.4", False)),     # RTX 3060: sm_86 is native in 13.4
+    ("nvidia", 32, 32, "610.88", "13.3", "12.0", (True, "12B", "cuda", "cuda-13.5", False)),   # RTX 5090: 13.3 < 13.5 but sm_120 is native in 13.5
+    ("nvidia", 6, 32, "581.0", "13.0", "7.5", (True, "12B-Q3", "cpu", "cuda-12.4", True)),     # RTX 2060: sm_75 not native in 13.5, 13.0 >= 12.4
+    ("nvidia", 12, 32, "581.0", "13.0", "8.6", (True, "12B", "cuda", "cuda-13.5", False)),     # RTX 3060: sm_86 is native in 13.5
     ("nvidia", 32, 32, "580.10", "13.3", "", (True, "12B", "cuda", "cuda-12.4", False)),       # unknown generation: only the driver's CUDA decides
-    ("nvidia", 32, 32, "580.10", "13.4", "7.5", (True, "12B", "cuda", "cuda-13.4", False)),    # driver CUDA >= build: native list not needed
-    ("nvidia", 32, 32, "610.88", "12.4", "7.5", (True, "12B", "cuda", "cuda-12.4", False)),    # 12.4 native for sm_75, 13.4 is not
+    ("nvidia", 32, 32, "580.10", "13.5", "7.5", (True, "12B", "cuda", "cuda-13.5", False)),    # driver CUDA >= build: native list not needed
+    ("nvidia", 32, 32, "610.88", "12.4", "7.5", (True, "12B", "cuda", "cuda-12.4", False)),    # driver supports 12.4 directly
 ]
 
 
@@ -235,22 +235,22 @@ class BuildTests(unittest.TestCase):
         # header): a build is only used when the driver runs its CUDA version
         # OR the build holds native code for the card's generation.
         self.assertEqual(tiers.pick_build(TABLE, "nvidia", "581.0", None, "13.0"), "cuda-12.4")
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "580.10", None, "13.4"), "cuda-13.4")
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "610.88", None, "13.4"), "cuda-13.4")
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "580.10", None, "13.5"), "cuda-13.5")
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "610.88", None, "13.5"), "cuda-13.5")
         self.assertEqual(tiers.pick_build(TABLE, "nvidia", "610.88", None, "13.3"), "cuda-12.4")
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "576.02", None, "13.4"), "cuda-12.4")
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "516.94", None, "13.4"), "vulkan")
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "576.02", None, "13.5"), "cuda-12.4")
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "516.94", None, "13.5"), "vulkan")
         # Native code: a build compiled for the card's generation runs on a
         # driver whose CUDA version is below the build's (minor-version
-        # compatibility; the native lists are measured from the b11400
+        # compatibility; the native lists are measured from the b13368
         # archives - see the tier table's native_cc).
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "610.88", None, "13.3", "12.0"), "cuda-13.4")   # RTX 5090
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "610.88", None, "13.3", "12.1"), "cuda-13.4")
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "581.0", None, "13.0", "8.6"), "cuda-13.4")     # RTX 3060
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "581.0", None, "13.0", "8.9"), "cuda-13.4")     # RTX 4060
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "581.0", None, "13.0", "7.5"), "cuda-12.4")     # RTX 2060: not in 13.4's native list
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "581.0", None, "13.0", "9.0"), "cuda-12.4")     # sm_90 not in 13.4's native list
-        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "580.10", None, "13.4", "7.5"), "cuda-13.4")    # driver CUDA >= build: native list not needed
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "610.88", None, "13.3", "12.0"), "cuda-13.5")   # RTX 5090
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "610.88", None, "13.3", "12.1"), "cuda-13.5")
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "581.0", None, "13.0", "8.6"), "cuda-13.5")     # RTX 3060
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "581.0", None, "13.0", "8.9"), "cuda-13.5")     # RTX 4060
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "581.0", None, "13.0", "7.5"), "cuda-12.4")     # RTX 2060: not in 13.5's native list
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "581.0", None, "13.0", "9.0"), "cuda-12.4")     # sm_90 not in 13.5's native list
+        self.assertEqual(tiers.pick_build(TABLE, "nvidia", "580.10", None, "13.5", "7.5"), "cuda-13.5")    # driver CUDA >= build: native list not needed
         # A card whose generation we cannot read is never "native".
         self.assertEqual(tiers.pick_build(TABLE, "nvidia", "610.88", None, "13.3", ""), "cuda-12.4")
         self.assertEqual(tiers.pick_build(TABLE, "nvidia", "610.88", None, "13.3", "99.9"), "cuda-12.4")
@@ -279,17 +279,17 @@ class BuildTests(unittest.TestCase):
                     self.assertRegex(f["sha256"], r"^[0-9a-f]{64}$")
                     self.assertGreater(f["bytes"], 0)
 
-    def test_native_cc_lists_are_the_measured_b11400_sets(self):
-        # Measured from the official b11400 archives (2026-11-10): the CUDA
-        # 13.4 builds hold native sm_86/sm_89/sm_120/sm_121 code (no PTX),
-        # the Windows CUDA 12.4 build sm_50..sm_90 (SASS + PTX), and the
-        # Linux CUDA 12.8 build sm_120 only.
+    def test_native_cc_lists_are_the_measured_b13368_sets(self):
+        # Measured from the official b13368 archives (2026-12-20): the CUDA
+        # 13.5 builds hold native sm_86/sm_89/sm_103/sm_120/sm_121 code,
+        # the Windows CUDA 12.4 build sm_86/sm_89 (SASS + PTX), and the
+        # Linux CUDA 12.8 build sm_86/sm_89/sm_120.
         win = TABLE["llama_cpp"]["builds"]
-        self.assertEqual(win["cuda-13.4"]["native_cc"], ["8.6", "8.9", "12.0", "12.1"])
-        self.assertEqual(win["cuda-12.4"]["native_cc"], ["5.0", "6.1", "7.0", "7.5", "8.0", "9.0"])
+        self.assertEqual(win["cuda-13.5"]["native_cc"], ["8.6", "8.9", "10.3", "12.0", "12.1"])
+        self.assertEqual(win["cuda-12.4"]["native_cc"], ["8.6", "8.9"])
         lin = TABLE["linux"]["builds"]
-        self.assertEqual(lin["cuda-13.4"]["native_cc"], ["8.6", "8.9", "12.0", "12.1"])
-        self.assertEqual(lin["cuda-12.8"]["native_cc"], ["12.0"])
+        self.assertEqual(lin["cuda-13.5"]["native_cc"], ["8.6", "8.9", "10.3", "12.0", "12.1"])
+        self.assertEqual(lin["cuda-12.8"]["native_cc"], ["8.6", "8.9", "12.0"])
         for builds in (win, lin):
             for name, b in builds.items():
                 if not name.startswith("cuda-"):
@@ -297,8 +297,8 @@ class BuildTests(unittest.TestCase):
 
     def test_download_size_counts_everything(self):
         m = TABLE["models"]["12B"]
-        files = TABLE["llama_cpp"]["builds"]["cuda-13.4"]["files"]
-        self.assertEqual(tiers.download_bytes(TABLE, "12B", "cuda-13.4"),
+        files = TABLE["llama_cpp"]["builds"]["cuda-13.5"]["files"]
+        self.assertEqual(tiers.download_bytes(TABLE, "12B", "cuda-13.5"),
                          m["bytes"] + m["mmproj"]["bytes"] + sum(f["bytes"] for f in files))
 
 
@@ -418,7 +418,7 @@ class MacDecisionTests(unittest.TestCase):
 
     def test_build_is_pinned(self):
         files = TABLE["llama_cpp"]["builds"]["metal-arm64"]["files"]
-        self.assertEqual([f["name"] for f in files], ["llama-b11400-bin-macos-arm64.tar.gz"])
+        self.assertEqual([f["name"] for f in files], ["llama-b13368-bin-macos-arm64.tar.gz"])
         self.assertRegex(files[0]["sha256"], r"^[0-9a-f]{64}$")
 
     def test_windows_never_picks_the_mac_build(self):
@@ -554,13 +554,13 @@ class LinuxDecisionTests(unittest.TestCase):
 
     def test_builds_are_pinned_linux_files(self):
         builds = TABLE["linux"]["builds"]
-        self.assertEqual(list(builds), ["cuda-13.4", "cuda-12.8", "vulkan"])
-        self.assertEqual((builds["cuda-13.4"]["min_nvidia_driver"], builds["cuda-12.8"]["min_nvidia_driver"]),
+        self.assertEqual(list(builds), ["cuda-13.5", "cuda-12.8", "vulkan"])
+        self.assertEqual((builds["cuda-13.5"]["min_nvidia_driver"], builds["cuda-12.8"]["min_nvidia_driver"]),
                          (580, 570))
         for name, b in builds.items():
             for f in b["files"]:
                 with self.subTest(file=f["name"]):
-                    self.assertIn("-b11400-bin-ubuntu-", f["name"])
+                    self.assertIn("-b13368-bin-ubuntu-", f["name"])
                     self.assertTrue(f["name"].endswith("-x64.tar.gz"))
                     self.assertRegex(f["sha256"], r"^[0-9a-f]{64}$")
             # An NVIDIA build = llama.cpp + NVIDIA's runtime files.
@@ -587,7 +587,7 @@ LINUX_GRID = [   # (vendor, vram, ram, driver, x64, cuda, cc) -> summary
     ("nvidia", 16, 32, "570.0", True, "", "", (True, "12B", "cuda", "cuda-12.8", False)),
     ("nvidia", 24, 32, "550.120", True, "", "", (True, "12B", "cuda", "vulkan", False)),
     # The CUDA version the driver reports decides first (2026-11-10).
-    ("nvidia", 32, 64, "580.10", True, "13.4", "", (True, "12B", "cuda", "cuda-13.4", False)),
+    ("nvidia", 32, 64, "580.10", True, "13.5", "", (True, "12B", "cuda", "cuda-13.5", False)),
     ("nvidia", 32, 64, "581.0", True, "13.0", "", (True, "12B", "cuda", "cuda-12.8", False)),
     # CUDA version unreadable: the driver-number rule, minus the 13.x builds.
     ("nvidia", 32, 64, "580.10", True, "", "", (True, "12B", "cuda", "cuda-12.8", False)),
@@ -596,12 +596,12 @@ LINUX_GRID = [   # (vendor, vram, ram, driver, x64, cuda, cc) -> summary
     ("amd", 16, 32, "", True, "", "", (True, "12B", "cpu", "vulkan", False)),
     ("intel", 12, 16, "", True, "", "", (True, "12B", "cpu", "vulkan", False)),
     ("amd", 8, -1, "", True, "", "", (True, "12B-Q3", "cpu", "vulkan", False)),   # memory unknown
-    # CUDA minor-version compatibility via the builds' NATIVE code (13.4:
-    # sm_86/sm_89/sm_120/sm_121; 12.8: sm_120 only - measured from the
-    # b11400 archives).
-    ("nvidia", 32, 64, "610.88", True, "13.3", "12.0", (True, "12B", "cuda", "cuda-13.4", False)),   # RTX 5090: 13.3 < 13.4 but sm_120 is native in both CUDA builds
+    # CUDA minor-version compatibility via the builds' NATIVE code (13.5:
+    # sm_86/sm_89/sm_103/sm_120/sm_121; 12.8: sm_86/sm_89/sm_120 - measured from the
+    # b13368 archives).
+    ("nvidia", 32, 64, "610.88", True, "13.3", "12.0", (True, "12B", "cuda", "cuda-13.5", False)),   # RTX 5090: 13.3 < 13.5 but sm_120 is native in both CUDA builds
     ("nvidia", 6, 32, "581.0", True, "13.0", "7.5", (True, "12B-Q3", "cpu", "cuda-12.8", True)),     # RTX 2060: sm_75 is native in neither build, 13.0 >= 12.8
-    ("nvidia", 12, 32, "581.0", True, "13.0", "8.6", (True, "12B", "cuda", "cuda-13.4", False)),     # RTX 3060: sm_86 is native in 13.4
+    ("nvidia", 12, 32, "581.0", True, "13.0", "8.6", (True, "12B", "cuda", "cuda-13.5", False)),     # RTX 3060: sm_86 is native in 13.5
     ("nvidia", 32, 64, "610.88", True, "13.3", "", (True, "12B", "cuda", "cuda-12.8", False)),       # unknown generation: only the driver's CUDA decides
 ]
 
@@ -613,8 +613,8 @@ class LinuxPythonRuleTests(unittest.TestCase):
                 self.assertEqual(_summary(tiers.choose_linux(TABLE, vendor, vram, ram, driver, x64, cuda, cc)), expected)
 
     def test_download_counts_both_nvidia_archives(self):
-        b = TABLE["linux"]["builds"]["cuda-13.4"]
-        self.assertEqual(tiers.download_bytes(TABLE, "12B", "cuda-13.4", TABLE["linux"]["builds"]),
+        b = TABLE["linux"]["builds"]["cuda-13.5"]
+        self.assertEqual(tiers.download_bytes(TABLE, "12B", "cuda-13.5", TABLE["linux"]["builds"]),
                          TABLE["models"]["12B"]["bytes"] + TABLE["models"]["12B"]["mmproj"]["bytes"]
                          + sum(f["bytes"] for f in b["files"]))
 

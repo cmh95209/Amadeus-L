@@ -50,6 +50,8 @@ const REDRAW_WINDOW_MS = 60_000;
 
 type Live2DCharacterProps = {
   figureMode?: Mode;
+  /** The chosen model cannot be shown on this device. Never called for Classic. */
+  onFigureError?: () => void;
   onSpeechError?: (message: string) => void;
   /** Settings -> Preferences -> Voice playback. */
   voicePlayback?: VoicePlayback;
@@ -74,7 +76,8 @@ function openSpeechSource(director: AvatarDirector): AvatarSource {
 const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
   function Live2DCharacter(
     {
-      figureMode = "full",
+      figureMode = "classic",
+      onFigureError,
       onSpeechError,
       voicePlayback = "smooth",
       voiceVolume = 100,
@@ -87,6 +90,8 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
   ) {
     const onErrorRef = useRef(onSpeechError);
     onErrorRef.current = onSpeechError;
+    const onFigureErrorRef = useRef(onFigureError);
+    onFigureErrorRef.current = onFigureError;
     const onPreparingRef = useRef(onVoicePreparing);
     onPreparingRef.current = onVoicePreparing;
     const onPendingRef = useRef(onPendingSpeech);
@@ -223,6 +228,14 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       let gone = false;
       let lost = false;
       let asked = false;
+      // A model this device cannot draw gives way to Classic. Only Classic
+      // itself ends at the "bring her back" button.
+      const giveUp = () => {
+        if (figureMode !== "classic" && onFigureErrorRef.current) {
+          redraws.current = [];
+          onFigureErrorRef.current();
+        } else setBroken(true);
+      };
 
       // Draw her again on a fresh canvas, once the page is in view.
       const redraw = () => {
@@ -231,7 +244,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         const now = Date.now();
         redraws.current = redraws.current.filter((t) => now - t < REDRAW_WINDOW_MS);
         if (redraws.current.length >= REDRAW_LIMIT) {
-          setBroken(true);
+          giveUp();
           return;
         }
         redraws.current.push(now);
@@ -258,7 +271,13 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         setBroken(false);
       }).catch((error) => {
         console.error("Character initialization failed:", error);
-        if (!gone) setBroken(true);
+        if (gone) return;
+        // A phone can lose one download or the drawing area while it loads.
+        // Try the new model once more before Classic takes over.
+        if (figureMode !== "classic" && (lost || backend.isContextLost() || !redraws.current.length)) {
+          lost = true;   // when the page is hidden, onBack() tries later
+          redraw();
+        } else giveUp();
       });
 
       return () => {

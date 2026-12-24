@@ -63,6 +63,7 @@ _lock = threading.Lock()
 _jobs = {}
 _active = {}
 _background = None
+_yielding = set()          # jobs that give way to a new foreground reply
 _foreground_generation = 0
 _job = ContextVar("reply_job", default=None)
 _trace = ContextVar("reply_trace", default=None)
@@ -139,6 +140,27 @@ def _foreground_started():
     _foreground_generation += 1
     if _background is not None:
         _background.cancel()
+    for job in _yielding:
+        with job.lock:
+            job.state = "cancelled"
+            if job.cancel_request is not None:
+                job.cancel_request()
+
+
+@contextmanager
+def yielding(job, generation):
+    """`job` is cancelled, its request included, as soon as a new foreground
+    reply starts - or at once when one started after `generation`."""
+    with _lock:
+        if _foreground_generation != generation:
+            raise Cancelled()
+        job.interrupt_model = True
+        _yielding.add(job)
+    try:
+        yield
+    finally:
+        with _lock:
+            _yielding.discard(job)
 
 
 def claim(conversation_id, request_id=None, *, recovery=False):
@@ -323,6 +345,22 @@ def report(step, text=""):
 def trace(event, **fields):
     if (write := _trace.get()) is not None:
         write(event, **fields)
+
+
+@contextmanager
+def reserve(seconds):
+    """Work inside must end this long before the reply's deadline, so what is
+    already finished can still be saved."""
+    job = active_job()
+    if job is None or job.deadline is None:
+        yield
+        return
+    deadline = job.deadline
+    job.deadline = deadline - seconds
+    try:
+        yield
+    finally:
+        job.deadline = deadline
 
 
 def remaining(limit=None):

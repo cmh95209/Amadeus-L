@@ -330,7 +330,7 @@ class GreetingScopeGuardTests(unittest.TestCase):
                       inspect.getsource(chat._reply_memory_block))
         self.assertIn("_reply_memory_block", inspect.getsource(chat.getResponsePacked))
         self.assertIn("_reply_memory_block", inspect.getsource(chat._conversation_reply_prompt))
-        self.assertIn("_reply_memory_block", inspect.getsource(chat.generate_touch_pack))
+        self.assertIn("_reply_memory_block", inspect.getsource(chat._touch_pack))   # generate_touch_pack's body
         self.assertNotIn("fetch_memory_block",
                          inspect.getsource(chat.getOutputPacked))
 

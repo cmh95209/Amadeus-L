@@ -5,7 +5,7 @@ import type { Touch } from "../avatar/contract";
 type Pose = Partial<Record<
   "AngleX" | "AngleY" | "AngleZ" | "BodyAngleX" | "BodyAngleY" | "BodyAngleZ" |
   "EyeBallX" | "EyeBallY" | "EyeLOpen" | "EyeROpen" | "EyeLSmile" | "EyeRSmile" |
-  "BrowLY" | "BrowRY" | "MouthForm" | "Hunch" | "Weight" | "Breath" |
+  "BrowLY" | "BrowRY" | "MouthForm" | "Cheek" | "Hunch" | "Weight" | "Breath" |
   "ShoulderL" | "ShoulderR" | "ReachL" | "ReachR" | "WristL" | "WristR" |
   "CurlL" | "CurlR" | "KneeL" | "KneeR" | "HeelL" | "HeelR" |
   "HairTip" | "HairSide" | "HairFront" | "HairBack" | "Breeze" | "Tie", number>>;
@@ -84,11 +84,30 @@ const hug = pose(
 const gaze = pose(
   { AngleY: 4, AngleZ: -4, EyeBallY: 0.16, BrowLY: 0.28, BrowRY: 0.12, BodyAngleY: 2 },
   { EyeLOpen: 0.37, EyeROpen: 0.37 });
+// She goes still, eyes shut for a moment, and colours.
+const kiss = pose(
+  { AngleY: 5, AngleZ: -5, BodyAngleY: 1.5, EyeBallX: -0.3, EyeBallY: -0.2, BrowLY: 0.3, BrowRY: 0.3, MouthForm: 0.2,
+    Cheek: 0.5, ShoulderL: 0.32, ShoulderR: 0.32 },
+  { EyeLOpen: 0.9, EyeROpen: 0.9, AngleY: 4 }, 0.9);
+const handKiss = pose(
+  { ...hand.rest, Cheek: 0.45, ReachL: 0.75, CurlL: 0.35 },
+  { ...hand.accent, EyeLOpen: 0.3, EyeROpen: 0.3 }, 0.9);
+// One answer for every mature touch: she tenses, looks away and blushes.
+const bashful = pose(
+  { AngleX: -12, AngleY: -8, AngleZ: 5, EyeBallX: -0.6, EyeBallY: -0.34, BrowLY: 0.3, BrowRY: 0.38, MouthForm: -0.2,
+    Cheek: 0.6, Hunch: 0.35, ShoulderL: 0.5, ShoulderR: 0.5, ReachL: 0.3, ReachR: 0.3 },
+  { EyeLOpen: 0.7, EyeROpen: 0.7, BodyAngleY: 2.5 }, 0.8);
+const leaning = pose(
+  { AngleZ: 13, AngleX: -5, AngleY: -5, BodyAngleX: 3, BodyAngleZ: 4, EyeLOpen: 0.45, EyeROpen: 0.45, MouthForm: 0.45,
+    Cheek: 0.2, ShoulderL: -0.2, ShoulderR: -0.2 },
+  { EyeLOpen: 0.4, EyeROpen: 0.4 }, 1);
 const profiles: Partial<Record<Touch["zone"], Profile>> = {
   head: pat, hair, forehead, cheek, nose, eyes: gaze, face: cup, ear: neck, jaw: cheek, lips: gaze,
   neck, shoulder, arm, sleeve: arm, hand, fingers: hand, palm, fist, "chest/tie": tie, tie,
   chest: tie, "upper back": back, back, "back/spine": back, spine: back, waist: side, belly: side,
-  side, lap: leg, knee: leg, leg, "whole body": hug,
+  side, lap: leg, knee: leg, leg, "whole body": hug, "your shoulder": leaning,
+  "lower back": bashful, "lower thigh": bashful, thigh: bashful, "inner thigh": bashful,
+  breasts: bashful, "bra strap": bashful, heart: bashful,
 };
 
 function profile(cue: Touch) {
@@ -97,6 +116,8 @@ function profile(cue: Touch) {
     if (cue.kind === "poke" || cue.kind === "hold") return cheekPoke;
     if (cue.kind === "cup") return cup;
   }
+  if (cue.kind === "kiss") return cue.zone === "hand" ? handKiss : kiss;
+  if (cue.zone === "lips" && cue.kind === "intimate touch") return kiss;
   return profiles[cue.zone];
 }
 

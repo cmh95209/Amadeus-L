@@ -5,11 +5,40 @@ import { blushAmount, modelPath, appearance } from "../src/kurisu04/appearance";
 import { coatOrder } from "../src/kurisu04/coatOrder";
 import { fitSleeve, RestPose } from "../src/kurisu04/RestPose";
 import { performances, reaction08 } from "../src/kurisu04/undertone";
+import { faceFor, loadFaces } from "../src/kurisu04/faces";
 
 const folder = new URL("../public/live2d/Kurisu08/", import.meta.url);
 const bytes = (file: string) => readFileSync(new URL(file, folder));
 const json = (file: string) => JSON.parse(bytes(file).toString());
 const original = json("../Kurisu04/Kurisu04.model3.json").FileReferences;
+
+// Loading both rigs in succession must not leak 08 expressions into 04.
+const previousFetch = globalThis.fetch;
+try {
+  globalThis.fetch = async path => new Response(readFileSync(new URL("../public" + String(path), import.meta.url)));
+  const signal = new AbortController().signal;
+  const newRig = await loadFaces("/live2d/Kurisu04/", signal, "08");
+  const oldRig = await loadFaces("/live2d/Kurisu04/", signal, "04");
+  assert.equal(newRig.size, oldRig.size + 4);
+  for (const [id, face] of [["skeptical", "Really"], ["confused", "Really"], ["irritated", "Enough"],
+    ["exasperated", "Enough"], ["relieved", "Relief"]] as const) {
+    const emotion = { group: "emotion", id, strength: 0.4 } as const;
+    assert.deepEqual(faceFor({ emotion }, newRig), { face, strength: 0.4 });
+    assert.ok(!oldRig.has(face));
+    assert.equal(faceFor({ emotion, activity: { group: "activity", id: "thinking" } }, newRig).face, "thinking");
+  }
+  const activity = { group: "activity", id: "listening" } as const;
+  assert.equal(faceFor({ activity }, newRig).face, "Listening");
+  assert.ok(!oldRig.has("Listening"));
+  assert.equal(faceFor({ emotion: { group: "emotion", id: "irritated" } }, oldRig).face, "annoyed");
+  for (const rig of [oldRig, newRig]) for (const id of ["sad", "worried"] as const) {
+    assert.ok(rig.get(id)?.Parameters.length);
+    assert.equal(faceFor({ emotion: { group: "emotion", id } }, rig).face, id);
+  }
+} finally {
+  globalThis.fetch = previousFetch;
+}
+
 assert.equal(blushAmount("clear", 1, false), 0);
 assert.ok(blushAmount("soft", 0, true) < blushAmount("warm", 0, true));
 assert.equal(reaction08({ group: "activity", id: "listening" }), "Listening");

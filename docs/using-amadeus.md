@@ -307,6 +307,13 @@ The project previously experimented with a Pixi-based Live2D integration.
 That approach was removed in favor of direct use of the current official
 Cubism Web SDK.
 
+### Character View
+
+Settings > Preferences > Character view switches between Kurisu 04 (portrait, the
+default, or full body) and the Classic model. Kurisu 04 also has an outfit and a
+lighting choice. The choices are kept per browser. If Kurisu 04 cannot be shown
+on a device, she appears as Classic until the page is loaded again.
+
 ### Character Motion and Lip Sync
 
 The browser-side character system separates body motion from mouth motion.

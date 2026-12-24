@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent, ReactNode, RefObject } from "react";
 import { canHold, interactions } from "../interactions";
 import type { InteractionName } from "../interactions";
-import { allowsNearestSpot, resolveTouchSpot, TOUCH_AIM_TUNABLES } from "../touchAim";
+import { aimSpots, allowsNearestSpot, resolveTouchSpot, TOUCH_AIM_TUNABLES } from "../touchAim";
 
 import { spotPosition, type Mode } from "../kurisu04/view";
 
@@ -35,6 +35,8 @@ export function TouchViewport({
 }: TouchViewportProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const aimedPress = useRef<AimedPress | null>(null);
+  const spots = useMemo(() => figureMode === "classic" ? undefined
+    : aimSpots((name) => spotPosition(figureMode, name)), [figureMode]);
   // Boots are local visuals only and never start a chat burst.
   const boot = useRef<{ id: number; finish: () => void } | null>(null);
   function endBoot(id?: number) {
@@ -49,7 +51,7 @@ export function TouchViewport({
     if (figureMode === "classic" || disabled) return;
     // A blurred browser may never receive pointerup. Cancel locally
     // without turning the interrupted hold into a message.
-    const cancel = () => { endBoot(); cancelPress.current(); };
+    const cancel = () => { endBoot(); aimedPress.current = null; cancelPress.current(); };
     const visibility = () => { if (document.hidden) cancel(); };
     window.addEventListener("blur", cancel);
     document.addEventListener("visibilitychange", visibility);
@@ -81,13 +83,13 @@ export function TouchViewport({
   }
 
   function startAimedPress(event: PointerEvent<HTMLDivElement>) {
-    if (figureMode !== "classic" || disabled || !event.isPrimary || event.button !== 0 ||
+    if (disabled || !event.isPrimary || event.button !== 0 ||
         !allowsNearestSpot(event.pointerType)) return;
     if (aimedPress.current?.scope === scope.current) return;
     // Exact buttons and the Live2D retry control keep their own handlers.
     if (event.target !== event.currentTarget && !(event.target instanceof HTMLCanvasElement)) return;
     const stage = event.currentTarget.getBoundingClientRect();
-    const spot = resolveTouchSpot(stage, event);
+    const spot = resolveTouchSpot(stage, event, spots);
     if (spot === undefined) return;
 
     aimedPress.current = {
@@ -121,7 +123,7 @@ export function TouchViewport({
     onEnd(press.spot);
     // The captured pointer's native click targets the viewport. Use the
     // button's tap handler here, including its suppression after a hold.
-    onTap(press.spot);
+    onTap(press.spot, figureMode !== "classic");
   }
 
   return (

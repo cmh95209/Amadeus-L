@@ -115,8 +115,14 @@ def is_daily_quota(exc) -> bool:
     """True when the error is a DAILY quota exhaustion (the Gemini free
     tier's per-day limit and the like): it resets with the daily reset, so
     waiting is provably futile - raise at once and let the honesty net serve
-    the honest line."""
+    the honest line. Google names the day only far down its answer, so the
+    whole answer is read when the error carries it."""
     text = str(exc).lower()
+    if _status_of(exc) == 429:
+        try:
+            text += str(getattr(getattr(exc, "response", None), "text", "") or "").lower()
+        except Exception:  # noqa: BLE001 - an answer nobody has read yet
+            pass
     return any(hint in text for hint in DAILY_QUOTA_HINTS)
 
 

@@ -43,6 +43,7 @@ import meaning
 import chatgpt_llm
 import memory as store
 import helper_budget
+import recall_judge
 import source_tags
 
 try:  # Pillow: installed with the app (both installers); tests need it too
@@ -1684,6 +1685,9 @@ def _follow_up(conv, newest_id, text):
         return None, None
     last["seen"] = newest_id
     row = dict(last["row"])
+    judged = recall_judge.follow_up(conv, newest_id, text, last)
+    if judged is not None:                         # the recall judge decided (recall_judge.py)
+        return judged
     look = meaning.asks_to_look_again(text)
     # A vague "look" / "did you peek?" alone counts only right after a
     # message about the file (MH 2026-11-15: it brought the picture of
@@ -1724,7 +1728,11 @@ def _by_meaning(text, picked, earlier, kind, now=None, dropped=(), conv=None,
     "你看了我发的视频吗"): the one it fits best (_meaning_pick), when it is
     of this kind. No ADD after a word match was dropped for not fitting (it
     would only bring the same doubtful file back). The sidecar off / slow /
-    switched off: the word rules' answer stands."""
+    switched off: the word rules' answer stands. The recall judge
+    (recall_judge.py) decides first when it is ready."""
+    judged = recall_judge.in_chat(text, picked, kind, conv, newest_id, now)
+    if judged is not None:
+        return judged
     if picked:
         if meaning.other_media(text) is True:
             for r in picked:
@@ -1795,7 +1803,8 @@ def referenced(text: str, conv: int, newest_id: int, now=None) -> list:
             if scored and scored[0][0] >= 1 and (len(scored) == 1 or scored[1][0] < scored[0][0]):
                 best = scored[0][1]
                 why = "matched words: " + ", ".join(sorted(asked & _words(best.get("caption"))))
-                if meaning.misfit(text, best.get("caption")):
+                # (the recall judge's word-rule pass checks the fit itself)
+                if not recall_judge.words_pass() and meaning.misfit(text, best.get("caption")):
                     _log_recall(best, why + " - dropped, does not fit the message (meaning)")
                     dropped.append(best)
                 else:
@@ -2094,7 +2103,8 @@ def _referenced_videos_rules(text: str, earlier: list, dropped: list) -> list:
         if scored and scored[0][0] >= 1 and (len(scored) == 1 or scored[1][0] < scored[0][0]):
             best = scored[0][1]
             why = "matched words: " + ", ".join(sorted(hits(best)))
-            if meaning.misfit(text, best.get("caption")):
+            # (the recall judge's word-rule pass checks the fit itself)
+            if not recall_judge.words_pass() and meaning.misfit(text, best.get("caption")):
                 _log_recall(best, why + " - dropped, does not fit the message (meaning)")
                 dropped.append(best)
                 return []
@@ -2379,7 +2389,7 @@ def with_pictures(messages, conversation_id=None, see=None, *, unstored_user=Fal
             # The user's own words just before (labels in brackets are not theirs).
             context = [re.sub(r"\[[^\]]*\]", " ", _text(messages[i].get("content"))).strip()
                        for i in users[:-1][-cross_files.CONTEXT_MESSAGES:]]
-            x_row, x_mode = cross_files.pick(text_of_newest, conv, context=context)
+            x_row, x_mode = cross_files.pick(text_of_newest, conv, context=context, newest_id=newest)
             fresh_pick = x_row if x_mode != "hint" else None   # a hint starts no follow-ups
             if x_row is None:
                 # A follow-up that does not name the file again ("what did she
@@ -2680,6 +2690,11 @@ def save_caption(attachment_id, caption: str) -> None:
         conn.commit()
     finally:
         conn.close()
+    try:                               # ready for the next message's file recall
+        for row in store.attachments_where("id = ?", (int(attachment_id),)):
+            meaning.warm_new_description(describe(row))
+    except Exception as exc:
+        print("[Amadeus] File description not prepared:", type(exc).__name__)
 
 
 SUMMARY_PROMPT = ("Summarize this document in ONE short English sentence (at most 25 words) "

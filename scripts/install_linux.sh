@@ -514,16 +514,16 @@ clone_or_update() {
 # >>> LINUX TIER TABLE (copy of the PC tiers, the models and the "linux"
 #     llama.cpp builds of scripts/local_llm_tiers.json - tests/test_llm_tiers.py
 #     keeps the two equal)
-LLAMA_RELEASE="b11400"
+LLAMA_RELEASE="b13368"
 DEDICATED_CARD_MIN_GB=2
 VOICE_ON_CPU_MIN_RAM_GB=16
 DISK_HEADROOM_GB=2
 # build min_nvidia_driver (0 = any card) native_cc (comma-joined card
 # generations the build contains native code for; "-" = none; measured from
-# the official b11400 archives), then name bytes sha256 per file
-LINUX_BUILDS="cuda-13.4 580 8.6,8.9,12.0,12.1 llama-b11400-bin-ubuntu-cuda-13.4-x64.tar.gz 152449896 2e297621e5def65c0f19aa8ee6967b98ee83b359bad7ca000ae3c7908507c81d cudart-llama-b11400-bin-ubuntu-cuda-13.4-x64.tar.gz 440236489 9d040ad50388ca51b4c43dedf6410b5a37ed01634e14ca9a6cc7131749807b39
-cuda-12.8 570 12.0 llama-b11400-bin-ubuntu-cuda-12.8-x64.tar.gz 171555633 7cc6d9ae0ff51ab91f2ca5a0d57bd79f018258c5c2892947548dc2dc146be101 cudart-llama-b11400-bin-ubuntu-cuda-12.8-x64.tar.gz 594377603 efd4bd1e61d0100e837e129ece19fc0953bd519fde77702ca31a6d54f6afd63a
-vulkan 0 - llama-b11400-bin-ubuntu-vulkan-x64.tar.gz 31617783 5912d3ac7eb6ac4a46503309c701213c2a162a71e57a137c6c7f1d295f08a7c4"
+# the official b13368 archives), then name bytes sha256 per file
+LINUX_BUILDS="cuda-13.5 580 8.6,8.9,10.3,12.0,12.1 llama-b13368-bin-ubuntu-cuda-13.5-x64.tar.gz 227579048 5e02a5c20816617e12a1a80bccb28adb796effd60a277280bedece458d7f3ebd cudart-llama-b13368-bin-ubuntu-cuda-13.5-x64.tar.gz 444080035 23b3f4a151e762dc15690450a4504b6d0e32cce441a6b6fbe9ae9c5cb3cb875d
+cuda-12.8 570 8.6,8.9,12.0 llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz 242645820 ded84158a9ea5af84349398dee449a17ab266584a2aa77ddfd1cf8dd7729cf82 cudart-llama-b13368-bin-ubuntu-cuda-12.8-x64.tar.gz 594379620 c9bd3c9415eecbd5295e160845264d153e6715977be83b3469130d2900f5bc22
+vulkan 0 - llama-b13368-bin-ubuntu-vulkan-x64.tar.gz 29003767 cf3808175fe69d93f2b5283a9585638603cb61a7b4e6bb7e03fc2f8994ebddd5"
 # id min_vram_gb model context kv_cache voice_device history_default vram_need_gb warning(1/0)
 PC_TIERS="6-7 6 12B-Q3 16384 q4_0 cpu 6000 4.6 1
 8-11 8 12B-Q3 16384 q4_0 cpu 6000 6.5 0
@@ -569,7 +569,7 @@ driver_major() {
     case "$head" in ''|*[!0-9]*) echo 0 ;; *) echo "$head" ;; esac
 }
 
-# "13.4" >= "13.0" (versions like nvidia-smi's "CUDA Version" line; a missing
+# "13.5" >= "13.0" (versions like nvidia-smi's "CUDA Version" line; a missing
 # minor counts as 0). 0 = yes, 1 = no / unreadable.
 ver_ge() {
     local a1="${1%%.*}" a2="${1#*.}" b1="${2%%.*}" b2="${2#*.}"
@@ -581,7 +581,7 @@ ver_ge() {
     [ "$a2" -ge "$b2" ]
 }
 
-# "13.4" > "13.0" (same shape as ver_ge). 0 = yes, 1 = no / unreadable.
+# "13.5" > "13.0" (same shape as ver_ge). 0 = yes, 1 = no / unreadable.
 ver_gt() {
     local a1="${1%%.*}" a2="${1#*.}" b1="${2%%.*}" b2="${2#*.}"
     [ "$a2" = "$1" ] && a2=0
@@ -595,7 +595,7 @@ ver_gt() {
 # The newest CUDA version this PC's NVIDIA driver can run: nvidia-smi's own
 # header line "CUDA Version: X.Y" (newer drivers write "CUDA UMD Version").
 # That is what decides whether a CUDA 13.x build will actually run (a CUDA
-# 13.4 build on a driver that stops at 13.0 crashes at first GPU use).
+# 13.5 build on a driver that stops at 13.0 crashes at first GPU use).
 # Prints "" when nvidia-smi is missing or can't say (then the driver number
 # alone decides - and no 13.x build is picked).
 detect_cuda_version() {
@@ -1134,7 +1134,7 @@ build_device_word() {
     case "$1" in cuda-*) echo "CUDA" ;; vulkan) echo "Vulkan" ;; *) echo "" ;; esac
 }
 
-# Download + unpack one llama.cpp build ($1, e.g. cuda-13.4) into
+# Download + unpack one llama.cpp build ($1, e.g. cuda-13.5) into
 # models/llama.cpp/<release>-linux-<build>/ and prove its server program
 # starts AND sees the graphics card. Sets LLAMA_EXE (or returns 1 with
 # VF_ERROR). The NVIDIA builds come in two parts (llama.cpp + NVIDIA's

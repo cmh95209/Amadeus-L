@@ -1,9 +1,4 @@
-const version_name = "121726";
-const is_developer_build = true;
-
-const build = is_developer_build ? "Developer Build" : "Release Build";
-
-
+import { DecisionDownload } from "./DecisionDownload";
 import { FormEvent, Fragment, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore } from "react";
 import { currentLanguage, refreshLanguage, subscribe, t } from "./i18n";
 import { ArchivedConversation, ConversationActions, ConversationSection, GroupEditor } from "./components/ChatOrganization";
@@ -43,6 +38,9 @@ import { ModelPicker } from "./components/ModelPicker";
 import { HelperModelSettings } from "./components/HelperModelSettings";
 import { NameListEditor, nameListProblem } from "./components/NameListEditor";
 import { SourcesBar } from "./components/SourcesBar";
+import { ThoughtsBar } from "./components/ThoughtsBar";
+import { InnerThoughtNote } from "./components/InnerThoughtNote";
+import { pollInnerThought, type InnerThought } from "./innerThought";
 import { ReplyRecoveryActions } from "./components/ReplyRecoveryActions";
 import { LinkedText } from "./components/LinkedText";
 import { InfoIcon, SettingsLabel } from "./components/InfoIcon";
@@ -155,6 +153,9 @@ import {
   getWebVideoMode,
   setWebVideoMode,
   type WebVideoMode,
+  getDecisionModel,
+  setDecisionModel,
+  type DecisionModelStatus,
   getReasoning,
   setReasoning,
   getTouchMode,
@@ -235,6 +236,13 @@ import {
   StatInfo,
   translateMessage,
   untranslatedState,
+  getShowThoughts,
+  setShowThoughts,
+  getShowInnerThoughts,
+  setShowInnerThoughts,
+  askInnerThought,
+  waitForInnerThought,
+  thoughtFields,
 } from "./api";
 import type {
   NameEntry,
@@ -245,7 +253,17 @@ import type {
   ReasoningKey,
   ReasoningLevel,
 } from "./api";
-import { connectionUnsaved, probeStatus, providerForAddress, shouldAutoProbe } from "./providers";
+import { localControls } from "./providers";
+import { connectionUnsaved, modelForConnection, probeStatus, providerForAddress, shouldAutoProbe } from "./providers";
+import {
+  DECISION_OPTIONS,
+  choiceToSave,
+  decisionPollMs,
+  decisionStatusLines,
+  optionLabel,
+  shownOption,
+  type DecisionOption,
+} from "./decisionStatus";
 
 // Settings -> Connection: the key box's show/hide eye (inline, two states:
 // the open eye = the key is visible, the slashed one = it is hidden).
@@ -426,6 +444,119 @@ export default function App() {
   const [webToggling, setWebToggling] = useState(false);
   const [reasoning, setReasoningState] = useState<ReasoningInfo | null>(null);
   const [reasoningBusy, setReasoningBusy] = useState(false);
+  // Settings -> Show model reasoning (backend thoughts.py); null = not read yet.
+  const [showThoughts, setShowThoughtsState] = useState<boolean | null>(null);
+  const [showThoughtsBusy, setShowThoughtsBusy] = useState(false);
+  // Read again at start, after the backend comes back (initialize) and each
+  // time Settings opens: the switch is saved on the PC and can change from
+  // another device. Only the newest read or change counts (a slow read can
+  // never undo a change made after it).
+  const showThoughtsSeq = useRef(0);
+  const showThoughtsRef = useRef<boolean | null>(null);
+  useEffect(() => { showThoughtsRef.current = showThoughts; }, [showThoughts]);
+  function refreshShowThoughts() {
+    const seq = ++showThoughtsSeq.current;
+    getShowThoughts().then((on) => {
+      if (seq !== showThoughtsSeq.current) return;
+      const was = showThoughtsRef.current;
+      setShowThoughtsState(on);
+      if (on && was === false) void mergeShownThoughts();
+    }).catch(() => {
+      if (seq === showThoughtsSeq.current) setShowThoughtsState((current) => current ?? false);
+    });
+  }
+  // The history only carries thoughts while the switch is on: when it turns
+  // on, fetch them for the replies already on screen.
+  async function mergeShownThoughts() {
+    const conv = displayedConvIdRef.current;
+    const fresh = await getMemory(conv).catch(() => null);
+    if (!fresh || conv !== displayedConvIdRef.current) return;
+    const byId = new Map(fresh.filter((m) => m.id != null && (m.inner_thought || m.thoughts || m.translation_thoughts))
+      .map((m) => [m.id, m]));
+    setMessages((current) => current.map((m) => {
+      const found = m.id != null ? byId.get(m.id) : undefined;
+      return found ? {
+        ...m,
+        ...(found.inner_thought ? { inner_thought: found.inner_thought } : {}),
+        ...(found.thoughts ? { thoughts: found.thoughts } : {}),
+        ...(found.translation_thoughts ? { translation_thoughts: found.translation_thoughts } : {}),
+      } : m;
+    }));
+  }
+
+  // Settings -> Show her thoughts (backend inner_thoughts.py): the same care
+  // as the switch above, one counter for reads and changes.
+  const [showInner, setShowInner] = useState<boolean | null>(null);
+  const [showInnerBusy, setShowInnerBusy] = useState(false);
+  const showInnerSeq = useRef(0);
+  const showInnerRef = useRef<boolean | null>(null);
+  useEffect(() => { showInnerRef.current = showInner; }, [showInner]);
+  function refreshShowInner() {
+    const seq = ++showInnerSeq.current;
+    getShowInnerThoughts().then((on) => {
+      if (seq !== showInnerSeq.current) return;
+      const was = showInnerRef.current;
+      setShowInner(on);
+      if (on && was === false) void mergeShownThoughts();
+    }).catch(() => {
+      if (seq === showInnerSeq.current) setShowInner((current) => current ?? false);
+    });
+  }
+  async function toggleShowInner() {
+    if (showInnerBusy || showInner === null) return;
+    const next = !showInner;
+    ++showInnerSeq.current;
+    setShowInner(next);
+    setShowInnerBusy(true);
+    try {
+      const on = await setShowInnerThoughts(next);
+      ++showInnerSeq.current;
+      setShowInner(on);
+      if (on) await mergeShownThoughts();
+    } catch (error) {
+      ++showInnerSeq.current;
+      setShowInner(!next);
+      setStatus(error instanceof Error ? error.message : "Could not change Show her thoughts");
+    } finally {
+      setShowInnerBusy(false);
+    }
+  }
+  // Her thought is written after her line, and nothing waits for it: the
+  // message only says that one is coming, and it is added once it is there.
+  const awaitedThoughts = useRef(new Set<number>());
+  useEffect(() => {
+    if (!showInner) return;
+    for (const { id, inner_thought_pending: coming } of messages) {
+      if (id == null || !coming || awaitedThoughts.current.has(id)) continue;
+      awaitedThoughts.current.add(id);
+      void (async () => {
+        let thought: InnerThought | "pending" | undefined = "pending";
+        try {
+          thought = await pollInnerThought((hold) => waitForInnerThought(id, hold));
+        } catch { /* it shows with the next refresh of the chat */ }
+        awaitedThoughts.current.delete(id);
+        const found = thought === "pending" ? undefined : thought;
+        setMessages((current) => current.map((m) => m.id === id && m.role !== "user"
+          ? { ...m, inner_thought: found ?? m.inner_thought, inner_thought_pending: undefined } : m));
+      })();
+    }
+  }, [messages, showInner]);
+  // Asking her to show a thought she kept private: her answer stays on it.
+  const [askingThoughts, setAskingThoughts] = useState<number[]>([]);
+  async function askThought(messageId: number) {
+    if (askingThoughts.includes(messageId)) return;
+    setAskingThoughts((current) => [...current, messageId]);
+    try {
+      const thought = await askInnerThought(messageId);
+      setMessages((current) => current.map((m) =>
+        m.id === messageId && m.role !== "user" ? { ...m, inner_thought: thought } : m));
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : "She could not be asked. Please try again.");
+    } finally {
+      setAskingThoughts((current) => current.filter((id) => id !== messageId));
+    }
+  }
+
   // Display-only, so it lives in this browser (no backend setting file).
   const [showJapanese, setShowJapanese] = useState<boolean>(() => {
     try {
@@ -547,6 +678,10 @@ export default function App() {
   const [webReading, setWebReadingState] = useState<{ mode: "thorough" | "quick"; reason: string } | null>(null);
   // Settings -> Preferences -> "Web video links behaviour" (saved at once).
   const [webVideoMode, setWebVideoModeState] = useState<WebVideoMode | null>(null);
+  // Settings -> Preferences -> "File recall check" (saved at once; the row
+  // hides while the decision model is not installed or the backend is older).
+  const [decisionModel, setDecisionModelState] = useState<DecisionModelStatus | null>(null);
+  const [decisionBusy, setDecisionBusy] = useState(false);
   // Settings -> Preferences -> cross-tab memory (saved at once).
   const [crossTab, setCrossTabState] = useState<{ catch_up: boolean; search: boolean } | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
@@ -599,6 +734,9 @@ export default function App() {
   const providerIdRef = useRef("");
   providerIdRef.current = providerId;
   const selectedProvider = providerListing?.providers.find((r) => r.id === providerId) ?? null;
+  const { model: localModel, minimum: localMinimum, unavailable: levelUnavailable } =
+    localControls(providerProbe, model, builtinMode, providerId === "custom" ? serverAddress : "");
+  const minimumReasoning = builtinMode ? builtinModel?.alwaysReasons === true : localMinimum;
   // Custom Model: her built-in model only needs a word when it still holds
   // memory (loaded / loading). "Not loaded" is the normal state for a cloud
   // or own-server user and only confused them (2026-11-14 new-user test).
@@ -746,7 +884,10 @@ export default function App() {
   const [shownCount, setShownCount] = useState(MESSAGE_WINDOW);
   const earlierScroll = useRef<{ height: number; top: number } | null>(null);
   const composerRef = useRef<ComposerBoxHandle>(null);
-  const [figureMode, setFigureMode] = useState(readMode);
+  const [chosenFigure, setChosenFigure] = useState(readMode);
+  // The chosen model could not be shown. Classic stands in until the next load or choice.
+  const [figureFailed, setFigureFailed] = useState(false);
+  const figureMode = figureFailed ? "classic" : chosenFigure;
   const characterRef = useRef<Live2DCharacterHandle>(null);
   const thinkingSource = useRef<AvatarSource | null>(null);
   useLayoutEffect(() => {
@@ -886,6 +1027,7 @@ export default function App() {
       id: reply.assistantId,
       is_greeting: true,
       greeting_regenerable: false,
+      ...thoughtFields(reply),
     }]);
     if (reply.speechUrl) {
       const url = reply.speechUrl;
@@ -1340,7 +1482,7 @@ export default function App() {
     void poll();
     const onFocus = () => void poll();
     window.addEventListener("focus", onFocus);
-    const id = (voiceEngineTransitioning || (settingsOpen && settingsSection === "preferences"))
+    const id = (voiceEngineTransitioning || (settingsOpen && (settingsSection === "preferences" || settingsSection === "system")))
       ? window.setInterval(() => void poll(), voiceEngineTransitioning ? 1500 : 5000)
       : null;
     return () => {
@@ -1475,6 +1617,11 @@ export default function App() {
     return () => { cancelled = true; };
   }, [settingsOpen]);
 
+  // Show model reasoning, Show her thoughts: read each time Settings opens (initialize() reads it at start).
+  useEffect(() => {
+    if (settingsOpen) { refreshShowThoughts(); refreshShowInner(); }
+  }, [settingsOpen]);
+
   async function toggleCrossTab(key: "catch_up" | "search") {
     if (!crossTab) return;
     try {
@@ -1504,6 +1651,46 @@ export default function App() {
     } catch (error) {
       setWebVideoModeState(prev);
       setStatus(error instanceof Error ? error.message : "Could not save the web video links setting");
+    }
+  }
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    let cancelled = false;
+    getDecisionModel()
+      .then((s) => { if (!cancelled) setDecisionModelState(s); })
+      .catch(() => { if (!cancelled) setDecisionModelState(null); });
+    return () => { cancelled = true; };
+  }, [settingsOpen, settingsSection]);
+
+  // While the decision model loads, ask again every few seconds; while it
+  // is paused with her model, every few more (it comes back with her); stop
+  // once it is settled (ready, off, failed) or Settings closes.
+  const decisionPoll = settingsOpen ? decisionPollMs(decisionModel) : null;
+  useEffect(() => {
+    if (decisionPoll === null) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      getDecisionModel()
+        .then((s) => { if (!cancelled) setDecisionModelState(s); })
+        .catch(() => {});
+    }, decisionPoll);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [decisionPoll]);
+
+  async function changeDecisionModel(option: DecisionOption) {
+    if (!decisionModel) return;
+    const prev = decisionModel;
+    const choice = choiceToSave(option, decisionModel);
+    setDecisionModelState({ ...decisionModel, choice });
+    setDecisionBusy(true);
+    try {
+      setDecisionModelState(await setDecisionModel(choice));
+    } catch (error) {
+      setDecisionModelState(prev);
+      setStatus(error instanceof Error ? error.message : "Could not save the file recall setting");
+    } finally {
+      setDecisionBusy(false);
     }
   }
 
@@ -1570,7 +1757,7 @@ export default function App() {
         }
         const address = id === "custom" ? listing.address : id === "auto" ? "" : row.url;
         if (id !== "vertex") setServerAddressState(address);
-        if (shouldAutoProbe(row, listing.vertex)) {
+        if (shouldAutoProbe(row, listing.vertex, id === "custom" ? address : "")) {
           void runProbe(row.id, id === "custom" ? address : "");
         } else {
           providerSeq.current += 1;
@@ -1748,7 +1935,7 @@ export default function App() {
         sessionStorage.setItem("amadeusGreeted", "1");
       }
       settleGreetPhase(line.waiting ? "idle" : "done");
-      setMessages((current) => placeGreeting(current, line.message));
+      setMessages((current) => placeGreeting(current, { ...line.message, ...thoughtFields(g) }));
       if (g.speechUrl) rememberVoiceLine(g.assistantId); // the Replay button
       // The user spoke while she was writing: the line is shown (above
       // their message) but not voiced - her reply to them speaks instead.
@@ -1801,7 +1988,7 @@ export default function App() {
       const line = g.response;
       setMessages((current) => placeGreeting(current, {
         role: "assistant", content: line, id: g.assistantId, is_greeting: true,
-        greeting_regenerable: true,
+        greeting_regenerable: true, ...thoughtFields(g),
       }));
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (userSpokeSeq.current !== spokeBefore) return; // her reply speaks
@@ -1950,7 +2137,7 @@ export default function App() {
     try {
       const probe = await probeProvider(id, address);
       if (seq !== providerSeq.current) return;
-      setProviderProbe(probe);
+      setProviderProbe({ ...probe, address });
       setProviderTest(null);
       setTestModel("");
     } catch (error) {
@@ -2001,21 +2188,24 @@ export default function App() {
     }
     setProviderTest(null);
     setTestModel("");
-    // The Model box belongs to the provider in use: another row starts
-    // empty (2026-11-14 new-user test: a local model name rode along into
-    // Google Vertex as "google/my-local-model", and a failed wake-up then
+    // The Model box belongs to the provider in use: another row shows the
+    // model last used there, or starts empty (2026-11-14 new-user test: a
+    // local model name rode along into Google Vertex as "google/my-local-model", and a failed wake-up then
     // ended the first-launch setup with a model Vertex does not have);
     // going back to the provider in use shows its saved model again.
-    setModelName(id === listing.active ? savedModel : "");
     const nextAddress = address !== undefined
       ? address
       : id === "custom"
-        ? (listing.active === "custom" ? listing.address : "")
+        ? listing.custom_address
         : id === "auto"
           ? ""
           : row.url;
     if (id !== "vertex") setServerAddressState(nextAddress);
-    if (shouldAutoProbe(row, listing.vertex)) {
+    setModelName(modelForConnection(listing, id, nextAddress, savedModel));
+    // An address still being typed is not checked: only one used before is.
+    const saved = id === "custom" && nextAddress === listing.custom_address
+      ? nextAddress : "";
+    if (shouldAutoProbe(row, listing.vertex, saved)) {
       void runProbe(row.id, id === "custom" ? nextAddress : "");
     } else {
       providerSeq.current += 1;
@@ -2032,7 +2222,15 @@ export default function App() {
     const listing = providerListing;
     if (!listing) return;
     const target = providerForAddress(listing.providers, value);
-    if (target === providerId) return;
+    if (target === providerId) {
+      // The box follows the address (the model in use, or the one last used
+      // there) unless the user picked another model in it.
+      const shown = modelForConnection(listing, target, serverAddress, savedModel);
+      if (!model.trim() || model === shown) {
+        setModelName(modelForConnection(listing, target, value, savedModel));
+      }
+      return;
+    }
     if (!listing.providers.some((r) => r.id === target)) return;
     pickProvider(target, value);
   }
@@ -2084,27 +2282,34 @@ export default function App() {
   // choice (2026-11-12: it used to be dropped, and the old saved model came
   // back on screen). Returns whether the save went through (Test saves
   // first and only tests after a good save).
+  // The table after a save: the backend's own, so the models and address
+  // remembered for the connection just left are the current ones. When it
+  // cannot be read, `merge` keeps the panel right.
+  async function refreshListing(merge: (current: ProviderListing) => ProviderListing) {
+    const fresh = await getProviders().catch(() => null);
+    setProviderListing((current) => fresh ?? (current && merge(current)));
+  }
+
   async function saveKeyNow(): Promise<boolean> {
     const row = selectedProvider;
     if (!row || row.kind === "vertex" || providerBusy || settingsBusy) return false;
     const key = apiKey.trim();
+    const address = row.kind === "custom" ? serverAddress.trim() : "";
     setProviderBusy(true);
     setKeyHelpError("");
     setSettingsError("");
     try {
       const result = await saveProviderKey(
-        row.id, key, row.kind === "custom" ? serverAddress.trim() : "", model.trim());
+        row.id, key, address, model.trim());
       // The switch is done on the backend: mirror who is active now, the
       // address it uses, and the chosen row's key state in the table.
-      setProviderListing((current) => current
-        ? {
-            ...current,
-            active: result.active || current.active,
-            address: result.address,
-            providers: current.providers.map((r) =>
-              r.id === row.id ? { ...r, has_key: result.has_key === true } : r),
-          }
-        : current);
+      await refreshListing((current) => ({
+        ...current,
+        active: result.active || current.active,
+        address: result.address,
+        providers: current.providers.map((r) =>
+          r.id === row.id ? { ...r, has_key: result.has_key === true } : r),
+      }));
       setProviderProbe({
         reachable: result.reachable,
         models: result.models,
@@ -2112,6 +2317,9 @@ export default function App() {
         error: result.error,
         key_checked: result.key_checked,
         has_key: result.has_key,
+        address,
+        local_models: result.local_models,
+        always_think: result.always_think,
       });
       setProviderTest(null);
       setTestModel("");
@@ -2266,15 +2474,13 @@ export default function App() {
       const result = hasJson
         ? await saveVertex({ json: vertexJson, region: vertexRegion, model: picked })
         : await saveVertex({ region: vertexRegion, model: picked });
-      setProviderListing((current) => current
-        ? {
-            ...current,
-            active: result.active || current.active,
-            vertex: result.vertex,
-            providers: current.providers.map((r) =>
-              r.id === "vertex" ? { ...r, has_key: result.vertex.configured } : r),
-          }
-        : current);
+      await refreshListing((current) => ({
+        ...current,
+        active: result.active || current.active,
+        vertex: result.vertex,
+        providers: current.providers.map((r) =>
+          r.id === "vertex" ? { ...r, has_key: result.vertex.configured } : r),
+      }));
       // The endpoint the connection now uses: the dropdown settles on it,
       // and the project's list reloads (a new key may belong to a project
       // with different endpoints).
@@ -2388,6 +2594,8 @@ export default function App() {
   }
 
   async function initialize() {
+    refreshShowThoughts();
+    refreshShowInner();
     try {
       const convs = await listConversations();
       const savedConv = readDisplayedConversation();
@@ -2732,6 +2940,7 @@ export default function App() {
               japanese: aside.japanese,
               id: aside.assistantId,
               is_aside: true,
+              ...thoughtFields(aside),
             });
             return next;
           });
@@ -2809,6 +3018,7 @@ export default function App() {
           ...(englishPending ? { translation: "pending" as const } : {}),
           ...(englishFailed ? { translation: "failed" as const } : {}),
           ...(reply.sources && reply.sources.length > 0 ? { sources: reply.sources } : {}),
+          ...thoughtFields(reply),
           ...(reply.docReads ? { doc_reads: reply.docReads } : {}),
           ...(reply.recalledAttachments?.length ? { recalled_attachments: reply.recalledAttachments } : {}),
         };
@@ -2868,9 +3078,13 @@ export default function App() {
         await reconcileReply(conv, pending);
         return;
       }
+      const textThoughts = turn.textThoughts?.();
+      const textInner = turn.textInnerThought?.();
       setMessages((current) => current.map((m) =>
         m.role === "assistant" && m.id === reply.assistantId
-          ? { ...m, content: english, translating: false, translation: failed ? "failed" : undefined }
+          ? { ...m, content: english, translating: false, translation: failed ? "failed" : undefined,
+              ...thoughtFields(textInner ?? {}),
+              ...(textThoughts ? { translation_thoughts: textThoughts } : {}) }
           : m));
       if (pending && !acknowledged) {
         removePendingTurn(conv, pending.id);
@@ -2977,7 +3191,8 @@ export default function App() {
         const row = selectedProvider;
         if (!row) throw new Error("Choose a model provider first.");
         if (keyDirty && apiKey.trim()) {
-          await saveProviderKey(row.id, apiKey.trim(), row.kind === "custom" ? serverAddress.trim() : "");
+          await saveProviderKey(row.id, apiKey.trim(), row.kind === "custom" ? serverAddress.trim() : "",
+            noModelYet ? "" : nextModel);
           keySaved = true;
           setApiKeyInput("");
           setKeyDirty(false);
@@ -3035,7 +3250,8 @@ export default function App() {
             ? ""
             : activeRow?.url ?? "";
         if (listing.active !== "vertex") setServerAddressState(activeAddress);
-        if (activeRow && shouldAutoProbe(activeRow, listing.vertex)) {
+        if (activeRow && shouldAutoProbe(activeRow, listing.vertex,
+          listing.active === "custom" ? activeAddress : "")) {
           void runProbe(listing.active, listing.active === "custom" ? activeAddress : "");
         } else {
           providerSeq.current += 1;
@@ -3252,6 +3468,26 @@ export default function App() {
     }
   }
 
+  async function toggleShowThoughts() {
+    if (showThoughtsBusy || showThoughts === null) return;
+    const next = !showThoughts;
+    ++showThoughtsSeq.current;   // a read already on its way no longer counts
+    setShowThoughtsState(next);
+    setShowThoughtsBusy(true);
+    try {
+      const on = await setShowThoughts(next);
+      ++showThoughtsSeq.current;   // nor does one sent while the change was on its way
+      setShowThoughtsState(on);
+      if (on) await mergeShownThoughts();
+    } catch (error) {
+      ++showThoughtsSeq.current;
+      setShowThoughtsState(!next);
+      setStatus(error instanceof Error ? error.message : "Could not change Show model reasoning");
+    } finally {
+      setShowThoughtsBusy(false);
+    }
+  }
+
   async function changeReasoning(key: ReasoningKey, level: ReasoningLevel) {
     if (reasoningBusy || !reasoning) return;
     const before = reasoning;
@@ -3349,7 +3585,7 @@ export default function App() {
     // Keyboard and menu picks have no pointer lifecycle. Keep a timed hold
     // on the avatar only, retaining the original hold_ms for the chat.
     if (!animated) {
-      const procedural = figureMode !== "classic" && cueRating(cue) === "general";
+      const procedural = figureMode !== "classic";
       if (procedural || (recorded && !holdMs) || touchBursts.canStartMotion(spot)) {
         const visual = procedural && holdMs ? { ...cue, phase: "hold_start" as const, durationMs: holdMs } : cue;
         const result = pulseAvatar("touch", { ...visual, motionGroup: motion });
@@ -3438,7 +3674,8 @@ export default function App() {
       const { reply } = result;
       const id = reply.assistantId;
       if (deletedTouchRows.current.has(id)) return;
-      const rows = savedTouchRows(convId, result);
+      const rows = savedTouchRows(convId, result).map((row) =>
+        row.id === id && row.role === "assistant" ? { ...row, ...thoughtFields(reply) } : row);
       setMessages((current) => mergeTouchRows(
         retryId ? current.filter((message) => message.touch_outcome_id !== retryId) : current,
         rows, deletedTouchRows.current,
@@ -3830,7 +4067,9 @@ export default function App() {
       if (!saved.japanese) return { ...message, content: saved.content };
       // Replay re-speaks the rewritten line.
       return { ...message, content: saved.content, japanese: saved.japanese, has_japanese: true,
-        audio_url: undefined, translation_failed: undefined };
+        audio_url: undefined, translation_failed: undefined,
+        // The thought belonged to the old line.
+        inner_thought: undefined, inner_thought_pending: undefined };
     }));
     setStatus("Message updated");
     cancelEdit();
@@ -4163,10 +4402,11 @@ export default function App() {
   async function handleTranslateAgain(messageId: number) {
     setRetranslatingId(messageId);
     try {
-      const english = await translateMessage(messageId);
+      const { text: english, translationThoughts } = await translateMessage(messageId);
       setMessages((current) => current.map((m) =>
         m.id === messageId && m.role !== "user"
-          ? { ...m, content: english, translating: false, translation: undefined, translation_failed: undefined } : m));
+          ? { ...m, content: english, translating: false, translation: undefined, translation_failed: undefined,
+              translation_thoughts: translationThoughts } : m));   // none now: the old one goes
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Translation failed. Please try again.");
     } finally {
@@ -4260,7 +4500,7 @@ export default function App() {
       const line = g.response;
       setMessages((current) => placeGreeting(current, {
         role: "assistant", content: line, id: g.assistantId, is_greeting: true,
-        greeting_regenerable: true,
+        greeting_regenerable: true, ...thoughtFields(g),
       }));
       touchGate.arrive();
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
@@ -4383,6 +4623,10 @@ export default function App() {
             <Live2DCharacter
               ref={characterRef}
               figureMode={figureMode}
+              onFigureError={() => {
+                setFigureFailed(true);
+                setStatus("Her new look could not be shown, so she is wearing her classic one.");
+              }}
               onSpeechError={setStatus}
               voicePlayback={voicePlayback}
               voiceVolume={voiceVolume}
@@ -4904,6 +5148,17 @@ export default function App() {
                 !isEditing && (
                 <SourcesBar sources={message.sources} />
               )}
+              {message.role !== "user" && message.inner_thought && showInner && !isEditing && !message.translating && (
+                <InnerThoughtNote thought={message.inner_thought} showJapanese={japaneseShown}
+                  asking={messageId != null && askingThoughts.includes(messageId)}
+                  onAsk={messageId == null ? undefined : () => void askThought(messageId)} />
+              )}
+              {message.role !== "user" && message.thoughts && showThoughts && !isEditing && (
+                <ThoughtsBar thoughts={message.thoughts} />
+              )}
+              {message.role !== "user" && message.translation_thoughts && showThoughts && !isEditing && (
+                <ThoughtsBar thoughts={message.translation_thoughts} part="translation" />
+              )}
               {message.role !== "user" && message.doc_reads && !isEditing && (
                 <AttachmentReads text={message.doc_reads} recalled={message.recalled_attachments}
                   onOpen={messageId == null ? undefined : (id) => void openRecalledAttachment(messageId, id)} />
@@ -5086,7 +5341,7 @@ export default function App() {
         )}
         <div className="build-label">
           <span className="build-dot" aria-hidden="true" />
-          {build} - {version_name}
+          DEVELOPER BUILD
         </div>
       </section>
 
@@ -5708,6 +5963,23 @@ export default function App() {
                       emptyText="Press Save above to load the model list"
                     />
                   </div>
+                  {localModel && (
+                    <p className="settings-help" role="status">
+                      {/* One element per part: the page translates whole lines (i18n.ts). */}
+                      {[
+                        localModel.engine === "basalt" ? "Basalt" : "Strata",
+                        localModel.state === "starting" ? "Loading..." :
+                          localModel.state === "unloaded" ? "Loads on demand" :
+                          localModel.state === "failed" ? "Model failed to load" :
+                          localModel.state ? "Ready" : "",
+                        localModel.context && `Context window: ${localModel.context.toLocaleString()} tokens`,
+                        localModel.media.includes("image") && "Images",
+                        localModel.media.includes("video") && "Video",
+                      ].filter(Boolean).map((part, i) => (
+                        <Fragment key={i}>{i > 0 && " · "}<span>{part}</span></Fragment>
+                      ))}
+                    </p>
+                  )}
                 </>)}
               </div>
 
@@ -5780,6 +6052,7 @@ export default function App() {
 
               {!builtinMode && (!chatgptMode || chatGPTConnection.status?.signed_in) && (
                 <HelperModelSettings
+                  connection={chatgptMode ? "chatgpt" : `${providerListing?.active ?? ""} ${providerListing?.address ?? ""}`}
                   providerModels={
                     chatgptMode
                       ? chatGPTConnection.models.map((m) => ({ value: m.id, label: m.name }))
@@ -5856,10 +6129,15 @@ export default function App() {
                           event.target.value as ReasoningLevel)}
                       >
                         {REASONING_CHOICES.map(([value, label]) => (
-                          <option key={value} value={value}>{label}</option>
+                          <option key={value} value={value} disabled={levelUnavailable(value)}>
+                            {minimumReasoning && value === "off" ? "Minimum" : label}
+                          </option>
                         ))}
                       </select>
                     </label>
+                    {minimumReasoning && (
+                      <p className="settings-help">This model always reasons. Minimum gives it the shortest thinking budget.</p>
+                    )}
                     <label>
                       Reasoning: translations
                       <select
@@ -5869,12 +6147,57 @@ export default function App() {
                           "translations", event.target.value as ReasoningLevel)}
                       >
                         {REASONING_CHOICES.map(([value, label]) => (
-                          <option key={value} value={value}>{label}</option>
+                          <option key={value} value={value} disabled={helperMode === "same" && levelUnavailable(value)}>
+                            {minimumReasoning && helperMode === "same" && value === "off" ? "Minimum" : label}
+                          </option>
                         ))}
                       </select>
                     </label>
                   </>
                 )}
+                <div className="settings-toggle-row">
+                      <div className="settings-toggle-text">
+                        <div className="settings-label-line">
+                          <span className="settings-label" id="show-inner-label">Show her thoughts</span>
+                          <InfoIcon>Adds a small button under her message that opens what went through her mind as she said it, and why she lets you read it. She may keep a thought to herself; you can ask to see it, and she decides. It is written right after her message, never changes what she says and does not hold her text back. It adds one or two short model calls to each message.</InfoIcon>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className={`settings-toggle${showInner ? " on" : ""}`}
+                        onClick={() => void toggleShowInner()}
+                        aria-pressed={showInner === true}
+                        aria-labelledby="show-inner-label"
+                        disabled={showInner === null || showInnerBusy}
+                      >
+                        <span className="settings-toggle-knob" aria-hidden="true" />
+                        <span>{showInner ? "On" : "Off"}</span>
+                      </button>
+                </div>
+                {/* Shown in every mode (ChatGPT sends a reasoning summary too). */}
+                <div className="settings-toggle-row">
+                      <div className="settings-toggle-text">
+                        <div className="settings-label-line">
+                          <span className="settings-label" id="show-thoughts-label">Show model reasoning</span>
+                          <InfoIcon>Shows the AI model's own working notes under her messages and translations. This is technical text, not her thoughts. It is kept whenever Reasoning is on; this switch only shows or hides it. Local models show all of it; Google, ChatGPT and some cloud models send a summary, or just that the model was thinking.</InfoIcon>
+                        </div>
+                        {showThoughts && !chatgptMode && reasoning &&
+                          reasoning[builtinMode ? "replies_builtin" : "replies_custom"] === "off" && (
+                          <span className="settings-help">Turn on Reasoning so there is something to show.</span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className={`settings-toggle${showThoughts ? " on" : ""}`}
+                        onClick={() => void toggleShowThoughts()}
+                        aria-pressed={showThoughts === true}
+                        aria-labelledby="show-thoughts-label"
+                        disabled={showThoughts === null || showThoughtsBusy}
+                      >
+                        <span className="settings-toggle-knob" aria-hidden="true" />
+                        <span>{showThoughts ? "On" : "Off"}</span>
+                      </button>
+                </div>
               </div>
 
               {!userName.trim() && (
@@ -6311,6 +6634,29 @@ export default function App() {
                   </button>
                 </div>
 
+                {settingsOpen && decisionModel && !decisionModel.installed && (
+                  <DecisionDownload onInstalled={setDecisionModelState} />
+                )}
+                {decisionModel?.installed && (
+                  <div className="settings-field">
+                    <SettingsLabel htmlFor="file-recall-check" tip="Embedder only is lighter, but may bring up a file you were not talking about.">File recall check</SettingsLabel>
+                    <select
+                      id="file-recall-check"
+                      value={shownOption(decisionModel)}
+                      disabled={decisionBusy}
+                      onChange={(event) => void changeDecisionModel(event.target.value as DecisionOption)}
+                    >
+                      {DECISION_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>{optionLabel(option.value, decisionModel)}</option>
+                      ))}
+                    </select>
+                    <span className="settings-help">Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.</span>
+                    {decisionStatusLines(decisionModel).map((line) => (
+                      <span key={line} className="settings-help" role="status">{line}</span>
+                    ))}
+                  </div>
+                )}
+
                 <div className="settings-toggle-row" aria-label="Read pages thoroughly">
                   <div className="settings-toggle-text">
                     <div className="settings-label-line">
@@ -6372,15 +6718,19 @@ export default function App() {
 
                 <div className="settings-field">
                   <label htmlFor="figure-mode">Character view</label>
-                  <select id="figure-mode" value={figureMode} onChange={event => {
+                  <select id="figure-mode" value={chosenFigure} onChange={event => {
                     const view = event.target.value as Mode;
-                    setFigureMode(view);
+                    setChosenFigure(view);
+                    setFigureFailed(false);
                     try { localStorage.setItem(MODE_KEY, view); } catch { /* session only */ }
                   }}>
-                    <option value="full">Full body</option>
                     <option value="portrait">Portrait</option>
+                    <option value="full">Full body</option>
                     <option value="classic">Classic Live2D</option>
                   </select>
+                  {figureFailed && (
+                    <small>Her new look could not be shown, so she is wearing her classic one.</small>
+                  )}
                 </div>
 
                 {figureMode !== "classic" && <KurisuSettings onPreview={closeSettings} />}

@@ -440,7 +440,7 @@ class DownloadTests(_FunctionBase):
 
 class LlamaBuildTests(_FunctionBase):
     def install(self, tar_bytes):
-        name = "llama-b11400-bin-macos-arm64.tar.gz"
+        name = "llama-b13368-bin-macos-arm64.tar.gz"
         server = _Files({name: tar_bytes})
         self.addCleanup(server.close)
         setup = (f"MAC_BUILD_FILES='{name} {len(tar_bytes)} {_sha(tar_bytes)}'\n"
@@ -457,7 +457,7 @@ class LlamaBuildTests(_FunctionBase):
         out, server = self.install(_llama_tar())
         result = self.result(out)
         self.assertTrue(result.startswith("RESULT=OK "), result)
-        build = self.inst / "models" / "llama.cpp" / "b11400-metal-arm64"
+        build = self.inst / "models" / "llama.cpp" / "b13368-metal-arm64"
         self.assertTrue((build / "build" / "bin" / "llama-server").is_file())
         self.assertTrue((build / "build" / "bin" / "libllama.dylib").is_file())
         self.assertTrue(result.endswith("/build/bin/llama-server"))
@@ -467,19 +467,19 @@ class LlamaBuildTests(_FunctionBase):
         self.assertEqual(list((self.inst / "models" / "downloads").iterdir()), [])
         asked = len(server.requests)
         out = self.run_bash("install_llama_build && echo \"RESULT=OK $LLAMA_EXE\"")
-        self.assertIn("Already have llama.cpp b11400 (metal-arm64) - skipping.", out.stdout)
+        self.assertIn("Already have llama.cpp b13368 (metal-arm64) - skipping.", out.stdout)
         self.assertEqual(len(server.requests), asked)
 
     def test_unsafe_archive_is_refused(self):
         out, _ = self.install(_llama_tar(unsafe=True))
         self.assertIn("RESULT=ERR Unsafe path", self.result(out))
         self.assertFalse((self.tmp / "inst" / "models" / "outside.txt").exists())
-        self.assertFalse((self.inst / "models" / "llama.cpp" / "b11400-metal-arm64" / "install_complete.txt").exists())
+        self.assertFalse((self.inst / "models" / "llama.cpp" / "b13368-metal-arm64" / "install_complete.txt").exists())
 
     def test_program_that_will_not_start(self):
         out, _ = self.install(_llama_tar(version_exit=3))
         self.assertIn("RESULT=ERR llama.cpp (metal-arm64) would not start on this Mac", self.result(out))
-        self.assertFalse((self.inst / "models" / "llama.cpp" / "b11400-metal-arm64" / "install_complete.txt").exists())
+        self.assertFalse((self.inst / "models" / "llama.cpp" / "b13368-metal-arm64" / "install_complete.txt").exists())
 
 
 class OptionAStepTests(_FunctionBase):
@@ -490,12 +490,12 @@ class OptionAStepTests(_FunctionBase):
         self.tar = _llama_tar()
         self.model = os.urandom(700_000)
         self.vision = os.urandom(200_000)
-        self.server = _Files({"llama-b11400-bin-macos-arm64.tar.gz": self.tar,
+        self.server = _Files({"llama-b13368-bin-macos-arm64.tar.gz": self.tar,
                               "gemma-4-12b-it-Q3_K_M.gguf": self.model,
                               "mmproj-F16.gguf": self.vision})
         self.addCleanup(self.server.close)
         self.setup = "\n".join([
-            f"MAC_BUILD_FILES='llama-b11400-bin-macos-arm64.tar.gz {len(self.tar)} {_sha(self.tar)}'",
+            f"MAC_BUILD_FILES='llama-b13368-bin-macos-arm64.tar.gz {len(self.tar)} {_sha(self.tar)}'",
             "MAC_MODELS='12B-Q3|Gemma 4 12B (3-bit)|unsloth/x|rev|gemma-4-12b-it-Q3_K_M.gguf|"
             f"{len(self.model)}|{_sha(self.model)}|mmproj-F16.gguf|gemma-4-12b-it-mmproj-F16.gguf|"
             f"{len(self.vision)}|{_sha(self.vision)}'",
@@ -522,7 +522,7 @@ class OptionAStepTests(_FunctionBase):
         s = self.settings()
         self.assertTrue(s["model_ok"] and s["server_ok"])
         self.assertEqual(s["mode"], "builtin")
-        self.assertTrue(s["server_exe"].endswith("/llama.cpp/b11400-metal-arm64/build/bin/llama-server"))
+        self.assertTrue(s["server_exe"].endswith("/llama.cpp/b13368-metal-arm64/build/bin/llama-server"))
         self.assertTrue(s["model_file"].endswith("/models/gemma-4-12b-it-Q3_K_M.gguf"))
         self.assertFalse(list(models.glob("downloads/background_*.pid")))
         # The app reads this file as written (its own reader, its own rules).

@@ -39,6 +39,8 @@ const UNDERTONE: Record<string, readonly string[]> = {
   "emotion:touched": ["You", "Pleased"], "emotion:affectionate": ["You", "InThePicture"],
   "activity:greeting": ["There"], "activity:listening": ["Listening"], "activity:presenting": ["SecondTake"],
 };
+// She plays these for herself. Anything that really happens cuts them short.
+export const OWN_ACTIVITIES: ReadonlySet<string> = new Set(["reaching out", "fidgeting", "presenting"]);
 const LEGACY: Record<string, string> = {
   TapReaction: "notice", PokeReaction: "startle", PatReaction: "Pleased", NeckTickleReaction: "giggle", BellyRubReaction: "tilt",
 };

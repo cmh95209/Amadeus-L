@@ -1,5 +1,5 @@
 import { useState, useSyncExternalStore } from "react";
-import { changeAppearance, chosenAppearance, observeAppearance, standingIn, type Blush, type Outfit } from "./appearance";
+import { changeAppearance, chosenAppearance, observeAppearance, retryChosen, standingIn, type Blush, type Outfit } from "./appearance";
 import { performances, preview, type Performance } from "./undertone";
 
 export function KurisuSettings({ onPreview }: { onPreview: () => void }) {
@@ -28,7 +28,10 @@ export function KurisuSettings({ onPreview }: { onPreview: () => void }) {
       {is08
         ? <small>Kurisu 08 by @linaqruf_ × Astra · STEINS;GATE fan model</small>
         : <small>Kurisu 04 by @linaqruf_ × Astra · STEINS;GATE fan model</small>}
-      {replaced && <small>Kurisu 08 could not be shown, so she is Kurisu 04 for now.</small>}
+      {replaced && <>
+        <small>Kurisu 08 could not be shown, so she is Kurisu 04 for now.</small>
+        <button type="button" className="ghost-button" onClick={retryChosen}>Try Kurisu 08 again</button>
+      </>}
     </div>
     <div className="settings-field">
       <label htmlFor="kurisu-outfit">Outfit</label>

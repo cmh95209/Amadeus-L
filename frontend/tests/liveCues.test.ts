@@ -39,7 +39,7 @@ const ids = [...python.split("FEELINGS = {")[1].split("\nPLAIN = [")[0].matchAll
 assert.deepEqual(ids.sort(), Object.keys(FEELING_CUES).sort());
 
 // Triggers, with a clock and a model that only take notes.
-let clock = 0, result: PulseResult = "started", speaking = false, enabled = true;
+let clock = 0, result: PulseResult = "started", speaking = false, replying = false, enabled = true;
 let played: string[] = [];
 const backend = {
   capabilities: () => caps, apply(state: ResolvedState) { shown = state.channels; }, reset() {},
@@ -55,7 +55,7 @@ const director = new AvatarDirector(backend, () => clock);
 let answer: (id: string | null) => void = () => {};
 let asked: string[] = [];
 const cues = new LiveCues(director, {
-  enabled: () => enabled, speaking: () => speaking, now: () => clock,
+  enabled: () => enabled, speaking: () => speaking, replying: () => replying, now: () => clock,
   feeling: (text) => { asked.push(text); return new Promise((resolve) => { answer = resolve; }); },
 });
 try {
@@ -77,8 +77,42 @@ try {
   director.setScene(2); cues.setScene(); answer("sad"); await done;
   assert.deepEqual(take(), []);
 
+  // A running clip only delays the reaction. The newest one wins, and it does not wait forever.
+  const pause = () => new Promise((resolve) => setTimeout(resolve, 300));
+  result = "busy";
+  done = cues.reply("line five"); answer("sad"); await done;
+  cues.looking(); result = "started"; await pause();
+  assert.deepEqual(take(), ["looking at your picture"]);
+  result = "busy"; cues.looking(); clock += 8_001; await pause(); result = "started"; await pause();
+  assert.deepEqual(take(), []);
+  result = "busy"; cues.looking(); cues.setScene(); result = "started"; await pause();
+  assert.deepEqual(take(), []);
+  // Your next message drops what her last line still had waiting, not the look at your picture.
+  result = "busy"; done = cues.reply("line five b"); answer("sad"); await done;
+  cues.newTurn(); result = "started"; await pause();
+  assert.deepEqual(take(), []);
+  result = "busy"; cues.looking(); cues.newTurn(); result = "started"; await pause();
+  assert.deepEqual(take(), ["looking at your picture"]);
+
+  // The same line twice is one reaction, a new line ends the old face, and so does your next message.
+  done = cues.reply("line six"); answer("sad"); await done; await cues.reply("line six");
+  assert.deepEqual(take(), ["sad"]);
+  done = cues.reply("line seven"); director.frame(0.016);
+  assert.equal(shown.emotion, undefined);
+  answer("happy"); await done; director.frame(0.016);
+  assert.equal(shown.emotion?.id, "happy");
+  cues.newTurn(); director.frame(0.016);
+  assert.equal(shown.emotion, undefined);
+  done = cues.reply("line eight"); cues.newTurn(); answer("sad"); await done;
+  assert.deepEqual(take(), ["happy"]);
+
+  // While she writes, typing and the quiet timer leave her alone.
+  replying = true; cues.typing(); clock += 3_600_000; cues.checkQuiet(); replying = false;
+  assert.deepEqual(take(), []);
+  director.openSource("chat", director.scene).pulse(0, { group: "gesture", id: "nod" }); take();
+
   // Unknown or missing feelings, and empty lines, do nothing.
-  for (const id of [null, "constructor", "unknown"]) { done = cues.reply("line"); answer(id); await done; }
+  for (const id of [null, "constructor", "unknown"]) { done = cues.reply("line " + id); answer(id); await done; }
   asked = []; await cues.reply(""); await cues.reply(undefined);
   assert.deepEqual([take(), asked], [[], []]);
 

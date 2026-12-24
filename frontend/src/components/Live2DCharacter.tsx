@@ -57,6 +57,8 @@ type Live2DCharacterProps = {
   figureMode?: Mode;
   /** The chosen model cannot be shown on this device. Never called for Classic. */
   onFigureError?: () => void;
+  /** She is writing a reply. */
+  replying?: boolean;
   onSpeechError?: (message: string) => void;
   /** Settings -> Preferences -> Voice playback. */
   voicePlayback?: VoicePlayback;
@@ -83,6 +85,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     {
       figureMode = "classic",
       onFigureError,
+      replying = false,
       onSpeechError,
       voicePlayback = "smooth",
       voiceVolume = 100,
@@ -114,6 +117,8 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     const surface = figureMode === "classic" ? "classic" : figureMode + ":" + selectedRig;
     const figureRef = useRef(figureMode);
     figureRef.current = figureMode;
+    const replyingRef = useRef(replying);
+    replyingRef.current = replying;
     const speechSource = useRef<AvatarSource | undefined>(undefined);
     const [{ backend, director, mood }] = useState(() => {
       const backend = new AvatarSwitch(figureMode);
@@ -125,6 +130,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     const speechPlayerRef = useRef<SpeechPlayer | null>(null);
     const pictureSource = useRef<AvatarSource | null>(null);
     const redraws = useRef<number[]>([]);
+    const retried = useRef("");   // the model that already had its second try
     // Each drawing gets a fresh canvas: a lost one never comes back reliably.
     const [drawing, setDrawing] = useState(0);
     const [broken, setBroken] = useState(false);
@@ -193,6 +199,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       const cues = new LiveCues(director, {
         enabled: () => figureRef.current !== "classic",
         speaking: () => !!speechSource.current,
+        replying: () => replyingRef.current,
       });
       cuesRef.current = cues;
       return () => {
@@ -200,6 +207,8 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         cuesRef.current = null;
       };
     }, [director]);
+
+    useEffect(() => { if (replying) cuesRef.current?.newTurn(); }, [replying]);
 
     // Her voice outlives a redraw of her picture.
     useEffect(() => {
@@ -298,13 +307,15 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       backend.choose(figureMode);
       void backend.init({ canvas, frame: (dt) => director.frame(dt) }).then(() => {
         if (gone) return;
+        retried.current = "";
         setBroken(false);
       }).catch((error) => {
         console.error("Character initialization failed:", error);
         if (gone) return;
         // A phone can lose one download or the drawing area while it loads.
         // Try the same model once more before another takes over.
-        if (figureMode !== "classic" && (lost || backend.isContextLost() || !redraws.current.length)) {
+        if (figureMode !== "classic" && (lost || backend.isContextLost() || retried.current !== surface)) {
+          retried.current = surface;
           lost = true;   // when the page is hidden, onBack() tries later
           redraw();
         } else giveUp();

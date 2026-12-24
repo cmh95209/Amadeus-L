@@ -6,7 +6,7 @@ import { cueRating } from "../avatar/ratings";
 import { KurisuController } from "../live2d/KurisuController";
 import { TouchResponse } from "./TouchResponse";
 import { appearance, blushAmount, modelPath } from "./appearance";
-import { clipsFor, type Edition } from "./clips";
+import { clipsFor, OWN_ACTIVITIES, type Edition } from "./clips";
 import { attachPreview } from "./undertone";
 import { activityFaces, FACE_POSES, faceFor, facePresence, loadFaces, type Expression, type Face } from "./faces";
 import { camera, type Mode } from "./view";
@@ -58,6 +58,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   private detachPreview?: () => void;
   // Second Take moves her lips. Without sound that only makes sense in a preview.
   private take?: "preview" | "quiet";
+  private ownClip = false;
   // The loaded model. The saved choice may already be another one.
   private edition: Edition = appearance().edition;
 
@@ -89,8 +90,11 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       if (is08 && !pending.signal.aborted) {
         this.detachPreview = attachPreview(clip => {
           if (this.touch.active || this.state?.channels.speech?.speaking) return "busy";
-          const result = controller.playMotion(clip);
-          if (result === "started") this.take = clip === "SecondTake" ? "preview" : undefined;
+          const result = controller.playMotion(clip, 0, this.ownClip);
+          if (result === "started") {
+            this.take = clip === "SecondTake" ? "preview" : undefined;
+            this.ownClip = false;
+          }
           return result;
         });
       }
@@ -110,6 +114,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   apply(state: ResolvedState, dt: number) {
     this.state = state;
     const voice = state.channels.speech;
+    if (this.ownClip && this.controller?.motionPriority !== 2) this.ownClip = false;
     if (this.take) {
       // The 14 s showcase owns its own vocal curves. Give live speech priority.
       if (voice?.speaking) this.controller?.resetMotion();
@@ -144,8 +149,10 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     const key = clips.join();
     const turn = this.nextVariant.get(key) ?? 0;
     const [group, index] = clips[turn % clips.length];
-    const result = this.controller?.playMotion(group, index) ?? "not-ready";
+    const own = cues.some(cue => cue.group === "activity" && OWN_ACTIVITIES.has(cue.id));
+    const result = this.controller?.playMotion(group, index, this.ownClip && !own) ?? "not-ready";
     if (result === "started") {
+      this.ownClip = own;
       this.nextVariant.set(key, turn + 1);
       this.take = group === "SecondTake" ? "quiet" : undefined;
     }
@@ -257,7 +264,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     });
     if (this.take === "quiet" && !speaking) {
       set("ParamSilence", 1);
-      for (const id of ["ParamMouthOpenY", "ParamLipPose", "ParamA", "ParamI", "ParamU", "ParamE", "ParamO"]) set(id, 0);
+      for (const id of ["ParamMouthOpenY", "ParamLipPose", "ParamRound", "ParamA", "ParamI", "ParamU", "ParamE", "ParamO"]) set(id, 0);
     }
     const shut = gaze?.target === "closed" || gaze?.eyeStyle?.startsWith("closed");
     const lids = shut ? 0 : (gaze?.eyeStyle === "narrowed" ? 0.65 : 1) * (1 - (signals?.["eyelid heaviness"] ?? 0) * 0.6);
@@ -282,6 +289,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     this.controller?.resetMotion();
     this.state = undefined;
     this.take = undefined;
+    this.ownClip = false;
     this.weights.clear();
     this.strengths.clear();
     this.facePose = { x: 0, y: 0, tilt: 0, gazeY: 0 };

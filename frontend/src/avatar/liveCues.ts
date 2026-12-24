@@ -7,6 +7,9 @@ const TUNABLES = {
   feelingTtlMs: 12_000,       // how long a reply's feeling stays on her face
   feelingStrength: 0.8,
   feelingTimeoutMs: 6_000,    // later than this, the moment has passed
+  waitForClipMs: 8_000,       // a reaction waits this long for the running clip to end
+  retryMs: 250,
+  sameLineMs: 30_000,         // the same line again (a recovered reply) is not news
   typingTtlMs: 5_000,         // she keeps listening this long after the last key
   listenAgainMs: 90_000,      // the listening movement, not the face
   awayMs: 10 * 60_000,        // away this long and she greets your return
@@ -44,6 +47,8 @@ type Options = {
   /** Off for the Classic model, which keeps its own movement. */
   enabled: () => boolean;
   speaking: () => boolean;
+  /** She is writing a reply. */
+  replying: () => boolean;
   feeling?: typeof getReplyFeeling;
   now?: () => number;
 };
@@ -51,6 +56,9 @@ type Options = {
 /** Turns what happens in the chat into cues for her: replies, typing, pictures, pauses. */
 export class LiveCues {
   private request?: AbortController;
+  private waiting?: ReturnType<typeof setTimeout>;
+  private waitingForLine = false;   // the waiting clip belongs to a line of hers
+  private lastLine = { text: "", at: -Infinity };
   private face?: AvatarSource;
   private listening?: AvatarSource;
   private listenSequence = 0;
@@ -79,11 +87,38 @@ export class LiveCues {
     return result;
   }
 
+  /** Moves her now, or when the running clip ends. The newest event wins. */
+  private react(cue: Cue, line = false, until = this.now() + TUNABLES.waitForClipMs): void {
+    this.dropWaiting();
+    if (!this.on || this.pulse(cue) !== "busy" || this.now() >= until) return;
+    this.waitingForLine = line;
+    this.waiting = setTimeout(() => this.react(cue, line, until), TUNABLES.retryMs);
+  }
+
+  private dropWaiting(): void {
+    clearTimeout(this.waiting);
+    this.waiting = undefined;
+  }
+
+  /** You sent something: what she felt about her last line is over. */
+  newTurn(): void {
+    this.request?.abort();
+    this.face?.close();
+    this.face = undefined;
+    if (this.waitingForLine) this.dropWaiting();   // a look at your new picture stays
+    this.stopListening();
+  }
+
   /** A new line of hers arrived. Her reaction follows as soon as its feeling is known. */
   async reply(text?: string | null): Promise<void> {
-    this.request?.abort();
-    this.stopListening();
     if (!text?.trim() || !this.on) return;
+    const now = this.now();
+    if (text === this.lastLine.text && now - this.lastLine.at < TUNABLES.sameLineMs) return;
+    this.lastLine = { text, at: now };
+    this.request?.abort();
+    this.face?.close();
+    this.face = undefined;
+    this.stopListening();
     const request = this.request = new AbortController();
     const scene = this.director.scene;
     const timeout = setTimeout(() => request.abort(), TUNABLES.feelingTimeoutMs);
@@ -92,10 +127,9 @@ export class LiveCues {
       if (request.signal.aborted || !id || !this.on || this.director.scene !== scene) return;
       const cues = Object.hasOwn(FEELING_CUES, id) ? FEELING_CUES[id] : [];
       if (!cues.length) return;
-      this.pulse(cues[0]);
+      this.react(cues[0], true);
       const faces = cues.filter((cue) => cue.group === "emotion")
         .map((cue) => ({ ...cue, strength: TUNABLES.feelingStrength }));
-      this.face?.close();
       this.face = this.director.openSource("chat", scene);
       this.face.replace(0, faces, TUNABLES.feelingTtlMs);
     } catch {
@@ -107,7 +141,7 @@ export class LiveCues {
   }
 
   typing(): void {
-    if (!this.on) return;
+    if (!this.on || this.options.replying()) return;
     // A new scene drops its old sources. Then a fresh one is needed.
     if (this.listening?.replace(++this.listenSequence, [act("listening")], TUNABLES.typingTtlMs) !== "accepted") {
       this.listening = this.director.openSource("chat", this.director.scene);
@@ -123,15 +157,13 @@ export class LiveCues {
     this.listening = undefined;
   }
 
-  looking(): void { if (this.on) this.pulse(act("looking at your picture")); }
+  looking(): void { if (this.on) this.react(act("looking at your picture")); }
 
   interrupted(): void { if (this.on) this.pulse(act("interrupted")); }
 
   setScene(): void {
-    this.request?.abort();
-    this.face?.close();
-    this.face = undefined;
-    this.stopListening();
+    this.newTurn();
+    this.dropWaiting();
   }
 
   visible(shown: boolean): void {
@@ -139,13 +171,13 @@ export class LiveCues {
     if (!shown) { this.hiddenAt ??= now; return; }
     const away = this.hiddenAt === undefined ? 0 : now - this.hiddenAt;
     this.hiddenAt = undefined;
-    if (away >= TUNABLES.awayMs && this.on && !this.options.speaking()) this.pulse(act("greeting"));
+    if (away >= TUNABLES.awayMs && this.on && !this.options.speaking()) this.react(act("greeting"));
   }
 
   private readonly onVisibility = () => this.visible(document.visibilityState === "visible");
 
   checkQuiet(): void {
-    if (this.hiddenAt !== undefined || !this.on || this.options.speaking()) return;
+    if (this.hiddenAt !== undefined || !this.on || this.options.speaking() || this.options.replying()) return;
     const activeAt = this.director.activeAt;
     if (activeAt > this.ownActiveAt) this.quietCount = 0;
     const wait = Math.min(TUNABLES.quietMs * 2 ** this.quietCount, TUNABLES.quietMaxMs);

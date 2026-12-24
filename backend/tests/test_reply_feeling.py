@@ -38,6 +38,7 @@ class ReplyFeelingTests(unittest.TestCase):
             if thread.name == "reply-feeling":
                 thread.join(5)
         reply_feeling._vectors.clear()
+        reply_feeling._made_by = None
 
     def embed(self, texts, *, timeout, background=False):
         self.calls.append((texts, background))
@@ -115,9 +116,25 @@ class ReplyFeelingTests(unittest.TestCase):
 
     def test_another_embedding_model_starts_over(self):
         self.warm()
-        self.lines["line"] = [1.0] * 32
-        self.assertIsNone(reply_feeling.of("line"))
-        self.assertEqual(reply_feeling._vectors, {})
+        self.lines["line"] = unit(1)
+        with mock.patch.object(meaning, "_fingerprint", "another model"):
+            self.assertIsNone(reply_feeling.of("line"))
+            self.assertEqual(reply_feeling._vectors, {})
+            self.warm()
+            self.assertEqual(reply_feeling.of("line"), list(reply_feeling.FEELINGS)[1])
+
+    def test_a_model_change_during_the_warm_up_leaves_no_mix(self):
+        real = self.embed
+
+        def switching(texts, **kwargs):
+            if len(self.calls) == 40:
+                meaning._fingerprint = "another model"
+            return real(texts, **kwargs)
+        with mock.patch.object(meaning, "_fingerprint", "a model"), \
+                mock.patch.object(meaning, "request_vectors", side_effect=switching):
+            self.warm()
+            self.assertEqual(len(self.calls), len(self.known) + 40)
+            self.assertEqual(reply_feeling._made_by, "another model")
 
     def test_route(self):
         client = api.application.test_client()

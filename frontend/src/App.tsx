@@ -2716,6 +2716,8 @@ export default function App() {
         return sent ? fresh.map((message) =>
           message.request_id === sent.request_id ? keepSentDevice(message, sent) : message) : fresh;
       });
+      const newest = waited ? fresh.at(-1) : undefined;
+      if (newest?.role === "assistant") characterRef.current?.reactTo(newest.japanese || newest.content);
       if (waited || report.state === "done") {
         greetedThisSession.current = true;
         settleGreetPhase("done");
@@ -3032,6 +3034,7 @@ export default function App() {
         return next;
       });
       touchGate.arrive(reply.userId);
+      clearReplyPose();   // the text may still be on its way: she is done thinking
       characterRef.current?.reactTo(reply.japanese || reply.response);
 
       setStatus("Online");
@@ -4491,8 +4494,8 @@ export default function App() {
   async function handlePoke() {
     const convId = displayedConvIdRef.current;
     if (loading || convId == null) return;
+    pulseAvatar("chat", { group: "reaction", id: "poke" });   // first: a poke is no interruption
     characterRef.current?.stopSpeech("new_message");
-    pulseAvatar("chat", { group: "reaction", id: "poke" });
     const speechReady = characterRef.current?.prepareSpeech().catch(() => false);
     const touchGate = startPageReply();
     setStatus("Amadeus is thinking...");
@@ -4629,6 +4632,7 @@ export default function App() {
             onTap={clickTouch}
           >
             <Live2DCharacter
+              replying={loading}
               ref={characterRef}
               figureMode={figureMode}
               onFigureError={() => {

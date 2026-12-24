@@ -49,6 +49,11 @@ export function changeAppearance(change: Partial<Look>) {
   if (change.edition || change.outfit || change.quality) standIn = false;
   refresh();
 }
+/** Try the chosen model again after 04 stood in. */
+export function retryChosen() {
+  standIn = false;
+  refresh();
+}
 /** 08 could not be shown: 04 takes over until the next load or choice. Nothing is saved. */
 export function fallBackTo04(): boolean {
   if (current.edition !== "08") return false;

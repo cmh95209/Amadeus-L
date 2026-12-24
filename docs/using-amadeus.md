@@ -314,9 +314,9 @@ full body and the Classic model. Character model picks Kurisu 08 (the default) o
 Kurisu 04. Both have outfits and a lighting choice. Kurisu 08 also has a blush
 setting, previews of its new animations and optional 8K textures: put the matching
 files of the artist's 8K release in `frontend/public/live2d/Kurisu08/8k/`, named like
-the 4K ones. The choices are kept per browser. If Kurisu 08 cannot be shown on a
-device, she appears as Kurisu 04 and then as Classic, until the page is loaded again
-or you choose again.
+the 4K ones, and build the page again. The choices are kept per browser. If Kurisu 08
+cannot be shown on a device, she appears as Kurisu 04 and then as Classic, until the
+page is loaded again or you press Try Kurisu 08 again there.
 
 She reacts to the feeling of her own replies, listens while you type, looks at your
 pictures, notices when you interrupt her or come back after ten minutes, and does

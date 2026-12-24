@@ -249,6 +249,7 @@ PLAIN = [
 
 _lock = threading.Lock()
 _vectors: dict = {}
+_made_by = None         # the embedding model (fingerprint) behind _vectors
 _warming = False
 
 
@@ -270,16 +271,18 @@ def _vector(text, timeout):
 
 
 def _warm():
-    global _warming
+    global _warming, _made_by
     try:
         give_up = time.monotonic() + WARM_GIVE_UP
-        for text in _examples():
-            if text in _vectors:
-                continue
+        while missing := [text for text in _examples() if text not in _vectors]:
+            text = missing[0]
             vector = _vector(text, min(WARM_TIMEOUT, give_up - time.monotonic()))
             if vector is None:
                 return
             with _lock:
+                if _made_by != meaning._fingerprint:   # another model: start over
+                    _vectors.clear()
+                    _made_by = meaning._fingerprint
                 _vectors[text] = vector
     finally:
         with _lock:
@@ -323,14 +326,14 @@ def of(text):
     if answered:
         return name
     with _lock:
-        known = dict(_vectors)
+        known, made_by = dict(_vectors), _made_by
     if len(known) != len(_examples()):
         _start_warming()
         return None
     vector = _vector(text, TIMEOUT)
     if vector is None:
         return None
-    if len(vector) != len(known[PLAIN[0]]):   # another embedding model took over
+    if made_by != meaning._fingerprint:   # another embedding model took over
         with _lock:
             _vectors.clear()
         return None

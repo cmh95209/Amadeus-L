@@ -1,20 +1,20 @@
 # Changelog
 
-## v3.7.0 — Kurisu 08 and her thoughts — December 2026
+## v3.7.0 — A new look and thoughts of her own — December 2026
 
 **NEW:**
-- Kurisu 08 is her new default look, with outfits, lighting and new animations. In Settings > Preferences, Character view switches between portrait, full body and the Classic model, and Character model between Kurisu 08 and Kurisu 04. Models by @linaqruf_ × Astra.
+- New look: a redrawn Live2D model with three outfits, two lighting styles and many new animations, selected for you after the update. Settings > Preferences lists it as Kurisu 08, next to a second new model, Kurisu 04. Your previous avatar is there as Classic Live2D under Character view. Models by @linaqruf_ × Astra.
 - Livelier reactions: she shows the feeling of her replies, listens while you type, looks at your pictures, and notices when you interrupt her or come back.
 - Her thoughts: a small button under her messages shows what went through her mind, or that she kept it to herself. You can ask to see it, and she decides. This is on by default and usually adds one or two AI calls for each thing she says. Turn it off in Settings > Connection > Show her thoughts.
-- Show model reasoning: see the AI model's own working notes under her messages. Off by default, in Settings > Connection.
-- See why she searched the web in the sources panel.
-- File recall check: an optional download (about 1.9 GB) that helps her pick the right earlier photo or file. Settings > Preferences > File recall check. The model has its own license.
+- Show model reasoning: read the AI model's own technical working notes under her messages, when Reasoning is on. Off by default, in Settings > Connection. Local models show all of it; most cloud models send only a summary.
+- The Reasoning level now also works for replies with ChatGPT sign-in. Before, it could be chosen but had no effect on her replies.
+- File recall check: an optional decision model, a second, very small AI (about 1.9 GB download) that checks which earlier photo or file you mean, so she brings up the right one or none. It runs on the PC where Amadeus is installed: on a graphics card with 16 GB or more (uses about 3 GB of it), otherwise more slowly on the processor. With less than 16 GB of RAM it stays off unless you turn it on. Without it, file recall works as before. Settings > Preferences > File recall check. The model has its own license.
+- The sources panel shows why she searched the web.
 - Basalt and Strata local servers are supported, and Amadeus detects local models that always reason.
 - Each connection remembers its own main model, helper model and prompt cap. For your own local server, the automatic cap now follows the context window it reports, up to 65,536 tokens. If replies get slower, type a smaller cap in Settings > Connection.
 - Load and unload her voice, memory, built-in model and decision model for the current session in Settings > System (when Amadeus was started with its launcher).
 
 **Fixes:**
-- The Reasoning setting now works for replies with ChatGPT sign-in.
 - Google (Vertex and Gemini): replies, greetings and reactions use Google's own API, and a used-up daily quota is recognized.
 - Mac: fixed a crash in the memory service.
 - If the helper model fails or is missing, your main model does its work instead.

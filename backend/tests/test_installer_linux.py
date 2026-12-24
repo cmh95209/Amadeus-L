@@ -654,6 +654,71 @@ class LlamaBuildTests(_FunctionBase):
         self.assertTrue(any("cudart-llama" in f for f in files))
 
 
+class KeptLlamaTests(_FunctionBase):
+    """An update that cannot install its newer llama.cpp right now."""
+
+    def old_install(self, **changes):
+        """An older version's settings, with its llama.cpp still in place."""
+        exe = self.inst / "models" / "llama.cpp" / "b11400-old" / "llama-server"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        exe.chmod(0o755)
+        s = {"mode": "builtin", "server_exe": _posix(exe), "server_ok": True,
+             "llama_release": "b11400", "build": "cuda-13.4", "history_budget": 9000, **changes}
+        cfg = self.inst / "Amadeus-Project" / "backend" / "data" / "local_llm.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_bytes(json.dumps(s, indent=4).encode())
+        return cfg, _posix(exe)
+
+    def test_a_failed_nvidia_download_keeps_the_older_build_not_vulkan(self):
+        vulkan = "install_llama_build() { [ \"$1\" = vulkan ] && { LLAMA_EXE=/vk/llama-server; return 0; }; "
+        for why, kept in (("LLAMA_NOT_DOWNLOADED=1; ", True), ("", False)):
+            with self.subTest(kept=kept):
+                cfg, exe = self.old_install()
+                out = self.run_bash("install_builtin_llm \"$PROJ\"; echo RESULT=$?",
+                                    "pc_choose nvidia 12 32 610.88 1 13.5; HW_SIMULATED=0; set_choice_from_check builtin ''\n"
+                                    "get_verified_file() { return 0; }\n" + vulkan + why + "VF_ERROR=no; return 1; }")
+                self.assertIn("RESULT=0", out.stdout, out.stdout + out.stderr)
+                s = json.loads(cfg.read_text(encoding="utf-8"))
+                self.assertEqual((s["server_exe"], s["llama_release"], s["build"]),
+                                 (exe, "b11400", "cuda-13.4") if kept else ("/vk/llama-server", "b13368", "vulkan"))
+
+    def test_a_failed_download_is_marked(self):
+        out = self.run_bash("install_llama_build vulkan; echo \"RESULT=$LLAMA_NOT_DOWNLOADED\"",
+                            "get_verified_file() { VF_ERROR=no; return 1; }")
+        self.assertEqual(self.result(out), "RESULT=1")
+
+    def test_a_failed_update_keeps_the_older_llama_cpp(self):
+        fail = ("pc_choose nvidia 12 32 610.88 1 13.5; HW_SIMULATED=0; set_choice_from_check builtin ''\n"
+                "get_verified_file() { return 0; }\n"
+                "install_llama_with_fallback() { VF_ERROR='no download'; return 1; }")
+        for step in ("install_builtin_llm", "install_local_model_runner"):
+            with self.subTest(step):
+                cfg, exe = self.old_install()
+                out = self.run_bash(f"CHOICE_KEPT=1; {step} \"$PROJ\"; echo RESULT=$?", fail)
+                self.assertIn("RESULT=0", out.stdout, out.stdout + out.stderr)
+                self.assertIn("keeps running with the llama.cpp you already have (b11400)", out.stdout)
+                s = json.loads(cfg.read_text(encoding="utf-8"))
+                self.assertEqual((s["server_exe"], s["server_ok"], s["llama_release"], s["build"]),
+                                 (exe, True, "b11400", "cuda-13.4"))
+                self.assertEqual((s["mode"], s["history_budget"]), ("builtin", 9000))
+        # The next run of the installer gets the newer one.
+        cfg, exe = self.old_install()
+        self.run_bash("install_builtin_llm \"$PROJ\"", fail)
+        out = self.run_bash("install_builtin_llm \"$PROJ\"; echo RESULT=$?",
+                            fail + "\ninstall_llama_with_fallback() { LLAMA_EXE=/new/llama-server; }")
+        self.assertIn("RESULT=0", out.stdout, out.stdout + out.stderr)
+        s = json.loads(cfg.read_text(encoding="utf-8"))
+        self.assertEqual((s["server_exe"], s["server_ok"], s["llama_release"]), ("/new/llama-server", True, "b13368"))
+        for bad in ({"server_ok": False}, {"llama_release": "b13368"}, {"server_exe": "/nope/llama-server"}):
+            with self.subTest(bad):
+                cfg, _ = self.old_install(**bad)
+                out = self.run_bash("install_builtin_llm \"$PROJ\"; echo RESULT=$?", fail)
+                self.assertIn("RESULT=1", out.stdout, out.stdout + out.stderr)
+                s = json.loads(cfg.read_text(encoding="utf-8"))
+                self.assertEqual((s["server_exe"], s["server_ok"], s["llama_release"]), ("", False, "b13368"))
+
+
 class PickBuildTests(_FunctionBase):
     def test_driver_versions(self):
         drivers = ("610.88", "590.0", "580.10", "575.64", "570.0", "569.9", "525.60", "516.94", "")

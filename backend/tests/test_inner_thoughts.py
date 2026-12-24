@@ -333,7 +333,7 @@ class ReplyTests(_Home):
         self.send()
         self.server.thought = "猫の声、かわいかったな。\nSHARE"
         with patch.object(inner.builtin_llm, "active", return_value=True), \
-                patch.object(inner, "_main_is_own_server", return_value=False):
+                patch.object(inner, "_main_is_local", return_value=False):
             self.send("疲れたよ")
         self.assertNotIn(THOUGHT, json.loads(self.server.bodies["thought"][1])["messages"][-1]["content"])
 
@@ -356,7 +356,7 @@ class ReplyTests(_Home):
         self.server.delay["thought"] = 2
         for own_server in (True, False):
             with self.subTest(own_server=own_server), \
-                    patch.object(inner, "_main_is_own_server", return_value=own_server):
+                    patch.object(inner, "_main_is_local", return_value=own_server):
                 self.server.thought = ("猫の声、かわいかったな。" if own_server else THOUGHT) + "\nSHARE"
                 started = time.monotonic()
                 turn = chat.getOutputPackedVoiceFirst("ただいま", conversation_id=self.conv)
@@ -591,7 +591,7 @@ class ReplyTests(_Home):
 
     def test_one_slot_server_translates_her_text_first(self):
         self.server.delay["translation"] = 0.5
-        with patch.object(inner, "_main_is_own_server", return_value=True):
+        with patch.object(inner, "_main_is_local", return_value=True):
             turn = chat.getOutputPackedVoiceFirst("ただいま", conversation_id=self.conv)
             time.sleep(0.25)
             self.assertEqual(self.server.bodies["thought"], [])
@@ -626,12 +626,66 @@ class ReplyTests(_Home):
                 self.assertEqual(inner.reply_jobs._yielding, set())
         self.server.delay = {}
 
+    def test_the_built_in_model_gives_way_to_the_next_message_too(self):
+        # Its two tasks share one context: a thought still being written
+        # could leave no room for the reply to a quick next message.
+        self.server.delay = {"thought": 2}
+        context = type("Context", (), {"last_wire": [{"role": "user", "content": "ただいま"}]})()
+        her = store.append_message("assistant", EN[JA], conversation_id=self.conv, japanese=JA)
+        with patch.object(inner.builtin_llm, "active", return_value=True):
+            inner.start(context, JA, her, self.conv)
+            until = time.monotonic() + 10
+            while not self.server.bodies["thought"] and time.monotonic() < until:
+                time.sleep(0.02)
+            self.assertTrue(self.server.bodies["thought"])
+            started = time.monotonic()
+            job = inner.reply_jobs.claim(self.conv)
+            try:
+                self.settle(her)
+            finally:
+                inner.reply_jobs.finish(job)
+        self.assertLess(time.monotonic() - started, 1.5)
+        self.assertIsNone(self.entry(her))
+        self.assertEqual(inner.reply_jobs._yielding, set())
+        self.server.delay = {}
+
+    def test_a_reply_already_waiting_goes_before_a_new_thought(self):
+        # A touch queued while her line was still being written: its prompt
+        # must not share the built-in model's context with that line's thought.
+        jobs = inner.reply_jobs
+        context = type("Context", (), {"last_wire": [{"role": "user", "content": "ただいま"}]})()
+        for waiting in (True, False):
+            with self.subTest(waiting=waiting), \
+                    patch.object(inner.builtin_llm, "active", return_value=True):
+                self.server.bodies["thought"].clear()
+                her = store.append_message("assistant", EN[JA], conversation_id=self.conv, japanese=JA)
+                own = jobs.claim(self.conv)
+                touch = jobs.Job(self.conv, None, None)
+                if waiting:
+                    jobs.cancellable(touch, None)
+                try:
+                    with jobs.work(own):       # her own reply never counts
+                        inner.start(context, JA, her, self.conv)
+                    self.settle(her)
+                finally:
+                    jobs.finish(touch)
+                    jobs.finish(own)
+                self.assertEqual(len(self.server.bodies["thought"]), 0 if waiting else 1)
+                self.assertEqual(self.entry(her) is None, waiting)
+
+    def test_thoughts_wait_for_the_translation_on_every_local_model(self):
+        import summary_policy
+        for local in (True, False):
+            with self.subTest(local=local), \
+                    patch.object(summary_policy, "is_main_local_provider", return_value=local):
+                self.assertEqual(inner._main_is_local(), local)
+
     def test_a_message_before_the_thought_was_even_asked_for_drops_it(self):
         after = threading.Event()
         context = type("Context", (), {"last_wire": [{"role": "user", "content": "ただいま"}]})()
         her = store.append_message("assistant", EN[JA], conversation_id=self.conv, japanese=JA)
         with patch.object(chat, "_own_server_one_task", return_value=True), \
-                patch.object(inner, "_main_is_own_server", return_value=True):
+                patch.object(inner, "_main_is_local", return_value=True):
             inner.start(context, JA, her, self.conv, after=after)
             inner.reply_jobs.finish(inner.reply_jobs.claim(self.conv))
             after.set()

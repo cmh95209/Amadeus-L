@@ -541,6 +541,47 @@ class OptionAStepTests(_FunctionBase):
         self.assertFalse(s["model_ok"])
         self.assertTrue(s["server_ok"])                  # llama.cpp itself is fine
 
+    def old_install(self, **changes):
+        """An older version's settings, with its llama.cpp still in place."""
+        exe = self.inst / "models" / "llama.cpp" / "b11400-old" / "llama-server"
+        exe.parent.mkdir(parents=True, exist_ok=True)
+        exe.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        exe.chmod(0o755)
+        s = {"mode": "builtin", "server_exe": _posix(exe), "server_ok": True,
+             "llama_release": "b11400", "build": "metal-arm64", "history_budget": 9000, **changes}
+        cfg = self.inst / "Amadeus-Project" / "backend" / "data" / "local_llm.json"
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_bytes(json.dumps(s, indent=4).encode())
+        return cfg, _posix(exe)
+
+    def test_a_failed_update_keeps_the_older_llama_cpp(self):
+        fail = self.setup + "\ninstall_llama_build() { VF_ERROR='no download'; return 1; }"
+        for step in ("install_builtin_llm", "install_local_model_runner"):
+            with self.subTest(step):
+                cfg, exe = self.old_install()
+                out = self.run_bash(f"CHOICE_KEPT=1; {step} \"$PROJ\"; echo RESULT=$?", fail)
+                self.assertIn("RESULT=0", out.stdout, out.stdout + out.stderr)
+                self.assertIn("keeps running with the llama.cpp you already have (b11400)", out.stdout)
+                s = json.loads(cfg.read_text(encoding="utf-8"))
+                self.assertEqual((s["server_exe"], s["server_ok"], s["llama_release"], s["build"]),
+                                 (exe, True, "b11400", "metal-arm64"))
+                self.assertEqual((s["mode"], s["history_budget"]), ("builtin", 9000))
+        # The next run of the installer gets the newer one.
+        cfg, exe = self.old_install()
+        self.run_bash("install_builtin_llm \"$PROJ\"", fail)
+        out = self.run_bash("install_builtin_llm \"$PROJ\"; echo RESULT=$?",
+                            fail + "\ninstall_llama_build() { LLAMA_EXE=/new/llama-server; }")
+        self.assertIn("RESULT=0", out.stdout, out.stdout + out.stderr)
+        s = json.loads(cfg.read_text(encoding="utf-8"))
+        self.assertEqual((s["server_exe"], s["server_ok"], s["llama_release"]), ("/new/llama-server", True, "b13368"))
+        for bad in ({"server_ok": False}, {"llama_release": "b13368"}, {"server_exe": "/nope/llama-server"}):
+            with self.subTest(bad):
+                cfg, _ = self.old_install(**bad)
+                out = self.run_bash("install_builtin_llm \"$PROJ\"; echo RESULT=$?", fail)
+                self.assertIn("RESULT=1", out.stdout, out.stdout + out.stderr)
+                s = json.loads(cfg.read_text(encoding="utf-8"))
+                self.assertEqual((s["server_exe"], s["server_ok"], s["llama_release"]), ("", False, "b13368"))
+
     def test_rerun_after_success_downloads_nothing(self):
         self.run_bash("install_local_llm \"$PROJ\"", self.setup)
         asked = len(self.server.requests)

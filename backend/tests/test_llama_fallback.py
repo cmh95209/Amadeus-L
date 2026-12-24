@@ -10,10 +10,13 @@ Windows PowerShell with pretend downloads - nothing is downloaded. Covers:
      no helper program ("" - the summary says to run the installer again);
   2. a CUDA build that downloaded but cannot start -> Vulkan as before;
   3. the right build installed fine -> no fallback;
-  4. a re-run takes the build from the graphics card again (a kept choice
+  4. an update whose newer llama.cpp cannot be installed keeps the older one
+     in use (Get-KeptLlama), never a missing or broken one;
+  5. a re-run takes the build from the graphics card again (a kept choice
      whose saved build is Vulkan gets this PC's CUDA build), and the saved
      choice is only written at step 0, never after a fallback.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -28,6 +31,7 @@ _EXTRACT = r"""
 param($Installer, $Out)
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$null, [ref]$null)
 $names = @('Install-LlamaBuild', 'Install-LlamaWithFallback', 'Update-KeptChoice',
+    'Get-KeptLlama', 'Write-LocalLlmConfig', 'Install-BuiltinLlm', 'Install-LocalModelRunner',
     'Get-InstalledLlamaExe', 'Test-InstallDirOk', 'Test-PathUnder')
 $defs = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $n.Name }, $true)
 if (@($defs).Count -ne $names.Count) { throw ('expected ' + $names.Count + ' functions, found ' + @($defs).Count) }
@@ -137,6 +141,54 @@ class LlamaFallbackTests(unittest.TestCase):
         self.assertIn("EXE=[]", out)
         self.assertIn("BUILD=vulkan", out)
         self.assertIn("could not be downloaded right now", out)
+
+    def _update(self, call, *, old=None, fail=True, exe_there=True):
+        """An install step over an older install's settings -> (new settings, output)."""
+        proj = self.tmp / "proj"
+        shutil.rmtree(proj, ignore_errors=True)
+        cfg = proj / "backend" / "data" / "local_llm.json"
+        cfg.parent.mkdir(parents=True)
+        exe = self.tmp / "old [x]" / "llama-server.exe"
+        exe.parent.mkdir(exist_ok=True)
+        exe.unlink(missing_ok=True)
+        if exe_there:
+            exe.write_bytes(b"old")
+        before = {"mode": "builtin", "server_exe": str(exe), "server_ok": True,
+                  "llama_release": "b0", "build": "cuda-13.4", "history_budget": 9000}
+        before.update(old or {})
+        cfg.write_text(json.dumps(before), encoding="utf-8")
+        out = self.run_ps(
+            "function Write-Utf8File($path, $text){ [IO.File]::WriteAllText($path, $text) }\n"
+            "function Get-HfUrl($m, $f){ return $f }\n"
+            "$InstallerVersion = 'v0'; $SkipLlmDownload = $false; $FromLauncher = $false\n"
+            "$TierTable | Add-Member models ([pscustomobject]@{ '12B' = [pscustomobject]@{ label = 'Gemma'; file = 'm.gguf'; bytes = 1; sha256 = 'z' } })\n"
+            "function Get-VerifiedFile($url, $dest, $bytes, $sha, $label){\n"
+            f"    if ({'$true' if fail else '$false'} -and $label -like 'llama.cpp*') {{ throw 'Could not download' }}\n"
+            "}\n"
+            "$c = [pscustomobject]@{ mode = 'builtin'; model = '12B'; tier = '12-15'; build = 'cuda-13.5'; context = 24576; kv_cache = 'q8_0';\n"
+            "    voice_device = 'cuda'; history_default = 14000; vram_need_gb = 9.6; simulated = $false; kept = $true }\n"
+            "$hw = [pscustomobject]@{ simulated = $false; choice = $c }\n"
+            f"$proj = '{proj}'\n'READY=' + ({call})\n'LOG=' + ($script:Logged -join ' | ')\n")
+        return json.loads(cfg.read_text(encoding="utf-8")), str(exe), out
+
+    def test_a_failed_update_keeps_the_older_llama_cpp(self):
+        for call in ("Install-BuiltinLlm $proj $c", "Install-LocalModelRunner $proj $c $hw"):
+            with self.subTest(call=call):
+                s, exe, out = self._update(call)
+                self.assertIn("READY=True", out)
+                self.assertEqual((s["server_exe"], s["server_ok"], s["llama_release"], s["build"]),
+                                 (exe, True, "b0", "cuda-13.4"))
+                self.assertEqual((s["mode"], s["history_budget"], s["context"]), ("builtin", 9000, 24576))
+                self.assertIn("keeps running with the llama.cpp you already have (b0)", out)
+
+    def test_only_a_working_older_llama_cpp_is_kept(self):
+        for name, kw in {"gone": {"exe_there": False}, "never worked": {"old": {"server_ok": False}},
+                         "same release": {"old": {"llama_release": "b1"}}}.items():
+            with self.subTest(name):
+                s, _, out = self._update("Install-BuiltinLlm $proj $c", **kw)
+                self.assertIn("READY=False", out)
+                self.assertEqual((s["server_exe"], s["server_ok"], s["llama_release"], s["build"]),
+                                 ("", False, "b1", "cuda-13.5"))
 
     def test_rerun_takes_the_build_from_the_card_again(self):
         out = self.run_ps(

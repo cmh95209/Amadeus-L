@@ -936,6 +936,21 @@ install_llama_build() {
     log "  llama.cpp $LLAMA_RELEASE ($MAC_BUILD) ready."
 }
 
+# An update brings a newer llama.cpp. When that one cannot be installed right
+# now (a failed download), the older one this Amadeus already uses stays in
+# use: sets LLAMA_EXE, or returns 1 when there is none that works.
+KEPT_LLAMA_RELEASE=""
+keep_old_llama() {
+    local cfg="$1/backend/data/local_llm.json" exe rel build
+    KEPT_LLAMA_RELEASE=""
+    [ "$(json_get "$cfg" server_ok)" = "true" ] || return 1
+    exe="$(json_get "$cfg" server_exe)"; rel="$(json_get "$cfg" llama_release)"; build="$(json_get "$cfg" build)"
+    [ -n "$rel" ] && [ "$rel" != "$LLAMA_RELEASE" ] && [ -n "$build" ] || return 1
+    [ -f "$exe" ] && [ -x "$exe" ] || return 1
+    LLAMA_EXE="$exe"; KEPT_LLAMA_RELEASE="$rel"; CHOICE_BUILD="$build"
+    log "  Her model keeps running with the llama.cpp you already have ($rel). Run the installer again later to get the newer one."
+}
+
 # The app's built-in-model settings: backend/data/local_llm.json (the same
 # fields as the Windows installer writes). Written even when a download
 # failed (model_ok / server_ok false), so the app knows the model is
@@ -984,7 +999,7 @@ write_local_llm_config() {
     "model_ok": $(json_bool "$model_ok"),
     "server_exe": $(json_str "$exe"),
     "server_ok": $(json_bool "$server_ok"),
-    "llama_release": "$LLAMA_RELEASE",
+    "llama_release": "${KEPT_LLAMA_RELEASE:-$LLAMA_RELEASE}",
     "build": "$CHOICE_BUILD",
     "tier": "$CHOICE_TIER",
     "context": $CHOICE_CONTEXT,
@@ -1013,7 +1028,11 @@ install_builtin_llm() {
     if [ "$SKIP_LLM_DOWNLOAD" = 1 ]; then
         log "  (TEST: --skip-llm-download - nothing is downloaded; the settings file is written as 'missing'.)"
     else
-        if install_llama_build; then exe="$LLAMA_EXE"; server_ok=1; else log "  $VF_ERROR"; fi
+        if install_llama_build; then exe="$LLAMA_EXE"; server_ok=1
+        else
+            log "  $VF_ERROR"
+            if keep_old_llama "$proj"; then exe="$LLAMA_EXE"; server_ok=1; fi
+        fi
         if get_verified_file "$(hf_url "$(model_field "$CHOICE_MODEL" 3)" "$(model_field "$CHOICE_MODEL" 4)" "$file")" \
                 "$model_path" "$(model_field "$CHOICE_MODEL" 6)" "$(model_field "$CHOICE_MODEL" 7)" \
                 "$(model_field "$CHOICE_MODEL" 2)"; then
@@ -1044,7 +1063,10 @@ install_local_model_runner() {
     mkdir -p "$MODELS_DIR"
     if [ "$SKIP_LLM_DOWNLOAD" = 1 ]; then log "  (TEST: --skip-llm-download - llama.cpp is not downloaded.)"
     elif install_llama_build; then exe="$LLAMA_EXE"
-    else log "  $VF_ERROR"; fi
+    else
+        log "  $VF_ERROR"
+        if keep_old_llama "$proj"; then exe="$LLAMA_EXE"; fi
+    fi
     model_path="$MODELS_DIR/$(model_field "$CHOICE_MODEL" 5)"
     # Her own tier model, if an earlier option-A install left it (checked).
     if [ -f "$model_path" ] && [ -f "$model_path.verified" ]; then model_ok=1; fi

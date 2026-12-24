@@ -89,7 +89,7 @@ TRANSLATION_TRY_S = 15.0               # the same cut for one translation reques
 ASK_TIMEOUT_S = 60.0                   # her YES / NO; then it simply stays locked
 TRANSLATION_MAIN_MODEL_S = 10.0        # of those, kept for the main model when a helper hangs
 TRANSLATION_TIMEOUT_S = 30.0           # of a thought or her answer; then her Japanese is shown
-TRANSLATION_FIRST_S = 120.0            # own local server: at most this long behind her text's translation
+TRANSLATION_FIRST_S = 120.0            # local model: at most this long behind her text's translation
 PAGE_WAIT_S = 20.0                     # one request of the page waits this long for a thought
 ATTEMPTS = 2                           # an unusable answer is asked for once more
 CLOUD_REASONING = "low"                # at most this much reasoning per thought on cloud (a ChatGPT
@@ -342,7 +342,7 @@ def _answer_text(chat, reply) -> str:
 
 
 # Set while a thought must give way to the user's next message (_run): the
-# foreground generation it was started in.
+# foreground generation it was started in, and the job of the reply it follows.
 _gives_way = contextvars.ContextVar("inner_thought_gives_way", default=None)
 
 
@@ -351,12 +351,12 @@ def _time_limit(seconds):
     """Every model call inside ends within this time. A job of its own: the
     reply's job is already done, and nothing here may report into it."""
     job = reply_jobs.Job(0, None, time.monotonic() + seconds)
-    generation = _gives_way.get()
+    gives_way = _gives_way.get()
     with reply_jobs.work(job):
-        if generation is None:
+        if gives_way is None:
             yield
         else:
-            with reply_jobs.yielding(job, generation):
+            with reply_jobs.yielding(job, *gives_way):
                 yield
 
 
@@ -660,10 +660,12 @@ def _run(run, generation, after, wire, line, message_id, conversation_id) -> Non
         if after is not None:
             after.wait(TRANSLATION_FIRST_S)
         import chat
-        # One task at a time there: the user's next message must not wait for
-        # her thought, so it is dropped then and this line simply has none.
-        if chat._own_server_one_task():
-            _gives_way.set(generation)
+        # The user's next message must not wait for her thought, so it is
+        # dropped then and this line simply has none: on a server with one
+        # task at a time, and on the built-in model, whose two tasks share
+        # one context (both full prompts may not fit on a smaller card).
+        if builtin_llm.active() or chat._own_server_one_task():
+            _gives_way.set((generation, reply_jobs.active_job()))
         _write(chat, run, wire, line, message_id, conversation_id)
     except reply_jobs.Cancelled:
         print(f"{LOG_PREFIX}: none for message {message_id} (a new message came first)")
@@ -676,10 +678,10 @@ def _run(run, generation, after, wire, line, message_id, conversation_id) -> Non
         run.done.set()
 
 
-def _main_is_own_server() -> bool:
-    """Her brain is a local server of the user's own (not the built-in one)."""
+def _main_is_local() -> bool:
+    """Her brain runs locally: the built-in model or a server of the user's own."""
     import summary_policy
-    return summary_policy.is_main_local_provider() and not builtin_llm.active()
+    return summary_policy.is_main_local_provider()
 
 
 def _remember_start(conversation_id, local, start) -> None:
@@ -707,7 +709,7 @@ def start(context, line, message_id, conversation_id, after=None) -> None:
         _remember_start(conversation_id, chat._is_local(chat._reply_llm()), getattr(context, "prompt_start", None))
         run = _Writing()
         # The wire is copied: the same context can be used for another call.
-        args = (run, reply_jobs.foreground_generation(), after if after is not None and _main_is_own_server() else None,
+        args = (run, reply_jobs.foreground_generation(), after if after is not None and _main_is_local() else None,
                 list(wire), line, message_id, conversation_id)
         with _writing_lock:
             _writing[message_id] = run

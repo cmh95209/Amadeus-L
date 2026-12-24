@@ -1154,7 +1154,7 @@ install_llama_build() {
     dl="${LLAMA_DOWNLOADS:-$MODELS_DIR/downloads}"
     while read -r name bytes sha; do
         [ -n "$name" ] || continue
-        get_verified_file "$(llama_url "$name")" "$dl/$name" "$bytes" "$sha" "llama.cpp $name" || return 1
+        get_verified_file "$(llama_url "$name")" "$dl/$name" "$bytes" "$sha" "llama.cpp $name" || { LLAMA_NOT_DOWNLOADED=1; return 1; }
     done <<< "$files"
     rm -rf "$dir"
     log "  Unpacking llama.cpp ($(build_label "$build"))..."
@@ -1203,16 +1203,37 @@ install_llama_build() {
 # The chosen build, or - when an NVIDIA build cannot be set up (download
 # or start test failed) - the Vulkan build, the same fallback as the
 # Windows installer v4.13.2. Updates CHOICE_BUILD when it falls back.
+# When an update's NVIDIA build only failed to DOWNLOAD, the older llama.cpp
+# already in use is kept instead (it runs on the card, Vulkan is slower).
+# $1 project
+LLAMA_NOT_DOWNLOADED=0
 install_llama_with_fallback() {
     local first_error
+    LLAMA_NOT_DOWNLOADED=0
     install_llama_build "$CHOICE_BUILD" && return 0
     [ "$CHOICE_BUILD" != "vulkan" ] || return 1
     first_error="$VF_ERROR"
     log "  $first_error"
+    if [ "$LLAMA_NOT_DOWNLOADED" = 1 ] && [ -n "${1:-}" ] && keep_old_llama "$1"; then return 0; fi
     log "  Trying llama.cpp's Vulkan build instead..."
     if install_llama_build vulkan; then CHOICE_BUILD="vulkan"; return 0; fi
     VF_ERROR="$first_error (the Vulkan build did not work either: $VF_ERROR)"
     return 1
+}
+
+# An update brings a newer llama.cpp. When that one cannot be installed right
+# now (a failed download), the older one this Amadeus already uses stays in
+# use: sets LLAMA_EXE, or returns 1 when there is none that works.
+KEPT_LLAMA_RELEASE=""
+keep_old_llama() {
+    local cfg="$1/backend/data/local_llm.json" exe rel build
+    KEPT_LLAMA_RELEASE=""
+    [ "$(json_get "$cfg" server_ok)" = "true" ] || return 1
+    exe="$(json_get "$cfg" server_exe)"; rel="$(json_get "$cfg" llama_release)"; build="$(json_get "$cfg" build)"
+    [ -n "$rel" ] && [ "$rel" != "$LLAMA_RELEASE" ] && [ -n "$build" ] || return 1
+    [ -f "$exe" ] && [ -x "$exe" ] || return 1
+    LLAMA_EXE="$exe"; KEPT_LLAMA_RELEASE="$rel"; CHOICE_BUILD="$build"
+    log "  Her model keeps running with the llama.cpp you already have ($rel). Run the installer again later to get the newer one."
 }
 
 # The app's built-in-model settings: backend/data/local_llm.json (the same
@@ -1264,7 +1285,7 @@ write_local_llm_config() {
     "model_ok": $(json_bool "$model_ok"),
     "server_exe": $(json_str "$exe"),
     "server_ok": $(json_bool "$server_ok"),
-    "llama_release": "$LLAMA_RELEASE",
+    "llama_release": "${KEPT_LLAMA_RELEASE:-$LLAMA_RELEASE}",
     "build": "$CHOICE_BUILD",
     "tier": "$CHOICE_TIER",
     "context": $CHOICE_CONTEXT,
@@ -1293,7 +1314,11 @@ install_builtin_llm() {
     if [ "$SKIP_LLM_DOWNLOAD" = 1 ]; then
         log "  (TEST: --skip-llm-download - nothing is downloaded; the settings file is written as 'missing'.)"
     else
-        if install_llama_with_fallback; then exe="$LLAMA_EXE"; server_ok=1; else log "  $VF_ERROR"; fi
+        if install_llama_with_fallback "$proj"; then exe="$LLAMA_EXE"; server_ok=1
+        else
+            log "  $VF_ERROR"
+            if keep_old_llama "$proj"; then exe="$LLAMA_EXE"; server_ok=1; fi
+        fi
         if get_verified_file "$(hf_url "$(model_field "$CHOICE_MODEL" 3)" "$(model_field "$CHOICE_MODEL" 4)" "$file")" \
                 "$model_path" "$(model_field "$CHOICE_MODEL" 6)" "$(model_field "$CHOICE_MODEL" 7)" \
                 "$(model_field "$CHOICE_MODEL" 2)"; then
@@ -1323,8 +1348,11 @@ install_local_model_runner() {
     set_choice_from_check custom "$keep_chosen"
     mkdir -p "$MODELS_DIR"
     if [ "$SKIP_LLM_DOWNLOAD" = 1 ]; then log "  (TEST: --skip-llm-download - llama.cpp is not downloaded.)"
-    elif install_llama_with_fallback; then exe="$LLAMA_EXE"
-    else log "  $VF_ERROR"; fi
+    elif install_llama_with_fallback "$proj"; then exe="$LLAMA_EXE"
+    else
+        log "  $VF_ERROR"
+        if keep_old_llama "$proj"; then exe="$LLAMA_EXE"; fi
+    fi
     model_path="$MODELS_DIR/$(model_field "$CHOICE_MODEL" 5)"
     # Her own tier model, if an earlier option-A install left it (checked).
     if [ -f "$model_path" ] && [ -f "$model_path.verified" ]; then model_ok=1; fi

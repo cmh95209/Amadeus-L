@@ -148,11 +148,15 @@ def _foreground_started():
 
 
 @contextmanager
-def yielding(job, generation):
+def yielding(job, generation, own=None):
     """`job` is cancelled, its request included, as soon as a new foreground
-    reply starts - or at once when one started after `generation`."""
+    reply starts - or at once when one started after `generation`, or when
+    another reply than `own` (the one `job` belongs to) is still being
+    written or waiting its turn."""
     with _lock:
-        if _foreground_generation != generation:
+        if _foreground_generation != generation or any(
+                other is not own and other.state == "busy"
+                for other in (*_jobs.values(), *_active.values())):
             raise Cancelled()
         job.interrupt_model = True
         _yielding.add(job)

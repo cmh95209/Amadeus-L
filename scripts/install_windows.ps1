@@ -2441,7 +2441,7 @@ function Get-HfUrl($m, $file){ return ("https://huggingface.co/" + $m.repo + "/r
 function Write-LocalLlmConfig($proj, $choice, $exe, $serverOk, $modelPath, $modelOk){
     $cfg = Join-Path $proj "backend\data\local_llm.json"
     $old = $null
-    if (Test-Path $cfg) { try { $old = Get-Content $cfg -Raw | ConvertFrom-Json } catch {} }
+    if (Test-Path $cfg) { try { $old = Get-Content $cfg -Raw -Encoding UTF8 | ConvertFrom-Json } catch {} }
     # Only in-app sign-in can set ChatGPT mode. A kept choice keeps it (other fields still refresh).
     if ($choice.mode -ne "builtin" -and -not $choice.model) {
         if ($FromLauncher -and $choice.kept) { return }
@@ -2458,7 +2458,7 @@ function Write-LocalLlmConfig($proj, $choice, $exe, $serverOk, $modelPath, $mode
         model = $choice.model; model_label = $m.label
         model_file = $modelPath; model_ok = [bool]$modelOk
         server_exe = $exe; server_ok = [bool]$serverOk
-        llama_release = $TierTable.llama_cpp.release; build = $choice.build
+        llama_release = $(if ($script:KeptLlamaRelease) { $script:KeptLlamaRelease } else { $TierTable.llama_cpp.release }); build = $choice.build
         tier = $choice.tier; context = [int]$choice.context; kv_cache = $choice.kv_cache
         voice_device = $choice.voice_device; gpu_layers = 999; port = 8091
         history_default = [int]$choice.history_default; vram_need_gb = [double]$choice.vram_need_gb
@@ -2495,6 +2495,24 @@ function Install-LlamaWithFallback($choice){
     return ""
 }
 
+# An update brings a newer llama.cpp. When that one cannot be installed right
+# now (a failed download), the older one this Amadeus already uses stays in
+# use: returns its llama-server.exe, or "" when there is none that works.
+$script:KeptLlamaRelease = ""
+function Get-KeptLlama($proj, $choice){
+    $script:KeptLlamaRelease = ""
+    $cfg = Join-Path $proj "backend\data\local_llm.json"
+    if (-not (Test-Path -LiteralPath $cfg)) { return "" }
+    try { $old = Get-Content -LiteralPath $cfg -Raw -Encoding UTF8 | ConvertFrom-Json } catch { return "" }
+    $rel = [string]$old.llama_release; $exe = [string]$old.server_exe
+    if (-not $old.server_ok -or -not $rel -or $rel -eq $TierTable.llama_cpp.release -or -not $old.build) { return "" }
+    if (-not $exe -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { return "" }
+    $script:KeptLlamaRelease = $rel
+    $choice.build = [string]$old.build
+    Log ("  Her model keeps running with the llama.cpp you already have (" + $rel + "). Run the installer again later to get the newer one.") "Yellow"
+    return $exe
+}
+
 # The last install step for option A: helper program + model. A
 # failed download never stops the install - the summary says what to do.
 # Returns $true when everything she needs is in place.
@@ -2505,7 +2523,9 @@ function Install-BuiltinLlm($proj, $choice){
     if ($SkipLlmDownload) {
         Log "  (TEST: -SkipLlmDownload - nothing is downloaded; the settings file is written as 'missing'.)" "Magenta"
     } else {
-        $exe = Install-LlamaWithFallback $choice; $serverOk = [bool]$exe
+        $exe = Install-LlamaWithFallback $choice
+        if (-not $exe) { $exe = Get-KeptLlama $proj $choice }
+        $serverOk = [bool]$exe
         try { Get-VerifiedFile (Get-HfUrl $m $m.file) $modelPath $m.bytes $m.sha256 $m.label; $modelOk = $true }
         catch { Log ("  " + $_.Exception.Message) "Red" }
         # Her vision file: lets her built-in model see the pictures and video
@@ -2536,7 +2556,10 @@ function Install-LocalModelRunner($proj, $choice, $hw){
     New-Item -ItemType Directory -Force -Path $ModelsDir | Out-Null
     $exe = ""
     if ($SkipLlmDownload) { Log "  (TEST: -SkipLlmDownload - llama.cpp is not downloaded.)" "Magenta" }
-    else { $exe = Install-LlamaWithFallback $run }
+    else {
+        $exe = Install-LlamaWithFallback $run
+        if (-not $exe) { $exe = Get-KeptLlama $proj $run }
+    }
     # Her own tier model, if an earlier option-A install left it (checked).
     $modelOk = (Test-Path -LiteralPath $modelPath) -and (Test-Path -LiteralPath ($modelPath + ".verified"))
     Write-LocalLlmConfig $proj $run $exe ([bool]$exe) $modelPath $modelOk

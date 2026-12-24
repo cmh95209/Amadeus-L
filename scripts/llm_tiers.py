@@ -33,7 +33,7 @@ def driver_major(driver: str) -> int:
 
 
 def build_cuda(name: str) -> tuple[int, int] | None:
-    """The CUDA version a build needs ('cuda-13.5' -> (13, 4)); None for
+    """The CUDA version a build needs ('cuda-13.5' -> (13, 5)); None for
     non-CUDA builds (vulkan, metal)."""
     m = re.fullmatch(r"cuda-(\d+)(?:\.(\d+))?", name or "")
     if not m:
@@ -42,7 +42,7 @@ def build_cuda(name: str) -> tuple[int, int] | None:
 
 
 def parse_cuda_version(value: str) -> tuple[int, int] | None:
-    """The CUDA version a driver supports ('13.5' -> (13, 4)); None when the
+    """The CUDA version a driver supports ('13.5' -> (13, 5)); None when the
     value is missing or unreadable."""
     v = (value or "").strip()
     if not v:

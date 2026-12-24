@@ -4,6 +4,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import {
@@ -17,6 +18,7 @@ import type { VoicePlayback } from "../audio/voicePacing";
 import { AvatarDirector, type AvatarSource, type SceneScope } from "../avatar/director";
 import { MoodSource } from "../avatar/moodSource";
 import { readAvatarPreferences } from "../avatar/preferences";
+import { observeAppearance, rigKey } from "../kurisu04/appearance";
 import { AvatarSwitch } from "../kurisu04/AvatarSwitch";
 import type { Mode } from "../kurisu04/view";
 
@@ -98,6 +100,8 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     const voiceEnabledRef = useRef(voiceEnabled);
     voiceEnabledRef.current = voiceEnabled;
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const selectedRig = useSyncExternalStore(observeAppearance, rigKey, rigKey);
+    const surface = figureMode === "classic" ? "classic" : figureMode + ":" + selectedRig;
     const [{ backend, director, mood }] = useState(() => {
       const backend = new AvatarSwitch(figureMode);
       const director = new AvatarDirector(backend);
@@ -264,12 +268,12 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         window.removeEventListener("pageshow", onBack);
         backend.destroy();
       };
-    }, [backend, director, drawing, figureMode]);
+    }, [backend, director, drawing, figureMode, surface]);
 
     return (
       <>
         <canvas
-          key={figureMode + drawing}
+          key={surface + ":" + drawing}
           ref={canvasRef}
           className="live2d-canvas"
           // A lost canvas shows the browser's white "sad page" box.

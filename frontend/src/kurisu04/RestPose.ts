@@ -13,12 +13,19 @@ const clamp = (n: number) => Math.max(0, Math.min(1, n));
 // the shoulder and move the forearm and cuff together through the elbow.
 const wristX = 0.303, wristY = 0.05;
 const inset = 0.086, drop = 0.014;
-export function fitSleeve(xy: Float32Array, side: number, keepWaist = false) {
+type SleeveFit = "full" | "waist" | "coat";
+export function fitSleeve(xy: Float32Array, side: number, fit: SleeveFit = "full") {
   for (let k = 0; k < xy.length; k += 2) {
     const x = side * xy[k], y = xy[k + 1];
     const t = clamp((0.68 - y) / (0.68 - wristY));
-    const w = t * t * (1.45 - 0.45 * t);
-    const lateral = keepWaist ? clamp((x - 0.16) / 0.095) : 1;
+    let w = t * t * (1.45 - 0.45 * t);
+    if (fit === "coat") {
+      // Ease the elbow away from the waist, fading back to the exact
+      // hand offset above the cuff. All overlapping layers bend together.
+      const u = clamp((y - 0.11) / (0.30 - 0.11));
+      w *= 1 - 0.32 * u * u * (3 - 2 * u);
+    }
+    const lateral = fit === "waist" ? clamp((x - 0.16) / 0.095) : 1;
     xy[k] -= side * inset * w * lateral;
     xy[k + 1] -= drop * w * lateral + 0.16 * (x - wristX) * clamp((0.23 - y) / 0.15);
   }
@@ -164,12 +171,15 @@ export class RestPose {
   private readonly buffers = new Map<number, Float32Array>();
   private readonly edits: { index: number; xy: Float32Array; apply: () => void }[] = [];
 
-  constructor(private model: CubismModel) {
+  constructor(private model: CubismModel, nativeCoat = false) {
     this.arms = [new Wrist(model, -1), new Wrist(model, 1)];
     model.getModel().drawables.ids.forEach((name, index) => {
       const id = name.replace(/_[LR]$/, "");
       const side = name.endsWith("_L") ? 1 : -1;
       const arm = this.arms[side > 0 ? 1 : 0];
+      // On both 08 coats Inner_coat is a torso panel. Jacket is the
+      // upper sleeve and must follow Sleeve_bridge and Sleeve_lower.
+      if (nativeCoat && id === "Inner_coat") return;
       const sleeve = sleeves.has(id);
       const hand = hands.has(id);
       if (!sleeve && !hand && !backHair.has(id)) return;
@@ -177,7 +187,8 @@ export class RestPose {
       const xy = new Float32Array(model.getDrawableVertexPositions(index).length);
       this.buffers.set(index, xy);
       const keepWaist = ["Jacket", "Lower_sheen", "Inner_coat", "Shirtsleeve"].includes(id);
-      const apply = sleeve ? () => fitSleeve(xy, side, keepWaist) : hand ? arm.bind(id, model.getDrawableVertexPositions(index), xy) : () => tuckHair(xy);
+      const fit = nativeCoat ? "coat" : keepWaist ? "waist" : "full";
+      const apply = sleeve ? () => fitSleeve(xy, side, fit) : hand ? arm.bind(id, model.getDrawableVertexPositions(index), xy) : () => tuckHair(xy);
       this.edits.push({ index, xy, apply });
     });
     // The clipping manager queries the model before drawMeshWebGL, so

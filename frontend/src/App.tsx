@@ -16,7 +16,7 @@ import {
   replyStatusBeforeSend, SEND_TIMEOUT_MS, unansweredUserMessageId, waitForReply, withNotSentMessages,
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
-import { appearance, changeAppearance, observeAppearance } from "./kurisu04/appearance";
+import { KurisuSettings } from "./kurisu04/KurisuSettings";
 import { MODE_KEY, readMode, type Mode } from "./kurisu04/view";
 import Live2DCharacter from "./components/Live2DCharacter";
 import { AdultContentDialog } from "./components/AdultContentDialog";
@@ -747,7 +747,6 @@ export default function App() {
   const earlierScroll = useRef<{ height: number; top: number } | null>(null);
   const composerRef = useRef<ComposerBoxHandle>(null);
   const [figureMode, setFigureMode] = useState(readMode);
-  const kurisuLook = useSyncExternalStore(observeAppearance, appearance, appearance);
   const characterRef = useRef<Live2DCharacterHandle>(null);
   const thinkingSource = useRef<AvatarSource | null>(null);
   useLayoutEffect(() => {
@@ -6378,35 +6377,13 @@ export default function App() {
                     setFigureMode(view);
                     try { localStorage.setItem(MODE_KEY, view); } catch { /* session only */ }
                   }}>
-                    <option value="full">Kurisu 04 · Full body</option>
-                    <option value="portrait">Kurisu 04 · Portrait</option>
+                    <option value="full">Full body</option>
+                    <option value="portrait">Portrait</option>
                     <option value="classic">Classic Live2D</option>
                   </select>
-                  {figureMode !== "classic" && (
-                    <small>Kurisu 04 by @linaqruf_ × Astra · STEINS;GATE fan model</small>
-                  )}
                 </div>
 
-                {figureMode !== "classic" && (
-                  <>
-                    <div className="settings-field">
-                      <label htmlFor="kurisu-outfit">Outfit</label>
-                      <select id="kurisu-outfit" value={kurisuLook.outfit}
-                        onChange={event => changeAppearance({ outfit: event.target.value === "jacket" ? "jacket" : "coat" })}>
-                        <option value="coat">White lab coat</option>
-                        <option value="jacket">Brown jacket</option>
-                      </select>
-                    </div>
-                    <div className="settings-field">
-                      <label htmlFor="kurisu-finish">Expression and lighting</label>
-                      <select id="kurisu-finish" value={kurisuLook.finish}
-                        onChange={event => changeAppearance({ finish: event.target.value === "original" ? "original" : "reserved" })}>
-                        <option value="reserved">Reserved · Soft light</option>
-                        <option value="original">Original</option>
-                      </select>
-                    </div>
-                  </>
-                )}
+                {figureMode !== "classic" && <KurisuSettings onPreview={closeSettings} />}
 
                 <div className="settings-field">
                   <label htmlFor="avatar-liveliness">Avatar liveliness</label>

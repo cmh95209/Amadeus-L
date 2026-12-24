@@ -4,13 +4,15 @@ import type { Rating } from "../avatar/contract";
 import { clamp, emotionDimensions } from "../avatar/emotionDims";
 import { KurisuController } from "../live2d/KurisuController";
 import { TouchResponse } from "./TouchResponse";
-import { appearance } from "./appearance";
+import { appearance, blushAmount, modelPath, changeAppearance } from "./appearance";
+import { attachPreview, reaction08 } from "./undertone";
 import { camera, type Mode } from "./view";
 
 export type Stage = { canvas: HTMLCanvasElement; frame: (dt: number) => void };
 const root = "/live2d/Kurisu04/";
 const faces = ["calm", "pleased", "thinking", "annoyed", "flustered", "working", "waiting", "alert", "soft", "proud"] as const;
-type Face = typeof faces[number];
+const extraFaces = ["Listening", "Really", "Enough", "Relief"] as const;
+type Face = typeof faces[number] | typeof extraFaces[number];
 type Expression = {
   FadeInTime: number;
   FadeOutTime: number;
@@ -63,6 +65,7 @@ function motion(cue: ResolvedCue): string | undefined {
 }
 
 function supports(cue: ResolvedCue) {
+  if (appearance().edition === "08" && reaction08(cue)) return true;
   switch (cue.group) {
     case "touch": return TouchResponse.supports(cue);
     case "speech": case "gaze": case "emotion": case "emotionDimensions": return true;
@@ -75,6 +78,12 @@ function supports(cue: ResolvedCue) {
 
 function expressionFor(c: ResolvedState["channels"]): Face {
   const id = c.emotion?.id ?? "";
+  if (appearance().edition === "08") {
+    if (id === "skeptical" || id === "confused") return "Really";
+    if (id === "exasperated" || id === "irritated") return "Enough";
+    if (id === "relieved") return "Relief";
+    if (!id && c.activity?.id === "listening") return "Listening";
+  }
   if (["flustered", "shy", "bashful", "embarrassed"].includes(id)) return "flustered";
   if (["proud", "smug", "determined"].includes(id)) return "proud";
   if (["angry", "annoyed", "irritated", "exasperated", "pouting"].includes(id)) return "annoyed";
@@ -106,13 +115,18 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   private energy = 0;
   private postureTime = 0;
   private postureIndex = 0;
+  private detachPreview?: () => void;
+  private showingTake = false;
+  private lastActivity?: string;
 
   constructor(private readonly mode: Exclude<Mode, "classic">) {}
 
   async init({ canvas, frame }: Stage) {
     this.destroy();
     const pending = this.pending = new AbortController();
-    const controller = new KurisuController(canvas, root + "Kurisu04.model3.json", frame,
+    const look = appearance();
+    const is08 = look.edition === "08";
+    const controller = new KurisuController(canvas, modelPath(look), frame,
       (model, priority, dt) => this.animate(model, priority, dt),
       ids => {
         this.indices = new Map(ids.map((id, i) => [id, i]));
@@ -125,17 +139,33 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     });
     this.controller = controller;
     try {
-      const loaded = await Promise.all(faces.map(async name => {
-        const response = await fetch(root + "expressions/" + name + ".exp3.json", { signal: pending.signal });
+      const presets = is08 ? [...faces, ...extraFaces] : faces;
+      const loaded = await Promise.all(presets.map(async name => {
+        const folder = extraFaces.some(extra => extra === name) ? "/live2d/Kurisu08/" : root;
+        const response = await fetch(folder + "expressions/" + name + ".exp3.json", { signal: pending.signal });
         if (!response.ok) throw new Error("Could not load expression " + name);
         return [name, await response.json() as Expression] as const;
       }));
       if (pending.signal.aborted) return;
       this.expressions = new Map(loaded);
       await controller.initialize();
+      if (is08 && !pending.signal.aborted) {
+        this.detachPreview = attachPreview(clip => {
+          if (this.touch.active || this.state?.channels.speech?.speaking) return "busy";
+          const result = controller.playMotion(clip);
+          if (result === "started") this.showingTake = clip === "SecondTake";
+          return result;
+        });
+      }
     } catch (error) {
       if (pending.signal.aborted) return;
       this.destroy();
+      if (is08 && modelPath() === modelPath(look)) {
+        // Recreate the renderer on a fresh canvas via the normal rig selector.
+        console.warn("Kurisu 08 failed to load. Returning to Kurisu 04.", error);
+        changeAppearance({ edition: "04" });
+        return;
+      }
       throw error;
     }
   }
@@ -149,9 +179,20 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   apply(state: ResolvedState, dt: number) {
     this.state = state;
     const voice = state.channels.speech;
+    if (this.showingTake) {
+      // The 14 s showcase owns its own vocal curves. Give live speech priority.
+      if (voice?.speaking) this.controller?.resetMotion();
+      if (voice?.speaking || this.controller?.motionPriority !== 2) this.showingTake = false;
+    }
     this.controller?.setSpeaking(!!voice?.speaking);
     this.controller?.setLipSyncValue(voice?.speaking ? this.speechLevel ?? voice.level : 0);
     const level = state.preferences.liveliness;
+    const activity = state.channels.activity?.id;
+    if (activity !== this.lastActivity && appearance().edition === "08" &&
+        activity === "listening" && level !== "off" && !voice?.speaking && !this.touch.active) {
+      this.controller?.playMotion("Listening");
+    }
+    this.lastActivity = activity;
     // The long weight shifts use the author's knee, boot and wrist curves.
     if (this.touch.active || level === "off" || voice?.speaking || this.controller?.motionPriority !== 1) {
       this.postureTime = 0;
@@ -171,7 +212,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       this.touch.trigger(contact);
       return "started";
     }
-    const group = cues.map(motion).find(Boolean);
+    const group = cues.map(cue => (appearance().edition === "08" ? reaction08(cue) : undefined) ?? motion(cue)).find(Boolean);
     if (!group) return "unsupported";
     const index = this.nextVariant.get(group) ?? 0;
     const result = this.controller?.playMotion(group, index) ?? "not-ready";
@@ -261,6 +302,10 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
         add("ParamBrow" + side + "Y", -0.056);
       }
     }
+    const blush = this.indices.get("ParamBlush");
+    if (blush !== undefined) {
+      set("ParamBlush", blushAmount(appearance().blush, model.getParameterValueByIndex(blush), reserved));
+    }
     this.touch.advance(dt);
     this.touch.apply(false, (id, value) => {
       if (id === "ParamEyeLOpen" || id === "ParamEyeROpen") {
@@ -290,11 +335,15 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     if (reason !== "scene") return;
     this.controller?.resetMotion();
     this.state = undefined;
+    this.showingTake = false;
+    this.lastActivity = undefined;
     this.weights.clear();
     this.nextVariant.clear();
     this.x = this.y = this.tilt = this.lean = this.energy = this.postureTime = this.postureIndex = this.seconds = 0;
   }
   destroy() {
+    this.detachPreview?.();
+    this.detachPreview = undefined;
     this.pending?.abort();
     this.pending = undefined;
     this.controller?.destroy();

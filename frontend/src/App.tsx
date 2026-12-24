@@ -11,7 +11,7 @@ import {
   replyStatusBeforeSend, SEND_TIMEOUT_MS, unansweredUserMessageId, waitForReply, withNotSentMessages,
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
-import { appearance, changeAppearance, observeAppearance } from "./kurisu04/appearance";
+import { KurisuSettings } from "./kurisu04/KurisuSettings";
 import { MODE_KEY, readMode, type Mode } from "./kurisu04/view";
 import Live2DCharacter from "./components/Live2DCharacter";
 import { AdultContentDialog } from "./components/AdultContentDialog";
@@ -888,7 +888,6 @@ export default function App() {
   // The chosen model could not be shown. Classic stands in until the next load or choice.
   const [figureFailed, setFigureFailed] = useState(false);
   const figureMode = figureFailed ? "classic" : chosenFigure;
-  const kurisuLook = useSyncExternalStore(observeAppearance, appearance, appearance);
   const characterRef = useRef<Live2DCharacterHandle>(null);
   const thinkingSource = useRef<AvatarSource | null>(null);
   useLayoutEffect(() => {
@@ -1030,6 +1029,7 @@ export default function App() {
       greeting_regenerable: false,
       ...thoughtFields(reply),
     }]);
+    characterRef.current?.reactTo(reply.japanese || reply.response);
     if (reply.speechUrl) {
       const url = reply.speechUrl;
       void characterRef.current?.playSpeech(url, {
@@ -1943,6 +1943,7 @@ export default function App() {
       if (userSpokeSeq.current !== spokeBefore) return;
       // She animates even when the browser blocks audio on a fresh load.
       greetingSource?.pulse(0, { group: "reaction", id: "greeting" });
+      characterRef.current?.reactTo(line.message.japanese || line.message.content);
       characterRef.current?.refreshMood();
       if (g.speechUrl) {
         void characterRef.current?.playSpeech(g.speechUrl, {
@@ -1994,6 +1995,7 @@ export default function App() {
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (userSpokeSeq.current !== spokeBefore) return; // her reply speaks
       greetingSource?.pulse(0, { group: "reaction", id: "greeting" });
+      characterRef.current?.reactTo(line);
       if (g.speechUrl) {
         void characterRef.current?.playSpeech(g.speechUrl, {
           replyId: g.assistantId,
@@ -2714,6 +2716,8 @@ export default function App() {
         return sent ? fresh.map((message) =>
           message.request_id === sent.request_id ? keepSentDevice(message, sent) : message) : fresh;
       });
+      const newest = waited ? fresh.at(-1) : undefined;
+      if (newest?.role === "assistant") characterRef.current?.reactTo(newest.japanese || newest.content);
       if (waited || report.state === "done") {
         greetedThisSession.current = true;
         settleGreetPhase("done");
@@ -3030,6 +3034,8 @@ export default function App() {
         return next;
       });
       touchGate.arrive(reply.userId);
+      clearReplyPose();   // the text may still be on its way: she is done thinking
+      characterRef.current?.reactTo(reply.japanese || reply.response);
 
       setStatus("Online");
       setWebStatus("");
@@ -3681,6 +3687,7 @@ export default function App() {
         retryId ? current.filter((message) => message.touch_outcome_id !== retryId) : current,
         rows, deletedTouchRows.current,
       ));
+      characterRef.current?.reactTo(reply.japanese || reply.response);
       void refreshConversations();
       if (mode === "natural" && reply.speechUrl && stillCurrent()) {
         const queue = touchSpeech.current;
@@ -4429,6 +4436,7 @@ export default function App() {
       // view so the new version and the version arrows appear correctly.
       setMessages(await getMemory(conv));
       touchGate.arrive();
+      characterRef.current?.reactTo(reply.japanese || reply.response);
       setStatus("Online");
       if (reply.speechUrl) {
         await speechReady;
@@ -4461,6 +4469,7 @@ export default function App() {
       const g = await regenerateGreeting(messageId, conv);
       setMessages(await getMemory(conv));
       touchGate.arrive();
+      if (g.ready) characterRef.current?.reactTo(g.response);
       setStatus("Online");
       if (g.ready && g.speechUrl) {
         await speechReady;
@@ -4485,8 +4494,8 @@ export default function App() {
   async function handlePoke() {
     const convId = displayedConvIdRef.current;
     if (loading || convId == null) return;
+    pulseAvatar("chat", { group: "reaction", id: "poke" });   // first: a poke is no interruption
     characterRef.current?.stopSpeech("new_message");
-    pulseAvatar("chat", { group: "reaction", id: "poke" });
     const speechReady = characterRef.current?.prepareSpeech().catch(() => false);
     const touchGate = startPageReply();
     setStatus("Amadeus is thinking...");
@@ -4504,6 +4513,7 @@ export default function App() {
         greeting_regenerable: true, ...thoughtFields(g),
       }));
       touchGate.arrive();
+      characterRef.current?.reactTo(line);
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (g.speechUrl) {
         await speechReady;
@@ -4622,6 +4632,7 @@ export default function App() {
             onTap={clickTouch}
           >
             <Live2DCharacter
+              replying={loading}
               ref={characterRef}
               figureMode={figureMode}
               onFigureError={() => {
@@ -5270,6 +5281,7 @@ export default function App() {
             chatGPTConnection={chatGPTConnection}
             chatGPTModelDisabled={brainSwitching || settingsBusy || loading}
             onHasText={setHasText}
+            onTyping={() => characterRef.current?.noticeTyping()}
             getList={() => bottomRef.current?.parentElement ?? null}
             onPaste={(event) => {
               // A pasted picture becomes a card; pasted words stay words -
@@ -6725,38 +6737,16 @@ export default function App() {
                     setFigureFailed(false);
                     try { localStorage.setItem(MODE_KEY, view); } catch { /* session only */ }
                   }}>
-                    <option value="portrait">Kurisu 04 · Portrait</option>
-                    <option value="full">Kurisu 04 · Full body</option>
+                    <option value="portrait">Portrait</option>
+                    <option value="full">Full body</option>
                     <option value="classic">Classic Live2D</option>
                   </select>
                   {figureFailed && (
                     <small>Her new look could not be shown, so she is wearing her classic one.</small>
                   )}
-                  {figureMode !== "classic" && (
-                    <small>Kurisu 04 by @linaqruf_ × Astra · STEINS;GATE fan model</small>
-                  )}
                 </div>
 
-                {figureMode !== "classic" && (
-                  <>
-                    <div className="settings-field">
-                      <label htmlFor="kurisu-outfit">Outfit</label>
-                      <select id="kurisu-outfit" value={kurisuLook.outfit}
-                        onChange={event => changeAppearance({ outfit: event.target.value === "jacket" ? "jacket" : "coat" })}>
-                        <option value="coat">White lab coat</option>
-                        <option value="jacket">Brown jacket</option>
-                      </select>
-                    </div>
-                    <div className="settings-field">
-                      <label htmlFor="kurisu-finish">Expression and lighting</label>
-                      <select id="kurisu-finish" value={kurisuLook.finish}
-                        onChange={event => changeAppearance({ finish: event.target.value === "original" ? "original" : "reserved" })}>
-                        <option value="reserved">Reserved · Soft light</option>
-                        <option value="original">Original · Bright light</option>
-                      </select>
-                    </div>
-                  </>
-                )}
+                {figureMode !== "classic" && <KurisuSettings onPreview={closeSettings} />}
 
                 <div className="settings-field">
                   <label htmlFor="avatar-liveliness">Avatar liveliness</label>

@@ -51,6 +51,10 @@ permission from the rights holders.
   `memory_sidecar/lib/` and run inside the sidecar process (`127.0.0.1:9870`).
   Compatible with AGPL-3.0 under Section 13 of both licenses. See
   `memory_sidecar/LICENSE-NOTE.md`.
+- **Kurisu 08** ([Linaqruf](https://github.com/Linaqruf/kurisu-04) × Astra) —
+  unofficial STEINS;GATE fan model in `frontend/public/live2d/Kurisu08/`. Free to
+  use, edit and share with credit to @linaqruf_; it must not be sold, also not as
+  part of a paid bundle. See `SHARING-08.md` and `README.md` in that folder.
 - **Kurisu 04** ([Linaqruf](https://github.com/Linaqruf/kurisu-04) × Astra) —
   unofficial STEINS;GATE fan model in `frontend/public/live2d/Kurisu04/`. Free to
   use, edit and share with credit to @linaqruf_; it must not be sold, also not as

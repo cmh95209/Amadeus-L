@@ -319,6 +319,7 @@ memory data in an issue, log paste or test fixture.
 | `recall_diag.py` | privacy-safe per-reply recall diagnostics line (sidecar + chat-search IDs, scores, outcomes) |
 | `memory_plan_bridge.py` | authenticated loopback route for consented sidecar extraction on the ChatGPT plan |
 | `meaning.py` | meaning checks through the sidecar's embedder (`/embed`); returns None when it is off, callers keep their old rule; the self-awareness examples warm first and are kept on disk beside the memory folder (`meaning_self_vectors.json`, keyed by the embedder fingerprint); the mention judge's pairwise scores need no examples and cache note lines; file descriptions for the recall check are prepared in the background (every file of the last 30 days at start-up, newest first; a new caption at once) |
+| `reply_feeling.py` | which feeling one of her lines shows, for `POST /avatar/feeling` (animation only): the decision model on the graphics card, else example lines through `meaning.py`; None = no reaction |
 | `file_vectors.py` | the prepared file descriptions on disk beside the memory folder (`file_vectors.sqlite3`): hash, embedder fingerprint, vector, never the text. A disposable cache, pruned at start-up and after a file is deleted |
 | `backend/tests/test_file_vectors.py` | saved vectors, background preparation and recall checks with descriptions still missing |
 | `dev_highlights.py` | Validates the ignored install file `.runtime/dev_highlights.json` only on a verified `fresh/` branch, including linked worktrees. A valid record replaces public update news. Optional `based_on` overrides the installer version for awareness. Each note has an ID and text, optionally a sender and message that stay together in the prompt. |
@@ -416,17 +417,21 @@ memory data in an issue, log paste or test fixture.
 | `../public/icons/amadeus-logo.png` | logo in the desktop header |
 | `scripts/build_emoji_data.mjs` (under `frontend/`) | builds the picker's Unicode emoji data and localized search names |
 | `i18n.ts`, `lang/*.json` | page text in every display language |
-| `live2d/`, `components/Live2DCharacter.tsx` | her Live2D model: loading, drawing, motions; falls back to Classic when the chosen model cannot be shown |
+| `live2d/`, `components/Live2DCharacter.tsx` | her Live2D model: loading, drawing, motions; falls back from Kurisu 08 to 04 to Classic when a model cannot be shown |
 | `live2d/PerformancePose.ts`, `live2d/KurisuMesh.ts` | Classic model: head, brow and body movement added while drawing |
-| `kurisu04/AvatarSwitch.ts`, `kurisu04/Kurisu04Backend.ts` | Kurisu 04 (default) or Classic behind the avatar director; Kurisu 04 motions, gaze, speech |
-| `kurisu04/view.ts`, `kurisu04/appearance.ts` | Kurisu 04 camera and hit areas, saved view, outfit and lighting choices |
-| `kurisu04/faces.ts`, `kurisu04/TouchResponse.ts` | Kurisu 04 faces per emotion and activity, touch reactions per zone |
-| `kurisu04/Wardrobe.ts`, `kurisu04/coatArt.ts`, `kurisu04/RestPose.ts` | Kurisu 04 lab coat, colours and resting arms |
+| `kurisu04/AvatarSwitch.ts`, `kurisu04/Kurisu04Backend.ts` | Kurisu 08 (default), Kurisu 04 or Classic behind the avatar director; motions, gaze, speech of the first two |
+| `kurisu04/clips.ts` | which motion clips each cue plays, per model |
+| `kurisu04/view.ts`, `kurisu04/appearance.ts` | camera and hit areas of Kurisu 04 and 08, saved view, model, outfit, lighting, blush and texture choices, temporary stand-in |
+| `kurisu04/KurisuSettings.tsx`, `kurisu04/undertone.ts` | their settings and the previews of the new Kurisu 08 animations |
+| `kurisu04/faces.ts`, `kurisu04/TouchResponse.ts` | Kurisu 04 and 08 faces per emotion and activity, touch reactions per zone |
+| `kurisu04/Wardrobe.ts`, `kurisu04/coatArt.ts`, `kurisu04/RestPose.ts`, `kurisu04/coatOrder.ts` | Kurisu 04 lab coat; colours and resting arms of both; sleeve order of the Kurisu 08 coats |
 | `../public/live2d/Kurisu04/` | Kurisu 04 model files, the artist's terms (`LICENSE.md`) and our changes (`CHANGES.md`) |
+| `../public/live2d/Kurisu08/` | Kurisu 08 model files, one rig per outfit, the artist's terms (`SHARING-08.md`) and our changes (`README.md`). Shares motions and faces with `Kurisu04/` |
 | `avatar/contract.ts`, `avatar/ratings.ts`, `avatar/fallbacks.ts`, `avatar/emotionDims.ts` | versioned cue vocabulary, content ratings and fallbacks |
 | `avatar/director.ts`, `avatar/backend.ts`, `avatar/microLife.ts` | scoped cue ownership, backend interface, and procedural eyes and breathing |
 | `avatar/preferences.ts`, `components/AdultContentDialog.tsx` | browser-local liveliness and the adult content switch with age confirmation |
 | `avatar/touchCues.ts`, `avatar/moodSource.ts` | existing touch gesture mapping and numeric mood updates |
+| `avatar/liveCues.ts` | what makes her move by herself: the feeling of a new line, typing, pictures, interruptions, your return, long quiet stretches |
 | `live2d/Live2DBackend.ts` | Live2D parameter capabilities and post-motion pose overlays |
 | `components/` | the other panels (mood, system, mobile access, quit, ...) |
 

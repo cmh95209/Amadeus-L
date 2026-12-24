@@ -1,0 +1,313 @@
+{
+  "Version": 3,
+  "FileReferences": {
+    "Moc": "Kurisu08-Open.moc3",
+    "Textures": [
+      "Kurisu08-Open.png"
+    ],
+    "Physics": "Kurisu08.physics3.json",
+    "Motions": {
+      "nod": [
+        {
+          "File": "../Kurisu04/animations/nod.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        },
+        {
+          "File": "../Kurisu04/animations/nod2.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "tilt": [
+        {
+          "File": "../Kurisu04/animations/tilt.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        },
+        {
+          "File": "../Kurisu04/animations/tilt2.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "startle": [
+        {
+          "File": "../Kurisu04/animations/startle.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        },
+        {
+          "File": "../Kurisu04/animations/startle2.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "shake": [
+        {
+          "File": "../Kurisu04/animations/shake.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "hello": [
+        {
+          "File": "../Kurisu04/animations/hello.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "oh": [
+        {
+          "File": "../Kurisu04/animations/oh.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "notice": [
+        {
+          "File": "../Kurisu04/animations/notice.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "giggle": [
+        {
+          "File": "../Kurisu04/animations/giggle.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "wink": [
+        {
+          "File": "../Kurisu04/animations/wink.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "shy": [
+        {
+          "File": "../Kurisu04/animations/shy.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "sigh": [
+        {
+          "File": "../Kurisu04/animations/sigh.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "Posture": [
+        {
+          "File": "../Kurisu04/animations/Settle.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        },
+        {
+          "File": "../Kurisu04/animations/Aside.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        },
+        {
+          "File": "../Kurisu04/animations/Consider.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        },
+        {
+          "File": "../Kurisu04/animations/Lean.motion3.json",
+          "FadeInTime": 0.14,
+          "FadeOutTime": 0.23
+        }
+      ],
+      "Idle": [
+        {
+          "File": "../Kurisu04/animations/Breathe.motion3.json",
+          "FadeInTime": 0.13,
+          "FadeOutTime": 0.2
+        }
+      ],
+      "Brighten": [
+        {
+          "File": "../Kurisu04/animations/Brighten.motion3.json",
+          "FadeInTime": 0.24,
+          "FadeOutTime": 0.31
+        }
+      ],
+      "Flustered": [
+        {
+          "File": "../Kurisu04/animations/Flustered.motion3.json",
+          "FadeInTime": 0.12,
+          "FadeOutTime": 0.29
+        }
+      ],
+      "Pleased": [
+        {
+          "File": "../Kurisu04/animations/Pleased.motion3.json",
+          "FadeInTime": 0.12,
+          "FadeOutTime": 0.29
+        }
+      ],
+      "UpHere": [
+        {
+          "File": "../Kurisu04/animations/UpHere.motion3.json",
+          "FadeInTime": 0.22,
+          "FadeOutTime": 0.36
+        }
+      ],
+      "OnePhoto": [
+        {
+          "File": "../Kurisu04/animations/OnePhoto.motion3.json",
+          "FadeInTime": 0.22,
+          "FadeOutTime": 0.36
+        }
+      ],
+      "NotReady": [
+        {
+          "File": "../Kurisu04/animations/NotReady.motion3.json",
+          "FadeInTime": 0.22,
+          "FadeOutTime": 0.36
+        }
+      ],
+      "InThePicture": [
+        {
+          "File": "../Kurisu04/animations/InThePicture.motion3.json",
+          "FadeInTime": 0.22,
+          "FadeOutTime": 0.36
+        }
+      ],
+      "SecondTake": [
+        {
+          "File": "animations/Second-Take.motion3.json",
+          "FadeInTime": 0.2,
+          "FadeOutTime": 0.32
+        }
+      ],
+      "Really": [
+        {
+          "File": "animations/Really.motion3.json",
+          "FadeInTime": 0.2,
+          "FadeOutTime": 0.32
+        }
+      ],
+      "BothDays": [
+        {
+          "File": "animations/BothDays.motion3.json",
+          "FadeInTime": 0.2,
+          "FadeOutTime": 0.32
+        }
+      ],
+      "Enough": [
+        {
+          "File": "animations/Enough.motion3.json",
+          "FadeInTime": 0.2,
+          "FadeOutTime": 0.32
+        }
+      ],
+      "Listening": [
+        {
+          "File": "animations/Listening.motion3.json",
+          "FadeInTime": 0.2,
+          "FadeOutTime": 0.32
+        }
+      ],
+      "There": [
+        {
+          "File": "animations/There.motion3.json",
+          "FadeInTime": 0.2,
+          "FadeOutTime": 0.32
+        }
+      ],
+      "You": [
+        {
+          "File": "animations/You.motion3.json",
+          "FadeInTime": 0.2,
+          "FadeOutTime": 0.32
+        }
+      ],
+      "Blinked": [
+        {
+          "File": "animations/Blinked.motion3.json",
+          "FadeInTime": 0.2,
+          "FadeOutTime": 0.32
+        }
+      ]
+    },
+    "Expressions": [
+      {
+        "Name": "calm",
+        "File": "../Kurisu04/expressions/calm.exp3.json"
+      },
+      {
+        "Name": "pleased",
+        "File": "../Kurisu04/expressions/pleased.exp3.json"
+      },
+      {
+        "Name": "thinking",
+        "File": "../Kurisu04/expressions/thinking.exp3.json"
+      },
+      {
+        "Name": "annoyed",
+        "File": "../Kurisu04/expressions/annoyed.exp3.json"
+      },
+      {
+        "Name": "flustered",
+        "File": "../Kurisu04/expressions/flustered.exp3.json"
+      },
+      {
+        "Name": "working",
+        "File": "../Kurisu04/expressions/working.exp3.json"
+      },
+      {
+        "Name": "waiting",
+        "File": "../Kurisu04/expressions/waiting.exp3.json"
+      },
+      {
+        "Name": "alert",
+        "File": "../Kurisu04/expressions/alert.exp3.json"
+      },
+      {
+        "Name": "soft",
+        "File": "../Kurisu04/expressions/soft.exp3.json"
+      },
+      {
+        "Name": "proud",
+        "File": "../Kurisu04/expressions/proud.exp3.json"
+      },
+      {
+        "Name": "Listening",
+        "File": "expressions/Listening.exp3.json"
+      },
+      {
+        "Name": "Really",
+        "File": "expressions/Really.exp3.json"
+      },
+      {
+        "Name": "Enough",
+        "File": "expressions/Enough.exp3.json"
+      },
+      {
+        "Name": "Relief",
+        "File": "expressions/Relief.exp3.json"
+      }
+    ]
+  },
+  "Groups": [
+    {
+      "Target": "Parameter",
+      "Name": "EyeBlink",
+      "Ids": [
+        "ParamEyeLOpen",
+        "ParamEyeROpen"
+      ]
+    },
+    {
+      "Target": "Parameter",
+      "Name": "LipSync",
+      "Ids": [
+        "ParamMouthOpenY"
+      ]
+    }
+  ]
+}

@@ -2,6 +2,7 @@ import type { CubismModel } from "@framework/model/cubismmodel";
 import type { CubismRenderer_WebGL } from "@framework/rendering/cubismrenderer_webgl";
 import { appearance, type Finish } from "./appearance";
 import { coatAtlas, density, pieces, size } from "./coatArt";
+import { fitNativeCoat } from "./coatOrder";
 import { fitSleeve, RestPose } from "./RestPose";
 
 type Point = { x: number; y: number };
@@ -151,7 +152,10 @@ export class Wardrobe {
   private coat = false;
   private readonly pose: RestPose;
 
-  constructor(private gl: WebGLRenderingContext, private renderer: CubismRenderer_WebGL, private model: CubismModel) {
+  private readonly releaseOrder?: () => void;
+  constructor(private gl: WebGLRenderingContext, private renderer: CubismRenderer_WebGL, private model: CubismModel,
+    native: "04" | "jacket" | "coat" = "04") {
+    if (native === "coat") this.releaseOrder = fitNativeCoat(model);
     const ids = model.getModel().drawables.ids;
     const factors = ids.map(id => attenuation.get(id.replace(/_[LR]$/, "")) ?? 1);
     ids.forEach((name, index) => {
@@ -160,7 +164,7 @@ export class Wardrobe {
       const color = tone(id);
       if (color) this.tones.set(index, color);
     });
-    this.pose = new RestPose(model);
+    this.pose = new RestPose(model, native === "coat");
     const handSet = new Set(this.pose.handIndices);
     const sleeves = ids.indexOf("Pocket_welt");
     const shaded: CubismModel = Object.create(model);
@@ -187,7 +191,7 @@ export class Wardrobe {
       gl.bindTexture(gl.TEXTURE_2D, null);
       renderer.bindTexture(1, texture);
     };
-    try { setup(); }
+    try { if (native === "04") setup(); }
     catch (error) {
       if (this.texture) gl.deleteTexture(this.texture);
       this.texture = undefined;
@@ -222,7 +226,7 @@ export class Wardrobe {
 
   prepare() {
     const { outfit, finish } = appearance();
-    this.coat = outfit === "coat" && !!this.texture;
+    this.coat = outfit !== "jacket" && !!this.texture;
     this.pose.update();
     if (this.coat) for (const layers of this.layers.values()) for (const layer of layers) layer.update();
     if (this.finish === finish) return;
@@ -238,6 +242,7 @@ export class Wardrobe {
 
   release() {
     this.renderer.drawMeshWebGL = this.normal;
+    this.releaseOrder?.();
     this.pose.release();
     if (this.texture) this.gl.deleteTexture(this.texture);
     this.texture = undefined;

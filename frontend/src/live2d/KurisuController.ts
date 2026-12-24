@@ -221,8 +221,8 @@ export class KurisuController {
       );
   };
 
-  playMotion(group: string, index = 0): PlayMotionResult {
-    return this.destroyed ? "not-ready" : this.model?.playMotion(group, index) ?? "not-ready";
+  playMotion(group: string, index = 0, force = false): PlayMotionResult {
+    return this.destroyed ? "not-ready" : this.model?.playMotion(group, index, force) ?? "not-ready";
   }
 
   setSpeaking(speaking: boolean): void {

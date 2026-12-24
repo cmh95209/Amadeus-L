@@ -8,8 +8,10 @@ export type Expression = {
   Parameters: { Id: string; Value: number; Blend: "Multiply" | "Overwrite" }[];
 };
 const AUTHORED = ["calm", "pleased", "thinking", "annoyed", "flustered", "working", "waiting", "alert", "soft", "proud"] as const;
+const UNDERTONE = ["Listening", "Really", "Enough", "Relief"] as const;
+type Undertone = typeof UNDERTONE[number];
 type Added = "sad" | "worried";
-export type Face = typeof AUTHORED[number] | Added;
+export type Face = typeof AUTHORED[number] | Added | Undertone;
 
 // TUNABLES
 const FACE_TUNABLES = {
@@ -62,9 +64,12 @@ export const activityFaces = flat(ACTIVITY_FACES);
 // What she is doing right now shows over her background mood.
 const BUSY = new Set<Face | undefined>(["thinking", "working", "alert"]);
 
-export async function loadFaces(root: string, signal: AbortSignal): Promise<Map<Face, Expression>> {
-  const authored = await Promise.all(AUTHORED.map(async name => {
-    const response = await fetch(root + "expressions/" + name + ".exp3.json", { signal });
+// Both rigs share the 04 presets. Only 08 provides the four extra files.
+export async function loadFaces(root: string, signal: AbortSignal, edition: "04" | "08" = "04"): Promise<Map<Face, Expression>> {
+  const presets = AUTHORED.map(name => ({ name, folder: root }));
+  const extra = edition === "08" ? UNDERTONE.map(name => ({ name, folder: "/live2d/Kurisu08/" })) : [];
+  const authored = await Promise.all([...presets, ...extra].map(async ({ name, folder }) => {
+    const response = await fetch(folder + "expressions/" + name + ".exp3.json", { signal });
     if (!response.ok) throw new Error("Could not load expression " + name);
     return [name, await response.json() as Expression] as const;
   }));
@@ -77,14 +82,24 @@ export async function loadFaces(root: string, signal: AbortSignal): Promise<Map<
   return new Map<Face, Expression>([...authored, ...added]);
 }
 
+const undertoneEmotions = new Map<string, Undertone>([
+  ["skeptical", "Really"], ["confused", "Really"],
+  ["exasperated", "Enough"], ["irritated", "Enough"], ["relieved", "Relief"],
+]);
+
 type Look = { face: Face; strength: number };
 
 /** Her face, and how strongly she feels it. An activity has no strength of its own. */
-export function faceFor(channels: ResolvedState["channels"]): Look {
+export function faceFor(channels: ResolvedState["channels"], loaded?: ReadonlyMap<Face, Expression>): Look {
   const strength = clamp(channels.emotion?.strength ?? 0.8);
   const activity = activityFaces.get(channels.activity?.id ?? "");
   if (activity && BUSY.has(activity)) return { face: activity, strength: 0.8 };
-  const named = emotionFaces.get(channels.emotion?.id ?? "");
+  // Consult the loaded rig rather than an outfit preference that may have
+  // changed while a new model is loading. Busy activities still take priority.
+  const emotion = channels.emotion?.id ?? "";
+  const extra = !emotion && channels.activity?.id === "listening" ? "Listening" : undertoneEmotions.get(emotion);
+  if (extra && loaded?.has(extra)) return { face: extra, strength };
+  const named = emotionFaces.get(emotion);
   if (named) return { face: named, strength };
   const face = activity === "soft" && appearance().finish === "reserved" ? "calm" : activity;
   if (face && face !== "calm") return { face, strength: 0.8 };

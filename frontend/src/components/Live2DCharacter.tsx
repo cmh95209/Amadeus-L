@@ -4,6 +4,7 @@ import {
   useImperativeHandle,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 
 import {
@@ -17,6 +18,8 @@ import type { VoicePlayback } from "../audio/voicePacing";
 import { AvatarDirector, type AvatarSource, type SceneScope } from "../avatar/director";
 import { MoodSource } from "../avatar/moodSource";
 import { readAvatarPreferences } from "../avatar/preferences";
+import { LiveCues } from "../avatar/liveCues";
+import { fallBackTo04, observeAppearance, rigKey } from "../kurisu04/appearance";
 import { AvatarSwitch } from "../kurisu04/AvatarSwitch";
 import type { Mode } from "../kurisu04/view";
 
@@ -39,6 +42,10 @@ export type Live2DCharacterHandle = {
   speechRevision: () => number;
   /** She looks at a picture you sent (eyes down, thinking pose) while on. */
   setLooking: (looking: boolean) => void;
+  /** Her newest line, in any language. She reacts to its feeling. */
+  reactTo: (line?: string | null) => void;
+  /** You are typing: she listens. */
+  noticeTyping: () => void;
 };
 
 // Redraws in a row before the "bring her back" button (a page reload) takes
@@ -50,6 +57,8 @@ type Live2DCharacterProps = {
   figureMode?: Mode;
   /** The chosen model cannot be shown on this device. Never called for Classic. */
   onFigureError?: () => void;
+  /** She is writing a reply. */
+  replying?: boolean;
   onSpeechError?: (message: string) => void;
   /** Settings -> Preferences -> Voice playback. */
   voicePlayback?: VoicePlayback;
@@ -76,6 +85,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     {
       figureMode = "classic",
       onFigureError,
+      replying = false,
       onSpeechError,
       voicePlayback = "smooth",
       voiceVolume = 100,
@@ -103,16 +113,24 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
     const voiceEnabledRef = useRef(voiceEnabled);
     voiceEnabledRef.current = voiceEnabled;
     const canvasRef = useRef<HTMLCanvasElement>(null);
+    const selectedRig = useSyncExternalStore(observeAppearance, rigKey, rigKey);
+    const surface = figureMode === "classic" ? "classic" : figureMode + ":" + selectedRig;
+    const figureRef = useRef(figureMode);
+    figureRef.current = figureMode;
+    const replyingRef = useRef(replying);
+    replyingRef.current = replying;
+    const speechSource = useRef<AvatarSource | undefined>(undefined);
     const [{ backend, director, mood }] = useState(() => {
       const backend = new AvatarSwitch(figureMode);
       const director = new AvatarDirector(backend);
       director.setPreferences(readAvatarPreferences());
       return { backend, director, mood: new MoodSource(director) };
     });
+    const cuesRef = useRef<LiveCues | null>(null);
     const speechPlayerRef = useRef<SpeechPlayer | null>(null);
-    const speechSource = useRef<AvatarSource | undefined>(undefined);
     const pictureSource = useRef<AvatarSource | null>(null);
     const redraws = useRef<number[]>([]);
+    const retried = useRef("");   // the model that already had its second try
     // Each drawing gets a fresh canvas: a lost one never comes back reliably.
     const [drawing, setDrawing] = useState(0);
     const [broken, setBroken] = useState(false);
@@ -131,6 +149,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         director.setScene(scope);
         if (speechSource.current) speechSource.current = openSpeechSource(director);
         mood.setScene();
+        cuesRef.current?.setScene();
       },
       refreshMood() { mood.refresh(); },
       async prepareSpeech() {
@@ -146,7 +165,9 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         return (await speechPlayerRef.current?.playPending()) ?? "stopped";
       },
       stopSpeech(reason?: VoiceStopReason) {
+        const cutOff = reason === "new_message" && !!speechSource.current;
         speechPlayerRef.current?.stop(reason);
+        if (cutOff) cuesRef.current?.interrupted();
       },
       reportPageHide() {
         speechPlayerRef.current?.reportPageHide();
@@ -167,9 +188,27 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
           const source = director.openSource("chat", director.scene);
           source.replace(0, [{ group: "activity", id: "looking at your picture" }]);
           pictureSource.current = source;
+          cuesRef.current?.looking();
         }
       },
+      reactTo(line) { void cuesRef.current?.reply(line); },
+      noticeTyping() { cuesRef.current?.typing(); },
     }), [director, mood]);
+
+    useEffect(() => {
+      const cues = new LiveCues(director, {
+        enabled: () => figureRef.current !== "classic",
+        speaking: () => !!speechSource.current,
+        replying: () => replyingRef.current,
+      });
+      cuesRef.current = cues;
+      return () => {
+        cues.close();
+        cuesRef.current = null;
+      };
+    }, [director]);
+
+    useEffect(() => { if (replying) cuesRef.current?.newTurn(); }, [replying]);
 
     // Her voice outlives a redraw of her picture.
     useEffect(() => {
@@ -224,9 +263,13 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       let gone = false;
       let lost = false;
       let asked = false;
-      // A model this device cannot draw gives way to Classic. Only Classic
-      // itself ends at the "bring her back" button.
+      // A model this device cannot draw gives way to the next one: 08, 04, Classic.
+      // Only Classic itself ends at the "bring her back" button.
       const giveUp = () => {
+        if (figureMode !== "classic" && fallBackTo04()) {   // changes `surface`: a fresh canvas follows
+          redraws.current = [];
+          return;
+        }
         if (figureMode !== "classic" && onFigureErrorRef.current) {
           redraws.current = [];
           onFigureErrorRef.current();
@@ -264,13 +307,15 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
       backend.choose(figureMode);
       void backend.init({ canvas, frame: (dt) => director.frame(dt) }).then(() => {
         if (gone) return;
+        retried.current = "";
         setBroken(false);
       }).catch((error) => {
         console.error("Character initialization failed:", error);
         if (gone) return;
         // A phone can lose one download or the drawing area while it loads.
-        // Try the new model once more before Classic takes over.
-        if (figureMode !== "classic" && (lost || backend.isContextLost() || !redraws.current.length)) {
+        // Try the same model once more before another takes over.
+        if (figureMode !== "classic" && (lost || backend.isContextLost() || retried.current !== surface)) {
+          retried.current = surface;
           lost = true;   // when the page is hidden, onBack() tries later
           redraw();
         } else giveUp();
@@ -283,12 +328,12 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         window.removeEventListener("pageshow", onBack);
         backend.destroy();
       };
-    }, [backend, director, drawing, figureMode]);
+    }, [backend, director, drawing, figureMode, surface]);
 
     return (
       <>
         <canvas
-          key={figureMode + drawing}
+          key={surface + ":" + drawing}
           ref={canvasRef}
           className="live2d-canvas"
           // A lost canvas shows the browser's white "sad page" box.

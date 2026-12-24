@@ -4,6 +4,7 @@ import { CubismMatrix44 } from "@framework/math/cubismmatrix44";
 import { CubismUserModel } from "@framework/model/cubismusermodel";
 import type { CubismIdHandle } from "@framework/id/cubismid";
 import type { CubismModel } from "@framework/model/cubismmodel";
+import { appearance } from "../kurisu04/appearance";
 import { Wardrobe } from "../kurisu04/Wardrobe";
 import { MotionPlayer } from "./MotionPlayer";
 import type { PlayMotionResult } from "./MotionPlayer";
@@ -64,7 +65,8 @@ export class KurisuModel extends CubismUserModel {
     if (!this.getModel()) throw new Error("Cubism could not create the model");
     this.mesh = KurisuMesh.create(this.getModel());
     this.mouthOpenIndex = findRealParameterIndex(this.getModel(), CubismFramework.getIdManager().getId("ParamMouthOpenY"));
-    this.nativeRig = mocFile === "Kurisu04.moc3";
+    const is08 = /^Kurisu08-(Classic|Open|Buttoned)\.moc3$/.test(mocFile);
+    this.nativeRig = is08 || mocFile === "Kurisu04.moc3";
     if (this.nativeRig) {
       const physics = await this.fetchBuffer(directory + this.settings.getPhysicsFileName());
       signal.throwIfAborted();
@@ -81,7 +83,9 @@ export class KurisuModel extends CubismUserModel {
     for (let index = 0; index < this.settings.getTextureCount(); index++) {
       const file = this.settings.getTextureFileName(index);
       if (!file) continue;
-      const texture = await loadTexture(this.gl, directory + file, signal);
+      const texture = is08 && appearance().quality === "8k"
+        ? await this.highResolutionTexture(directory, file, signal)
+        : await loadTexture(this.gl, directory + file, signal);
       if (signal.aborted) {
         this.gl.deleteTexture(texture);
         signal.throwIfAborted();
@@ -93,11 +97,25 @@ export class KurisuModel extends CubismUserModel {
 
     if (this.nativeRig) {
       this.getModel().update();
-      this.wardrobe = new Wardrobe(this.gl, renderer, this.getModel());
+      const native = !is08 ? "04" : mocFile === "Kurisu08-Classic.moc3" ? "jacket" : "coat";
+      this.wardrobe = new Wardrobe(this.gl, renderer, this.getModel(), native);
     }
     await this.motions.load(this.settings, directory, signal);
     signal.throwIfAborted();
     this.ready = true;
+  }
+
+  private async highResolutionTexture(directory: string, file: string, signal: AbortSignal) {
+    if (this.gl.getParameter(this.gl.MAX_TEXTURE_SIZE) >= 8192) {
+      try {
+        return await loadTexture(this.gl, directory + "8k/" + file, signal, 8192);
+      } catch (error) {
+        signal.throwIfAborted();
+        if (this.gl.isContextLost()) throw error;
+        console.warn("8K texture unavailable. Using the bundled 4K texture.", error);
+      }
+    }
+    return loadTexture(this.gl, directory + file, signal);
   }
 
   private async fetchBuffer(path: string): Promise<ArrayBuffer> {
@@ -106,8 +124,8 @@ export class KurisuModel extends CubismUserModel {
     return response.arrayBuffer();
   }
 
-  playMotion(group: string, index = 0): PlayMotionResult {
-    return this.ready ? this.motions.playMotion(group, index) : "not-ready";
+  playMotion(group: string, index = 0, force = false): PlayMotionResult {
+    return this.ready ? this.motions.playMotion(group, index, force) : "not-ready";
   }
 
   setSpeaking(speaking: boolean): void {

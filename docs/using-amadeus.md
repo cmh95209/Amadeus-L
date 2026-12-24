@@ -309,10 +309,19 @@ Cubism Web SDK.
 
 ### Character View
 
-Settings > Preferences > Character view switches between Kurisu 04 (portrait, the
-default, or full body) and the Classic model. Kurisu 04 also has an outfit and a
-lighting choice. The choices are kept per browser. If Kurisu 04 cannot be shown
-on a device, she appears as Classic until the page is loaded again.
+Settings > Preferences > Character view switches between portrait (the default),
+full body and the Classic model. Character model picks Kurisu 08 (the default) or
+Kurisu 04. Both have outfits and a lighting choice. Kurisu 08 also has a blush
+setting, previews of its new animations and optional 8K textures: put the matching
+files of the artist's 8K release in `frontend/public/live2d/Kurisu08/8k/`, named like
+the 4K ones. The choices are kept per browser. If Kurisu 08 cannot be shown on a
+device, she appears as Kurisu 04 and then as Classic, until the page is loaded again
+or you choose again.
+
+She reacts to the feeling of her own replies, listens while you type, looks at your
+pictures, notices when you interrupt her or come back after ten minutes, and does
+small things of her own when it has been quiet for a while. The feeling is worked out
+on your computer. Avatar liveliness set to Off stops these.
 
 ### Character Motion and Lip Sync
 

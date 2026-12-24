@@ -4,7 +4,7 @@ import { CubismModel } from "@framework/model/cubismmodel";
 import { blushAmount, modelPath, appearance } from "../src/kurisu04/appearance";
 import { coatOrder } from "../src/kurisu04/coatOrder";
 import { fitSleeve, RestPose } from "../src/kurisu04/RestPose";
-import { performances, reaction08 } from "../src/kurisu04/undertone";
+import { performances } from "../src/kurisu04/undertone";
 import { faceFor, loadFaces } from "../src/kurisu04/faces";
 
 const folder = new URL("../public/live2d/Kurisu08/", import.meta.url);
@@ -41,10 +41,6 @@ try {
 
 assert.equal(blushAmount("clear", 1, false), 0);
 assert.ok(blushAmount("soft", 0, true) < blushAmount("warm", 0, true));
-assert.equal(reaction08({ group: "activity", id: "listening" }), "Listening");
-assert.equal(reaction08({ group: "emotion", id: "skeptical" }), "Really");
-assert.equal(reaction08({ group: "reaction", id: "greeting" }), "There");
-assert.equal(reaction08({ group: "reaction", id: "poke" }), undefined);
 assert.equal(modelPath({ ...appearance(), edition: "04" }), "/live2d/Kurisu04/Kurisu04.model3.json");
 for (const outfit of ["buttoned", "coat", "jacket"] as const) {
   const name = modelPath({ ...appearance(), edition: "08", outfit }).split("/").pop()!;

@@ -12,4 +12,4 @@ The original [sharing terms](SHARING-08.md) accompany this integration. Keep thi
 
 ## Changes
 
-The Amadeus integration unpacks the published demo data, renames its files and builds outfit-specific Cubism manifests. It applies Amadeus lighting, wrist and finger adjustments, sleeve fitting and rear hair tucking at runtime. The two coats keep their own art and rigging. Their hands and lower sleeves draw over the coat fronts. New expressions and motions respond to existing Amadeus cues. Second Take is a preview and yields to speech. The rig and atlas contents are unchanged.
+The Amadeus integration unpacks the published demo data, renames its files and builds outfit-specific Cubism manifests. It applies Amadeus lighting, wrist and finger adjustments, sleeve fitting and rear hair tucking at runtime. The two coats keep their own art and rigging. Their hands and lower sleeves draw over the coat fronts. New expressions and motions respond to existing Amadeus cues. Second Take also plays by itself in long quiet stretches, with her mouth closed, and yields to speech. The rig and atlas contents are unchanged.

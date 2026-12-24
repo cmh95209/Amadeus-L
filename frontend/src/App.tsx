@@ -1029,6 +1029,7 @@ export default function App() {
       greeting_regenerable: false,
       ...thoughtFields(reply),
     }]);
+    characterRef.current?.reactTo(reply.japanese || reply.response);
     if (reply.speechUrl) {
       const url = reply.speechUrl;
       void characterRef.current?.playSpeech(url, {
@@ -1942,6 +1943,7 @@ export default function App() {
       if (userSpokeSeq.current !== spokeBefore) return;
       // She animates even when the browser blocks audio on a fresh load.
       greetingSource?.pulse(0, { group: "reaction", id: "greeting" });
+      characterRef.current?.reactTo(line.message.japanese || line.message.content);
       characterRef.current?.refreshMood();
       if (g.speechUrl) {
         void characterRef.current?.playSpeech(g.speechUrl, {
@@ -1993,6 +1995,7 @@ export default function App() {
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (userSpokeSeq.current !== spokeBefore) return; // her reply speaks
       greetingSource?.pulse(0, { group: "reaction", id: "greeting" });
+      characterRef.current?.reactTo(line);
       if (g.speechUrl) {
         void characterRef.current?.playSpeech(g.speechUrl, {
           replyId: g.assistantId,
@@ -3029,6 +3032,7 @@ export default function App() {
         return next;
       });
       touchGate.arrive(reply.userId);
+      characterRef.current?.reactTo(reply.japanese || reply.response);
 
       setStatus("Online");
       setWebStatus("");
@@ -3680,6 +3684,7 @@ export default function App() {
         retryId ? current.filter((message) => message.touch_outcome_id !== retryId) : current,
         rows, deletedTouchRows.current,
       ));
+      characterRef.current?.reactTo(reply.japanese || reply.response);
       void refreshConversations();
       if (mode === "natural" && reply.speechUrl && stillCurrent()) {
         const queue = touchSpeech.current;
@@ -4428,6 +4433,7 @@ export default function App() {
       // view so the new version and the version arrows appear correctly.
       setMessages(await getMemory(conv));
       touchGate.arrive();
+      characterRef.current?.reactTo(reply.japanese || reply.response);
       setStatus("Online");
       if (reply.speechUrl) {
         await speechReady;
@@ -4460,6 +4466,7 @@ export default function App() {
       const g = await regenerateGreeting(messageId, conv);
       setMessages(await getMemory(conv));
       touchGate.arrive();
+      if (g.ready) characterRef.current?.reactTo(g.response);
       setStatus("Online");
       if (g.ready && g.speechUrl) {
         await speechReady;
@@ -4503,6 +4510,7 @@ export default function App() {
         greeting_regenerable: true, ...thoughtFields(g),
       }));
       touchGate.arrive();
+      characterRef.current?.reactTo(line);
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (g.speechUrl) {
         await speechReady;
@@ -5269,6 +5277,7 @@ export default function App() {
             chatGPTConnection={chatGPTConnection}
             chatGPTModelDisabled={brainSwitching || settingsBusy || loading}
             onHasText={setHasText}
+            onTyping={() => characterRef.current?.noticeTyping()}
             getList={() => bottomRef.current?.parentElement ?? null}
             onPaste={(event) => {
               // A pasted picture becomes a card; pasted words stay words -

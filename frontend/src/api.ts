@@ -2715,6 +2715,14 @@ export type Concern = {
 export type MoodLevels = { mood: number; irritation: number; worry: number; playfulness: number };
 export type Mood = { feelings: string[]; concerns: Concern[]; levels?: MoodLevels };
 
+// Which feeling one of her lines shows, for her reaction. null = none.
+export async function getReplyFeeling(text: string, signal?: AbortSignal): Promise<string | null> {
+  const data = await parseResponse(await fetch(`${API_BASE}/avatar/feeling`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text }), signal,
+  }));
+  return typeof data.feeling === "string" ? data.feeling : null;
+}
+
 // Settings -> Personality & mood: her mood right now (plain words) and the
 // things on her mind about you.
 export async function getMood(signal?: AbortSignal): Promise<Mood> {

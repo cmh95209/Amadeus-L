@@ -80,6 +80,8 @@ type Props = {
   placeholder: string;
   /** Called only when the box goes from empty to not empty or back. */
   onHasText: (hasText: boolean) => void;
+  /** Every change by the user, never the restored draft. */
+  onTyping?: () => void;
   onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void;
   /** The chat list above: kept scrolled to her newest line as the box grows. */
   getList: () => HTMLElement | null;
@@ -92,7 +94,7 @@ type Props = {
  * this box only; App hears about it only when the box turns empty or not.
  */
 const ComposerBox = memo(forwardRef<ComposerBoxHandle, Props>(function ComposerBox(
-  { usableInput, chatgptMode, chatGPTConnection, chatGPTModelDisabled, disabled, placeholder, onHasText, onPaste, getList }, ref,
+  { usableInput, chatgptMode, chatGPTConnection, chatGPTModelDisabled, disabled, placeholder, onHasText, onTyping, onPaste, getList }, ref,
 ) {
   const [input, setInput] = useState(readDraft);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -159,7 +161,10 @@ const ComposerBox = memo(forwardRef<ComposerBoxHandle, Props>(function ComposerB
     <textarea
       ref={boxRef}
       value={input}
-      onChange={(event) => setInput(event.target.value)}
+      onChange={(event) => {
+        setInput(event.target.value);
+        if (event.target.value) onTyping?.();
+      }}
       onPaste={onPaste}
       onKeyDown={(event) => {
         if (enterSends({ key: event.key, shiftKey: event.shiftKey,

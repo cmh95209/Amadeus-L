@@ -100,6 +100,7 @@ export class AvatarDirector {
   private scope: SceneScope = null;
   private epoch = 0;
   private revision = 0;
+  private lastActive: number;
   private sources = new Set<Source>();
   private listeners = new Set<() => void>();
   private preferences = DEFAULT_PREFERENCES;
@@ -115,9 +116,18 @@ export class AvatarDirector {
     seed = TUNABLES.microSeed,
   ) {
     this.micro = createMicroLife(seed, now);
+    this.lastActive = now();
   }
 
   get scene(): SceneScope { return this.scope; }
+  get liveliness() { return this.preferences.liveliness; }
+  /** The last time anything but her background mood moved her. */
+  get activeAt(): number { return this.lastActive; }
+
+  private markActive(now = this.now()): void {
+    this.lastActive = now;
+    this.micro.markActive(now);
+  }
 
   setScene(scope: SceneScope): void {
     if (scope === this.scope) return;
@@ -125,7 +135,7 @@ export class AvatarDirector {
     this.epoch++;
     this.sources.clear();
     this.backend.reset(this.epoch, "scene");
-    this.micro.markActive();
+    this.markActive();
     this.changed();
   }
 
@@ -172,7 +182,7 @@ export class AvatarDirector {
         source.revision = ++this.revision;
         source.expiresAt = ttlMs === undefined ? Infinity : now + ttlMs;
         source.cues = cues.map((cue) => structuredClone(cue));
-        if (cues.length && producer !== "feelings") this.micro.markActive(now);
+        if (cues.length && producer !== "feelings") this.markActive(now);
         this.changed();
         return "accepted";
       },
@@ -187,7 +197,7 @@ export class AvatarDirector {
         if (!candidates.length) return allowsRating(maxRating, cueRating(cue)) ? "unsupported" : "blocked";
         const rating = candidates.reduce<Rating>((highest, part) => allowsRating(highest, part.rating) ? highest : part.rating, "general");
         const result = this.backend.playReaction(candidates.map((part) => part.cue), rating);
-        if (result === "started") this.micro.markActive();
+        if (result === "started") this.markActive();
         return result;
       },
       close: () => {

@@ -1,9 +1,10 @@
 import { useState, useSyncExternalStore } from "react";
-import { appearance, changeAppearance, observeAppearance, type Blush, type Outfit } from "./appearance";
+import { changeAppearance, chosenAppearance, observeAppearance, standingIn, type Blush, type Outfit } from "./appearance";
 import { performances, preview, type Performance } from "./undertone";
 
 export function KurisuSettings({ onPreview }: { onPreview: () => void }) {
-  const look = useSyncExternalStore(observeAppearance, appearance, appearance);
+  const look = useSyncExternalStore(observeAppearance, chosenAppearance, chosenAppearance);
+  const replaced = useSyncExternalStore(observeAppearance, standingIn, standingIn);
   const is08 = look.edition === "08";
   const [clip, setClip] = useState<Performance>("Listening");
   const [result, setResult] = useState("");
@@ -24,15 +25,18 @@ export function KurisuSettings({ onPreview }: { onPreview: () => void }) {
         <option value="08">Kurisu 08 · Undertone</option>
         <option value="04">Kurisu 04</option>
       </select>
-      <small>Kurisu {look.edition} by @linaqruf_ × Astra · STEINS;GATE fan model</small>
+      {is08
+        ? <small>Kurisu 08 by @linaqruf_ × Astra · STEINS;GATE fan model</small>
+        : <small>Kurisu 04 by @linaqruf_ × Astra · STEINS;GATE fan model</small>}
+      {replaced && <small>Kurisu 08 could not be shown, so she is Kurisu 04 for now.</small>}
     </div>
     <div className="settings-field">
       <label htmlFor="kurisu-outfit">Outfit</label>
       <select id="kurisu-outfit" value={outfit} onChange={event =>
         changeAppearance({ outfit: event.target.value as Outfit })}>
-        {is08 && <option value="buttoned">Amadeus · Buttoned lab coat</option>}
-        <option value="coat">{is08 ? "Alpha · Open lab coat" : "White lab coat"}</option>
-        <option value="jacket">Classic · Brown jacket</option>
+        {is08 && <option value="buttoned">Buttoned lab coat</option>}
+        <option value="coat">{is08 ? "Open lab coat" : "White lab coat"}</option>
+        <option value="jacket">Brown jacket</option>
       </select>
     </div>
     <div className="settings-field">
@@ -40,7 +44,7 @@ export function KurisuSettings({ onPreview }: { onPreview: () => void }) {
       <select id="kurisu-finish" value={look.finish} onChange={event =>
         changeAppearance({ finish: event.target.value === "original" ? "original" : "reserved" })}>
         <option value="reserved">Reserved · Soft light</option>
-        <option value="original">Original</option>
+        <option value="original">Original · Bright light</option>
       </select>
     </div>
     {is08 && <>
@@ -48,10 +52,10 @@ export function KurisuSettings({ onPreview }: { onPreview: () => void }) {
         <label htmlFor="kurisu-blush">Blush</label>
         <select id="kurisu-blush" value={look.blush} onChange={event =>
           changeAppearance({ blush: event.target.value as Blush })}>
-          <option value="auto">Follow expression</option>
-          <option value="clear">Clear</option>
-          <option value="soft">Soft</option>
-          <option value="warm">Warm</option>
+          <option value="auto">Follow her expression</option>
+          <option value="clear">No blush</option>
+          <option value="soft">Light blush</option>
+          <option value="warm">Strong blush</option>
         </select>
       </div>
       <div className="settings-field">
@@ -64,7 +68,7 @@ export function KurisuSettings({ onPreview }: { onPreview: () => void }) {
         {look.quality === "8k" && <small>Uses 4K if the optional textures or GPU support are missing.</small>}
       </div>
       <div className="settings-field">
-        <label htmlFor="kurisu-preview">New motions</label>
+        <label htmlFor="kurisu-preview">New animations</label>
         <select id="kurisu-preview" value={clip} onChange={event => {
           setClip(event.target.value as Performance);
           setResult("");

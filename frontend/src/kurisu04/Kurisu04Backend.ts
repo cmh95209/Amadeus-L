@@ -5,64 +5,30 @@ import { clamp } from "../avatar/emotionDims";
 import { cueRating } from "../avatar/ratings";
 import { KurisuController } from "../live2d/KurisuController";
 import { TouchResponse } from "./TouchResponse";
-import { appearance, blushAmount, modelPath, changeAppearance } from "./appearance";
-import { attachPreview, reaction08 } from "./undertone";
+import { appearance, blushAmount, modelPath } from "./appearance";
+import { clipsFor, type Edition } from "./clips";
+import { attachPreview } from "./undertone";
 import { activityFaces, FACE_POSES, faceFor, facePresence, loadFaces, type Expression, type Face } from "./faces";
 import { camera, type Mode } from "./view";
 
 export type Stage = { canvas: HTMLCanvasElement; frame: (dt: number) => void };
 const root = "/live2d/Kurisu04/";
-const gestures = new Map([
-  ["nod", "nod"], ["shake", "shake"], ["tilt", "tilt"], ["wave", "hello"],
-  ["bow", "nod"], ["lean in", "InThePicture"], ["turn away", "shy"],
-]);
-const reactions = new Map([
-  ["startle", "startle"], ["flinch", "startle"], ["gasp", "oh"], ["laugh", "giggle"],
-  ["chuckle", "giggle"], ["giggle", "giggle"], ["sigh", "sigh"], ["huff", "shake"],
-  ["blush spike", "Flustered"], ["perk up", "Brighten"], ["greeting", "hello"], ["poke", "notice"],
-]);
-const legacy = new Map([
-  ["TapReaction", "notice"], ["PokeReaction", "startle"], ["PatReaction", "Pleased"],
-  ["NeckTickleReaction", "giggle"], ["BellyRubReaction", "tilt"],
-]);
 const glance = new Map<string, [number, number]>([
   ["picture", [0, -0.48]], ["down", [0, -0.5]], ["up", [0, 0.44]], ["chat box", [0, -0.33]],
   ["away L", [-0.53, 0.06]], ["away R", [0.53, 0.06]], ["user", [0, 0]], ["screen", [0, 0]],
 ]);
 const poses = new Set(["head tilt", "head turn", "slouch", "lean in", "lean back", "turn away", "relaxed"]);
 
-function motion(cue: ResolvedCue): string | undefined {
-  switch (cue.group) {
-    case "gesture": return gestures.get(cue.id);
-    case "reaction": return cue.id === "legacy motion" ? legacy.get(cue.motionGroup ?? "") : reactions.get(cue.id);
-    case "emotion":
-      if (["flustered", "embarrassed", "bashful"].includes(cue.id)) return "Flustered";
-      if (["laughing", "joyful", "amused"].includes(cue.id)) return "giggle";
-      if (["shy", "playful"].includes(cue.id)) return "shy";
-      if (["surprised", "shocked"].includes(cue.id)) return "oh";
-      if (["happy", "content", "grateful"].includes(cue.id)) return "Pleased";
-      if (["sad", "lonely", "melancholy", "hurt", "disappointed"].includes(cue.id)) return "sigh";
-      return "nod";
-    case "activity":
-      if (cue.id === "looking at your picture") return "OnePhoto";
-      if (cue.id === "interrupted") return "NotReady";
-      if (cue.id === "greeting") return "UpHere";
-      return "tilt";
-    case "posture": return cue.id === "head tilt" ? "tilt" : "Posture";
-  }
-}
-
-function supports(cue: ResolvedCue) {
+function supports(cue: ResolvedCue, edition: Edition) {
   // Touches of every rating have a reaction. For the rest, the director uses its general fallbacks.
   if (cue.group !== "touch" && cue.group !== "emotionDimensions" && cueRating(cue) !== "general") return false;
-  if (appearance().edition === "08" && reaction08(cue)) return true;
   switch (cue.group) {
     case "touch": return TouchResponse.supports(cue);
     case "speech": case "gaze": case "emotion": case "emotionDimensions": return true;
     case "physiology": return ["blush", "pupil size", "eyelid heaviness", "breath depth"].some(k => k in cue.signals);
     case "posture": return poses.has(cue.id);
-    case "activity": return activityFaces.has(cue.id) || cue.id === "interrupted";
-    default: return !!motion(cue);
+    case "activity": return activityFaces.has(cue.id) || clipsFor(cue, edition).length > 0;
+    default: return clipsFor(cue, edition).length > 0;
   }
 }
 
@@ -70,7 +36,8 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   private readonly touch = new TouchResponse();
   private controller?: KurisuController;
   private pending?: AbortController;
-  private caps: AvatarCapabilities = { parameterIds: [], maxRating: "adult", supports };
+  private readonly supports = (cue: ResolvedCue) => supports(cue, this.edition);
+  private caps: AvatarCapabilities = { parameterIds: [], maxRating: "adult", supports: this.supports };
   private state?: ResolvedState;
   private indices = new Map<string, number>();
   private expressions = new Map<Face, Expression>();
@@ -89,8 +56,10 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   private postureTime = 0;
   private postureIndex = 0;
   private detachPreview?: () => void;
-  private showingTake = false;
-  private lastActivity?: string;
+  // Second Take moves her lips. Without sound that only makes sense in a preview.
+  private take?: "preview" | "quiet";
+  // The loaded model. The saved choice may already be another one.
+  private edition: Edition = appearance().edition;
 
   constructor(private readonly mode: Exclude<Mode, "classic">) {}
 
@@ -99,11 +68,12 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     const pending = this.pending = new AbortController();
     const look = appearance();
     const is08 = look.edition === "08";
+    this.edition = look.edition;
     const controller = new KurisuController(canvas, modelPath(look), frame,
       (model, priority, dt) => this.animate(model, priority, dt),
       ids => {
         this.indices = new Map(ids.map((id, i) => [id, i]));
-        this.caps = { parameterIds: ids, maxRating: "adult", supports };
+        this.caps = { parameterIds: ids, maxRating: "adult", supports: this.supports };
       });
     controller.camera = camera[this.mode];
     controller.afterPhysics = model => this.touch.apply(true, (id, value) => {
@@ -120,19 +90,13 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
         this.detachPreview = attachPreview(clip => {
           if (this.touch.active || this.state?.channels.speech?.speaking) return "busy";
           const result = controller.playMotion(clip);
-          if (result === "started") this.showingTake = clip === "SecondTake";
+          if (result === "started") this.take = clip === "SecondTake" ? "preview" : undefined;
           return result;
         });
       }
     } catch (error) {
       if (pending.signal.aborted) return;
       this.destroy();
-      if (is08 && modelPath() === modelPath(look)) {
-        // Recreate the renderer on a fresh canvas via the normal rig selector.
-        console.warn("Kurisu 08 failed to load. Returning to Kurisu 04.", error);
-        changeAppearance({ edition: "04" });
-        return;
-      }
       throw error;
     }
   }
@@ -146,20 +110,14 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   apply(state: ResolvedState, dt: number) {
     this.state = state;
     const voice = state.channels.speech;
-    if (this.showingTake) {
+    if (this.take) {
       // The 14 s showcase owns its own vocal curves. Give live speech priority.
       if (voice?.speaking) this.controller?.resetMotion();
-      if (voice?.speaking || this.controller?.motionPriority !== 2) this.showingTake = false;
+      if (voice?.speaking || this.controller?.motionPriority !== 2) this.take = undefined;
     }
     this.controller?.setSpeaking(!!voice?.speaking);
     this.controller?.setLipSyncValue(voice?.speaking ? this.speechLevel ?? voice.level : 0);
     const level = state.preferences.liveliness;
-    const activity = state.channels.activity?.id;
-    if (activity !== this.lastActivity && appearance().edition === "08" &&
-        activity === "listening" && level !== "off" && !voice?.speaking && !this.touch.active) {
-      this.controller?.playMotion("Listening");
-    }
-    this.lastActivity = activity;
     // The long weight shifts use the author's knee, boot and wrist curves.
     if (this.touch.active || level === "off" || voice?.speaking || this.controller?.motionPriority !== 1) {
       this.postureTime = 0;
@@ -179,11 +137,18 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       this.touch.trigger(contact);
       return "started";
     }
-    const group = cues.map(cue => (appearance().edition === "08" ? reaction08(cue) : undefined) ?? motion(cue)).find(Boolean);
-    if (!group) return "unsupported";
-    const index = this.nextVariant.get(group) ?? 0;
+    const clips = cues.map(cue => clipsFor(cue, this.edition)).find(found => found.length);
+    if (!clips) return "unsupported";
+    if (this.touch.active) return "busy";
+    // Feelings that share the same clips also share the turn.
+    const key = clips.join();
+    const turn = this.nextVariant.get(key) ?? 0;
+    const [group, index] = clips[turn % clips.length];
     const result = this.controller?.playMotion(group, index) ?? "not-ready";
-    if (result === "started" && ["nod", "tilt", "startle"].includes(group)) this.nextVariant.set(group, 1 - index);
+    if (result === "started") {
+      this.nextVariant.set(key, turn + 1);
+      this.take = group === "SecondTake" ? "quiet" : undefined;
+    }
     return result;
   }
 
@@ -290,6 +255,10 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
         if (i !== undefined) model.multiplyParameterValueByIndex(i, 1 - clamp(value), 1);
       } else add(id, value);
     });
+    if (this.take === "quiet" && !speaking) {
+      set("ParamSilence", 1);
+      for (const id of ["ParamMouthOpenY", "ParamLipPose", "ParamA", "ParamI", "ParamU", "ParamE", "ParamO"]) set(id, 0);
+    }
     const shut = gaze?.target === "closed" || gaze?.eyeStyle?.startsWith("closed");
     const lids = shut ? 0 : (gaze?.eyeStyle === "narrowed" ? 0.65 : 1) * (1 - (signals?.["eyelid heaviness"] ?? 0) * 0.6);
     for (const id of ["ParamEyeLOpen", "ParamEyeROpen"]) {
@@ -312,8 +281,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     if (reason !== "scene") return;
     this.controller?.resetMotion();
     this.state = undefined;
-    this.showingTake = false;
-    this.lastActivity = undefined;
+    this.take = undefined;
     this.weights.clear();
     this.strengths.clear();
     this.facePose = { x: 0, y: 0, tilt: 0, gazeY: 0 };
@@ -329,7 +297,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     this.controller = undefined;
     this.indices.clear();
     this.expressions.clear();
-    this.caps = { parameterIds: [], maxRating: "adult", supports };
+    this.caps = { parameterIds: [], maxRating: "adult", supports: this.supports };
     this.reset(0, "scene");
   }
 }

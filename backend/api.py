@@ -65,6 +65,7 @@ import voice_diag
 import voice_gate
 import providers
 import reply_errors
+import reply_feeling
 import reply_jobs
 import self_awareness
 import gemini_cache
@@ -3603,6 +3604,17 @@ def get_mood():
     })
     response.headers["Cache-Control"] = "no-store"
     return response
+
+
+# pre: JSON body {"text": one of her lines}
+# post: {"feeling": id or null} for the page's animation; nothing is stored
+@application.route("/avatar/feeling", methods=["POST"])
+def get_reply_feeling():
+    body = request.get_json(silent=True)
+    text = body.get("text") if isinstance(body, dict) else None
+    if not isinstance(text, str):
+        return jsonify({"message": "text is required"}), 400
+    return jsonify({"status": "ok", "feeling": reply_feeling.of(text)})
 
 
 # pre: index = a position in the /mood concerns list

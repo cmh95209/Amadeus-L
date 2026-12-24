@@ -26,17 +26,35 @@ function load(): Look {
   } catch { return defaults; }
 }
 
-let current = load();
+// What the user chose, and what she wears now. They differ only while 04 stands in.
+let chosen = load();
+let standIn = false;
+let current = chosen;
 const listeners = new Set<() => void>();
 export function appearance() { return current; }
+export function chosenAppearance() { return chosen; }
+export function standingIn() { return standIn; }
+function refresh() {
+  current = standIn ? { ...chosen, edition: "04" } : chosen;
+  listeners.forEach(notify => notify());
+}
 export function observeAppearance(notify: () => void) {
   listeners.add(notify);
   return () => { listeners.delete(notify); };
 }
 export function changeAppearance(change: Partial<Look>) {
-  current = { ...current, ...change };
-  try { localStorage.setItem(KEY, JSON.stringify(current)); } catch { /* session only */ }
-  listeners.forEach(notify => notify());
+  chosen = { ...chosen, ...change };
+  try { localStorage.setItem(KEY, JSON.stringify(chosen)); } catch { /* session only */ }
+  // Picking another model, outfit or quality tries the chosen one again.
+  if (change.edition || change.outfit || change.quality) standIn = false;
+  refresh();
+}
+/** 08 could not be shown: 04 takes over until the next load or choice. Nothing is saved. */
+export function fallBackTo04(): boolean {
+  if (current.edition !== "08") return false;
+  standIn = true;
+  refresh();
+  return true;
 }
 
 export function modelPath(look = current) {

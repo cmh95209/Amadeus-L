@@ -407,6 +407,8 @@
   "Embedder only": "임베딩 모델만",
   "{1} (recommended for this PC)": "{1} (이 PC에 권장)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "메시지가 실제로 어떤 이전 사진이나 파일에 관한 것인지 판단해, 관련 없는 것은 꺼내지 않습니다.",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "그래픽 카드에서 실행하면 그녀가 자신의 답장에 담긴 감정에 맞게 반응하는 데에도 도움이 됩니다.",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "이 PC의 메모리가 16 GB 미만이므로, 그래픽 카드나 프로세서를 직접 선택하지 않으면 다운로드 후에도 꺼져 있습니다.",
   "Ready (graphics card)": "준비됨 (그래픽 카드)",
   "Ready (processor)": "준비됨 (프로세서)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "프로세서로 옮겼습니다: 그래픽 카드 여유 공간이 {1} GB이고, 약 {2} GB가 필요합니다.",

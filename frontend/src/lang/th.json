@@ -407,6 +407,8 @@
   "Embedder only": "แค่โมเดลเอ็มเบดดิง",
   "{1} (recommended for this PC)": "{1} (แนะนำสำหรับ PC เครื่องนี้)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "ตัดสินว่าข้อความของคุณหมายถึงรูปหรือไฟล์ก่อนหน้าอันไหนจริง ๆ เพื่อไม่ให้หยิบไฟล์ที่ไม่เกี่ยวข้องขึ้นมา",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "เมื่อทำงานบนการ์ดจอ ยังช่วยให้เธอแสดงท่าทีตามความรู้สึกในคำตอบของเธอด้วย",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "PC เครื่องนี้มีหน่วยความจำน้อยกว่า 16 GB ฟีเจอร์นี้จึงจะยังปิดอยู่หลังดาวน์โหลด เว้นแต่คุณจะเลือกการ์ดจอหรือโปรเซสเซอร์เอง",
   "Ready (graphics card)": "พร้อม (การ์ดจอ)",
   "Ready (processor)": "พร้อม (โปรเซสเซอร์)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "ย้ายไปที่โปรเซสเซอร์: การ์ดจอว่าง {1} GB แต่ต้องใช้ประมาณ {2} GB",

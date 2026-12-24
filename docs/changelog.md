@@ -1,5 +1,26 @@
 # Changelog
 
+## v3.7.0 — Kurisu 08 and her thoughts — December 2026
+
+**NEW:**
+- Kurisu 08 is her new default look, with outfits, lighting and new animations. In Settings > Preferences, Character view switches between portrait, full body and the Classic model, and Character model between Kurisu 08 and Kurisu 04. Models by @linaqruf_ × Astra.
+- Livelier reactions: she shows the feeling of her replies, listens while you type, looks at your pictures, and notices when you interrupt her or come back.
+- Her thoughts: a small button under her messages shows what went through her mind, or that she kept it to herself. You can ask to see it, and she decides. This is on by default and usually adds one or two AI calls for each thing she says. Turn it off in Settings > Connection > Show her thoughts.
+- Show model reasoning: see the AI model's own working notes under her messages. Off by default, in Settings > Connection.
+- See why she searched the web in the sources panel.
+- File recall check: an optional download (about 1.9 GB) that helps her pick the right earlier photo or file. Settings > Preferences > File recall check. The model has its own license.
+- Basalt and Strata local servers are supported, and Amadeus detects local models that always reason.
+- Each connection remembers its own main model, helper model and prompt cap. For your own local server, the automatic cap now follows the context window it reports, up to 65,536 tokens. If replies get slower, type a smaller cap in Settings > Connection.
+- Load and unload her voice, memory, built-in model and decision model for the current session in Settings > System (when Amadeus was started with its launcher).
+
+**Fixes:**
+- The Reasoning setting now works for replies with ChatGPT sign-in.
+- Google (Vertex and Gemini): replies, greetings and reactions use Google's own API, and a used-up daily quota is recognized.
+- Mac: fixed a crash in the memory service.
+- If the helper model fails or is missing, your main model does its work instead.
+- Newer llama.cpp (b13368) for the built-in model. On PCs with a suitable graphics card the update downloads it once, up to about 0.8 GB, also if you use a cloud model. If that download fails, she keeps the older one until you run the installer again.
+- AMD, Intel and older NVIDIA setups that use Vulkan: the built-in model now reads pictures on the processor, which is slower but avoids wrong colors.
+
 ## v3.6.0 — YouTube watching and self-awareness — December 2026
 
 **NEW:**

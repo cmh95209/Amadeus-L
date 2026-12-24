@@ -407,6 +407,8 @@
   "Embedder only": "Model pembenaman sahaja",
   "{1} (recommended for this PC)": "{1} (disyorkan untuk PC ini)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "Menentukan foto atau fail terdahulu yang sebenarnya dimaksudkan oleh mesej anda, supaya fail yang tidak berkaitan tidak dibangkitkan.",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "Pada kad grafik, ini juga membantunya bertindak balas mengikut perasaan dalam balasannya.",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "PC ini mempunyai kurang daripada 16 GB memori, jadi ini kekal dimatikan selepas dimuat turun melainkan anda sendiri memilih kad grafik atau pemproses.",
   "Ready (graphics card)": "Sedia (kad grafik)",
   "Ready (processor)": "Sedia (pemproses)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "Dipindahkan ke pemproses: {1} GB kosong pada kad grafik, ia perlukan kira-kira {2} GB.",

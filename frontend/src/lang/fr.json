@@ -407,6 +407,8 @@
   "Embedder only": "Modèle d'embeddings seul",
   "{1} (recommended for this PC)": "{1} (recommandé pour ce PC)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "Détermine à quelle photo ou à quel fichier précédent ton message fait vraiment référence, pour ne pas évoquer ceux qui n'ont rien à voir.",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "Sur la carte graphique, cela l'aide aussi à réagir à l'émotion de ses réponses.",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "Ce PC a moins de 16 Go de mémoire : cela restera donc désactivé après le téléchargement, sauf si vous choisissez vous-même la carte graphique ou le processeur.",
   "Ready (graphics card)": "Prêt (carte graphique)",
   "Ready (processor)": "Prêt (processeur)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "Passé sur le processeur : {1} Go libres sur la carte graphique, il lui faut environ {2} Go.",

@@ -407,6 +407,8 @@
   "Embedder only": "Embedder only",
   "{1} (recommended for this PC)": "{1} (recommended for this PC)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "On the graphics card, it also helps her react to the feeling of her replies.",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.",
   "Ready (graphics card)": "Ready (graphics card)",
   "Ready (processor)": "Ready (processor)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.",

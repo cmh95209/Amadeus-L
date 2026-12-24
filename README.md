@@ -4,7 +4,7 @@
 
 # Amadeus-L
 
-**Latest version: v3.6.0 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)**
+**Latest version: v3.7.0 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)**
 
 **Join Discord for support and discussions:** [![](https://dcbadge.limes.pink/api/server/qSYmSYkpuA)](https://discord.gg/qSYmSYkpuA)
 
@@ -240,7 +240,7 @@ choice and point Amadeus at it (on an Intel Mac, this is the way).
 
 # Development Roadmap
 
-Status as of v3.6.0:
+Status as of v3.7.0:
 
 ```text
 Live2D static rendering       ✓
@@ -280,6 +280,9 @@ Chat groups & archive         ✓ v3.5.1
 Avatar Director (Live2D life) ✓ v3.5.1
 YouTube watching + memory     ✓ v3.6
 Self-awareness layer          ✓ v3.6
+Kurisu 08 look + reactions    ✓ v3.7
+Her passing thoughts          ✓ v3.7
+File recall check (optional)  ✓ v3.7
 Better web and harness tools  planned
 Agentic workflows             planned
 AR Glasses support            planned (prototype in development)

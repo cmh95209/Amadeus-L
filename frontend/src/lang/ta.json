@@ -407,6 +407,8 @@
   "Embedder only": "எம்பெடிங் மாடல் மட்டும்",
   "{1} (recommended for this PC)": "{1} (இந்த PC-க்கு பரிந்துரைக்கப்பட்டது)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "உங்கள் செய்தி உண்மையில் எந்த முந்தைய புகைப்படம் அல்லது கோப்பைப் பற்றியது என்று முடிவு செய்கிறது, அதனால் தொடர்பில்லாதவை எடுத்துவரப்படாது.",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "கிராஃபிக்ஸ் கார்டில் இயங்கும்போது, தன் பதில்களின் உணர்வுக்கு ஏற்ப அவள் பிரதிபலிக்கவும் இது உதவுகிறது.",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "இந்த PC-யில் 16 GB-க்கும் குறைவான நினைவகம் உள்ளது. எனவே கிராஃபிக்ஸ் கார்டு அல்லது பிராசஸரை நீங்களே தேர்ந்தெடுக்காவிட்டால், பதிவிறக்கிய பிறகும் இது அணைந்தே இருக்கும்.",
   "Ready (graphics card)": "தயார் (கிராஃபிக்ஸ் கார்டு)",
   "Ready (processor)": "தயார் (பிராசஸர்)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "பிராசஸருக்கு மாற்றப்பட்டது: கிராஃபிக்ஸ் கார்டில் {1} GB மட்டுமே காலியாக உள்ளது, இதற்கு சுமார் {2} GB தேவை.",

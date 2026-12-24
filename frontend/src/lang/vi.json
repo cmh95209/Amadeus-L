@@ -407,6 +407,8 @@
   "Embedder only": "Chỉ mô hình nhúng",
   "{1} (recommended for this PC)": "{1} (đề xuất cho PC này)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "Xác định tin nhắn của bạn thật sự nói về ảnh hay tệp nào trước đó, để không nhắc đến những thứ không liên quan.",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "Khi chạy trên card đồ họa, nó còn giúp cô ấy phản ứng theo cảm xúc trong câu trả lời của mình.",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "PC này có ít hơn 16 GB bộ nhớ, nên tính năng này vẫn tắt sau khi tải xuống trừ khi bạn tự chọn card đồ họa hoặc bộ xử lý.",
   "Ready (graphics card)": "Sẵn sàng (card đồ họa)",
   "Ready (processor)": "Sẵn sàng (bộ xử lý)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "Đã chuyển sang bộ xử lý: card đồ họa còn trống {1} GB, nó cần khoảng {2} GB.",

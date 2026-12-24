@@ -407,6 +407,8 @@
   "Embedder only": "نموذج التضمين فقط",
   "{1} (recommended for this PC)": "{1} (موصى به لهذا الحاسوب)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "يحدد أي صورة أو ملف سابق تقصده رسالتك فعلًا، حتى لا تُذكر الملفات غير المرتبطة.",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "على بطاقة الرسوميات، يساعدها أيضًا على التفاعل مع مشاعر ردودها.",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "ذاكرة هذا الحاسوب أقل من 16 غيغابايت، لذا يبقى هذا متوقفًا بعد التنزيل ما لم تختر بطاقة الرسوميات أو المعالج بنفسك.",
   "Ready (graphics card)": "جاهز (بطاقة الرسوميات)",
   "Ready (processor)": "جاهز (المعالج)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "نُقل إلى المعالج: {1} غيغابايت متاحة على بطاقة الرسوميات، ويحتاج إلى نحو {2} غيغابايت.",

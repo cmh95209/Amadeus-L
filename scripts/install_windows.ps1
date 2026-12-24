@@ -1,9 +1,14 @@
 # ============================================================================
-#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.6.0  (resumable / safe to re-run)
+#  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.7.0  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #
 #  This is the official installer for Amadeus-L. It is also attached to the
 #  latest release on GitHub, if you prefer downloading it from there.
+#
+#  WHAT'S NEW IN v3.7.0 (December 2026):
+#   - App update: Kurisu 08 look; her passing thoughts; optional file recall
+#     check; Basalt and Strata servers; settings per connection; load and
+#     unload local parts. Built-in model: llama.cpp b13368 (was b11400).
 #
 #  WHAT'S NEW IN v3.6.0 (December 2026):
 #   - App update: YouTube link watching and watch memory; self-awareness
@@ -337,7 +342,7 @@ param(
     [switch]$LlmScreensOnly,
     [switch]$FromLauncher
 )
-$InstallerVersion = "v3.6.0"
+$InstallerVersion = "v3.7.0"
 
 # TUNABLES: additional disk space in GB, including unpacked programs.
 $InstallGb = @{

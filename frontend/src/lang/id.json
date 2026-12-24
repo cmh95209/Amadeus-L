@@ -407,6 +407,8 @@
   "Embedder only": "Hanya model embedding",
   "{1} (recommended for this PC)": "{1} (disarankan untuk PC ini)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "Menentukan foto atau file sebelumnya mana yang sebenarnya dimaksud pesan Anda, agar yang tidak berkaitan tidak diungkit.",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "Di kartu grafis, ini juga membantunya bereaksi sesuai perasaan dalam balasannya.",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "PC ini memiliki memori kurang dari 16 GB, jadi ini tetap nonaktif setelah diunduh kecuali Anda sendiri memilih kartu grafis atau prosesor.",
   "Ready (graphics card)": "Siap (kartu grafis)",
   "Ready (processor)": "Siap (prosesor)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "Dipindah ke prosesor: {1} GB kosong di kartu grafis, perlu sekitar {2} GB.",

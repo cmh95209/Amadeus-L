@@ -4,7 +4,8 @@ import { decisionDownload, getDecisionModel, type DecisionModelStatus, type Down
 // ---- TUNABLES ----------------------------------------------------------
 const POLL_MS = 1500;
 
-export function DecisionDownload({ onInstalled }: {
+export function DecisionDownload({ staysOff, onInstalled }: {
+  staysOff: boolean;   // too little memory: "auto" means off on this PC
   onInstalled: (status: DecisionModelStatus) => void;
 }) {
   const [info, setInfo] = useState<DownloadInfo | null>(null);
@@ -40,6 +41,8 @@ export function DecisionDownload({ onInstalled }: {
     <div className="settings-field">
       <span>File recall check</span>
       <span className="settings-help">Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.</span>
+      <span className="settings-help">On the graphics card, it also helps her react to the feeling of her replies.</span>
+      {staysOff && <span className="settings-help" role="note">This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.</span>}
       <a className="settings-help" href="https://huggingface.co/LiquidAI/d1-2B-GGUF/blob/4a181094d1b6addfaa3a0956f78e7ab2aa406a0c/LICENSE"
         target="_blank" rel="noopener noreferrer">LiquidAI d1-2B · LFM 1.0 ↗</a>
       {info.state === "downloading" ? (

@@ -407,6 +407,8 @@
   "Embedder only": "सिर्फ़ एम्बेडिंग मॉडल",
   "{1} (recommended for this PC)": "{1} (इस PC के लिए सुझाया गया)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "तय करता है कि आपका संदेश असल में किस पिछली फ़ोटो या फ़ाइल के बारे में है, ताकि असंबंधित फ़ाइलें न लाई जाएँ।",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "ग्राफ़िक्स कार्ड पर, यह उसे अपने जवाबों की भावना के अनुसार प्रतिक्रिया देने में भी मदद करता है।",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "इस PC में 16 GB से कम मेमोरी है, इसलिए डाउनलोड के बाद भी यह बंद रहेगा, जब तक आप खुद ग्राफ़िक्स कार्ड या प्रोसेसर न चुनें।",
   "Ready (graphics card)": "तैयार (ग्राफ़िक्स कार्ड)",
   "Ready (processor)": "तैयार (प्रोसेसर)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "प्रोसेसर पर ले जाया गया: ग्राफ़िक्स कार्ड पर {1} GB खाली है, इसे लगभग {2} GB चाहिए।",

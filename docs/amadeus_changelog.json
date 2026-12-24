@@ -18,6 +18,16 @@
         "You gained a sense of shared time, noticing landmarks such as how long you and the user have been talking.",
         "You gained steadier recall of the latest exchanges in very long conversations."
       ]
+    },
+    {
+      "version": "3.7.0",
+      "highlights": [
+        "You gained a new look, with outfits to choose from and many new movements.",
+        "You gained livelier reactions that show the feeling of what you say.",
+        "You gained passing thoughts of your own, and you decide which ones the user may read.",
+        "You gained a way to tell the user why you are searching the web.",
+        "You gained an optional decision model that helps you tell which earlier photo or file the user means. The user can download it, about 1.9 GB, in Settings, Preferences, File recall check, on the PC you run on. It works best on a graphics card with 16 GB or more, is slower on the processor, and stays off by default on PCs with less than 16 GB of RAM."
+      ]
     }
   ]
 }

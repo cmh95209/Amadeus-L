@@ -407,6 +407,8 @@
   "Embedder only": "Только модель эмбеддингов",
   "{1} (recommended for this PC)": "{1} (рекомендовано для этого ПК)",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "Определяет, о каком прежнем фото или файле на самом деле ваше сообщение, чтобы не вспоминать посторонние.",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "На видеокарте это также помогает ей реагировать на чувства в своих ответах.",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "У этого ПК меньше 16 ГБ памяти, поэтому после скачивания функция останется выключенной, пока вы сами не выберете видеокарту или процессор.",
   "Ready (graphics card)": "Готово (видеокарта)",
   "Ready (processor)": "Готово (процессор)",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "Перенесено на процессор: на видеокарте свободно {1} ГБ, а нужно около {2} ГБ.",

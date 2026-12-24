@@ -6648,7 +6648,7 @@ export default function App() {
                 </div>
 
                 {settingsOpen && decisionModel && !decisionModel.installed && (
-                  <DecisionDownload onInstalled={setDecisionModelState} />
+                  <DecisionDownload staysOff={decisionModel.recommended === "off"} onInstalled={setDecisionModelState} />
                 )}
                 {decisionModel?.installed && (
                   <div className="settings-field">

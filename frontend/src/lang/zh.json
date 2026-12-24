@@ -407,6 +407,8 @@
   "Embedder only": "仅用嵌入模型",
   "{1} (recommended for this PC)": "{1}（这台电脑推荐）",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "判断你的消息真正指的是之前哪张照片或哪个文件，避免提起无关的内容。",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "在显卡上运行时，它还能帮助她根据自己回复中的情绪做出反应。",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "这台电脑的内存少于 16 GB，因此下载后仍会保持关闭，除非你自己选择显卡或处理器。",
   "Ready (graphics card)": "就绪（显卡）",
   "Ready (processor)": "就绪（处理器）",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "已改到处理器：显卡只剩 {1} GB 可用，它需要约 {2} GB。",

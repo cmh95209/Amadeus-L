@@ -407,6 +407,8 @@
   "Embedder only": "埋め込みモデルのみ",
   "{1} (recommended for this PC)": "{1}（この PC に推奨）",
   "Decides which earlier photo or file your message is really about, so unrelated ones aren't brought up.": "メッセージが本当はどの過去の写真やファイルのことかを判断し、関係ないものを持ち出さないようにします。",
+  "On the graphics card, it also helps her react to the feeling of her replies.": "グラフィックカードで動かすと、返信に込めた気持ちに合わせて反応するのにも役立ちます。",
+  "This PC has less than 16 GB of memory, so this stays off after the download unless you choose the graphics card or processor yourself.": "この PC のメモリは 16 GB 未満のため、グラフィックカードかプロセッサを自分で選ばない限り、ダウンロード後もオフのままです。",
   "Ready (graphics card)": "準備完了（グラフィックカード）",
   "Ready (processor)": "準備完了（プロセッサ）",
   "Moved to the processor: {1} GB free on the graphics card, it needs about {2} GB.": "プロセッサに切り替えました：グラフィックカードの空きが {1} GB で、約 {2} GB 必要です。",

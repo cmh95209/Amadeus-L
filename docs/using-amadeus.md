@@ -150,9 +150,8 @@ bigger size needs more memory and makes long chats slower. If it cannot start
 on your PC, she goes back to Automatic.
 
 On your own server, give the model a context size of 24,576 tokens or more.
-16,384 is the minimum: she keeps less of the chat in view. Below that there is
-no room for a chat next to her instructions. If your server does not tell
-Amadeus its size, also type that size as the prompt cap in Settings.
+If your server does not tell Amadeus its size, leave the prompt cap in Settings
+on Automatic. With 24,576 or more, you can type that size as the cap.
 
 ### macOS
 

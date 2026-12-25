@@ -7,7 +7,7 @@
 
 **Fixes:**
 - Her movement and reactions now follow her voice instead of starting when the text arrives. Kurisu 08 and 04 keep gesturing while they speak, with bigger movements, and react again during longer messages.
-- Local servers: she can now chat when a server doesn't report its context size, for example llama.cpp with several models. Give the model 24,576 tokens or more; 16,384 is the minimum.
+- Local servers: she can now chat when a server doesn't report its context size, for example llama.cpp with several models. Give the model 24,576 tokens or more. If you typed 16384 as the prompt cap in Settings, clear it.
 - Updates no longer stop when program files were edited or are missing. Your edited files are saved in the `my-edits` folder inside the Amadeus folder, and the update puts the original files back.
 
 ## v3.7.0 — A new look and thoughts of her own — December 2026

@@ -18,8 +18,8 @@ const BOTH: Record<string, readonly string[]> = {
 
   "emotion:flustered": ["Flustered"], "emotion:embarrassed": ["Flustered"], "emotion:bashful": ["Flustered", "shy"],
   "emotion:shy": ["shy"], "emotion:playful": ["wink", "shy"], "emotion:mischievous": ["wink", "shy"], "emotion:smug": ["wink", "Pleased"],
-  "emotion:laughing": ["giggle"], "emotion:joyful": ["giggle", "Brighten"], "emotion:amused": ["giggle"],
-  "emotion:happy": ["Pleased", "Brighten"], "emotion:content": ["Pleased"], "emotion:grateful": ["Pleased"],
+  "emotion:laughing": ["giggle"], "emotion:joyful": ["giggle", "Brighten"], "emotion:amused": ["giggle", "wink"],
+  "emotion:happy": ["Pleased", "wink", "Brighten"], "emotion:content": ["Pleased"], "emotion:grateful": ["Pleased"],
   "emotion:touched": ["Pleased"], "emotion:relieved": ["Pleased", "nod"], "emotion:affectionate": ["InThePicture", "Pleased"],
   "emotion:surprised": ["oh", "startle", "startle:1"], "emotion:shocked": ["oh", "startle:1"], "emotion:startled": ["startle", "startle:1"],
   "emotion:sad": ["sigh"], "emotion:lonely": ["sigh"], "emotion:melancholy": ["sigh"], "emotion:hurt": ["sigh"], "emotion:disappointed": ["sigh"],
@@ -35,7 +35,7 @@ const UNDERTONE: Record<string, readonly string[]> = {
   "reaction:greeting": ["There", "hello"], "reaction:double blink": ["Blinked"],
   "emotion:skeptical": ["Really"], "emotion:confused": ["Really", "tilt"],
   "emotion:irritated": ["Enough"], "emotion:exasperated": ["Enough", "shake"],
-  "emotion:bashful": ["BothDays", "Flustered", "shy"], "emotion:mischievous": ["Blinked", "wink"],
+  "emotion:bashful": ["BothDays", "Flustered", "shy"], "emotion:mischievous": ["wink", "Blinked"],
   "emotion:touched": ["You", "Pleased"], "emotion:affectionate": ["You", "InThePicture"],
   "activity:greeting": ["There"], "activity:listening": ["Listening"], "activity:presenting": ["SecondTake"],
 };

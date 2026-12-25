@@ -79,10 +79,22 @@ class ReplyFeelingTests(unittest.TestCase):
 
     def test_the_decision_model_answers_on_the_card(self):
         self.assertEqual(self.judged(("happy", 0.8)), ("happy", 1))
-        self.assertEqual(self.judged(("happy", 0.2)), (None, 1))
-        self.assertEqual(self.judged((decision_engine.NONE_KEY, 0.9)), (None, 1))
+        self.assertEqual(self.judged((decision_engine.NONE_KEY, 0.2)), (None, 1))
         self.assertEqual(self.calls, [], "the embedder is not asked as well")
         self.assertEqual(set(reply_feeling.JUDGE_OPTIONS), set(reply_feeling.FEELINGS))
+
+    def test_an_unsure_decision_model_gets_a_second_opinion(self):
+        self.assertEqual(self.judged(("sad", 0.4)), ("sad", 1), "the examples are not ready yet")
+        self.forget_threads_only()
+        self.lines["line"] = unit(1)
+        second = list(reply_feeling.FEELINGS)[1]
+        self.assertEqual(self.judged(("sad", 0.4)), (second, 1))
+        self.assertEqual(self.judged(("sad", 0.1)), (second, 1))
+        # Good enough for the embedder alone, too close to overrule anyone.
+        self.lines["line"] = [0.70, 0.67] + [0.0] * 62
+        self.assertEqual(reply_feeling.of("line"), list(reply_feeling.FEELINGS)[0])
+        self.assertEqual(self.judged(("sad", 0.4)), ("sad", 1))
+        self.assertEqual(self.judged(("sad", 0.1)), (None, 1))
 
     def test_the_embedder_answers_when_the_decision_model_cannot(self):
         self.warm()

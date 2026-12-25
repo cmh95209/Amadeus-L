@@ -68,14 +68,15 @@ export class MotionPlayer {
     this.startBaseline();
   }
 
-  /** `force` fades out a running reaction instead of answering "busy". */
-  playMotion(group: string, index = 0, force = false): PlayMotionResult {
+  /** `force` fades out a running reaction instead of answering "busy".
+   *  `background` clips give way to every reaction. */
+  playMotion(group: string, index = 0, force = false, background = false): PlayMotionResult {
     if (!this.ready || this.released) return "not-ready";
     const motion = this.motions.get(group)?.[index];
     if (!motion) return "missing";
     const baseline = group === this.idleGroup || group === this.talkGroup;
     // A long standing weight shift can always yield to a greeting or a tap.
-    const priority = baseline || group === "Posture" ? 1 : 2;
+    const priority = baseline || background || group === "Posture" ? 1 : 2;
     if (!force && this.manager.getCurrentPriority() > 1) return "busy";
     this.manager.startMotionPriority(motion, false, priority);
     return "started";

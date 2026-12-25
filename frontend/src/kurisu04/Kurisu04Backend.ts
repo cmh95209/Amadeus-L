@@ -9,10 +9,15 @@ import { appearance, blushAmount, modelPath } from "./appearance";
 import { clipsFor, OWN_ACTIVITIES, type Edition } from "./clips";
 import { attachPreview } from "./undertone";
 import { activityFaces, FACE_POSES, faceFor, facePresence, loadFaces, type Expression, type Face } from "./faces";
+import { gesturesFor, TALK_TUNABLES, TalkGestures } from "./talkGestures";
 import { camera, type Mode } from "./view";
 
 export type Stage = { canvas: HTMLCanvasElement; frame: (dt: number) => void };
 const root = "/live2d/Kurisu04/";
+// TUNABLES
+// Seconds from one weight shift to the next while nothing else moves her. Off never shifts.
+// Longer than the longest Posture clip (6.94 s), so no shift cuts the one before it.
+export const POSTURE_EVERY = { subtle: 9, lively: 7.5 };
 const glance = new Map<string, [number, number]>([
   ["picture", [0, -0.48]], ["down", [0, -0.5]], ["up", [0, 0.44]], ["chat box", [0, -0.33]],
   ["away L", [-0.53, 0.06]], ["away R", [0.53, 0.06]], ["user", [0, 0]], ["screen", [0, 0]],
@@ -34,6 +39,7 @@ function supports(cue: ResolvedCue, edition: Edition) {
 
 export class Kurisu04Backend implements AvatarBackend<Stage> {
   private readonly touch = new TouchResponse();
+  private readonly talk = new TalkGestures();
   private controller?: KurisuController;
   private pending?: AbortController;
   private readonly supports = (cue: ResolvedCue) => supports(cue, this.edition);
@@ -52,6 +58,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
   private tilt = 0;
   private lean = 0;
   private energy = 0;
+  private sway = 1;
   private facePose = { x: 0, y: 0, tilt: 0, gazeY: 0 };
   private postureTime = 0;
   private postureIndex = 0;
@@ -70,6 +77,7 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     const look = appearance();
     const is08 = look.edition === "08";
     this.edition = look.edition;
+    this.talk.gestures = gesturesFor(look.edition);
     const controller = new KurisuController(canvas, modelPath(look), frame,
       (model, priority, dt) => this.animate(model, priority, dt),
       ids => {
@@ -123,10 +131,13 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     this.controller?.setSpeaking(!!voice?.speaking);
     this.controller?.setLipSyncValue(voice?.speaking ? this.speechLevel ?? voice.level : 0);
     const level = state.preferences.liveliness;
+    this.talk.update(dt, !!voice?.speaking, !this.touch.active && (this.controller?.motionPriority ?? 0) <= 1, level,
+      ([group, index]) => this.controller?.playMotion(group, index, false, true) === "started",
+      () => this.controller?.playMotion("Idle"));
     // The long weight shifts use the author's knee, boot and wrist curves.
     if (this.touch.active || level === "off" || voice?.speaking || this.controller?.motionPriority !== 1) {
       this.postureTime = 0;
-    } else if ((this.postureTime += dt) > (level === "lively" ? 11 : 31)) {
+    } else if ((this.postureTime += dt) > POSTURE_EVERY[level]) {
       this.postureTime = 0;
       this.controller.playMotion("Posture", [1, 0, 3, 2][this.postureIndex++ % 4]);
     }
@@ -179,6 +190,8 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       const i = this.indices.get(id);
       if (i !== undefined) model.addParameterValueByIndex(i, value);
     };
+    this.talk.shape(model, this.indices, dt);
+    this.sway += ((speaking ? TALK_TUNABLES.sway : 1) - this.sway) * smooth;
     const look = faceFor(c, this.expressions), face = look.face;
     const reserved = appearance().finish === "reserved";
     for (const [name, preset] of this.expressions) {
@@ -222,12 +235,12 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     add("ParamEyeBallY", this.facePose.gazeY * poseGain);
     add("ParamEyeBallX", this.x * gain);
     add("ParamEyeBallY", this.y * gain);
-    add("ParamAngleX", (this.x * 10 + 2.2 * Math.sin(0.86 * t) + (posture === "turn away" || posture === "head turn" ? 9 : 0)) * gain);
-    add("ParamAngleY", (this.y * 8 + Math.sin(t * 1.38) - 3.6 * this.energy) * gain);
-    add("ParamAngleZ", (this.tilt + Math.sin(t * 0.77) * 1.5) * gain);
-    add("ParamBodyAngleX", (this.x * 2.5 + 0.65 * Math.sin(t * 0.6)) * gain);
-    add("ParamBodyAngleY", (this.lean - 0.8 * this.energy) * gain);
-    add("ParamWeight", 0.14 * Math.sin(0.46 * t) * gain);
+    add("ParamAngleX", (this.x * 10 + 2.2 * this.sway * Math.sin(0.86 * t) + (posture === "turn away" || posture === "head turn" ? 9 : 0)) * gain);
+    add("ParamAngleY", (this.y * 8 + (Math.sin(t * 1.38) - 3.6 * this.energy) * this.sway) * gain);
+    add("ParamAngleZ", (this.tilt + Math.sin(t * 0.77) * 1.5 * this.sway) * gain);
+    add("ParamBodyAngleX", (this.x * 2.5 + 0.65 * this.sway * Math.sin(t * 0.6)) * gain);
+    add("ParamBodyAngleY", (this.lean - 0.8 * this.sway * this.energy) * gain);
+    add("ParamWeight", 0.14 * this.sway * Math.sin(0.46 * t) * gain);
     if (posture === "slouch" || posture === "relaxed") add("ParamHunch", 0.32 * gain);
     const signals = c.physiology?.signals;
     add("ParamCheek", (signals?.blush ?? 0) * gain);
@@ -241,7 +254,8 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
       const rest = -0.54 + 0.14 * this.energy;
       set("ParamMouthForm", clamp(rest + (mouth > 0 ? 1.25 : 0.6) * mouth, -0.93, 0.52));
       set("ParamSmirk", read("ParamSmirk") * 0.21);
-      set("ParamCheek", Math.min(0.23, read("ParamCheek") * 0.25));
+      // A smile stays pale, a real blush shows.
+      set("ParamCheek", Math.min(0.85, 0.95 * read("ParamCheek") ** 2));
       set("ParamShine", read("ParamShine") * 0.24);
       set("ParamIrisSize", read("ParamIrisSize") * 0.6 - 0.045);
       for (const side of ["L", "R"]) {
@@ -253,7 +267,8 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     }
     const blush = this.indices.get("ParamBlush");
     if (blush !== undefined) {
-      set("ParamBlush", blushAmount(appearance().blush, model.getParameterValueByIndex(blush), reserved));
+      set("ParamBlush", blushAmount(appearance().blush, model.getParameterValueByIndex(blush), reserved,
+        clamp(model.getParameterValueByIndex(this.indices.get("ParamCheek")!))));
     }
     this.touch.advance(dt);
     this.touch.apply(false, (id, value) => {
@@ -294,6 +309,8 @@ export class Kurisu04Backend implements AvatarBackend<Stage> {
     this.strengths.clear();
     this.facePose = { x: 0, y: 0, tilt: 0, gazeY: 0 };
     this.nextVariant.clear();
+    this.talk.reset();
+    this.sway = 1;
     this.x = this.y = this.tilt = this.lean = this.energy = this.postureTime = this.postureIndex = this.seconds = 0;
   }
   destroy() {

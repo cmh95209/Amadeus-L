@@ -1,12 +1,19 @@
 import { getReplyFeeling } from "../api";
 import type { Cue, CueId } from "./contract";
-import type { AvatarDirector, AvatarSource } from "./director";
+import { splitLine, type LinePart } from "./lineParts";
+import type { AvatarDirector, AvatarSource, SceneScope } from "./director";
 
 // TUNABLES
 const TUNABLES = {
-  feelingTtlMs: 12_000,       // how long a reply's feeling stays on her face
+  feelingTtlMs: 12_000,       // how long a feeling stays on her face after she said it
+  plainFadeMs: 2_000,         // it leaves this soon when she goes on with something plain
+  renewFaceMs: 4_000,         // while she says it, the face is kept alive this often
+  followMs: 250,              // how often her voice is compared with the parts of the line
+  partGapMs: 2_500,           // the least time between two reactions in a line
+  partWaitMs: 2_500,          // a reaction inside a line waits this long for the running clip
   feelingStrength: 0.8,
   feelingTimeoutMs: 6_000,    // later than this, the moment has passed
+  voiceWaitMs: 12_000,        // her voice is later than this: she reacts without it
   waitForClipMs: 8_000,       // a reaction waits this long for the running clip to end
   retryMs: 250,
   sameLineMs: 30_000,         // the same line again (a recovered reply) is not news
@@ -40,6 +47,10 @@ export const FEELING_CUES: Record<string, readonly Cue[]> = {
   disagreeing: [{ group: "gesture", id: "shake" }, feel("serious")],
   goodbye: [act("saying goodbye"), feel("warm")],
 };
+// A line without a clear feeling still moves her. In turn, and her face stays calm.
+export const PLAIN_CUES: readonly Cue[] = [
+  { group: "gesture", id: "nod" }, act("perking up"), { group: "gesture", id: "tilt" },
+];
 // What she does by herself in a long quiet stretch, in turn.
 export const QUIET_CUES: readonly Cue[] = [act("reaching out"), act("fidgeting"), act("presenting")];
 
@@ -49,8 +60,33 @@ type Options = {
   speaking: () => boolean;
   /** She is writing a reply. */
   replying: () => boolean;
+  /** How much of the line with this sound she has said, 0..1. Null when it is not playing. */
+  progress?: (voice: string) => number | null;
   feeling?: typeof getReplyFeeling;
   now?: () => number;
+};
+
+/** Her newest line, until she has said it. Without sound: until she has reacted to it. */
+type Line = {
+  /** The address of its sound. */
+  voice?: string;
+  /** She may react: its sound plays, is far too late, or will never come. */
+  open: boolean;
+  silent: boolean;
+  scene: SceneScope;
+  opening?: Cue;
+  waved?: boolean;
+  parts: LinePart[];
+  /** One per part. undefined = not known yet, null = no clear feeling. */
+  feelings: (string | null | undefined)[];
+  /** The part she says now, and the last one she reacted to. */
+  part: number;
+  shown: number;
+  reactedAt: number;
+  face: Cue[];
+  faceAt: number;
+  late?: ReturnType<typeof setTimeout>;
+  follow?: ReturnType<typeof setInterval>;
 };
 
 /** Turns what happens in the chat into cues for her: replies, typing, pictures, pauses. */
@@ -59,7 +95,10 @@ export class LiveCues {
   private waiting?: ReturnType<typeof setTimeout>;
   private waitingForLine = false;   // the waiting clip belongs to a line of hers
   private lastLine = { text: "", at: -Infinity };
+  private line?: Line;
+  private plainTurn = 0;
   private face?: AvatarSource;
+  private faceSequence = 0;
   private listening?: AvatarSource;
   private listenSequence = 0;
   private listenedAt = -Infinity;
@@ -102,41 +141,159 @@ export class LiveCues {
 
   /** You sent something: what she felt about her last line is over. */
   newTurn(): void {
-    this.request?.abort();
+    this.dropLine();
     this.face?.close();
     this.face = undefined;
-    if (this.waitingForLine) this.dropWaiting();   // a look at your new picture stays
     this.stopListening();
   }
 
-  /** A new line of hers arrived. Her reaction follows as soon as its feeling is known. */
-  async reply(text?: string | null): Promise<void> {
-    if (!text?.trim() || !this.on) return;
+  /** Her line was cut off: a reaction that has not started yet never will. */
+  dropLine(): void {
+    this.request?.abort();
+    this.endLine();
+    if (this.waitingForLine) this.dropWaiting();   // a look at your new picture stays
+  }
+
+  private endLine(): void {
+    clearTimeout(this.line?.late);
+    clearInterval(this.line?.follow);
+    this.line = undefined;
+  }
+
+  /** This line can be heard now. Her reactions follow her voice from here on. */
+  soundStarted(voice: string): void {
+    const line = this.line;
+    if (!line || line.voice !== voice || line.silent) return;
+    line.follow ??= setInterval(() => this.follow(line), TUNABLES.followMs);
+    this.open(line);
+  }
+
+  /** The browser holds this line until you tap: she reacts now, and follows her voice after the tap. */
+  waitsForTap(voice: string): void {
+    const line = this.line;
+    if (line && line.voice === voice && !line.silent) this.open(line);
+  }
+
+  /** This line stays silent: muted or failed. */
+  staysSilent(voice: string): void {
+    const line = this.line;
+    if (!line || line.voice !== voice) return;
+    line.silent = true;
+    this.open(line);
+  }
+
+  private open(line: Line): void {
+    clearTimeout(line.late);
+    line.open = true;
+    this.show(line);
+  }
+
+  private waitForVoice(line: Line): void {
+    line.late = setTimeout(() => {
+      // She may still be saying the line before this one.
+      if (this.options.speaking()) this.waitForVoice(line);
+      else this.open(line);
+    }, TUNABLES.voiceWaitMs);
+  }
+
+  private follow(line: Line): void {
+    const said = this.options.progress?.(line.voice!) ?? null;
+    if (said === null) {
+      // Her voice is over. A feeling that is still unknown may come for a first reaction.
+      clearInterval(line.follow);
+      line.silent = true;
+    } else {
+      while (line.part + 1 < line.parts.length && line.parts[line.part + 1].at <= said) line.part++;
+    }
+    this.show(line);
+  }
+
+  /** Plays what is known of a line's reactions, each part once. */
+  private show(line: Line): void {
+    if (this.line !== line || !line.open) return;
+    if (!this.on || this.director.scene !== line.scene) { this.endLine(); return; }
+    const { opening } = line, now = this.now();
+    line.opening = undefined;
+    if (opening) line.waved = this.pulse(opening) === "started";
+    // The newest part she has reached and whose feeling is known.
+    let part = line.part;
+    while (part > line.shown && line.feelings[part] === undefined) part--;
+    if (part > line.shown && now - line.reactedAt >= TUNABLES.partGapMs) {
+      line.shown = part;
+      this.showFeeling(line, line.feelings[part]!);
+    } else if (line.face.length && now - line.faceAt >= TUNABLES.renewFaceMs) {
+      line.faceAt = now;
+      this.face?.replace(++this.faceSequence, line.face, TUNABLES.feelingTtlMs);
+    }
+    if (line.silent && line.shown >= 0) this.endLine();
+  }
+
+  private showFeeling(line: Line, feeling: string | null): void {
+    const cues = feeling && Object.hasOwn(FEELING_CUES, feeling) ? FEELING_CUES[feeling] : [];
+    const first = line.reactedAt === -Infinity, now = this.now();
+    if (!cues.length) {
+      if (line.face.length) this.face?.replace(++this.faceSequence, line.face, TUNABLES.plainFadeMs);
+      line.face = [];
+      // The greeting wave is a movement of its own, and so are the gestures later in the line.
+      if (!first) return;
+      line.reactedAt = now;
+      if (!line.waved) this.react(PLAIN_CUES[this.plainTurn++ % PLAIN_CUES.length], true);
+      return;
+    }
+    line.reactedAt = line.faceAt = now;
+    this.react(cues[0], true, now + (first ? TUNABLES.waitForClipMs : TUNABLES.partWaitMs));
+    line.face = cues.filter((cue) => cue.group === "emotion")
+      .map((cue) => ({ ...cue, strength: TUNABLES.feelingStrength }));
+    this.face?.close();
+    this.face = this.director.openSource("chat", line.scene);
+    this.face.replace(++this.faceSequence, line.face, TUNABLES.feelingTtlMs);
+  }
+
+  /**
+   * A new line of hers arrived. She reacts to its feeling when its sound starts, and
+   * again every few sentences while she says it. Without a `voice` she reacts once, at
+   * once. `opening` comes first (her greeting wave).
+   */
+  async reply(text?: string | null, voice?: string | null, opening?: Cue): Promise<void> {
+    const { liveliness } = this.director;
+    if (!this.on || liveliness === "off") {
+      if (opening) this.pulse(opening);
+      return;
+    }
+    if (!text?.trim()) return;
     const now = this.now();
     if (text === this.lastLine.text && now - this.lastLine.at < TUNABLES.sameLineMs) return;
+    this.newTurn();
     this.lastLine = { text, at: now };
-    this.request?.abort();
-    this.face?.close();
-    this.face = undefined;
-    this.stopListening();
+    const line: Line = this.line = {
+      voice: voice || undefined, open: !voice, silent: !voice, scene: this.director.scene, opening,
+      parts: splitLine(text, liveliness), feelings: [], part: 0, shown: -1, reactedAt: -Infinity, face: [], faceAt: 0,
+    };
+    if (voice) this.waitForVoice(line);
+    this.show(line);
     const request = this.request = new AbortController();
-    const scene = this.director.scene;
-    const timeout = setTimeout(() => request.abort(), TUNABLES.feelingTimeoutMs);
+    // One after the other: the first is needed first, and the small models stay free for others.
+    for (const [i, part] of line.parts.entries()) {
+      if (this.line !== line) break;   // said, cut off or replaced
+      if (i > 0 && i < line.part) continue;   // she is past it
+      line.feelings[i] = await this.ask(part.text, request);
+      this.show(line);
+    }
+    if (this.request === request) this.request = undefined;
+  }
+
+  private async ask(text: string, line: AbortController): Promise<string | null> {
+    const request = new AbortController(), stop = () => request.abort();
+    line.signal.addEventListener("abort", stop);
+    const timeout = setTimeout(stop, TUNABLES.feelingTimeoutMs);
     try {
       const id = await this.feeling(text, request.signal);
-      if (request.signal.aborted || !id || !this.on || this.director.scene !== scene) return;
-      const cues = Object.hasOwn(FEELING_CUES, id) ? FEELING_CUES[id] : [];
-      if (!cues.length) return;
-      this.react(cues[0], true);
-      const faces = cues.filter((cue) => cue.group === "emotion")
-        .map((cue) => ({ ...cue, strength: TUNABLES.feelingStrength }));
-      this.face = this.director.openSource("chat", scene);
-      this.face.replace(0, faces, TUNABLES.feelingTtlMs);
+      return request.signal.aborted ? null : id;
     } catch {
-      // Only a reaction is missed. The reply itself is already on screen.
+      return null;   // unknown: she still moves
     } finally {
       clearTimeout(timeout);
-      if (this.request === request) this.request = undefined;
+      line.signal.removeEventListener("abort", stop);
     }
   }
 

@@ -24,6 +24,7 @@ import { AvatarSwitch } from "../kurisu04/AvatarSwitch";
 import type { Mode } from "../kurisu04/view";
 
 import type { PulseResult } from "../avatar/backend";
+import type { Cue } from "../avatar/contract";
 
 export type Live2DCharacterHandle = {
   director: AvatarDirector;
@@ -42,8 +43,9 @@ export type Live2DCharacterHandle = {
   speechRevision: () => number;
   /** She looks at a picture you sent (eyes down, thinking pose) while on. */
   setLooking: (looking: boolean) => void;
-  /** Her newest line, in any language. She reacts to its feeling. */
-  reactTo: (line?: string | null) => void;
+  /** Her newest line, in any language. She reacts to its feeling when the sound at
+   *  `speechUrl` starts, or at once without one. `opening` is played first. */
+  reactTo: (line?: string | null, speechUrl?: string | null, opening?: Cue) => void;
   /** You are typing: she listens. */
   noticeTyping: () => void;
 };
@@ -159,13 +161,22 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         speechPlayerRef.current?.wake(trigger);
       },
       async playSpeech(url: string, meta?: PlayMeta) {
-        return (await speechPlayerRef.current?.play(url, meta)) ?? "stopped";
+        let result: PlayResult = "stopped";
+        try {
+          result = (await speechPlayerRef.current?.play(url, meta)) ?? "stopped";
+          return result;
+        } finally {
+          if (result === "blocked") cuesRef.current?.waitsForTap(url);
+          else if (result !== "started") cuesRef.current?.staysSilent(url);
+        }
       },
       async playPendingSpeech() {
         return (await speechPlayerRef.current?.playPending()) ?? "stopped";
       },
       stopSpeech(reason?: VoiceStopReason) {
         const cutOff = reason === "new_message" && !!speechSource.current;
+        // "other" and "replay" only take the sound away. She still reacts to her line.
+        if (reason && reason !== "other" && reason !== "replay") cuesRef.current?.dropLine();
         speechPlayerRef.current?.stop(reason);
         if (cutOff) cuesRef.current?.interrupted();
       },
@@ -191,7 +202,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
           cuesRef.current?.looking();
         }
       },
-      reactTo(line) { void cuesRef.current?.reply(line); },
+      reactTo(line, speechUrl, opening) { void cuesRef.current?.reply(line, speechUrl, opening); },
       noticeTyping() { cuesRef.current?.typing(); },
     }), [director, mood]);
 
@@ -200,6 +211,7 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
         enabled: () => figureRef.current !== "classic",
         speaking: () => !!speechSource.current,
         replying: () => replyingRef.current,
+        progress: (url) => speechPlayerRef.current?.progress(url) ?? null,
       });
       cuesRef.current = cues;
       return () => {
@@ -219,9 +231,13 @@ const Live2DCharacter = forwardRef<Live2DCharacterHandle, Live2DCharacterProps>(
           backend.setSpeechLevel(speaking ? 0 : undefined);
         },
         onAmplitude: (level) => { if (speechSource.current) backend.setSpeechLevel(level); },
+        onSoundStart: (url) => cuesRef.current?.soundStarted(url),
         onError: (message) => onErrorRef.current?.(message),
         onPreparing: (progress) => onPreparingRef.current?.(progress),
-        onPendingChange: (pending) => onPendingRef.current?.(pending),
+        onPendingChange: (pending) => {
+          if (pending) cuesRef.current?.waitsForTap(pending.url);   // also a line whose audio clock froze
+          onPendingRef.current?.(pending);
+        },
       });
       speechPlayer.setPlayback(playbackRef.current);
       speechPlayer.setVolume(volumeRef.current);

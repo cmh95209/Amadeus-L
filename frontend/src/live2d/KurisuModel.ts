@@ -124,8 +124,8 @@ export class KurisuModel extends CubismUserModel {
     return response.arrayBuffer();
   }
 
-  playMotion(group: string, index = 0, force = false): PlayMotionResult {
-    return this.ready ? this.motions.playMotion(group, index, force) : "not-ready";
+  playMotion(group: string, index = 0, force = false, background = false): PlayMotionResult {
+    return this.ready ? this.motions.playMotion(group, index, force, background) : "not-ready";
   }
 
   setSpeaking(speaking: boolean): void {

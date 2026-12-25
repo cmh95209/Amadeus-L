@@ -453,7 +453,7 @@ class RetryHistoryTests(unittest.TestCase):
                 (chat, "_finalize", lambda pack, *a: pack),
                 (chat, "_web_off_honesty_net", lambda pack: pack),
                 (chat._llm_module, "context_limits",
-                 lambda client, options: window.ModelLimits(16000 if client is first else 6400)),
+                 lambda client, options, **_kw: window.ModelLimits(16000 if client is first else 6400)),
                 (ja_voice, "build_voice_rules", lambda: {"role": "system", "content": "VOICE"}),
                 (ja_voice, "build_closeness_context", lambda _: {"role": "system", "content": "CLOSE"}),
                 (stats, "load_stat", lambda _: 50),

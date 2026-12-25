@@ -1234,6 +1234,9 @@ def _probe(url: str, model: str):
         return None
     try:  # llama-server (her built-in model, or the user's own)
         r = requests.get(root + "/props", timeout=3)
+        if r.ok and (r.json() or {}).get("role") == "router":
+            # llama.cpp with several models answers per model. Never load one just to ask.
+            r = requests.get(root + "/props", params={"model": model, "autoload": "false"}, timeout=3)
         if r.ok:
             mods = (r.json() or {}).get("modalities")
             if isinstance(mods, dict) and "vision" in mods:

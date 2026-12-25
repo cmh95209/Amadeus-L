@@ -203,6 +203,7 @@ import {
   getBuiltinModel,
   loadBuiltinModel,
   unloadBuiltinModel,
+  setBuiltinModelContext,
   setBuiltinModelVision,
   openModelsFolder,
   setContextBudget,
@@ -622,6 +623,7 @@ export default function App() {
   // The Vision file choice ("" = Automatic, "none" = no pictures, else a file name).
   const [visionChoice, setVisionChoice] = useState<string>("");
   const [visionBusy, setVisionBusy] = useState(false);
+  const [contextBusy, setContextBusy] = useState(false);
   const [brainSwitching, setBrainSwitching] = useState(false);
   const builtinMode = brain?.mode === "builtin";
   const chatgptMode = brain?.mode === "chatgpt";
@@ -3421,6 +3423,26 @@ export default function App() {
     }
   }
 
+  // Save her model's context size (0 = Automatic). She runs with it on the next Load.
+  async function chooseContextSize(size: number) {
+    if (contextBusy || modelBusy) return;
+    setContextBusy(true);
+    setSettingsError("");
+    setSettingsNotice("");
+    try {
+      await setBuiltinModelContext(size);
+      await refreshBuiltinModel();
+      setSettingsNotice(size === 0
+        ? "Context size: Automatic. Load her model again to use it."
+        : `Context size: ${size.toLocaleString("en-US")} tokens. Load her model again to use it.`);
+    } catch (error) {
+      setSettingsError(error instanceof Error ? error.message : "Could not save the context size.");
+    } finally {
+      setContextBusy(false);
+      setBudgetRevision((n) => n + 1);
+    }
+  }
+
   async function loadChosenModel() {
     if (!modelChoice || modelBusy) return;
     setModelBusy(true);
@@ -5889,7 +5911,8 @@ export default function App() {
                         type="button"
                         className="ghost-button"
                         disabled={modelBusy || !modelChoice || builtinModel.state === "loading" ||
-                          (builtinModel.state === "loaded" && baseName(builtinModel.file) === modelChoice)}
+                          (builtinModel.state === "loaded" && baseName(builtinModel.file) === modelChoice &&
+                            builtinModel.contextAsked === builtinModel.contextChoice)}
                         onClick={() => void loadChosenModel()}
                       >
                         {builtinModel.state === "loaded" && baseName(builtinModel.file) !== modelChoice
@@ -5922,6 +5945,23 @@ export default function App() {
                         </option>
                       ))}
                     </select>
+                  </div>
+                  <div className="settings-field">
+                    <SettingsLabel htmlFor="context-size" tip="How much her model can hold at once: her instructions, memories and your chat. A bigger size needs more memory and makes long chats slower. Automatic suits this PC.">Context size</SettingsLabel>
+                    <select
+                      id="context-size"
+                      value={builtinModel?.contextChoice ? builtinModel.contextNext : 0}
+                      disabled={contextBusy || modelBusy || !builtinModel}
+                      onChange={(event) => void chooseContextSize(Number(event.target.value))}
+                    >
+                      <option value={0}>Automatic ({(builtinModel?.contextAuto ?? 0).toLocaleString("en-US")})</option>
+                      {(builtinModel?.contextSizes ?? []).map((size) => (
+                        <option key={size} value={size}>{size.toLocaleString("en-US")}</option>
+                      ))}
+                    </select>
+                    {builtinModel?.state === "loaded" && builtinModel.contextTooBig && (
+                      <p className="settings-help" role="status">The chosen context size did not start on this PC, so she is back on Automatic.</p>
+                    )}
                   </div>
                   {builtinModel && builtinModel.catalog.length > 0 && (
                     <details className="model-catalog">

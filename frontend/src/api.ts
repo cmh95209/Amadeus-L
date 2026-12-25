@@ -2381,6 +2381,18 @@ export type BuiltinModel = {
   visionChoice: string;
   /** What Automatic finds for the model she loads ("" = none found). */
   visionAuto: string;
+  /** The context size picked in Settings, 0 = Automatic. */
+  contextChoice: number;
+  /** Automatic: the installer's size for this PC. */
+  contextAuto: number;
+  /** What the next Load uses (never more than the model was made for). */
+  contextNext: number;
+  /** The choice she was loaded with: Load is needed when it differs from contextChoice. */
+  contextAsked: number;
+  /** The sizes offered for this model. */
+  contextSizes: number[];
+  /** The picked size could not start, she runs on Automatic. */
+  contextTooBig: boolean;
 };
 
 export type CatalogModel = {
@@ -2420,6 +2432,12 @@ function toBuiltinModel(data: Record<string, unknown>): BuiltinModel {
       : [],
     visionChoice: typeof data.vision_choice === "string" ? data.vision_choice : "",
     visionAuto: typeof data.vision_auto === "string" ? data.vision_auto : "",
+    contextChoice: Number(data.context_choice) || 0,
+    contextAuto: Number(data.context_auto) || 0,
+    contextNext: Number(data.context_next) || 0,
+    contextAsked: Number(server.context_asked) || 0,
+    contextSizes: Array.isArray(data.context_sizes) ? data.context_sizes.map(Number).filter((n) => n > 0) : [],
+    contextTooBig: server.context_note === "too_big",
     catalog: Array.isArray(data.catalog)
       ? (data.catalog as Record<string, unknown>[])
           .filter((m) => typeof m.file === "string" && typeof m.url === "string")
@@ -2459,6 +2477,17 @@ export async function setBuiltinModelVision(name: string): Promise<void> {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ file: name }),
+    })
+  );
+}
+
+/** Save her model's context size (0 = Automatic). She runs with it on the next Load. */
+export async function setBuiltinModelContext(size: number): Promise<void> {
+  await parseResponse(
+    await fetch(`${API_BASE}/builtinModel/context`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ size }),
     })
   );
 }

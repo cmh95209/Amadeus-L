@@ -352,10 +352,38 @@ def _provider_name() -> str:
         return ""
 
 
+def _model_size_in_the_way() -> int:
+    """Her local model's context size when a higher prompt cap would not help,
+    else 0. A cloud model's size is not the user's to change."""
+    try:
+        client = chat._reply_llm()
+        if not chat._is_local(client):
+            return 0
+        configured, default, limits = llm.context_budget_info(client)
+        reserve = context_window.reply_allowance(*context_window.client_options(client))
+        cap = llm.usable_prompt_cap(configured, default, limits, reserve)
+        return limits.total if limits.total and limits.total <= cap else 0
+    except Exception:
+        return 0
+
+
 def _llm_error_message(exc: Exception) -> str:
     """Translate a model-server failure into a plain-English message: what
     happened, the HTTP code and the provider's own reason (reply_errors)."""
     if isinstance(exc, context_window.PromptTooLarge):
+        size = exc.size or _model_size_in_the_way()
+        least = context_window.suggested_size(size) if size else 0
+        if least:
+            return reply_errors.Coded(
+                f"Her model can only hold {size:,} tokens, and this request needs more. Shorten the "
+                "message or its attachments, or give the model a larger context size. She needs at "
+                f"least {least:,}.",
+                "error.modelContextTooSmall", {"size": f"{size:,}", "least": f"{least:,}"})
+        if size or exc.size is not None:
+            return reply_errors.Coded(
+                "This request is too large for her model's context size. Shorten the message or its "
+                "attachments, or give the model a larger context size.",
+                "error.modelContextFull")
         return reply_errors.Coded(
             "This request exceeds the available context. Shorten the message or its "
             "attachments, or increase the prompt cap in Settings.",
@@ -2818,6 +2846,10 @@ def get_builtin_model():
     info["vision_files"] = builtin_llm.vision_files()
     info["vision_choice"] = builtin_llm.vision_choice()
     info["vision_auto"] = os.path.basename(builtin_llm.vision_file(info["selected"]))
+    info["context_choice"] = builtin_llm.chosen_context()   # server.context_asked: the one she was loaded with
+    info["context_auto"] = builtin_llm.tier_context()
+    info["context_next"] = builtin_llm.context_for(info["selected"])
+    info["context_sizes"] = builtin_llm.context_sizes(info["selected"])
     return jsonify(info)
 
 
@@ -2859,6 +2891,27 @@ def set_builtin_model_vision():
     except LookupError as exc:
         return jsonify({"message": str(exc)}), 409
     return jsonify({"status": "ok", "choice": builtin_llm.vision_choice()})
+
+
+# pre: body {"size": 0 | 16384-1048576} (0 = Automatic,
+#      the installer's size for this PC)
+# post: the size is saved (data/builtin_context.txt); her model runs with it
+#       from the next Load on. One that cannot start goes back to Automatic.
+@application.route("/builtinModel/context", methods=["POST"])
+def set_builtin_model_context():
+    data = request.get_json(silent=True)
+    size = data.get("size") if isinstance(data, dict) else None
+    if type(size) is not int:
+        return jsonify({"message": "'size' must be a whole number"}), 400
+    try:
+        builtin_llm.save_chosen_context(size)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    except LookupError as exc:
+        return jsonify({"message": str(exc)}), 409
+    except OSError as exc:
+        return jsonify({"message": f"Could not save: {exc}"}), 500
+    return jsonify({"status": "ok", "choice": builtin_llm.chosen_context()})
 
 
 # post: her models folder opens in Explorer / Finder (Settings' "Open

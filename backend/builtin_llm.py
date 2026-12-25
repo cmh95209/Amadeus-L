@@ -14,6 +14,7 @@ import os
 import re
 from pathlib import Path
 
+import gguf_info
 import memory
 from runtime_paths import resolve_bundled_model_paths
 
@@ -23,6 +24,12 @@ PORT = 8091
 # model list for this name, so switching files never breaks them.
 ALIAS = "amadeus-builtin"
 _CONFIG_NAME = "local_llm.json"
+# The context size picked in Settings. Its own file: the installer writes
+# local_llm.json anew on every update.
+_CONTEXT_NAME = "builtin_context.txt"
+# TUNABLE: what Settings offers, up to what the model itself was made for.
+# Below 16,384 her instructions leave no room for a chat.
+CONTEXT_SIZES = (16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144, 524288, 1048576)
 _cache = {"key": None, "data": None}
 
 
@@ -515,6 +522,65 @@ MIN_HISTORY_TOKENS = 1000
 DEFAULT_CONTEXT = 16384
 
 
+def tier_context(cfg=None) -> int:
+    """The size the installer picked for this PC (Automatic)."""
+    cfg = cfg if cfg is not None else (load_config() or {})
+    return int(cfg.get("context") or DEFAULT_CONTEXT)
+
+
+def _context_path() -> str:
+    return os.path.join(memory.DATA_DIR, _CONTEXT_NAME)
+
+
+def chosen_context() -> int:
+    """The size picked in Settings, 0 = Automatic."""
+    try:
+        with open(_context_path(), encoding="utf-8") as f:
+            size = int(f.read().strip() or 0)
+    except (OSError, ValueError):
+        return 0
+    return size if CONTEXT_SIZES[0] <= size <= CONTEXT_SIZES[-1] else 0
+
+
+def save_chosen_context(size: int) -> None:
+    """0 = Automatic. Used from the next Load on. LookupError without a
+    built-in model, ValueError for a size Settings does not offer."""
+    if not load_config():
+        raise LookupError("No built-in model is set up on this install.")
+    if size and not CONTEXT_SIZES[0] <= size <= CONTEXT_SIZES[-1]:
+        raise ValueError(f"Choose a context size from {CONTEXT_SIZES[0]:,} to {CONTEXT_SIZES[-1]:,}.")
+    path = _context_path()
+    if not size:
+        if os.path.exists(path):
+            os.remove(path)
+        return
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        f.write(str(size))
+    os.replace(path + ".tmp", path)
+
+
+def context_for(model_file: str, cfg=None) -> int:
+    """The size `model_file` is loaded with: the one picked in Settings (never
+    more than the model was made for: that only wastes memory), else the tier's."""
+    chosen = chosen_context()
+    if not chosen:
+        return tier_context(cfg)
+    limit = gguf_info.context_length(model_file)
+    return max(min(chosen, limit), min(CONTEXT_SIZES[0], limit)) if limit else chosen
+
+
+def context_sizes(model_file: str) -> list:
+    """What Settings offers for this model: its own maximum included, and the
+    size in force when it was picked for another model."""
+    limit = gguf_info.context_length(model_file)
+    sizes = {size for size in CONTEXT_SIZES if not limit or size < limit}
+    if CONTEXT_SIZES[0] <= limit <= CONTEXT_SIZES[-1]:
+        sizes.add(limit)
+    if chosen_context():
+        sizes.add(context_for(model_file))
+    return sorted(sizes)
+
+
 def context_window():
     """The launched tier's shared KV window, or the tier that will launch."""
     import builtin_server
@@ -523,7 +589,8 @@ def context_window():
     running = builtin_capabilities(launched)
     if running["context"]:
         return running["context"]
-    return int((load_config() or {}).get("context") or DEFAULT_CONTEXT)
+    cfg = load_config() or {}
+    return context_for(selected_file(cfg), cfg) if cfg else DEFAULT_CONTEXT
 
 
 def total_budget_info():
@@ -531,8 +598,10 @@ def total_budget_info():
     limit = context_window()
     from context_window import migrate_total_cap, total_cap
     legacy_default = _history_setting(cfg, "history_default")
+    # The tier's smaller default belongs to the tier's size. Whoever picks a
+    # bigger one wants it used.
     default = min(limit, migrate_total_cap(legacy_default, history_only=True)
-                  if legacy_default > 0 else limit)
+                  if legacy_default > 0 and limit <= tier_context(cfg) else limit)
     if "total_prompt_cap" in cfg:
         value = _history_setting(cfg, "total_prompt_cap")
         return (total_cap(value) if value > 0 else None), default
@@ -564,7 +633,7 @@ def history_budget_cap():
     if not active():
         return None
     try:
-        context = int((load_config() or {}).get("context") or 0)
+        context = context_window() if (load_config() or {}).get("context") else 0
     except (TypeError, ValueError):
         return None
     if context <= 0:
@@ -582,7 +651,7 @@ def history_default():
         value = int((load_config() or {}).get("history_default") or 0)
     except (TypeError, ValueError):
         value = 0
-    return min(value, cap) if value > 0 else cap
+    return min(value, cap) if value > 0 and context_window() <= tier_context() else cap
 
 
 def history_budget():

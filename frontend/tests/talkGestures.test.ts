@@ -8,7 +8,7 @@ import { gesturesFor, TALK_TUNABLES, TalkGestures } from "../src/kurisu04/talkGe
 
 // Every gesture exists in its models and lasts as long as listed.
 const folder = new URL("../public/live2d/", import.meta.url);
-for (const manifest of ["Kurisu04/Kurisu04", "Kurisu08/Kurisu08-Buttoned", "Kurisu08/Kurisu08-Open", "Kurisu08/Kurisu08-Classic"]) {
+for (const manifest of ["Kurisu04/Kurisu04", "Kurisu08/Kurisu08-Holly", "Kurisu08/Kurisu08-Buttoned", "Kurisu08/Kurisu08-Open", "Kurisu08/Kurisu08-Classic"]) {
   const at = new URL(manifest + ".model3.json", folder);
   const motions = JSON.parse(readFileSync(at, "utf8")).FileReferences.Motions;
   for (const [group, index, seconds] of gesturesFor(manifest.startsWith("Kurisu04") ? "04" : "08")) {
@@ -91,7 +91,7 @@ shaped.update(STEP, false, true, "subtle", () => true, () => {}); shape(1);
 assert.deepEqual(values, clip);
 
 // Every value a gesture's clip moves is enlarged or muted. Only her breath is left as it is.
-for (const [edition, manifest] of [["04", "Kurisu04/Kurisu04"], ["08", "Kurisu08/Kurisu08-Buttoned"]] as const) {
+for (const [edition, manifest] of [["04", "Kurisu04/Kurisu04"], ["08", "Kurisu08/Kurisu08-Holly"], ["08", "Kurisu08/Kurisu08-Buttoned"]] as const) {
   const folder = new URL("../public/live2d/" + manifest.split("/")[0] + "/", import.meta.url);
   const motions = JSON.parse(readFileSync(new URL("../" + manifest + ".model3.json", folder), "utf8")).FileReferences.Motions;
   for (const [group, index] of gesturesFor(edition)) {

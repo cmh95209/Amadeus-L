@@ -5,7 +5,7 @@ import type { Cue } from "../src/avatar/contract";
 import { AvatarDirector } from "../src/avatar/director";
 import { FEELING_CUES, LiveCues, PLAIN_CUES, QUIET_CUES } from "../src/avatar/liveCues";
 import { splitLine } from "../src/avatar/lineParts";
-import { appearance, blushAmount, changeAppearance, chosenAppearance, fallBackTo04, modelPath, rigKey, standingIn } from "../src/kurisu04/appearance";
+import { appearance, blushAmount, changeAppearance, chosenAppearance, fallBackTo04, loadAppearance, modelPath, rigKey, standingIn } from "../src/kurisu04/appearance";
 import { clipsFor, type Edition } from "../src/kurisu04/clips";
 
 const read = async (path: string) => readFile(new URL("../" + path, import.meta.url), "utf8");
@@ -17,8 +17,8 @@ const everyday: Cue[] = [
   { group: "activity", id: "listening" }, { group: "activity", id: "looking at your picture" },
   { group: "activity", id: "interrupted" }, { group: "activity", id: "greeting" },
 ];
-for (const [edition, manifest] of [["04", "Kurisu04/Kurisu04"], ["08", "Kurisu08/Kurisu08-Buttoned"],
-  ["08", "Kurisu08/Kurisu08-Open"], ["08", "Kurisu08/Kurisu08-Classic"]] as [Edition, string][]) {
+for (const [edition, manifest] of [["04", "Kurisu04/Kurisu04"], ["08", "Kurisu08/Kurisu08-Holly"],
+  ["08", "Kurisu08/Kurisu08-Buttoned"], ["08", "Kurisu08/Kurisu08-Open"], ["08", "Kurisu08/Kurisu08-Classic"]] as [Edition, string][]) {
   const motions = JSON.parse(await read(`public/live2d/${manifest}.model3.json`)).FileReferences.Motions as Record<string, unknown[]>;
   const played = new Set(everyday.flatMap((cue) => {
     const clips = clipsFor(cue, edition);
@@ -275,8 +275,22 @@ assert.equal(fallBackTo04(), false, "04 gives way to Classic instead");
 changeAppearance({ finish: "original" });
 assert.equal(appearance().edition, "04");
 assert.equal(JSON.parse([...saved.values()][0]).edition, "08");
+changeAppearance({ outfit: "holly" });
+assert.deepEqual([appearance().edition, appearance().outfit, standingIn()], ["08", "holly", false]);
+assert.match(modelPath(), /Kurisu08-Holly/);
+assert.equal(fallBackTo04(), true);
+assert.equal(modelPath(), "/live2d/Kurisu04/Kurisu04.model3.json");
 changeAppearance({ outfit: "buttoned" });
 assert.deepEqual([appearance().edition, standingIn()], ["08", false]);
-changeAppearance({ finish: "reserved" });
+// One-time v3.7.1 holiday upgrade switches saved Kurisu 08 users to Holly once,
+// preserving their lighting/blush/quality, and lets them switch back permanently.
+saved.clear();
+saved.set("amadeus.kurisu08.appearance.v1", JSON.stringify({ edition: "08", outfit: "buttoned", finish: "original", quality: "8k", blush: "warm" }));
+const upgraded = loadAppearance();
+assert.deepEqual(upgraded, { edition: "08", outfit: "holly", finish: "original", quality: "8k", blush: "warm" });
+assert.equal(saved.get("amadeus.kurisu08.hollyDefault.v371"), "1");
+saved.set("amadeus.kurisu08.appearance.v1", JSON.stringify({ edition: "08", outfit: "buttoned", finish: "original", quality: "8k", blush: "warm" }));
+assert.equal(loadAppearance().outfit, "buttoned", "after the one-time switch, changing back sticks");
+changeAppearance({ outfit: "holly", finish: "reserved" });
 if (browserStorage) Object.defineProperty(globalThis, "localStorage", browserStorage);
 console.log("PASS: every clip has a trigger, reply feelings, movement with the voice, typing, quiet moments, return, Off/Classic, temporary fallback");

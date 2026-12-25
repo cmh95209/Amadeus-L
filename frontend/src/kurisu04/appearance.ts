@@ -1,4 +1,4 @@
-export type Outfit = "buttoned" | "coat" | "jacket";
+export type Outfit = "holly" | "buttoned" | "coat" | "jacket";
 export type Finish = "reserved" | "original";
 export type Blush = "auto" | "clear" | "soft" | "warm";
 type Look = Readonly<{
@@ -11,23 +11,39 @@ type Look = Readonly<{
 
 const KEY = "amadeus.kurisu08.appearance.v1";
 const PREVIOUS = "amadeus.kurisu04.appearance.v1";
-const defaults: Look = { edition: "08", outfit: "buttoned", finish: "reserved", quality: "4k", blush: "auto" };
-function load(): Look {
+const HOLLY_UPGRADE_KEY = "amadeus.kurisu08.hollyDefault.v371";
+const defaults: Look = { edition: "08", outfit: "holly", finish: "reserved", quality: "4k", blush: "auto" };
+export function loadAppearance(): Look {
   try {
     // Read the 04 preference without changing it, so returning to 04 is safe.
-    const item = JSON.parse(localStorage.getItem(KEY) ?? localStorage.getItem(PREVIOUS) ?? "{}");
-    return {
+    const raw = localStorage.getItem(KEY);
+    const item = JSON.parse(raw ?? localStorage.getItem(PREVIOUS) ?? "{}");
+    const look: Look = {
       edition: item.edition === "04" ? "04" : "08",
-      outfit: item.outfit === "jacket" || item.outfit === "coat" ? item.outfit : "buttoned",
+      outfit: item.outfit === "buttoned" || item.outfit === "jacket" || item.outfit === "coat" || item.outfit === "holly"
+        ? item.outfit : "holly",
       finish: item.finish === "original" ? "original" : "reserved",
       quality: item.quality === "8k" ? "8k" : "4k",
       blush: ["clear", "soft", "warm"].includes(item.blush) ? item.blush : "auto",
     };
+    // One-time v3.7.1 holiday switch: put existing Kurisu 08 users into Holly
+    // once while preserving their lighting, blush, and quality choices.
+    if (localStorage.getItem(HOLLY_UPGRADE_KEY) !== "1") {
+      try {
+        localStorage.setItem(HOLLY_UPGRADE_KEY, "1");
+        if (look.edition === "08" && look.outfit !== "holly") {
+          const upgraded: Look = { ...look, outfit: "holly" };
+          if (raw !== null) localStorage.setItem(KEY, JSON.stringify(upgraded));
+          return upgraded;
+        }
+      } catch { /* storage can be read-only */ }
+    }
+    return look;
   } catch { return defaults; }
 }
 
 // What the user chose, and what she wears now. They differ only while 04 stands in.
-let chosen = load();
+let chosen = loadAppearance();
 let standIn = false;
 let current = chosen;
 const listeners = new Set<() => void>();
@@ -62,9 +78,13 @@ export function fallBackTo04(): boolean {
   return true;
 }
 
+export function isWearingHolly(look = current) {
+  return look.edition === "08" && look.outfit === "holly";
+}
+
 export function modelPath(look = current) {
   if (look.edition === "04") return "/live2d/Kurisu04/Kurisu04.model3.json";
-  const rig = { jacket: "Classic", coat: "Open", buttoned: "Buttoned" }[look.outfit];
+  const rig = { holly: "Holly", jacket: "Classic", coat: "Open", buttoned: "Buttoned" }[look.outfit];
   return "/live2d/Kurisu08/Kurisu08-" + rig + ".model3.json";
 }
 

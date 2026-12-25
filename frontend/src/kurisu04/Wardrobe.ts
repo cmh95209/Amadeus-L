@@ -2,7 +2,7 @@ import type { CubismModel } from "@framework/model/cubismmodel";
 import type { CubismRenderer_WebGL } from "@framework/rendering/cubismrenderer_webgl";
 import { appearance, type Finish } from "./appearance";
 import { coatAtlas, density, pieces, size } from "./coatArt";
-import { fitNativeCoat } from "./coatOrder";
+import { fitHollyCoat, fitNativeCoat } from "./coatOrder";
 import { fitSleeve, RestPose } from "./RestPose";
 
 type Point = { x: number; y: number };
@@ -154,8 +154,9 @@ export class Wardrobe {
 
   private readonly releaseOrder?: () => void;
   constructor(private gl: WebGLRenderingContext, private renderer: CubismRenderer_WebGL, private model: CubismModel,
-    native: "04" | "jacket" | "coat" = "04") {
+    native: "04" | "jacket" | "coat" | "holly" = "04") {
     if (native === "coat") this.releaseOrder = fitNativeCoat(model);
+    else if (native === "holly") this.releaseOrder = fitHollyCoat(model);
     const ids = model.getModel().drawables.ids;
     const factors = ids.map(id => attenuation.get(id.replace(/_[LR]$/, "")) ?? 1);
     ids.forEach((name, index) => {
@@ -164,7 +165,7 @@ export class Wardrobe {
       const color = tone(id);
       if (color) this.tones.set(index, color);
     });
-    this.pose = new RestPose(model, native === "coat");
+    this.pose = new RestPose(model, native === "holly" ? "holly" : native === "coat");
     const handSet = new Set(this.pose.handIndices);
     const sleeves = ids.indexOf("Pocket_welt");
     const shaded: CubismModel = Object.create(model);

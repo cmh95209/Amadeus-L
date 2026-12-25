@@ -8,7 +8,7 @@ export function KurisuSettings({ onPreview }: { onPreview: () => void }) {
   const is08 = look.edition === "08";
   const [clip, setClip] = useState<Performance>("Listening");
   const [result, setResult] = useState("");
-  const outfit = !is08 && look.outfit === "buttoned" ? "coat" : look.outfit;
+  const outfit = !is08 && (look.outfit === "buttoned" || look.outfit === "holly") ? "coat" : look.outfit;
 
   function play() {
     const status = preview(clip);
@@ -37,6 +37,7 @@ export function KurisuSettings({ onPreview }: { onPreview: () => void }) {
       <label htmlFor="kurisu-outfit">Outfit</label>
       <select id="kurisu-outfit" value={outfit} onChange={event =>
         changeAppearance({ outfit: event.target.value as Outfit })}>
+        {is08 && <option value="holly">Holly in Merlot (Christmas)</option>}
         {is08 && <option value="buttoned">Buttoned lab coat</option>}
         <option value="coat">{is08 ? "Open lab coat" : "White lab coat"}</option>
         <option value="jacket">Brown jacket</option>

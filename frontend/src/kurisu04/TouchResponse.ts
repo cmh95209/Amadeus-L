@@ -8,7 +8,7 @@ type Pose = Partial<Record<
   "BrowLY" | "BrowRY" | "MouthForm" | "Cheek" | "Hunch" | "Weight" | "Breath" |
   "ShoulderL" | "ShoulderR" | "ReachL" | "ReachR" | "WristL" | "WristR" |
   "CurlL" | "CurlR" | "KneeL" | "KneeR" | "HeelL" | "HeelR" |
-  "HairTip" | "HairSide" | "HairFront" | "HairBack" | "Breeze" | "Tie", number>>;
+  "HairTip" | "HairSide" | "HairFront" | "HairBack" | "Breeze" | "Tie" | "HollySwing", number>>;
 
 type Profile = { rest: Pose; accent: Pose; tap: number; releaseScale?: number };
 function pose(rest: Pose, accent: Pose, tap = 0.35): Profile { return { rest, accent, tap }; }
@@ -101,9 +101,13 @@ const leaning = pose(
   { AngleZ: 13, AngleX: -5, AngleY: -5, BodyAngleX: 3, BodyAngleZ: 4, EyeLOpen: 0.45, EyeROpen: 0.45, MouthForm: 0.45,
     Cheek: 0.2, ShoulderL: -0.2, ShoulderR: -0.2 },
   { EyeLOpen: 0.4, EyeROpen: 0.4 }, 1);
+const pompom = pose(
+  { AngleX: -8, AngleY: 6, AngleZ: -7, EyeBallX: -0.58, EyeBallY: 0.48, BrowLY: 0.28, BrowRY: 0.16,
+    MouthForm: -0.1, HollySwing: 0.95 },
+  { EyeLOpen: 0.72, EyeROpen: 0.52, AngleZ: -5, HollySwing: 1.4 }, 0.42);
 const profiles: Partial<Record<Touch["zone"], Profile>> = {
   head: pat, hair, forehead, cheek, nose, eyes: gaze, face: cup, ear: neck, jaw: cheek, lips: gaze,
-  neck, shoulder, arm, sleeve: arm, hand, fingers: hand, palm, fist, "chest/tie": tie, tie,
+  neck, shoulder, arm, sleeve: arm, hand, fingers: hand, palm, fist, "chest/tie": tie, tie, pompom,
   chest: tie, "upper back": back, back, "back/spine": back, spine: back, waist: side, belly: side,
   side, lap: leg, knee: leg, leg, "whole body": hug, "your shoulder": leaning,
   "lower back": bashful, "lower thigh": bashful, thigh: bashful, "inner thigh": bashful,
@@ -122,8 +126,8 @@ function profile(cue: Touch) {
 }
 
 const lateral = new Set(["AngleX", "AngleZ", "EyeBallX", "BodyAngleX", "BodyAngleZ", "Weight",
-  "HairBack", "HairTip", "HairSide", "HairFront", "Breeze", "Tie"]);
-const secondary = /^(Hair|Breeze|Tie)/;
+  "HairBack", "HairTip", "HairSide", "HairFront", "Breeze", "Tie", "HollySwing"]);
+const secondary = /^(Hair|Breeze|Tie|HollySwing)/;
 const ease = (x: number) => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
 
 type Track = {

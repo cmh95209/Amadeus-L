@@ -260,6 +260,7 @@ for the summary client's low reasoning level.
 | Personality | `backend/data/personality.txt` (default: `personality.default.txt`) | user-editable; `defaults_refresh.py` updates untouched old defaults |
 | API keys, Vertex sign-in, chosen provider | `backend/data/api_key.txt`, `api_keys.json`, `vertex_key.json`, `llm_provider.txt` | **secret, git-ignored** |
 | Built-in model choice | `backend/data/local_llm.json` | written by the installer |
+| Built-in context size choice | `backend/data/builtin_context.txt` | `"auto"` or chosen token size (`builtin_llm.py`) |
 | File recall check (decision model device) | `backend/data/decision_device.txt` | `auto` / `card` / `processor` / `off` (`decision_server.py`) |
 | Display language, voice language | `backend/language.txt`, `backend/voice_language.txt` | read fresh each time |
 | Other switches (web access, sampling, cross-tab, greeting cooldown, ...) | small files in `backend/data/` | read live by the running app; `memory.py` holds most readers |
@@ -346,6 +347,7 @@ memory data in an issue, log paste or test fixture.
 | `chat_interactions.py` | touch/pat/tap events, display keys and spoken scripts for the recordings |
 | `touch_reactions.py` | touch mode preference, recorded and generated reactions, burst validation, trust rules, queueing, recovery and numbered touch logs |
 | `touch_menu.py` | Natural-only menu gesture IDs, trust floors and prompt actions |
+| `outfit_reaction.py` | Live2D outfit descriptions and prompt-only arrival line for spontaneous outfit-change reactions (`POST /conversations/<id>/outfit-reaction`) |
 | `ja_voice.py` | her editable voice rules and the closeness-tier context |
 | `stats.py` | key-value stats (trust and others) in `stats.db` |
 | `feelings.py` | short-term feelings that fade by half-life |
@@ -426,7 +428,7 @@ memory data in an issue, log paste or test fixture.
 | `kurisu04/view.ts`, `kurisu04/appearance.ts` | camera and hit areas of Kurisu 04 and 08, saved view, model, outfit, lighting, blush and texture choices, temporary stand-in |
 | `kurisu04/KurisuSettings.tsx`, `kurisu04/undertone.ts` | their settings and the previews of the new Kurisu 08 animations |
 | `kurisu04/faces.ts`, `kurisu04/TouchResponse.ts` | Kurisu 04 and 08 faces per emotion and activity, touch reactions per zone |
-| `kurisu04/Wardrobe.ts`, `kurisu04/coatArt.ts`, `kurisu04/RestPose.ts`, `kurisu04/coatOrder.ts` | Kurisu 04 lab coat; colours and resting arms of both; sleeve order of the Kurisu 08 coats |
+| `kurisu04/Wardrobe.ts`, `kurisu04/coatArt.ts`, `kurisu04/RestPose.ts`, `kurisu04/coatOrder.ts` | Kurisu 04 lab coat; colours and resting arms of both (normalized for Holly's taller canvas); sleeve order of the Kurisu 08 coats and Holly |
 | `../public/live2d/Kurisu04/` | Kurisu 04 model files, the artist's terms (`LICENSE.md`) and our changes (`CHANGES.md`) |
 | `../public/live2d/Kurisu08/` | Kurisu 08 model files, one rig per outfit, the artist's terms (`SHARING-08.md`) and our changes (`README.md`). Shares motions and faces with `Kurisu04/` |
 | `avatar/contract.ts`, `avatar/ratings.ts`, `avatar/fallbacks.ts`, `avatar/emotionDims.ts` | versioned cue vocabulary, content ratings and fallbacks |

@@ -5,6 +5,7 @@ const sleeves = new Set([
   "Wrist_cuff", "Rib_light", "Cuff_inside", "Cuff_cast", "Sleeve_lower", "Sleeve_bridge",
   "Jacket", "Lower_sheen", "Rolled_edge", "Cuff_light", "Buckle", "Band", "Metal_glint",
   "Inner_coat", "Shirtsleeve", "Shoulder_crease", "Tuck", "Arm_seam",
+  "Velvet_sleeve", "Elbow_pleats", "Fur_cuff",
 ]);
 const backHair = new Set(["Outer_sweep", "Inner_lock", "Ribbon", "Silk", "Nape"]);
 const clamp = (n: number) => Math.max(0, Math.min(1, n));
@@ -82,6 +83,28 @@ function shape(id: string, u: number, v: number, side: number) {
   return [u, v];
 }
 
+// Canonical coordinates use 4160 px/unit with origin Y at 4900 (04 and the first
+// three 08 rigs). Holly uses 7680 px/unit with origin Y at 5175 (+550 px for her hat).
+type ModelFrame = { scale: number; shiftY: number };
+function modelFrame(model: CubismModel): ModelFrame {
+  const info = model.getModel().canvasinfo;
+  return { scale: info.PixelsPerUnit / 4160, shiftY: (info.CanvasOriginY - 4900) / 4160 };
+}
+function toCanonical(xy: Float32Array, frame: ModelFrame) {
+  if (frame.scale === 1 && frame.shiftY === 0) return;
+  for (let k = 0; k < xy.length; k += 2) {
+    xy[k] *= frame.scale;
+    xy[k + 1] = xy[k + 1] * frame.scale + frame.shiftY;
+  }
+}
+function fromCanonical(xy: Float32Array, frame: ModelFrame) {
+  if (frame.scale === 1 && frame.shiftY === 0) return;
+  for (let k = 0; k < xy.length; k += 2) {
+    xy[k] /= frame.scale;
+    xy[k + 1] = (xy[k + 1] - frame.shiftY) / frame.scale;
+  }
+}
+
 // Use the same attachment point as the lab coat. Read the live cuff each
 // frame so body sway and independent wrist animations travel with the hand.
 class Wrist {
@@ -98,19 +121,20 @@ class Wrist {
   private readonly cos = Math.cos(0.82);
   private readonly sin = Math.sin(0.82);
 
-  constructor(private model: CubismModel, private side: number) {
+  constructor(private model: CubismModel, private side: number, private readonly frame: ModelFrame) {
     this.palm = model.getModel().drawables.ids.indexOf(side > 0 ? "Palm_L" : "Palm_R");
     this.neutralAngle = this.angle();
     this.cuff = model.getModel().drawables.ids.indexOf(side > 0 ? "Wrist_cuff_L" : "Wrist_cuff_R");
     const xy = model.getDrawableVertexPositions(this.cuff);
     let nearest = Infinity, vertex = 0;
     for (let k = 0; k < xy.length; k += 2) {
-      const distance = (xy[k] - side * wristX) ** 2 + (xy[k + 1] - wristY) ** 2;
+      const cx = xy[k] * frame.scale, cy = xy[k + 1] * frame.scale + frame.shiftY;
+      const distance = (cx - side * wristX) ** 2 + (cy - wristY) ** 2;
       if (distance < nearest) { nearest = distance; vertex = k; }
     }
     this.vertex = vertex;
-    this.offsetX = wristX - side * xy[vertex];
-    this.offsetY = wristY - xy[vertex + 1];
+    this.offsetX = wristX - side * xy[vertex] * frame.scale;
+    this.offsetY = wristY - (xy[vertex + 1] * frame.scale + frame.shiftY);
   }
 
   private angle() {
@@ -124,8 +148,8 @@ class Wrist {
     this.c = Math.cos(angle);
     this.s = Math.sin(angle);
     const xy = this.model.getDrawableVertexPositions(this.cuff);
-    this.x = this.side * xy[this.vertex] + this.offsetX;
-    this.y = xy[this.vertex + 1] + this.offsetY;
+    this.x = this.side * xy[this.vertex] * this.frame.scale + this.offsetX;
+    this.y = xy[this.vertex + 1] * this.frame.scale + this.frame.shiftY + this.offsetY;
   }
 
   // Calculate corrections once in the neutral hand's local axes. Each
@@ -133,7 +157,8 @@ class Wrist {
   bind(id: string, neutral: Float32Array, xy: Float32Array) {
     const delta = new Float32Array(neutral.length);
     for (let k = 0; k < neutral.length; k += 2) {
-      const dx = this.side * neutral[k] - wristX, dy = neutral[k + 1] - wristY;
+      const dx = this.side * neutral[k] * this.frame.scale - wristX;
+      const dy = neutral[k + 1] * this.frame.scale + this.frame.shiftY - wristY;
       const u = -840 * (this.cos * dx + this.sin * dy);
       const v = 960 * (this.sin * dx - this.cos * dy);
       const [a, b] = shape(id, u, v, this.side);
@@ -167,19 +192,22 @@ function tuckHair(xy: Float32Array) {
 export class RestPose {
   private readonly original: CubismModel["getDrawableVertices"];
   readonly handIndices: number[] = [];
+  private readonly frame: ModelFrame;
   private readonly arms: Wrist[];
   private readonly buffers = new Map<number, Float32Array>();
   private readonly edits: { index: number; xy: Float32Array; apply: () => void }[] = [];
 
-  constructor(private model: CubismModel, nativeCoat = false) {
-    this.arms = [new Wrist(model, -1), new Wrist(model, 1)];
+  constructor(private model: CubismModel, nativeCoat: boolean | "holly" = false) {
+    this.frame = modelFrame(model);
+    this.arms = [new Wrist(model, -1, this.frame), new Wrist(model, 1, this.frame)];
+    const coatFit = nativeCoat === true || nativeCoat === "holly";
     model.getModel().drawables.ids.forEach((name, index) => {
       const id = name.replace(/_[LR]$/, "");
       const side = name.endsWith("_L") ? 1 : -1;
       const arm = this.arms[side > 0 ? 1 : 0];
       // On both 08 coats Inner_coat is a torso panel. Jacket is the
       // upper sleeve and must follow Sleeve_bridge and Sleeve_lower.
-      if (nativeCoat && id === "Inner_coat") return;
+      if (coatFit && id === "Inner_coat") return;
       const sleeve = sleeves.has(id);
       const hand = hands.has(id);
       if (!sleeve && !hand && !backHair.has(id)) return;
@@ -187,7 +215,7 @@ export class RestPose {
       const xy = new Float32Array(model.getDrawableVertexPositions(index).length);
       this.buffers.set(index, xy);
       const keepWaist = ["Jacket", "Lower_sheen", "Inner_coat", "Shirtsleeve"].includes(id);
-      const fit = nativeCoat ? "coat" : keepWaist ? "waist" : "full";
+      const fit = coatFit ? "coat" : keepWaist ? "waist" : "full";
       const apply = sleeve ? () => fitSleeve(xy, side, fit) : hand ? arm.bind(id, model.getDrawableVertexPositions(index), xy) : () => tuckHair(xy);
       this.edits.push({ index, xy, apply });
     });
@@ -206,7 +234,9 @@ export class RestPose {
     for (const arm of this.arms) arm.update();
     for (const edit of this.edits) {
       edit.xy.set(this.model.getDrawableVertexPositions(edit.index));
+      toCanonical(edit.xy, this.frame);
       edit.apply();
+      fromCanonical(edit.xy, this.frame);
     }
   }
 }

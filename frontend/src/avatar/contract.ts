@@ -66,7 +66,7 @@ export const VOCABULARY = {
   touchZone: {
     general: ["head", "hair", "forehead", "face", "cheek", "nose", "ear", "jaw", "lips", "neck", "shoulder", "arm",
       "sleeve", "hand", "fingers", "chest/tie", "belly", "back/spine", "waist", "lap", "leg", "knee", "whole body",
-      "eyes", "chest", "tie", "side", "back", "upper back", "spine", "palm", "fist"],
+      "eyes", "chest", "tie", "side", "back", "upper back", "spine", "palm", "fist", "pompom"],
     romantic: ["your shoulder", "lower back", "lower thigh", "thigh"],
     adult: ["breasts", "inner thigh", "hips", "intimate areas", "bra strap", "heart"],
   },

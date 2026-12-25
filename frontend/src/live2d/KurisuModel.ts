@@ -65,7 +65,7 @@ export class KurisuModel extends CubismUserModel {
     if (!this.getModel()) throw new Error("Cubism could not create the model");
     this.mesh = KurisuMesh.create(this.getModel());
     this.mouthOpenIndex = findRealParameterIndex(this.getModel(), CubismFramework.getIdManager().getId("ParamMouthOpenY"));
-    const is08 = /^Kurisu08-(Classic|Open|Buttoned)\.moc3$/.test(mocFile);
+    const is08 = /^Kurisu08-(Classic|Open|Buttoned|Holly)\.moc3$/.test(mocFile);
     this.nativeRig = is08 || mocFile === "Kurisu04.moc3";
     if (this.nativeRig) {
       const physics = await this.fetchBuffer(directory + this.settings.getPhysicsFileName());
@@ -76,7 +76,15 @@ export class KurisuModel extends CubismUserModel {
     // Seed the pose restored by the first animation frame.
     this.getModel().saveParameters();
 
-    this.createRenderer(this.gl.canvas.width, this.gl.canvas.height);
+    // Cubism packs 36 distinct masks on one buffer, or 32 per buffer with several.
+    // Holly uses 40 masks; overflowing one buffer breaks eye and hair clipping.
+    const masks = new Set(
+      this.getModel().getModel().drawables.masks
+        .filter(mask => mask.length)
+        .map(mask => Array.from(mask).sort((a, b) => a - b).join(","))
+    );
+    const maskBuffers = masks.size <= 36 ? 1 : Math.ceil(masks.size / 32);
+    this.createRenderer(this.gl.canvas.width, this.gl.canvas.height, maskBuffers);
     const renderer = this.getRenderer();
     if (this.nativeRig) renderer.setClippingMaskBufferSize(1024);
     renderer.startUp(this.gl);
@@ -97,7 +105,7 @@ export class KurisuModel extends CubismUserModel {
 
     if (this.nativeRig) {
       this.getModel().update();
-      const native = !is08 ? "04" : mocFile === "Kurisu08-Classic.moc3" ? "jacket" : "coat";
+      const native = !is08 ? "04" : mocFile === "Kurisu08-Classic.moc3" ? "jacket" : mocFile === "Kurisu08-Holly.moc3" ? "holly" : "coat";
       this.wardrobe = new Wardrobe(this.gl, renderer, this.getModel(), native);
     }
     await this.motions.load(this.settings, directory, signal);

@@ -38,10 +38,16 @@ const regions: Record<InteractionName, [number, number, number, number]> = {
   right_hand: [-0.222, -0.045, 0.1, 0.15],
 };
 
-export function spotPosition(mode: Exclude<Mode, "classic">, spot: InteractionName) {
-  const [x, y, w, h] = regions[spot];
+// Holly's hat adds 550 px above the 9800 px canvas, shifting body coordinates down by 275 px.
+const HOLLY_CANVAS_HEIGHT = 10350;
+const HOLLY_Y_SHIFT = 275 / 4160;
+const POMPOM_REGION: readonly [number, number, number, number] = [-0.192, 1.03, 0.162, 0.167];
+
+function projectRegion(mode: Exclude<Mode, "classic">, region: readonly [number, number, number, number], holly: boolean, zIndex?: number) {
+  const [x, rawY, w, h] = region;
+  const y = holly ? rawY - HOLLY_Y_SHIFT : rawY;
   const { zoom, offsetY } = camera[mode];
-  const heightFactor = 100 * zoom * 4160 / 9800;
+  const heightFactor = 100 * zoom * 4160 / (holly ? HOLLY_CANVAS_HEIGHT : 9800);
   const widthFactor = heightFactor * 4 / 3;
   const top = Math.max(0, 50 * (1 - offsetY) - (y + h / 2) * heightFactor);
   const bottom = Math.min(100, 50 * (1 - offsetY) - (y - h / 2) * heightFactor);
@@ -50,7 +56,15 @@ export function spotPosition(mode: Exclude<Mode, "classic">, spot: InteractionNa
   return {
     left: (50 + x * widthFactor) + "%", top: (top + bottom) / 2 + "%",
     width: w * widthFactor + "%", height: bottom - top + "%",
-    // Same layers as Classic: small face and body spots sit above large ones.
-    zIndex: (interactions[spot].position as { zIndex?: number }).zIndex,
+    zIndex,
   };
+}
+
+export function spotPosition(mode: Exclude<Mode, "classic">, spot: InteractionName, holly = false) {
+  // Same layers as Classic: small face and body spots sit above large ones.
+  return projectRegion(mode, regions[spot], holly, (interactions[spot].position as { zIndex?: number }).zIndex);
+}
+
+export function pompomPosition(mode: Exclude<Mode, "classic">) {
+  return projectRegion(mode, POMPOM_REGION, true, 11);
 }

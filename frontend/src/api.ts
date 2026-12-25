@@ -883,6 +883,19 @@ export async function pokeConversation(id: number): Promise<GreetingReply> {
   return fetchGreetingReport(`${API_BASE}/conversations/${id}/poke`, {});
 }
 
+// The user changed her outfit in Settings: she reacts naturally to what she
+// is wearing now. Same report shape as a greeting.
+export async function reactToOutfitChange(
+  id: number,
+  previousOutfit: string | null,
+  outfit: string,
+): Promise<GreetingReply> {
+  return fetchGreetingReport(`${API_BASE}/conversations/${id}/outfit-reaction`, {
+    previous_outfit: previousOutfit,
+    outfit,
+  });
+}
+
 export async function getMemory(conversationId?: number | null, signal?: AbortSignal): Promise<MemoryMessage[]> {
   const response = await fetch(`${API_BASE}/getMemory`, {
     method: "POST",

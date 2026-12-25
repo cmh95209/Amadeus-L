@@ -24,8 +24,10 @@ DATA_DIR = "data"
 
 PATH_TO_MEMORY = os.path.join(DATA_DIR, "memory.db")
 DB_BUSY_TIMEOUT_S = 30.0
-# Greeting-flagged rows that are NOT greetings: her attach reactions.
-_NOT_ATTACH_SQL = "COALESCE(greeting_kind, '') != 'attach'"
+# Greeting-flagged rows that stay visible in history on tab switches: attach
+# and outfit reactions (outfit lines still count in unanswered_greeting_count
+# so she can notice when the user changes her clothes and leaves without a word).
+_NOT_ATTACH_SQL = "COALESCE(greeting_kind, '') NOT IN ('attach', 'outfit')"
 
 class _TrackedConnection:
     """A thin safety net around a sqlite3 connection (2026-10-07 fresh-VM
@@ -3300,7 +3302,7 @@ def _message_item(row) -> Dict[str, str]:
         item["request_id"] = row[15]
     if greeting:
         item["is_greeting"] = True
-        item["greeting_regenerable"] = kind not in (GREETING_KIND_SCRIPTED, GREETING_KIND_ATTACH)
+        item["greeting_regenerable"] = kind not in (GREETING_KIND_SCRIPTED, GREETING_KIND_ATTACH, GREETING_KIND_OUTFIT)
     if touch is not None:
         item["is_touch"] = True
         if role == "user" and len(row) > 17 and row[17]:
@@ -3757,6 +3759,8 @@ GREETING_KIND_POKE = "poke"
 # Her line when she is back after the user restarted her from Settings
 # (2026-11-01). Also asked for by the user: never an ignored greeting.
 GREETING_KIND_RESTART = "restart"
+# Her line when the user changes her outfit in Settings: never regenerated.
+GREETING_KIND_OUTFIT = "outfit"
 
 
 # pre: after_user_id, when given, = latest_user_message_id(conversation_id)

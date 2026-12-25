@@ -12,6 +12,7 @@ import {
 } from "./replyRecovery";
 import type { PendingTurn } from "./replyRecovery";
 import { KurisuSettings } from "./kurisu04/KurisuSettings";
+import { chosenAppearance, isWearingHolly, observeAppearance, standingIn, type Outfit } from "./kurisu04/appearance";
 import { MODE_KEY, readMode, type Mode } from "./kurisu04/view";
 import Live2DCharacter from "./components/Live2DCharacter";
 import { AdultContentDialog } from "./components/AdultContentDialog";
@@ -144,6 +145,7 @@ import {
   setGreetingCooldown as saveGreetingCooldown,
   getConversationGreeting,
   pokeConversation,
+  reactToOutfitChange,
   getWebAccess,
   setWebAccess,
   getCrossTab,
@@ -660,6 +662,9 @@ export default function App() {
   const [greetPhase, setGreetPhase] = useState<GreetPhase>(() =>
     typeof sessionStorage !== "undefined" && sessionStorage.getItem("amadeusGreeted") === "1"
       ? "done" : "idle");
+  const greetPhaseRef = useRef<GreetPhase>(greetPhase);
+  greetPhaseRef.current = greetPhase;
+  const [startupGreetingConvId, setStartupGreetingConvId] = useState<number | null>(null);
   // When the AI server first answered WITHOUT listing the configured model
   // (null = not in that state): "loading..." for a grace period, then
   // "check the model name".
@@ -858,6 +863,22 @@ export default function App() {
           : `Connected to ${connStatus.address}, but "${connStatus.configured_model}" is not in its model list.`
         : `Connected to ${connStatus.address} - enter a model name in the field above.`;
 
+  function currentShownOutfit(): Outfit | null {
+    if (figureMode === "classic" || standingIn()) return null;
+    const look = chosenAppearance();
+    if (look.edition === "04" && (look.outfit === "buttoned" || look.outfit === "holly")) return "coat";
+    return look.outfit;
+  }
+
+  function triggerOutfitReactionIfChanged() {
+    const previous = outfitOnSettingsOpen.current;
+    const next = currentShownOutfit();
+    outfitOnSettingsOpen.current = next;
+    if (previous && next && previous !== next) {
+      void handleOutfitReaction(previous, next);
+    }
+  }
+
   function closeSettings() {
     if (settingsBusy) return;
     if (personalityDirty && !window.confirm("Discard your unsaved personality changes?")) return;
@@ -877,6 +898,7 @@ export default function App() {
     setSettingsError("");
     setSettingsNotice("");
     setSettingsOpen(false);
+    triggerOutfitReactionIfChanged();
   }
 
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -891,6 +913,13 @@ export default function App() {
   // The chosen model could not be shown. Classic stands in until the next load or choice.
   const [figureFailed, setFigureFailed] = useState(false);
   const figureMode = figureFailed ? "classic" : chosenFigure;
+  const wearingHolly = useSyncExternalStore(observeAppearance, isWearingHolly, isWearingHolly);
+  const outfitOnSettingsOpen = useRef<Outfit | null>(null);
+  useEffect(() => {
+    if (settingsOpen) outfitOnSettingsOpen.current = currentShownOutfit();
+    // Capture the baseline outfit only when Settings opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settingsOpen]);
   const characterRef = useRef<Live2DCharacterHandle>(null);
   const thinkingSource = useRef<AvatarSource | null>(null);
   useLayoutEffect(() => {
@@ -919,6 +948,7 @@ export default function App() {
   // flight is remembered and re-asked once that call returns.
   const saveInProgress = useRef<boolean>(false);
   const switchGreetingInFlight = useRef<boolean>(false);
+  const [switchGreetingConvId, setSwitchGreetingConvId] = useState<number | null>(null);
   // Bumped on every message the user sends. A greeting compares it before
   // and after its request: a change means the user spoke while she was
   // writing, so a late line is slotted above their message and stays quiet
@@ -934,6 +964,12 @@ export default function App() {
   const ceremonyPending = isCeremonyPending(ceremonyState, chatGPTGreetingsDisabled);
   const ceremonyPendingRef = useRef<boolean>(false);
   ceremonyPendingRef.current = ceremonyPending;
+  const greetingBusyHere =
+    (switchGreetingConvId !== null && switchGreetingConvId === displayedConvId) ||
+    (!chatGPTGreetingsDisabled &&
+      !ceremonyPending &&
+      (greetPhase === "waking" || greetPhase === "slow") &&
+      (startupGreetingConvId === null || startupGreetingConvId === displayedConvId));
 
   // Pictures you show her (attachments Phase 2): the tray, her desk, her
   // reaction when you attach something, the full-size viewer.
@@ -1318,7 +1354,7 @@ export default function App() {
     const distance = list.scrollHeight - list.clientHeight - list.scrollTop;
     list.scrollTo({ top: list.scrollHeight, behavior: distance > list.clientHeight * 2 ? "auto" : "smooth" });
     setScrolledUp(false);
-  }, [messages, loading, pendingTouches]);
+  }, [messages, loading, greetingBusyHere, pendingTouches]);
 
   // Ctrl+F / Cmd+F opens in-chat search when no modal is covering the chat.
   useEffect(() => {
@@ -1858,6 +1894,8 @@ export default function App() {
       window.clearTimeout(slowGreetTimer.current);
       slowGreetTimer.current = null;
     }
+    greetPhaseRef.current = phase;
+    setStartupGreetingConvId(null);
     setGreetPhase(phase);
   }
 
@@ -1873,6 +1911,8 @@ export default function App() {
     if (!greetingRequests.start(justSaved)) return;
     const spokeBefore = userSpokeSeq.current;
     const greetingScene = displayedConvIdRef.current;
+    setStartupGreetingConvId(greetingScene);
+    greetPhaseRef.current = greetPhaseRef.current === "slow" ? "slow" : "waking";
     setGreetPhase((p) => (p === "slow" ? p : "waking"));
     if (slowGreetTimer.current === null) {
       slowGreetTimer.current = window.setTimeout(() => {
@@ -1982,6 +2022,7 @@ export default function App() {
   async function fireSwitchGreeting(convId: number, previousId: number | null) {
     if (switchGreetingInFlight.current || loading) return;
     switchGreetingInFlight.current = true;
+    setSwitchGreetingConvId(convId);
     const spokeBefore = userSpokeSeq.current;
     try {
       const g = await getConversationGreeting(convId, previousId);
@@ -2006,6 +2047,7 @@ export default function App() {
       // A switch-greeting failure is silent by design - never breaks the switch.
     } finally {
       switchGreetingInFlight.current = false;
+      setSwitchGreetingConvId((current) => (current === convId ? null : current));
     }
   }
 
@@ -3339,6 +3381,7 @@ export default function App() {
         (noModelYet ? " No model chosen yet - pick one in the Model row under Connection." : "")
       );
       // Keep Settings open so drafts in the Personality section are preserved.
+      triggerOutfitReactionIfChanged();
     } catch (error) {
       setSettingsError(
         (keySaved ? "API key saved, but model update failed. " : "") +
@@ -4555,6 +4598,44 @@ export default function App() {
     }
   }
 
+  // Spontaneous reaction when the user changes her outfit in Settings and
+  // clicks Save, Close, or X. Shows her typing dots so the user knows she is
+  // answering, and fails silently when offline or busy.
+  async function handleOutfitReaction(previousOutfit: Outfit, nextOutfit: Outfit) {
+    const convId = displayedConvIdRef.current;
+    const startupBusy = greetPhaseRef.current === "waking" || greetPhaseRef.current === "slow";
+    if (loadingRef.current || ceremonyPendingRef.current || switchGreetingInFlight.current || startupBusy || convId == null) return;
+    const speechReady = characterRef.current?.prepareSpeech().catch(() => false);
+    const touchGate = startPageReply();
+    setStatus("Amadeus is thinking...");
+    try {
+      const g = await reactToOutfitChange(convId, previousOutfit, nextOutfit);
+      setStatus("Online");
+      if (!g.ready || !g.response) return;
+      if (displayedConvIdRef.current !== convId) return; // tab moved on; shows on return
+      const line = g.response;
+      setMessages((current) => placeGreeting(current, {
+        role: "assistant", content: line, id: g.assistantId, is_greeting: true,
+        greeting_regenerable: false, ...thoughtFields(g),
+      }));
+      touchGate.arrive();
+      characterRef.current?.reactTo(line, g.speechUrl);
+      if (g.speechUrl) rememberVoiceLine(g.assistantId);
+      if (g.speechUrl) {
+        await speechReady;
+        void characterRef.current?.playSpeech(g.speechUrl, {
+          replyId: g.assistantId,
+          source: "greeting",
+        }).catch(() => undefined);
+      }
+    } catch {
+      setStatus("Online");
+    } finally {
+      finishPageReply(touchGate);
+      void refreshConversations();
+    }
+  }
+
   if (updates.updating) {
     return (
       <main className="update-wait">
@@ -4645,7 +4726,9 @@ export default function App() {
 
           <TouchViewport
             figureMode={figureMode}
+            holly={wearingHolly}
             onBoot={(side, phase) => pulseAvatar("touch", { group: "touch", zone: "leg", kind: "tap", phase, side })}
+            onPompom={() => pulseAvatar("touch", { group: "touch", zone: "pompom", kind: "tap", phase: "quick" })}
             disabled={touchesDisabled}
             feedback={touchFeedback}
             recorded={touchMode === "pre-recorded"}
@@ -5230,10 +5313,10 @@ export default function App() {
             );
           })}
 
-          {loading && (
-            <ReplyIndicator progress={typedProgress ?? (webStatus ? { step: "", text: webStatus } : null)}
-              cancelling={!!typedProgress?.jobId && cancellingJobs.includes(typedProgress.jobId)}
-              onCancel={typedProgress?.jobId ? () => void requestReplyCancel(typedProgress.jobId!) : undefined} />
+          {(loading || greetingBusyHere) && (
+            <ReplyIndicator progress={loading ? (typedProgress ?? (webStatus ? { step: "", text: webStatus } : null)) : null}
+              cancelling={loading && !!typedProgress?.jobId && cancellingJobs.includes(typedProgress.jobId)}
+              onCancel={loading && typedProgress?.jobId ? () => void requestReplyCancel(typedProgress.jobId!) : undefined} />
           )}
 
           {pendingTouches.map(({ requestId, detail, progress, retryId }, index) => {

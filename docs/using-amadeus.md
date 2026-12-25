@@ -149,8 +149,10 @@ folder next to the project folder and press "Refresh list".
 bigger size needs more memory and makes long chats slower. If it cannot start
 on your PC, she goes back to Automatic.
 
-On your own server, give the model a context size of at least 16,384 tokens.
-Below that there is no room for a chat next to her instructions.
+On your own server, give the model a context size of 24,576 tokens or more.
+16,384 is the minimum: she keeps less of the chat in view. Below that there is
+no room for a chat next to her instructions. If your server does not tell
+Amadeus its size, also type that size as the prompt cap in Settings.
 
 ### macOS
 

@@ -1717,6 +1717,7 @@
  "codes": {
   "error.contextTooLarge": "이 요청이 사용 가능한 컨텍스트 한도를 초과했습니다. 메시지나 첨부 파일을 줄이거나 설정에서 프롬프트 한도를 높이세요.",
   "error.modelContextTooSmall": "모델이 담을 수 있는 양은 {size}토큰뿐인데 이 요청에는 더 많이 필요합니다. 메시지나 첨부 파일을 줄이거나 모델의 컨텍스트 크기를 늘려 주세요. 최소 {least}이 필요합니다.",
+  "error.modelContextFull": "이 요청은 모델의 컨텍스트 크기보다 큽니다. 메시지나 첨부 파일을 줄이거나 모델의 컨텍스트 크기를 늘려 주세요.",
   "error.status": "오류 {status}({label}), {who}: {what}{said}",
   "error.said": " 응답 내용: \"{reason}\".",
   "error.this_model": "이 모델",

@@ -327,7 +327,7 @@ server (Settings → Connection, address `http://127.0.0.1:8080/v1`):
 llama-server -m models/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf --mmproj models/gemma-4-12B-it-qat-mmproj-F16.gguf -c 24576 -ngl 999 --jinja --port 8080
 ```
 
-(For the 6-11 GB file use `-c 16384`.) You start and stop it yourself.
+(For the 6-11 GB file use `-c 16384`, or more if it fits.) You start and stop it yourself.
 
 ### Way 2: let Amadeus run it (like the installers do)
 

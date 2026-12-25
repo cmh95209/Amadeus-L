@@ -3758,17 +3758,31 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
         default = context_window.automatic_cap(limits, local=_is_local(core))
     allowance = context_window.reply_allowance(core, options)
     choose_cap = getattr(_llm_module, "usable_prompt_cap", lambda value, default, *_: value or default)
-    ceiling = context_window.input_ceiling(
-        limits, choose_cap(configured, default, limits, allowance), allowance)
+    cap = choose_cap(configured, default, limits, allowance)
+    ceiling = context_window.input_ceiling(limits, cap, allowance)
     encoding = context_window.encoding_for(core)
+    # The high estimate must not stop a message her server may well hold: the
+    # server decides. A cap the user typed is kept.
+    guessed = not builtin and _is_local(core) and context_window.counts_are_a_guess(limits, encoding)
+    may_stretch = guessed and (configured is None or cap != configured)
+    normal = ceiling, context_window.GUESS_STRETCH_ROOM if may_stretch else 0
+    chat_room = normal[1]
     schema = options.get("tools") or options.get("response_format")
     while True:
         awareness = next((m["_window_awareness"] for m in messages
                           if "_window_awareness" in m), None)
         recorded = {}
-        history = context_window.plan_history(
-            _with_renderers(messages, _recorder(recorded)) if awareness else messages,
-            owner, ceiling, schema=schema, encoding=encoding, builtin=builtin)
+        try:
+            history = context_window.plan_history(
+                _with_renderers(messages, _recorder(recorded)) if awareness else messages,
+                owner, ceiling, schema=schema, encoding=encoding, builtin=builtin,
+                **({"chat_room": chat_room} if chat_room else {}))
+        except context_window.PromptTooLarge as exc:
+            more = context_window.stretched_ceiling(ceiling, exc.needed) if may_stretch else 0
+            if not (more or chat_room):
+                raise
+            ceiling, chat_room = more or ceiling, 0
+            continue
         if awareness:
             history = _plan_with_awareness(history, messages, owner, ceiling, schema, encoding,
                                            builtin, awareness, recorded)
@@ -3778,6 +3792,7 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
         if updated is None:
             break
         messages = updated
+        ceiling, chat_room = normal
     reply_jobs.remaining()
     wire = history.messages
     if not builtin and prompt_reuse.needs_append_only(
@@ -3793,6 +3808,9 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     except Exception as exc:
         if context_window.learns_from_replies(encoding):
             context_window.reset_on_context_error(core, exc)
+        size = context_window.size_in_rejection(exc) if guessed else None
+        if size is not None:
+            raise context_window.PromptTooLarge(size=size) from exc
         raise
     owner.last_model_elapsed_s = time.monotonic() - started
     thoughts.add(call, reply, owner.last_model_elapsed_s)

@@ -503,6 +503,117 @@ def test_the_first_message_is_planned_with_the_servers_size(base, waits):
     assert asked.call_args.kwargs == {"wait": waits}
 
 
+REFUSED = ("Error code: 400 - {'error': {'code': 400, 'message': 'the request exceeds the available context size, "
+           "try increasing it', 'type': 'exceed_context_size_error', 'n_prompt_tokens': 12101, 'n_ctx': 8192}}")
+
+
+def ask_with_guessed_counts(size, cap, instructions, *, env="", error=None, refresh=None):
+    """One real plan on a local server that has no usable token counter."""
+    core = SimpleNamespace(openai_api_base=BASE, model_name="qwen", max_tokens=4096)
+    owner = SimpleNamespace(summary=None, conversation_id=1)
+    messages = [{"role": "system", "content": "x" * (2 * instructions)},
+                *({"role": role, "content": "old " * 400, "_window_exchange": n, "_window_ids": (2 * n + (role == "user"),)}
+                  for n in range(1, 30) for role in ("user", "assistant")),
+                {"role": "user", "content": "こんにちは"}]
+    sent = []
+
+    def send(_client, wire, **_kw):
+        sent.append(wire)
+        if error:
+            raise error
+        return SimpleNamespace(content="うん")
+    limits = window.ModelLimits(size, estimated=size is None)
+    with patch.dict(window.os.environ, {"AMADEUS_LLAMA_N_CTX": env}), patch.object(
+            window, "prompt_owner", return_value=owner), patch.object(
+            llm, "context_limits", return_value=limits), patch.object(
+            chat.store, "load_context_budget", return_value=cap), patch.object(
+            window, "encoding_for", return_value=None), patch.object(
+            window, "learn_from_reports"), patch.object(chat, "_invoke_reply_model", side_effect=send):
+        chat._invoke_prompt(core, messages, refresh=refresh)
+    return sum(window.message_cost(m) for m in sent[0]), sent[0]
+
+
+@pytest.mark.parametrize("size,env", [(None, ""), (16384, "16384")])
+def test_a_guess_does_not_stop_a_message_the_server_may_hold(size, env):
+    cost, wire = ask_with_guessed_counts(size, None, 14000, env=env)
+    assert wire[-1]["content"] == "こんにちは" and len(wire) > 2   # with some recent chat
+    assert cost <= 14100 + window.GUESS_STRETCH_ROOM
+    # What fits the normal allowance is planned as before.
+    assert ask_with_guessed_counts(size, None, 6000, env=env)[0] <= 11673
+
+
+@pytest.mark.parametrize("instructions", [9000, 9600, 10500, 11500, 11700, 13000])
+def test_recent_chat_is_kept_on_both_sides_of_the_allowance(instructions):
+    cost, wire = ask_with_guessed_counts(None, None, instructions)
+    assert len(wire) >= 4 and wire[1]["role"] == "user"
+    assert cost <= max(11673, instructions + 100 + window.GUESS_STRETCH_ROOM)
+    # A typed cap keeps its own limit even without room for chat.
+    if 9700 < instructions < 11600:
+        assert ask_with_guessed_counts(None, 16384, instructions)[0] <= 11673
+
+
+def test_a_prompt_that_shrinks_before_sending_gets_the_normal_allowance_back():
+    small = [{"role": "system", "content": "x" * 2000}, {"role": "user", "content": "hi"}]
+    updates = iter([small, None])
+    ceilings, real = [], window.plan_history
+
+    def plan(messages, owner, ceiling, **kw):
+        ceilings.append(ceiling)
+        return real(messages, owner, ceiling, **kw)
+    with patch.object(window, "plan_history", side_effect=plan):
+        _, wire = ask_with_guessed_counts(None, None, 14000, refresh=lambda: next(updates))
+    assert wire == small and ceilings[0] == ceilings[-1] == 11673 < ceilings[1]
+
+
+@pytest.mark.parametrize("size,cap,instructions", [
+    (None, 16384, 14000),      # a cap the user typed
+    (16384, None, 14000),      # the server named its size
+    (None, None, 70000)])      # nothing could hold this
+def test_a_known_limit_still_stops_it_before_sending(size, cap, instructions):
+    with pytest.raises(window.PromptTooLarge):
+        ask_with_guessed_counts(size, cap, instructions)
+
+
+def test_an_exact_count_is_never_overruled():
+    exact = window._LocalTokenizer("http://127.0.0.1:8080", "qwen")
+    assert not window.counts_are_a_guess(window.ModelLimits(None, estimated=True), exact)
+
+
+def test_the_servers_refusal_names_its_size():
+    with pytest.raises(window.PromptTooLarge) as refused:
+        ask_with_guessed_counts(None, None, 14000, error=RuntimeError(REFUSED))
+    message = api._llm_error_message(refused.value)
+    assert message.key == "error.modelContextTooSmall"
+    assert message.vars == {"size": "8,192", "least": "16,384"}
+    # Also when it names no size, and when nothing had to be stretched.
+    for words in ("the request exceeds the available context size, try increasing it",
+                  "This model's maximum context length is 32768 tokens"):
+        with pytest.raises(window.PromptTooLarge) as refused:
+            ask_with_guessed_counts(None, 32768, 2000, error=RuntimeError(words))
+        with patch.object(api, "_model_size_in_the_way", return_value=0):
+            assert api._llm_error_message(refused.value).key == "error.modelContextFull"
+    # Any other failure keeps its own message.
+    with pytest.raises(RuntimeError, match="busy"):
+        ask_with_guessed_counts(None, None, 14000, error=RuntimeError("busy"))
+
+
+@pytest.mark.parametrize("text,size", [
+    (REFUSED, 8192), ("This model's maximum context length is 16384 tokens. However, you requested 18000", 16384),
+    ("request (12101 tokens) exceeds the available context size (8192 tokens), try increasing it", 8192),
+    ("maximum context length is 16,384 tokens", 16384), ("exceed context window of 8192", 8192),
+    ("the prompt is longer than the model's context length (8192 tokens)", 8192),
+    ("tokens to keep is greater than the context length. Try to load the model with a larger context length", 0),
+    ("the request exceeds the available context size", 0), ("connection refused 8080", None),
+    ("invalid context_length_policy value", None)])
+def test_size_in_a_refusal(text, size):
+    assert window.size_in_rejection(RuntimeError(text)) == size
+
+
+@pytest.mark.parametrize("size,least", [(8192, 16384), (16384, 24576), (24576, 0), (262144, 0)])
+def test_a_minimum_is_only_named_to_small_models(size, least):
+    assert window.suggested_size(size) == least
+
+
 QUOTES = ["The marker <|eot|> assistant follows", "He typed <|eom|> a", "目印は <|eot|> assistant の前です。",
           "标记 <|start|>assistant 出现在开头。", "line <atem:function_calls> is a tag, he said. 続き",
           '{"facts": ["asked what <|start|>assistant means", "likes to=user<|message|> tags"]}']

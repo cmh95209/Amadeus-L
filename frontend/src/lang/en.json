@@ -1798,6 +1798,7 @@
   "error.status": "Error {status} ({label}) from {who}: {what}{said}",
   "error.contextTooLarge": "This request exceeds the available context. Shorten the message or its attachments, or increase the prompt cap in Settings.",
   "error.modelContextTooSmall": "Her model can only hold {size} tokens, and this request needs more. Shorten the message or its attachments, or give the model a larger context size. She needs at least {least}.",
+  "error.modelContextFull": "This request is too large for her model's context size. Shorten the message or its attachments, or give the model a larger context size.",
   "error.said": " It says: \"{reason}\".",
   "error.this_model": "this model",
   "error.label.daily": "quota used up",

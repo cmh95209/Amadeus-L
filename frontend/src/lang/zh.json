@@ -1717,6 +1717,7 @@
  "codes": {
   "error.contextTooLarge": "此请求超出了可用的上下文容量。请缩短消息或精简附件，或在设置中提高提示词上限。",
   "error.modelContextTooSmall": "她的模型最多只能容纳 {size} 个 token，而这次请求需要更多。请缩短消息或附件，或调大模型的上下文大小。她至少需要 {least}。",
+  "error.modelContextFull": "这次请求超出了她的模型的上下文大小。请缩短消息或附件，或调大模型的上下文大小。",
   "error.status": "错误 {status}（{label}），来自 {who}：{what}{said}",
   "error.said": " 它说：“{reason}”。",
   "error.this_model": "这个模型",

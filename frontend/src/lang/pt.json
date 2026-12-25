@@ -1717,6 +1717,7 @@
  "codes": {
   "error.contextTooLarge": "Esta solicitação excede o contexto disponível. Encurte a mensagem ou os anexos, ou aumente o limite do prompt nas configurações.",
   "error.modelContextTooSmall": "O modelo dela só comporta {size} tokens, e este pedido precisa de mais. Encurte a mensagem ou os anexos, ou dê ao modelo um contexto maior. Ela precisa de pelo menos {least}.",
+  "error.modelContextFull": "Este pedido é grande demais para o contexto do modelo dela. Encurte a mensagem ou os anexos, ou dê ao modelo um contexto maior.",
   "error.status": "Erro {status} ({label}) de {who}: {what}{said}",
   "error.said": " Mensagem: \"{reason}\".",
   "error.this_model": "este modelo",

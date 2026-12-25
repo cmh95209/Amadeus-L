@@ -1717,6 +1717,7 @@
  "codes": {
   "error.contextTooLarge": "Diese Anfrage überschreitet das verfügbare Kontextfenster. Kürze die Nachricht oder ihre Anhänge oder erhöhe das Prompt-Limit in den Einstellungen.",
   "error.modelContextTooSmall": "Ihr Modell fasst nur {size} Tokens, und diese Anfrage braucht mehr. Kürze die Nachricht oder ihre Anhänge oder gib dem Modell eine größere Kontextgröße. Sie braucht mindestens {least}.",
+  "error.modelContextFull": "Diese Anfrage ist zu groß für die Kontextgröße ihres Modells. Kürze die Nachricht oder ihre Anhänge oder gib dem Modell eine größere Kontextgröße.",
   "error.status": "Fehler {status} ({label}) von {who}: {what}{said}",
   "error.said": " Meldung: „{reason}“.",
   "error.this_model": "dieses Modell",

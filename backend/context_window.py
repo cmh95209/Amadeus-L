@@ -5,6 +5,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -34,6 +35,9 @@ DEFAULT_TOTAL_CAP_LOCAL = 16384     # a local server that does not report its wi
 AUTOMATIC_CAP_LOCAL_MAX = 65536     # one that does: its window, up to this (long prompts are
                                     # slow to read on small PCs; a typed cap may go higher)
 SMALLEST_USEFUL_CONTEXT = 16384     # her instructions, a little chat and the reply
+COMFORTABLE_CONTEXT = 24576         # also room for her profile, memories and recent chat
+GUESS_STRETCH_ROOM = 2048           # kept for recent chat when a guessed count fills the allowance
+GUESS_STRETCH_MAX = 32000           # the longest such request (a server may cut a longer one silently)
 MIN_MARGIN = 256
 MARGIN_SHARE = 0.05
 VERBATIM_HEADROOM = 0.10
@@ -858,7 +862,49 @@ class HistoryDraft(list):
 
 
 class PromptTooLarge(Exception):
-    """The instructions and current request exceed the input allowance."""
+    """The instructions and current request exceed the input allowance.
+    `needed`: their count in this plan. `size`: what a server that refused
+    the request says it holds, 0 when it does not say, None when none did."""
+
+    def __init__(self, needed=0, size=None):
+        super().__init__()
+        self.needed = needed
+        self.size = size
+
+
+def counts_are_a_guess(limits, encoding):
+    """True for a local server whose own size is not known (hidden, or typed in
+    AMADEUS_LLAMA_N_CTX) and whose text is counted by the high estimate. Then
+    only the server can tell whether a request fits."""
+    return learns_from_replies(encoding) and (
+        limits.total is None or bool(_positive(os.environ.get("AMADEUS_LLAMA_N_CTX"))))
+
+
+def stretched_ceiling(ceiling, needed):
+    """The allowance for a request that only a guess calls too large, else 0."""
+    more = needed + GUESS_STRETCH_ROOM
+    return more if needed and ceiling < more <= GUESS_STRETCH_MAX else 0
+
+
+_TOO_LARGE = re.compile(r"context[ _](?:size|length|window)|prompt is too long", re.I)
+_REFUSES = re.compile(r"exceed|greater|longer|larger|maximum|too (?:long|large)", re.I)
+_SERVER_SIZE = re.compile(r"(?:\bn_ctx\b|context[ _](?:size|length|window))\W{0,4}(?:(?:of|is|only)\s+){0,2}(\d[\d,]*)", re.I)
+
+
+def size_in_rejection(error):
+    """None unless the server turned the request down as too large. Else the
+    context size it names, 0 when it names none."""
+    text = str(error)
+    if not (_TOO_LARGE.search(text) and _REFUSES.search(text)):
+        return None
+    sizes = [int(n.replace(",", "")) for n in _SERVER_SIZE.findall(text)]
+    return next((n for n in reversed(sizes) if n >= MIN_TOTAL_CAP), 0)
+
+
+def suggested_size(size):
+    """The context size to ask for after `size` was too small. 0 when hers is
+    already comfortable: then only this one request is too large."""
+    return next((n for n in (SMALLEST_USEFUL_CONTEXT, COMFORTABLE_CONTEXT) if size < n), 0)
 
 
 def prompt_owner(messages):
@@ -1167,7 +1213,8 @@ def _suffix(targets, budget, exchange_costs):
     return cutoff
 
 
-def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builtin=False, extra=0, base=None):
+def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builtin=False, extra=0, base=None,
+                 chat_room=0):
     """Fit the complete call and return its exact stored-message coverage.
 
     The parts always sent (instructions, the current turn, notes after it) are
@@ -1187,6 +1234,8 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
     lines trimmed. Note turns never drop optional blocks: if the first plan
     needed _without_optional/_shorten_results, or the fixed part leaves no
     room for the note, PromptTooLarge is raised and the note is held."""
+    # `chat_room`: raise PromptTooLarge (before any recall or summary work) when
+    # less than this is left for the chat.
     # Network waits for recall or for the next touch must not consume this pass.
     original_encoding = encoding
     encoding = fresh_encoding(encoding)
@@ -1242,7 +1291,7 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
                     m.pop("_window_has_desk", None)
                 reduced.append(m)
             planned = plan_history(reduced, owner, ceiling, schema=schema, encoding=original_encoding,
-                                   builtin=builtin)
+                                   builtin=builtin, chat_room=chat_room)
             return replace(planned, plan=planned.plan[:3] + (True,))
     if fixed > limit:
         if second:
@@ -1258,11 +1307,13 @@ def plan_history(messages, owner, ceiling, *, schema=None, encoding=None, builti
             reduced = _shorten_results(messages, fixed - ceiling, encoding)
         if reduced != messages:
             planned = plan_history(reduced, owner, ceiling, schema=schema, encoding=original_encoding,
-                                   builtin=builtin)
+                                   builtin=builtin, chat_room=chat_room)
             return replace(planned, plan=planned.plan[:3] + (True,))
-        raise PromptTooLarge()
+        raise PromptTooLarge(needed=fixed)
 
     room = limit - fixed
+    if groups and room < chat_room:
+        raise PromptTooLarge(needed=fixed)
     targets = list(groups)
     # Protect the latest complete exchange before optional reservations.
     recent = 0

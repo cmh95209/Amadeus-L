@@ -371,14 +371,19 @@ def _llm_error_message(exc: Exception) -> str:
     """Translate a model-server failure into a plain-English message: what
     happened, the HTTP code and the provider's own reason (reply_errors)."""
     if isinstance(exc, context_window.PromptTooLarge):
-        size = _model_size_in_the_way()
-        if size:
+        size = exc.size or _model_size_in_the_way()
+        least = context_window.suggested_size(size) if size else 0
+        if least:
             return reply_errors.Coded(
                 f"Her model can only hold {size:,} tokens, and this request needs more. Shorten the "
                 "message or its attachments, or give the model a larger context size. She needs at "
-                f"least {context_window.SMALLEST_USEFUL_CONTEXT:,}.",
-                "error.modelContextTooSmall",
-                {"size": f"{size:,}", "least": f"{context_window.SMALLEST_USEFUL_CONTEXT:,}"})
+                f"least {least:,}.",
+                "error.modelContextTooSmall", {"size": f"{size:,}", "least": f"{least:,}"})
+        if size or exc.size is not None:
+            return reply_errors.Coded(
+                "This request is too large for her model's context size. Shorten the message or its "
+                "attachments, or give the model a larger context size.",
+                "error.modelContextFull")
         return reply_errors.Coded(
             "This request exceeds the available context. Shorten the message or its "
             "attachments, or increase the prompt cap in Settings.",

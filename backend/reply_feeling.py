@@ -1,7 +1,7 @@
-"""Which feeling does one of her lines show? The page plays a matching reaction.
+"""Which feeling does a part of her line show? The page plays a matching reaction.
 
-The decision model answers when it runs on the graphics card (about 0.01 s).
-Otherwise the line is compared with example lines by MEANING, through the
+The decision model answers when it runs on the graphics card (about 0.02 s).
+When it is unsure or cannot answer, the line is compared with example lines by MEANING, through the
 memory sidecar's embedder (meaning.py, never a second copy). Both work in any
 language. This only picks an animation: nothing is stored, no prompt changes
 and the chat model is not called. None = no reaction (plain information, an
@@ -18,7 +18,7 @@ import decision_server
 import meaning
 
 # ============================== TUNABLES =====================================
-LEAD_CHARS = 300        # she reacts to how a line starts; also bounds the embedding time
+LEAD_CHARS = 300        # the page sends a few sentences at a time; also bounds the embedding time
 TIMEOUT = 4.0           # seconds for one line, waiting for a free embedder included
 BUSY_PAUSE = 0.2
 WARM_TIMEOUT = 15.0     # one example
@@ -27,12 +27,18 @@ WARM_GIVE_UP = 120.0    # the next line tries again
 # beats the plain lines by MARGIN and the next feeling by LEAD. Else she stays calm.
 MIN, MARGIN, LEAD = 0.45, 0.02, 0.02
 NEAREST = 2
-JUDGE_MIN = 0.30        # decision model: the least probability of its pick
+# Decision model: a pick this likely stands. Below SURE a clear match of the
+# embedder goes first, and below MIN only that counts. "No feeling" always stands.
+JUDGE_SURE, JUDGE_MIN = 0.50, 0.30
+SECOND_MARGIN, SECOND_LEAD = 0.05, 0.05
 JUDGE_TIMEOUT = 0.5
-# Measured 2026-12-24 on 21 invented lines (EN/JA/ZH) not used for tuning:
-#   decision model  12 right, 2 close, 3 wrong, 4 calm
-#   embedder         7 right, 2 close, 3 wrong, 9 calm
-# Neither reacted to 4 plain lines. A wrong pick is one odd gesture.
+# Measured 2026-12-25 on 51 invented lines with a feeling and 18 plain ones
+# (EN/JA/ZH; the limits were chosen on the same lines):
+#   both together    34 right,  8 other, 9 calm
+#   decision model   29 right,  7 other, 15 calm
+#   embedder alone   30 right,  8 other, 13 calm
+# None reacted to a plain line. A lower JUDGE_MIN adds wrong picks, hardly any
+# right ones. A wrong pick is one odd gesture.
 # =============================================================================
 
 # The page maps these ids to animations: frontend/src/avatar/liveCues.ts.
@@ -41,18 +47,18 @@ JUDGE_OPTIONS = {
     "happy": "happy, delighted, celebrating",
     "affectionate": "loving, wants to be close",
     "touched": "moved and grateful",
-    "bashful": "embarrassed or shy, flustered denial",
-    "mischievous": "teasing, playful secret or prank",
-    "smug": "proud of herself, showing off",
-    "skeptical": "doubtful, suspicious, sarcastic disbelief or confused",
-    "exasperated": "annoyed, scolding, fed up or angry",
+    "bashful": "flustered or embarrassed: stammers, denies that she cares, told off for a compliment",
+    "mischievous": "teasing, joking, keeping a playful secret",
+    "smug": "proud of herself, boasting, I told you so",
+    "skeptical": "doubtful, suspicious, does not believe it",
+    "exasperated": "annoyed, scolding, fed up",
     "surprised": "shocked, astonished",
     "sad": "sad, lonely, hurt or regretful",
     "worried": "worried about someone, caring concern",
     "relieved": "relieved that something turned out fine",
     "curious": "curious, interested, asking to hear more",
     "determined": "determined, encouraging, ready to act",
-    "disagreeing": "refusing or disagreeing",
+    "disagreeing": "says that a claim or plan is wrong, refuses",
     "goodbye": "saying good night or goodbye",
 }
 JUDGE_NONE = "plain facts or instructions, no particular feeling"
@@ -304,27 +310,21 @@ def _fit(vector, group, known) -> float:
 
 
 def _judged(text):
-    """(answered, feeling) from the decision model. Only on the card: on the
-    processor one answer takes seconds that recall needs."""
+    """(feeling or None, probability) from the decision model, or None without an
+    answer. Only on the card: on the processor one takes seconds that recall needs."""
     if not decision_engine.available() or decision_server.device() != "card":
-        return False, None
+        return None
     picked = decision_engine.choose(
         "She says: " + text, JUDGE_OPTIONS, JUDGE_NONE, JUDGE_TIMEOUT,
         instructions="Which feeling does the speaker show in this line?", log_as="Reply feeling")
     if picked is None:
-        return False, None
-    name, probability = picked
-    return True, name if name in FEELINGS and probability >= JUDGE_MIN else None
-
-
-def of(text):
-    """The feeling id of a line, or None."""
-    text = " ".join(text.split())[:LEAD_CHARS] if isinstance(text, str) else ""
-    if not text:
         return None
-    answered, name = _judged(text)
-    if answered:
-        return name
+    name, probability = picked
+    return name if name in FEELINGS else None, probability
+
+
+def _matched(text, margin, lead):
+    """The feeling whose examples are clearly nearest in meaning, or None."""
     with _lock:
         known, made_by = dict(_vectors), _made_by
     if len(known) != len(_examples()):
@@ -339,6 +339,20 @@ def of(text):
         return None
     fits = {name: _fit(vector, group, known) for name, group in FEELINGS.items()}
     best, second = sorted(fits, key=lambda name: fits[name], reverse=True)[:2]
-    clear = (fits[best] >= MIN and fits[best] - fits[second] >= LEAD
-             and fits[best] - _fit(vector, PLAIN, known) >= MARGIN)
+    clear = (fits[best] >= MIN and fits[best] - fits[second] >= lead
+             and fits[best] - _fit(vector, PLAIN, known) >= margin)
     return best if clear else None
+
+
+def of(text):
+    """The feeling id of a line, or None."""
+    text = " ".join(text.split())[:LEAD_CHARS] if isinstance(text, str) else ""
+    if not text:
+        return None
+    judged = _judged(text)
+    if judged is None:
+        return _matched(text, MARGIN, LEAD)
+    name, probability = judged
+    if name is None or probability >= JUDGE_SURE:
+        return name
+    return _matched(text, SECOND_MARGIN, SECOND_LEAD) or (name if probability >= JUDGE_MIN else None)

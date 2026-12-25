@@ -408,6 +408,7 @@ function ReplyIndicator(props: ProgressProps) {
 }
 
 const AVATAR_TUNABLES = { thinkingTtlMs: 120_000 };
+const GREETING_WAVE: Cue = { group: "reaction", id: "greeting" };
 
 export default function App() {
   const [messages, setMessages] = useState<MemoryMessage[]>([]);
@@ -1031,7 +1032,7 @@ export default function App() {
       greeting_regenerable: false,
       ...thoughtFields(reply),
     }]);
-    characterRef.current?.reactTo(reply.japanese || reply.response);
+    characterRef.current?.reactTo(reply.japanese || reply.response, reply.speechUrl);
     if (reply.speechUrl) {
       const url = reply.speechUrl;
       void characterRef.current?.playSpeech(url, {
@@ -1871,7 +1872,7 @@ export default function App() {
     }
     if (!greetingRequests.start(justSaved)) return;
     const spokeBefore = userSpokeSeq.current;
-    const greetingSource = characterRef.current?.director.openSource("greeting", displayedConvIdRef.current);
+    const greetingScene = displayedConvIdRef.current;
     setGreetPhase((p) => (p === "slow" ? p : "waking"));
     if (slowGreetTimer.current === null) {
       slowGreetTimer.current = window.setTimeout(() => {
@@ -1944,8 +1945,8 @@ export default function App() {
       // their message) but not voiced - her reply to them speaks instead.
       if (userSpokeSeq.current !== spokeBefore) return;
       // She animates even when the browser blocks audio on a fresh load.
-      greetingSource?.pulse(0, { group: "reaction", id: "greeting" });
-      characterRef.current?.reactTo(line.message.japanese || line.message.content);
+      characterRef.current?.reactTo(line.message.japanese || line.message.content, g.speechUrl,
+        displayedConvIdRef.current === greetingScene ? GREETING_WAVE : undefined);
       characterRef.current?.refreshMood();
       if (g.speechUrl) {
         void characterRef.current?.playSpeech(g.speechUrl, {
@@ -1958,7 +1959,6 @@ export default function App() {
       // what happened instead (after the one retry).
       failed = true;
     } finally {
-      greetingSource?.close();
       if (greetingRequests.finish()) {
         // Even a silent response may reflect the settings before Save.
         void fireGreeting(true);
@@ -1983,7 +1983,6 @@ export default function App() {
     if (switchGreetingInFlight.current || loading) return;
     switchGreetingInFlight.current = true;
     const spokeBefore = userSpokeSeq.current;
-    const greetingSource = characterRef.current?.director.openSource("greeting", convId);
     try {
       const g = await getConversationGreeting(convId, previousId);
       // Gated, model not up, or the user spoke first (superseded): no line.
@@ -1996,8 +1995,7 @@ export default function App() {
       }));
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (userSpokeSeq.current !== spokeBefore) return; // her reply speaks
-      greetingSource?.pulse(0, { group: "reaction", id: "greeting" });
-      characterRef.current?.reactTo(line);
+      characterRef.current?.reactTo(line, g.speechUrl, GREETING_WAVE);
       if (g.speechUrl) {
         void characterRef.current?.playSpeech(g.speechUrl, {
           replyId: g.assistantId,
@@ -2007,7 +2005,6 @@ export default function App() {
     } catch {
       // A switch-greeting failure is silent by design - never breaks the switch.
     } finally {
-      greetingSource?.close();
       switchGreetingInFlight.current = false;
     }
   }
@@ -3037,7 +3034,7 @@ export default function App() {
       });
       touchGate.arrive(reply.userId);
       clearReplyPose();   // the text may still be on its way: she is done thinking
-      characterRef.current?.reactTo(reply.japanese || reply.response);
+      characterRef.current?.reactTo(reply.japanese || reply.response, reply.speechUrl);
 
       setStatus("Online");
       setWebStatus("");
@@ -3709,23 +3706,27 @@ export default function App() {
         retryId ? current.filter((message) => message.touch_outcome_id !== retryId) : current,
         rows, deletedTouchRows.current,
       ));
-      characterRef.current?.reactTo(reply.japanese || reply.response);
+      // A voiced line waits for its turn below. Until then the line before it keeps its reaction.
+      const react = (speechUrl?: string) => characterRef.current?.reactTo(reply.japanese || reply.response, speechUrl);
+      if (!reply.speechUrl || (mode === "natural" && !stillCurrent())) react();
       void refreshConversations();
       if (mode === "natural" && reply.speechUrl && stillCurrent()) {
         const queue = touchSpeech.current;
         const url = reply.speechUrl;
+        const reactSilently = () => { if (canReact() && id > (queue.id ?? 0)) react(); };
         queue.done = queue.done.then(async () => {
           const expectedRevision = voiceAfter ? await voiceAfter : playbackBefore;
           const character = characterRef.current;
           await speechReady;
-          if (!canReact() || !character || id <= (queue.id ?? 0)) return;
+          if (!canReact() || !character || id <= (queue.id ?? 0)) return;   // a newer moment
           const revision = character.speechRevision();
-          if (revision !== expectedRevision && revision !== queue.revision) return;
+          if (revision !== expectedRevision && revision !== queue.revision) return reactSilently();
           if (voiceAfter || (revision === queue.revision && character.isSpeechBusy())) {
             await waitUntilQuiet(() => canReact() && character.speechRevision() === revision &&
               character.isSpeechBusy());
           }
-          if (!canReact() || character.speechRevision() !== revision || character.isSpeechBusy()) return;
+          if (!canReact() || character.speechRevision() !== revision || character.isSpeechBusy()) return reactSilently();
+          react(url);
           const started = character.playSpeech(url, { replyId: id, source: "touch" });
           queue.id = id;
           queue.revision = character.speechRevision();
@@ -3736,13 +3737,14 @@ export default function App() {
       } else if (mode === "pre-recorded" && reply.speechUrl) {
         await speechReady;
         if (canReact() && characterRef.current?.speechRevision() === playbackBefore) {
+          react(reply.speechUrl);
           void characterRef.current?.playSpeech(reply.speechUrl, {
             replyId: id,
             source: "touch",
           }).catch((error) => {
             if (stillCurrent()) setStatus(error instanceof Error ? error.message : "Interaction audio failed");
           });
-        }
+        } else if (canReact()) react();
       }
     } catch (error) {
       const requiresNatural = error instanceof TouchRetryRequiresNatural;
@@ -4458,7 +4460,7 @@ export default function App() {
       // view so the new version and the version arrows appear correctly.
       setMessages(await getMemory(conv));
       touchGate.arrive();
-      characterRef.current?.reactTo(reply.japanese || reply.response);
+      characterRef.current?.reactTo(reply.japanese || reply.response, reply.speechUrl);
       setStatus("Online");
       if (reply.speechUrl) {
         await speechReady;
@@ -4491,7 +4493,7 @@ export default function App() {
       const g = await regenerateGreeting(messageId, conv);
       setMessages(await getMemory(conv));
       touchGate.arrive();
-      if (g.ready) characterRef.current?.reactTo(g.response);
+      if (g.ready) characterRef.current?.reactTo(g.response, g.speechUrl);
       setStatus("Online");
       if (g.ready && g.speechUrl) {
         await speechReady;
@@ -4535,7 +4537,7 @@ export default function App() {
         greeting_regenerable: true, ...thoughtFields(g),
       }));
       touchGate.arrive();
-      characterRef.current?.reactTo(line);
+      characterRef.current?.reactTo(line, g.speechUrl);
       if (g.speechUrl) rememberVoiceLine(g.assistantId);
       if (g.speechUrl) {
         await speechReady;

@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Amadeus-L · Voice and movement</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: #2c2523; background: #faf8f4; font: 16px/1.45 system-ui,sans-serif }
+  main { display: grid; grid-template-columns: 1.1fr 1fr; max-width: 1080px; padding: 24px; margin: auto; gap: 32px }
+  figure { position: relative; margin: 0; height: min(90svh,780px); overflow: hidden; border-radius: 24px;
+    background: radial-gradient(ellipse at 50% 37%,#fffaf3,#f0dfd2) }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100% }
+  h1 { font-size: 30px; margin: 0 0 8px }
+  label { display: inline-block; margin: 0 12px 10px 0; font-size: 14px }
+  select, button { font: inherit; font-size: 14px; min-height: 40px; background: #fffcf9; border: 1px solid #ddd2c9; border-radius: 10px }
+  button { cursor: pointer; margin: 0 6px 6px 0; padding: 0 12px }
+  ol { padding: 0; list-style: none; font: 13px/1.6 ui-monospace,monospace; max-height: 46svh; overflow: auto }
+  @media(max-width:760px) { main { display: block } figure { height: 50svh; margin-bottom: 12px } }
+</style>
+<main>
+  <figure id="stage"></figure>
+  <section>
+    <h1>Voice and movement</h1>
+    <p>An invented line and a generated sound. Nothing leaves this page.</p>
+    <label>Model <select id="edition"><option>08</option><option>04</option></select></label>
+    <label>Liveliness <select id="liveliness"><option>subtle</option><option>lively</option><option>off</option></select></label>
+    <label>Voice starts after <select id="delay"><option value="1000">1 s</option><option value="6000" selected>6 s</option><option value="10000">10 s</option><option value="15000">15 s</option></select></label>
+    <label>Line lasts <select id="length"><option value="12">12 s</option><option value="40">40 s</option></select></label>
+    <label>Feeling <select id="feeling"><option>happy</option><option>curious</option><option>skeptical</option><option>bashful</option><option>mixed</option><option value="">none (unclear)</option></select></label>
+    <p>
+      <button id="speak">She says a line</button><button id="fail">Her voice fails</button>
+      <button id="silent">Muted</button><button id="next">You send a message</button><button id="type">You type</button>
+    </p>
+    <ol id="log"></ol>
+  </section>
+</main>
+<script src="/live2dcubismcore.min.js"></script>
+<script type="module">
+  // First of all: no request may reach a running Amadeus.
+  const pageFetch = window.fetch.bind(window);
+  const RATE = 32000;
+  let asked = 0;
+  const value = (id) => document.getElementById(id).value;
+  const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  navigator.sendBeacon = () => true;
+  window.fetch = async (input, init) => {
+    const url = new URL(typeof input === "string" ? input : input.url ?? input, location.href);
+    if (url.pathname.endsWith("/avatar/feeling")) {
+      await pause(200);
+      const mixed = ["happy", "bashful", null, "smug", "surprised", "amused", "sad", "mischievous"];
+      const feeling = value("feeling") === "mixed" ? mixed[asked++ % mixed.length] : value("feeling") || null;
+      return Response.json({ status: "ok", feeling });
+    }
+    if (url.pathname.startsWith("/speech/")) {
+      await pause(Number(value("delay")));
+      if (url.pathname.includes("fail")) return new Response("", { status: 502 });
+      return new Response(line(), { headers: { "X-Amadeus-Voice-Chars": String(Number(value("length")) * 6) } });
+    }
+    if (url.origin !== location.origin) return new Response(null, { status: 204 });
+    return pageFetch(input, init);
+  };
+  // Syllables of a hummed voice, 16-bit WAV.
+  function line() {
+    const frames = RATE * Number(value("length")), bytes = new ArrayBuffer(44 + frames * 2), view = new DataView(bytes);
+    const put = (at, text) => [...text].forEach((c, i) => view.setUint8(at + i, c.charCodeAt(0)));
+    put(0, "RIFF"); view.setUint32(4, 36 + frames * 2, true); put(8, "WAVEfmt "); view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true); view.setUint16(22, 1, true); view.setUint32(24, RATE, true);
+    view.setUint32(28, RATE * 2, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+    put(36, "data"); view.setUint32(40, frames * 2, true);
+    for (let i = 0; i < frames; i++) {
+      const t = i / RATE, loud = Math.max(0, Math.sin(t * 14)) * (0.6 + 0.4 * Math.sin(t * 1.7));
+      view.setInt16(44 + i * 2, 5000 * loud * (Math.sin(t * 1400) + 0.4 * Math.sin(t * 2800)), true);
+    }
+    return bytes;
+  }
+
+  const { createElement, createRef } = await import("react");
+  const { createRoot } = await import("react-dom/client");
+  const { default: Character } = await import("/src/components/Live2DCharacter.tsx");
+  const { changeAppearance } = await import("/src/kurisu04/appearance.ts");
+  changeAppearance({ edition: value("edition") });
+  const her = createRef(), root = createRoot(document.getElementById("stage"));
+  let replying = false, muted = false;
+  const render = () => root.render(createElement(Character, {
+    ref: her, figureMode: "full", replying, voiceMuted: muted, voicePlayback: "instant", onFigureError: () => note("model failed"),
+  }));
+
+  const events = window.voiceSync = { log: [], moved: [], ready: false };
+  let start = performance.now(), count = 0, wrapped, clip = "", speaking = false, face = "", last;
+  const clock = () => (performance.now() - start) / 1000;
+  function note(text) {
+    events.log.push([Number(clock().toFixed(2)), text]);
+    const row = document.createElement("li");
+    row.textContent = clock().toFixed(1).padStart(5) + " s  " + text;
+    document.getElementById("log").prepend(row);
+  }
+  // Watches the real model: which clip runs, her face, her voice, how much she turns.
+  function watch() {
+    requestAnimationFrame(watch);
+    const director = her.current?.director, controller = director?.backend.renderer.controller;
+    if (!controller?.model?.ready) return;
+    if (wrapped !== controller) {
+      wrapped = controller;
+      const play = controller.playMotion.bind(controller);
+      controller.playMotion = (...args) => {
+        const result = play(...args);
+        if (result === "started" && args[0] !== "Idle") {
+          clip = args[0];
+          note((controller.motionPriority > 1 ? "reaction " : "gesture ") + args[0] + ":" + (args[1] ?? 0));
+        }
+        return result;
+      };
+      events.ready = true;
+      note("ready");
+    }
+    if (clip && controller.motionPriority === 0) clip = "";
+    const channels = director.frameState.channels;
+    if (!!channels.speech !== speaking) note((speaking = !!channels.speech) ? "VOICE STARTS" : "VOICE ENDS");
+    const feeling = channels.emotion?.id ?? "";
+    if (feeling !== face) note((face = feeling) ? "face " + feeling : "face ends");
+    const model = controller.model.getModel(), ids = director.backend.renderer.indices;
+    const pose = ["ParamAngleX", "ParamAngleY", "ParamAngleZ"].map((id) => model.getParameterValueByIndex(ids.get(id)));
+    if (last) events.moved.push([clock(), pose.reduce((sum, v, i) => sum + Math.abs(v - last[i]), 0), controller.motionPriority]);
+    last = pose;
+  }
+  watch();
+
+  async function say(url) {
+    await her.current.prepareSpeech();
+    start = performance.now(); events.log.length = events.moved.length = 0; document.getElementById("log").replaceChildren();
+    replying = false; render();
+    note("line arrives");
+    asked = 0;
+    // About as many sentences as fit in the sound.
+    const text = "This is an invented line with some words in it. ".repeat(Math.round(Number(value("length")) / 2.5));
+    her.current.reactTo(++count + ". " + text, url);
+    const result = await her.current.playSpeech(url, { source: "reply", replyId: count }).catch(() => "failed");
+    if (result !== "started") note("voice: " + result);
+  }
+  const click = (id, act) => { document.getElementById(id).onclick = act; };
+  click("speak", () => { muted = false; render(); return say("/speech/line" + count); });
+  click("fail", () => { muted = false; render(); return say("/speech/fail" + count); });
+  click("silent", () => { muted = true; render(); setTimeout(() => say("/speech/muted" + count), 50); });
+  click("next", () => { note("you send"); her.current.stopSpeech("new_message"); replying = true; render(); });
+  click("type", () => { note("you type"); her.current.noticeTyping(); });
+  document.getElementById("edition").onchange = () => changeAppearance({ edition: value("edition") });
+  const liveliness = () => her.current?.director.setPreferences({ liveliness: value("liveliness"), adult: false });
+  document.getElementById("liveliness").onchange = liveliness;
+  render();
+  setTimeout(liveliness, 100);
+</script>
+</html>

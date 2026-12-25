@@ -73,11 +73,12 @@ export function rigKey() {
   return current.edition === "04" ? "04" : modelPath() + ":" + current.quality;
 }
 
-export function blushAmount(mode: Blush, animated: number, reserved: boolean) {
+/** `cheek` = how much she blushes right now, 0..1. Reserved is pale until she does. */
+export function blushAmount(mode: Blush, animated: number, reserved: boolean, cheek = 0) {
   switch (mode) {
     case "clear": return 0;
     case "soft": return 0.36;
     case "warm": return 0.72;
-    case "auto": return reserved ? animated * 0.38 : animated;
+    case "auto": return reserved ? animated * (0.38 + 0.62 * cheek) : animated;
   }
 }

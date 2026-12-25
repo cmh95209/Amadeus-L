@@ -45,6 +45,7 @@ try {
     "kurisu04Faces.test.ts",
     "kurisu08.test.ts",
     "liveCues.test.ts",
+    "talkGestures.test.ts",
     "touchStream.test.ts",
     "touchRecovery.test.ts",
     "avatarDirector.test.ts",

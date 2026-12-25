@@ -3,15 +3,16 @@ import { readFile } from "node:fs/promises";
 import type { AvatarBackend, PulseResult, ResolvedCue, ResolvedState } from "../src/avatar/backend";
 import type { Cue } from "../src/avatar/contract";
 import { AvatarDirector } from "../src/avatar/director";
-import { FEELING_CUES, LiveCues, QUIET_CUES } from "../src/avatar/liveCues";
-import { appearance, changeAppearance, chosenAppearance, fallBackTo04, modelPath, rigKey, standingIn } from "../src/kurisu04/appearance";
+import { FEELING_CUES, LiveCues, PLAIN_CUES, QUIET_CUES } from "../src/avatar/liveCues";
+import { splitLine } from "../src/avatar/lineParts";
+import { appearance, blushAmount, changeAppearance, chosenAppearance, fallBackTo04, modelPath, rigKey, standingIn } from "../src/kurisu04/appearance";
 import { clipsFor, type Edition } from "../src/kurisu04/clips";
 
 const read = async (path: string) => readFile(new URL("../" + path, import.meta.url), "utf8");
 
 // Every clip of both models has a moment of its own. No clip is preview-only.
 const everyday: Cue[] = [
-  ...Object.values(FEELING_CUES).map((cues) => cues[0]), ...QUIET_CUES,
+  ...Object.values(FEELING_CUES).map((cues) => cues[0]), ...QUIET_CUES, ...PLAIN_CUES,
   { group: "reaction", id: "greeting" }, { group: "reaction", id: "poke" },
   { group: "activity", id: "listening" }, { group: "activity", id: "looking at your picture" },
   { group: "activity", id: "interrupted" }, { group: "activity", id: "greeting" },
@@ -38,6 +39,21 @@ const python = await read("../backend/reply_feeling.py");
 const ids = [...python.split("FEELINGS = {")[1].split("\nPLAIN = [")[0].matchAll(/^ {4}"([a-z]+)": \[/gm)].map((match) => match[1]);
 assert.deepEqual(ids.sort(), Object.keys(FEELING_CUES).sort());
 
+// A line is cut between sentences, in any language, and nothing gets lost.
+for (const sentence of ["\u4eca\u65e5\u306f\u672c\u5f53\u306b\u697d\u3057\u304b\u3063\u305f\u308f\u3002", "\u6211\u89c9\u5f97\u8fd9\u4e2a\u4e3b\u610f\u771f\u7684\u5f88\u4e0d\u9519\u3002", "That took a while, but it works now. ", "\u092f\u0939 \u092c\u0939\u0941\u0924 \u0905\u091a\u094d\u091b\u093e \u0939\u0948\u0964 "]) {
+  assert.deepEqual(splitLine(sentence, "subtle"), [{ text: sentence.trim(), at: 0 }]);
+  const long = sentence.repeat(20), calm = splitLine(long, "subtle"), lively = splitLine(long, "lively");
+  assert.ok(calm.length >= 3 && lively.length > calm.length, `${calm.length} ${lively.length}`);
+  assert.equal(calm.map((part) => part.text).join("").replace(/\s/g, ""), long.replace(/\s/g, ""));
+  assert.ok(calm.every((part, i) => part.text.endsWith(sentence.trim()) && (i ? part.at > calm[i - 1].at : part.at === 0) && part.at < 1));
+  assert.ok(splitLine(sentence.repeat(2000), "lively").length <= 25);
+}
+assert.equal(splitLine("...", "subtle").length, 1);
+
+// Reserved is pale, but not when she blushes. The choice in Settings still wins.
+assert.ok(blushAmount("auto", 1, true) < 0.4 && blushAmount("auto", 1, true, 0.8) > 0.8);
+assert.equal(blushAmount("clear", 1, true, 1), 0);
+
 // Triggers, with a clock and a model that only take notes.
 let clock = 0, result: PulseResult = "started", speaking = false, replying = false, enabled = true;
 let played: string[] = [];
@@ -53,9 +69,10 @@ let shown: ResolvedState["channels"] = {};
 const take = () => { const list = played; played = []; return list; };
 const director = new AvatarDirector(backend, () => clock);
 let answer: (id: string | null) => void = () => {};
-let asked: string[] = [];
+let asked: string[] = [], said: number | null = 0;
 const cues = new LiveCues(director, {
   enabled: () => enabled, speaking: () => speaking, replying: () => replying, now: () => clock,
+  progress: () => said,
   feeling: (text) => { asked.push(text); return new Promise((resolve) => { answer = resolve; }); },
 });
 try {
@@ -111,10 +128,96 @@ try {
   assert.deepEqual(take(), []);
   director.openSource("chat", director.scene).pulse(0, { group: "gesture", id: "nod" }); take();
 
-  // Unknown or missing feelings, and empty lines, do nothing.
+  // Every line moves her, also without a clear feeling. Her face stays calm. Empty lines do nothing.
   for (const id of [null, "constructor", "unknown"]) { done = cues.reply("line " + id); answer(id); await done; }
+  director.frame(0.016);
+  assert.deepEqual([take(), shown.emotion], [["nod", "perking up", "tilt"], undefined]);
   asked = []; await cues.reply(""); await cues.reply(undefined);
   assert.deepEqual([take(), asked], [[], []]);
+
+  // A spoken line: movement and face start with ITS sound, once.
+  done = cues.reply("spoken 1", "/speech/1"); answer("happy"); await done; director.frame(0.016);
+  assert.deepEqual([take(), shown.emotion], [[], undefined], "nothing before the sound");
+  cues.soundStarted("/speech/aside"); assert.deepEqual(take(), [], "the line before it does not count");
+  clock += 9_900; cues.soundStarted("/speech/1"); director.frame(0.016);
+  assert.deepEqual([take(), shown.emotion?.id], [["happy"], "happy"]);
+  cues.soundStarted("/speech/1"); cues.staysSilent("/speech/1"); assert.deepEqual(take(), []);
+  // The sound may come before the feeling is known.
+  done = cues.reply("spoken 2", "/speech/2"); cues.soundStarted("/speech/2"); assert.deepEqual(take(), []);
+  answer("sad"); await done; assert.deepEqual(take(), ["sad"]);
+  // No sound after all: she reacts at once.
+  done = cues.reply("spoken 3", "/speech/3"); answer("curious"); await done;
+  cues.staysSilent("/speech/3"); assert.deepEqual(take(), ["curious"]);
+  // A new message, a cut-off line, another chat and a newer line cancel what waits.
+  for (const [n, cancel] of [() => cues.newTurn(), () => cues.dropLine(), () => cues.setScene()].entries()) {
+    done = cues.reply("cancelled " + n, "/speech/c" + n); answer("happy"); await done;
+    cancel(); cues.soundStarted("/speech/c" + n); assert.deepEqual(take(), []);
+  }
+  done = cues.reply("older", "/speech/old"); answer("happy"); await done;
+  done = cues.reply("newer", "/speech/new"); answer("sad"); await done;
+  cues.soundStarted("/speech/old"); assert.deepEqual(take(), []);
+  cues.soundStarted("/speech/new"); assert.deepEqual(take(), ["sad"]);
+  // Her greeting wave waits too, and comes first. It is movement enough without a clear feeling.
+  const wave: Cue = { group: "reaction", id: "greeting" };
+  done = cues.reply("hello 1", "/speech/h1", wave); answer("happy"); await done; assert.deepEqual(take(), []);
+  cues.soundStarted("/speech/h1"); assert.deepEqual(take(), ["greeting", "happy"]);
+  done = cues.reply("hello 2", "/speech/h2", wave); cues.soundStarted("/speech/h2");
+  answer(null); await done; assert.deepEqual(take(), ["greeting"]);
+  // A very late voice: she reacts without it, but not while she still says the line before.
+  const realTimeout = globalThis.setTimeout, timers: (() => void)[] = [];
+  globalThis.setTimeout = ((run: () => void) => { timers.push(run); return 0; }) as unknown as typeof setTimeout;
+  try {
+    done = cues.reply("late", "/speech/late"); const late = timers[0]; answer("happy"); await done;
+    speaking = true; late(); assert.deepEqual(take(), []);
+    speaking = false; timers.at(-1)!(); assert.deepEqual(take(), ["happy"]);
+    cues.soundStarted("/speech/late"); assert.deepEqual(take(), []);
+  } finally { globalThis.setTimeout = realTimeout; }
+  cues.newTurn();
+
+  // A long line: a new reaction and face every few sentences, at the pace of her voice.
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 300)), flush = () => new Promise((resolve) => setImmediate(resolve));
+  const long = "That took a while, but it works now. ".repeat(20), parts = splitLine(long, director.liveliness as "subtle");
+  assert.ok(parts.length >= 5);
+  const to = async (part: number) => { clock += 6_000; said = parts[part].at + 0.001; await tick(); director.frame(0.016); };
+  said = 0; asked = [];
+  done = cues.reply(long, "/speech/long");
+  for (const id of ["happy", "bashful", null, "smug"]) { answer(id); await flush(); }
+  assert.deepEqual(take(), [], "nothing before the sound");
+  cues.soundStarted("/speech/long"); assert.deepEqual(take(), ["happy"]);
+  await tick(); assert.deepEqual(take(), []);
+  await to(1); assert.deepEqual([take(), shown.emotion?.id], [["bashful"], "bashful"]);
+  // The face lasts as long as that part, however slowly she says it.
+  for (let i = 0; i < 4; i++) { clock += 5_000; await tick(); director.frame(0.016); }
+  assert.deepEqual([take(), shown.emotion?.id], [[], "bashful"]);
+  // A plain part has no reaction of its own, and the face fades soon.
+  await to(2); assert.deepEqual([take(), shown.emotion?.id], [[], "bashful"]);
+  clock += 2_001; director.frame(0.016); assert.equal(shown.emotion, undefined);
+  await to(3); assert.deepEqual(take(), ["smug"]);
+  // A feeling that comes late still counts for the part she is saying.
+  await to(4); assert.deepEqual(take(), []);
+  answer("sad"); await flush(); assert.deepEqual(take(), ["sad"]);
+  // Her voice ends: nothing follows, and no more questions.
+  said = null; await tick(); const questions = asked.length; answer("happy"); await done;
+  assert.deepEqual([take(), asked.length], [[], questions]);
+  // Cut off in the middle, and muted: only what she had reached.
+  for (const [n, stop] of [() => cues.dropLine(), () => cues.newTurn(), () => cues.staysSilent("/speech/stop2")].entries()) {
+    said = 0; done = cues.reply(n + long, "/speech/stop" + n); answer("happy"); await flush(); answer("sad"); await flush();
+    if (n < 2) cues.soundStarted("/speech/stop" + n);
+    stop(); await to(2); answer("smug"); await done;
+    assert.deepEqual(take(), ["happy"]);
+  }
+  // Held until you tap: she reacts once now, and the rest follows her voice after the tap.
+  said = 0; done = cues.reply("tap " + long, "/speech/tap"); answer("happy"); await flush();
+  cues.waitsForTap("/speech/other"); assert.deepEqual(take(), []);
+  cues.waitsForTap("/speech/tap"); cues.waitsForTap("/speech/tap"); assert.deepEqual(take(), ["happy"]);
+  answer("smug"); await flush(); clock += 60_000; director.frame(0.016);
+  assert.deepEqual([take(), shown.emotion], [[], undefined], "nothing more before the tap");
+  cues.soundStarted("/speech/tap"); await tick(); director.frame(0.016);
+  assert.deepEqual([take(), shown.emotion?.id], [[], "happy"], "the face returns, the movement does not");
+  clock += 6_000; said = (parts[1].at + parts[2].at) / 2; await tick(); director.frame(0.016);
+  assert.deepEqual([take(), shown.emotion?.id], [["smug"], "smug"]);
+  cues.newTurn(); answer("sad"); await done; assert.deepEqual(take(), []);
+  said = 0; cues.newTurn();
 
   // Typing: the face stays while you type, the movement comes once in a while.
   cues.typing(); clock += 1_000; cues.typing();
@@ -151,6 +254,8 @@ try {
   enabled = false; await everything(); enabled = true;
   director.setPreferences({ liveliness: "off", adult: false }); await everything();
   assert.deepEqual([take(), asked], [[], []]);
+  // The greeting wave plays at once there, as before.
+  await cues.reply("hello", "/speech/off", wave); assert.deepEqual(take(), ["greeting"]);
 } finally {
   cues.close();
 }
@@ -174,4 +279,4 @@ changeAppearance({ outfit: "buttoned" });
 assert.deepEqual([appearance().edition, standingIn()], ["08", false]);
 changeAppearance({ finish: "reserved" });
 if (browserStorage) Object.defineProperty(globalThis, "localStorage", browserStorage);
-console.log("PASS: every clip has a trigger, reply feelings, typing, quiet moments, return, Off/Classic, temporary fallback");
+console.log("PASS: every clip has a trigger, reply feelings, movement with the voice, typing, quiet moments, return, Off/Classic, temporary fallback");

@@ -115,10 +115,12 @@ try {
   let speaking = false;
   let amplitude = 0;
   const preparing: (number | null)[] = [];
+  const heard: string[] = [];
   const player = new SpeechPlayer({
     onSpeakingChange: value => { speaking = value; },
     onAmplitude: value => { amplitude = value; },
     onPreparing: value => { preparing.push(value); },
+    onSoundStart: url => { heard.push(url); },
   });
 
   // -- Right away: the first sound plays at once; a dry spell shuts her mouth
@@ -131,7 +133,14 @@ try {
   await started;
   assert.equal(speaking, true);
   assert.equal(player.isBusy(), true);
-  frame?.();
+  assert.deepEqual(heard, [], "scheduled is not heard yet");
+  assert.equal(player.progress("http://speech/a"), null);
+  FakeContext.instance.pass(0.05); frame?.();
+  player.reportPageHide();   // looks at the clock now instead of at the next poll
+  const early = player.progress("http://speech/a")!;
+  assert.ok(early >= 0 && early < 0.5, String(early));
+  assert.equal(player.progress("http://speech/other"), null);
+  assert.deepEqual(heard, ["http://speech/a"]);
   assert.ok(amplitude >= 0 && amplitude <= 1);
   FakeContext.instance.pass(1);              // ran dry, more still coming
   assert.equal(speaking, false);
@@ -146,6 +155,7 @@ try {
   assert.equal(speaking, false);
   assert.equal(player.isBusy(), false);
   assert.deepEqual(preparing, [], "Right away never shows the bar");
+  assert.deepEqual(heard, ["http://speech/a"], "a dry spell is not a new line");
 
   // -- When fully ready: nothing plays until the whole line is there --------
   player.setPlayback("whole");
@@ -166,8 +176,10 @@ try {
   await started;
   assert.equal(speaking, true);
   assert.equal(preparing[preparing.length - 1], null, "the bar goes away when she speaks");
+  FakeContext.instance.currentTime += 0.1;
   player.stop();
   assert.equal(speaking, false);
+  assert.deepEqual(heard, ["http://speech/a"], "a stopped line does not count as starting");
 
   // -- Smooth on a slow PC (half real time): waits, then never runs dry -----
   player.setPlayback("smooth");
@@ -190,6 +202,12 @@ try {
   player.stop();
   assert.equal(player.isBusy(), false);
   assert.equal(preparing[preparing.length - 1] ?? null, null, "stopping clears the bar");
+
+  // -- a stream without any sound never started ------------------------------
+  started = player.play("http://speech/empty");
+  await tick(); await tick();
+  feed.enqueue(wavHeader()); feed.close();
+  assert.equal(await started, "stopped");
 
   // -- a line that cannot be fetched -----------------------------------------
   fetchStatus = 502;

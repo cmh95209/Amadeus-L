@@ -44,6 +44,8 @@ export type PlayResult = "started" | "blocked" | "stopped";
 export type SpeechPlayerCallbacks = {
   onSpeakingChange: (speaking: boolean) => void;
   onAmplitude: (value: number) => void;
+  /** The first sound of a line can be heard. Once per play(), never for a pause mid-line. */
+  onSoundStart?: (url: string) => void;
   onError?: (message: string) => void;
   /** 0..1 while her voice is being prepared before it can play; null when not waiting. */
   onPreparing?: (progress: number | null) => void;
@@ -724,6 +726,15 @@ export class SpeechPlayer {
     return Math.max(0, total);
   }
 
+  /** How much of this line she has said, 0..1. Null before its first sound and when it is over. */
+  progress(url: string): number | null {
+    const line = this.line;
+    if (!line || line.url !== url || !line.soundStarted) return null;
+    const ready = this.audioSeconds(line);
+    const total = line.ended ? ready : Math.max(ready, this.estimateTotal(line) ?? 0);
+    return total > 0 ? Math.min(1, this.playedSeconds(line) / total) : 0;
+  }
+
   private checkSoundStarted(line: Line): void {
     if (line.soundStarted || line.firstScheduledAt === null || !this.context) return;
     if (this.context.currentTime >= line.firstScheduledAt) {
@@ -738,6 +749,8 @@ export class SpeechPlayer {
         },
         { bucketKey: line.generation },
       );
+      // stop() also comes by here, for a line that is already over.
+      if (this.line === line) this.callbacks.onSoundStart?.(line.url);
     }
   }
 
@@ -1136,7 +1149,7 @@ export class SpeechPlayer {
     this.nextTime = 0;
     this.finishSpeaking();
     // A line with no sound at all still settles its caller.
-    line.resolveStart("started");
+    line.resolveStart(line.started ? "started" : "stopped");
   }
 
   private startSpeaking(): void {

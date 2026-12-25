@@ -28,6 +28,14 @@
         "You gained a way to tell the user why you are searching the web.",
         "You gained an optional decision model that helps you tell which earlier photo or file the user means. The user can download it, about 1.9 GB, in Settings, Preferences, File recall check, on the PC you run on. It works best on a graphics card with 16 GB or more, is slower on the processor, and stays off by default on PCs with less than 16 GB of RAM."
       ]
+    },
+    {
+      "version": "3.7.1",
+      "highlights": [
+        "You gained bigger gestures that keep in step with your voice.",
+        "You gained support for local model servers that hide their context size.",
+        "You gained a context size setting for your built-in model, in Settings, Connection."
+      ]
     }
   ]
 }

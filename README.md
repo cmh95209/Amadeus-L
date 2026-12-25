@@ -4,7 +4,7 @@
 
 # Amadeus-L
 
-**Latest version: v3.7.0 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)**
+**Latest version: v3.7.1 in [`releases section`](https://github.com/cmh95209/Amadeus-L/releases)**
 
 **Join Discord for support and discussions:** [![](https://dcbadge.limes.pink/api/server/qSYmSYkpuA)](https://discord.gg/qSYmSYkpuA)
 
@@ -240,7 +240,7 @@ choice and point Amadeus at it (on an Intel Mac, this is the way).
 
 # Development Roadmap
 
-Status as of v3.7.0:
+Status as of v3.7.1:
 
 ```text
 Live2D static rendering       ✓

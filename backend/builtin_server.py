@@ -46,6 +46,8 @@ _lock = threading.RLock()
 _state = {"state": "unloaded", "file": "", "error": "", "since": 0.0,
           "pictures": False, "pictures_where": "", "pictures_note": "",
           "pictures_file": "",
+          # the size she runs with, and why it is not the one picked in Settings
+          "context_window": 0, "context_note": "", "context_asked": 0,
           # her model has thinking levels but can't switch thinking off
           "always_reasons": False}
 _template: dict = {}   # what the loaded model's chat template understands
@@ -132,6 +134,8 @@ def vision_on_card(cfg: dict, memory=None, model_file=None) -> tuple[bool, str]:
     # runtime decodes correctly when the projector runs on the CPU.
     if cfg.get("build") == "vulkan" and cfg.get("llama_release") == "b13368":
         return False, "Vulkan image processing compatibility"
+    if cfg.get("fit_layers"):
+        return False, "the card's memory goes to her larger context"
     if tier in VISION_ON_PROCESSOR_TIERS:
         return False, "part of her model already runs on the processor"
     mem = memory if memory is not None else timing.gpu_memory()
@@ -193,7 +197,10 @@ def server_command(cfg: dict, model_file: str, safe: bool = False,
         # field, never inside her reply text (tested 2026-10-20: 24/24 clean).
         "--reasoning-format", "deepseek",
     ]
-    if cfg.get("tier") != SMALL_CARD_TIER:
+    # A context bigger than this card was given: llama-server's own fit moves
+    # layers that no longer fit to normal memory (slower, but it runs). With
+    # "-ngl 999" the driver would spill, or the start would fail.
+    if cfg.get("tier") != SMALL_CARD_TIER and not cfg.get("fit_layers"):
         cmd += ["-ngl", str(int(cfg.get("gpu_layers") if cfg.get("gpu_layers") is not None else 999))]
     # Two reply slots sharing ONE context (her reply + the memory helper or
     # the display line at the same time); the default 4 slots cost card
@@ -366,6 +373,15 @@ def _read_template(port: int) -> dict:
     return {key: props[key] for key in ("chat_template", "chat_template_caps") if key in props}
 
 
+def _read_context(port: int) -> int:
+    """The size the loaded model really runs with, 0 if unread."""
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/props", timeout=HEALTH_TIMEOUT_S) as r:
+            return int(json.load(r)["default_generation_settings"]["n_ctx"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return 0
+
+
 def template_props() -> dict:
     with _lock:
         return dict(_template)
@@ -403,6 +419,11 @@ def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
             raise LookupError("No model file yet: put a GGUF file in her models folder and press "
                               "Refresh list (or run the installer again and choose A to download hers).")
     target = str(target)
+    tier_cfg = {**cfg, "context": builtin_llm.tier_context(cfg)}
+    if not override_config():
+        size = builtin_llm.context_for(target, cfg)
+        cfg = {**cfg, "context": size, "fit_layers": size > tier_cfg["context"]}
+    own_context = cfg["context"] != tier_cfg["context"] if cfg.get("context") else False
     port = int(cfg.get("port") or builtin_llm.PORT)
     with _lock:
         unload()
@@ -429,6 +450,11 @@ def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
         if vision_path:
             print(f"[Amadeus] her pictures are read on the {_place(cfg, on_card)} "
                   f"({why}).")
+        # The tier's size may have room for them on the card again.
+        tier_card = (vision_on_card(tier_cfg, memory_before, target)[0]
+                     if vision_path and own_context else on_card)
+        print(f"[Amadeus] her context size: {cfg.get('context') or builtin_llm.DEFAULT_CONTEXT} "
+              f"({'picked in Settings' if own_context else 'for this PC'}).")
         try:
             _proc = subprocess.Popen(
                 server_command(cfg, target, vision_on_card=on_card, vision_path=vision_path),
@@ -441,13 +467,14 @@ def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
         _set("loading", target)
         _tell_decision_model("loading")
         _state.update({"context_window": int(cfg.get("context") or builtin_llm.DEFAULT_CONTEXT),
+                       "context_note": "", "context_asked": builtin_llm.chosen_context(),
                        "pictures": bool(vision_path),
                        "pictures_where": ("card" if on_card else "processor") if vision_path else "",
                        "pictures_file": os.path.basename(vision_path) if vision_path else "",
                        "pictures_note": "" if vision_path else _no_pictures_note(cfg)})
         proc = _proc
 
-    def _start(note: str, safe: bool, vision: bool, card: bool = False):
+    def _start(note: str, safe: bool, vision: bool, card: bool = False, cfg=tier_cfg):
         def again():
             print(f"[Amadeus] her model did not start - retrying {note}.")
             try:
@@ -458,6 +485,9 @@ def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
                                        **kwargs)
             except Exception:   # noqa: BLE001 - a retry that can't start just ends the chain
                 return None
+            if own_context:
+                _state.update({"context_window": cfg["context"],
+                               "context_note": "too_big" if cfg is tier_cfg else ""})
             if vision:
                 _state.update({"pictures": True,
                                "pictures_where": "card" if card else "processor",
@@ -470,18 +500,31 @@ def load(file: str | None = None, *, allow_helper: bool = False) -> dict:
                                f"({os.path.basename(vision_path)}), so it runs without it - "
                                "she can't see pictures"})
             return new
+        again.tier = own_context and cfg is tier_cfg
         return again
 
     # A failed start: llama.cpp's safe defaults (older AMD/Intel drivers);
     # pictures on the card -> the same with them on the processor; then
     # without the vision file at all (a wrong or broken vision file, or a
     # card too full, must never keep her from starting).
-    retries = [_start("once with llama.cpp's safe defaults", True, True, on_card)]
-    if vision_path and on_card:
+    retries = [_start("once with llama.cpp's safe defaults", True, True, tier_card)]
+    if vision_path and tier_card:
         retries += [_start("with her pictures read on the processor", False, True, False)]
     if vision_path:
         retries += [_start("without her vision file", False, False),
                     _start("without her vision file, safe defaults", True, False)]
+    if own_context:
+        # The picked size with safe defaults (an older card), then the
+        # installer's size. When that fails too, the size was not the reason:
+        # the picked one is tried again without the vision file.
+        pictures = bool(vision_path)
+        retries.insert(0, _start("with the context size for this PC", False, pictures, tier_card))
+        retries.insert(0, _start("once with llama.cpp's safe defaults", True, pictures, on_card, cfg))
+        if pictures:
+            retries.insert(-2, _start("with her context size, without her vision file", False, False,
+                                      False, cfg))
+            retries.insert(-2, _start("with her context size, without her vision file, safe defaults",
+                                      True, False, False, cfg))
     threading.Thread(target=_watch_loading, args=(proc, target, port, log, started, memory_before,
                                                   retries),
                      daemon=True, name="builtin-model-load").start()
@@ -496,9 +539,21 @@ def _watch_loading(proc, target, port, log, started=None, memory_before=None,
     replaces `proc`; then this watcher just ends."""
     global _proc
     deadline = time.monotonic() + LOAD_TIMEOUT_S
+    on_tier = False
     retries = list(retry) if isinstance(retry, (list, tuple)) else ([retry] if retry else [])
     try:
-        while time.monotonic() < deadline:
+        while True:
+            if time.monotonic() >= deadline:
+                # Too slow with the size picked in Settings (it does not fit
+                # the memory): this PC's own size gets its own time.
+                left = [] if on_tier else [s for s in retries if getattr(s, "tier", False)]
+                if not left:
+                    break
+                with _lock:
+                    if _proc is not proc:
+                        return
+                    _stop(proc)
+                retries, deadline = left, time.monotonic() + LOAD_TIMEOUT_S
             if proc.poll() is not None:
                 if _driver_error_in_log():
                     # The driver is too old for the CUDA build: no retry can
@@ -517,6 +572,7 @@ def _watch_loading(proc, target, port, log, started=None, memory_before=None,
                         again = step()
                         if again is not None:
                             _proc = again
+                            on_tier = getattr(step, "tier", False)
                 if again is not None:
                     proc = again
                     continue
@@ -529,10 +585,14 @@ def _watch_loading(proc, target, port, log, started=None, memory_before=None,
                              f"Details: {LOG_FILE}\n" + _log_tail() + _help_footer())
                 return
             if _health(port) == 200:
-                template = _read_template(port)
+                template, running = _read_template(port), _read_context(port)
                 with _lock:
                     current = _proc is proc
                     if current:
+                        if running:
+                            _state["context_window"] = running
+                        if _state["context_note"] == "too_big":
+                            _forget_context(_state["context_asked"])
                         _set_template(template)
                         _set("loaded", target)
                         _remember(target)
@@ -552,6 +612,17 @@ def _watch_loading(proc, target, port, log, started=None, memory_before=None,
             log.close()
         except OSError:
             pass
+
+
+def _forget_context(asked: int) -> None:
+    """The picked size could not start: the next start uses Automatic at once,
+    unless another size was picked meanwhile."""
+    try:
+        if builtin_llm.chosen_context() == asked:
+            builtin_llm.save_chosen_context(0)
+            _state["context_asked"] = 0   # she runs on Automatic now
+    except (LookupError, OSError):
+        pass
 
 
 def _remember(target: str) -> None:
@@ -592,7 +663,7 @@ def unload() -> dict:
         _set("unloaded")
         _set_template({})
         _state.update({"pictures": False, "pictures_where": "", "pictures_note": "",
-                       "pictures_file": ""})
+                       "pictures_file": "", "context_window": 0, "context_note": ""})
         _forget_picture_check()
         _tell_decision_model("unloaded")
         return dict(_state)

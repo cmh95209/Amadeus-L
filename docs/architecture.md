@@ -150,8 +150,11 @@ reduce the room for input. Instructions, cross-tab notes, memories, tool
 schemas and results, and rendered attachments count toward that input.
 OpenRouter endpoint limits are cached by model and routing policy. Custom
 llama.cpp servers can report per-request `n_ctx` through `/props`, or set
-`AMADEUS_LLAMA_N_CTX` in the backend environment. Built-in replies use the
-launched tier's shared KV window.
+`AMADEUS_LLAMA_N_CTX` in the backend environment. A llama.cpp server with
+several models is asked about the chosen one, without loading it. When a local
+server reports no size, the prompt cap decides (16,384 on Automatic). Built-in
+replies use the launched context window: the tier's, or the size picked in
+Settings.
 [OpenRouter routing](https://openrouter.ai/blog/insights/model-routing/),
 [llama.cpp server documentation](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md)
 

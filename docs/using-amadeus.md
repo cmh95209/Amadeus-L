@@ -145,6 +145,13 @@ Connection -> Built-in you can unload her model (freeing its graphics memory),
 load it again, or pick another GGUF file: put your own model in the `models`
 folder next to the project folder and press "Refresh list".
 
+**Context size** in the same place sets how much her model holds at once. A
+bigger size needs more memory and makes long chats slower. If it cannot start
+on your PC, she goes back to Automatic.
+
+On your own server, give the model a context size of at least 16,384 tokens.
+Below that there is no room for a chat next to her instructions.
+
 ### macOS
 
 If you used the installer, simply double-click `start_macos.command` in your

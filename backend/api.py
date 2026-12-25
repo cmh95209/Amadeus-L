@@ -2841,6 +2841,10 @@ def get_builtin_model():
     info["vision_files"] = builtin_llm.vision_files()
     info["vision_choice"] = builtin_llm.vision_choice()
     info["vision_auto"] = os.path.basename(builtin_llm.vision_file(info["selected"]))
+    info["context_choice"] = builtin_llm.chosen_context()   # server.context_asked: the one she was loaded with
+    info["context_auto"] = builtin_llm.tier_context()
+    info["context_next"] = builtin_llm.context_for(info["selected"])
+    info["context_sizes"] = builtin_llm.context_sizes(info["selected"])
     return jsonify(info)
 
 
@@ -2882,6 +2886,27 @@ def set_builtin_model_vision():
     except LookupError as exc:
         return jsonify({"message": str(exc)}), 409
     return jsonify({"status": "ok", "choice": builtin_llm.vision_choice()})
+
+
+# pre: body {"size": 0 | 16384-1048576} (0 = Automatic,
+#      the installer's size for this PC)
+# post: the size is saved (data/builtin_context.txt); her model runs with it
+#       from the next Load on. One that cannot start goes back to Automatic.
+@application.route("/builtinModel/context", methods=["POST"])
+def set_builtin_model_context():
+    data = request.get_json(silent=True)
+    size = data.get("size") if isinstance(data, dict) else None
+    if type(size) is not int:
+        return jsonify({"message": "'size' must be a whole number"}), 400
+    try:
+        builtin_llm.save_chosen_context(size)
+    except ValueError as exc:
+        return jsonify({"message": str(exc)}), 400
+    except LookupError as exc:
+        return jsonify({"message": str(exc)}), 409
+    except OSError as exc:
+        return jsonify({"message": f"Could not save: {exc}"}), 500
+    return jsonify({"status": "ok", "choice": builtin_llm.chosen_context()})
 
 
 # post: her models folder opens in Explorer / Finder (Settings' "Open

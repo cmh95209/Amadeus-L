@@ -13,6 +13,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
+from typing import NamedTuple
 
 
 JOURNAL = Path("runtime/.update-transaction")
@@ -49,14 +51,30 @@ PERSONAL_PATH = re.compile(
 )
 
 
+# Edited program files go here before an update puts the originals back.
+SET_ASIDE = Path("my-edits")
+USER_DATA = ("backend/data/", "memory_sidecar/data/")   # never moved aside for a new file with the same name
+NAMES_SHOWN = 10
+PATHS_PER_COMMAND = 100   # Windows limits the length of a command
+
+
 class RepairBlocked(ValueError):
     pass
+
+
+class Repair(NamedTuple):
+    contents: bytes | None      # None: the file is missing
+    signature: tuple | None
+    edited: bool                # somebody's own version, kept for them
+    untracked: bool = False     # their own file where the update brings a new one
+    staged: bytes | None = None   # another version of theirs, only known to Git's index
+    added: bool = False         # they added it: the installed version has no such file
 
 
 def info(path):
     try:
         return path.lstat()
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return None
 
 
@@ -70,6 +88,58 @@ def ordinary(path, *, leaf=False):
     for part in (*reversed(path.parents), path):
         if (meta := info(part)) and link(meta) and (part != path or not leaf):
             raise ValueError(f"the update path points elsewhere: {part}")
+
+
+def remove_file(path):
+    """Windows does not delete a read-only file."""
+    try:
+        path.unlink()
+    except PermissionError:
+        meta = path.lstat()
+        if link(meta):   # changing the mode would reach the file it points to
+            raise
+        path.chmod(stat.S_IMODE(meta.st_mode) | stat.S_IWUSR)
+        path.unlink()
+
+
+def remove_tree(path):
+    def writable(function, name, _error):
+        if function not in (os.unlink, os.rmdir) or link(os.lstat(name)):
+            raise
+        os.chmod(name, stat.S_IWUSR | stat.S_IRUSR | stat.S_IXUSR)
+        function(name)
+
+    shutil.rmtree(path, **{"onexc" if sys.version_info >= (3, 12) else "onerror": writable})
+
+
+def put_back(backup, destination, mode):
+    """Return the user's file, safely on the disk before any copy of it is dropped."""
+    ordinary(backup)
+    ordinary(destination)
+    contents = backup.read_bytes()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    meta = info(destination)
+    if meta and not meta.st_mode & stat.S_IWUSR:
+        if stat.S_ISREG(meta.st_mode) and destination.read_bytes() == contents:
+            return   # never replaced: Git writes no read-only files
+        destination.chmod(stat.S_IMODE(meta.st_mode) | stat.S_IWUSR)
+    fd, name = tempfile.mkstemp(dir=destination.parent, prefix=".amadeus-restore-")
+    pending = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(contents)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            pending.replace(destination)
+        except PermissionError:   # another program holds the file open: write into it
+            with destination.open("wb") as stream:
+                stream.write(contents)
+                stream.flush()
+                os.fsync(stream.fileno())
+    finally:
+        pending.unlink(missing_ok=True)
+    destination.chmod(mode)
 
 
 def copy_snapshot(source, target, skip=frozenset()):
@@ -201,40 +271,110 @@ def file_snapshot(path):
     return contents, signature(before)
 
 
+def unfinished_git_work(project):
+    """A merge, rebase or pick someone started in this folder. Only they can finish it."""
+    return any(info(project / ".git" / name) for name in
+               ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"))
+
+
+def blocker(project, name):
+    """The file or link that sits where a folder of this path belongs."""
+    for parent in Path(name).parents:
+        meta = info(project / parent)
+        if meta and (link(meta) or not stat.S_ISDIR(meta.st_mode)):
+            return parent.as_posix()
+    return None
+
+
 def repair_candidate(run, project, head, target, status, name):
+    """How to repair one changed program file, or None when the update must stop for it."""
     relative = Path(name)
-    if (status != b" M" or relative.anchor or ".." in relative.parts or
-            any(part.lower() == ".git" for part in relative.parts)):
+    if (relative.anchor or ".." in relative.parts or any(part.lower() == ".git" for part in relative.parts)
+            or not status.strip() or any(flag not in b" MADT" for flag in status) or status in (b"AA", b"DD", b" A")):
         return None
     old_entry = run("ls-tree", "-z", head, "--", name)
-    if not old_entry:
+    old_mode, _, old_blob = old_entry.partition(b"\t")[0].split() if old_entry else (b"", b"", b"")
+    if old_entry and old_mode not in REGULAR_GIT_MODES:
         return None
-    old_mode, _, old_blob = old_entry.partition(b"\t")[0].split()
-    if old_mode not in REGULAR_GIT_MODES:
-        return None
-    index = run("ls-files", "--stage", "-z", "--", name)
-    if index != old_mode + b" " + old_blob + b" 0\t" + os.fsencode(name) + b"\0":
-        return None
-    for options in ((), ("--cached",)):
-        attr = run("check-attr", *options, "-z", "filter", "--", name)
-        if attr.split(b"\0")[2] == b"lfs":
-            return None
+    added = not old_entry
     try:
-        snapshot = file_snapshot(project / relative)
+        contents, signature = (None, None) if info(project / relative) is None else file_snapshot(project / relative)
+        staged = run("cat-file", "blob", f":{name}") if status[:1] in b"MAT" and status[1:] != b" " else None
     except (OSError, ValueError):
         return None
-    contents = snapshot[0]
+    if staged == contents:
+        staged = None
+    edited = staged is not None or (contents is not None and
+                                    not harmless(run, target, status, name, contents, old_blob))
+    return Repair(contents, signature, edited, staged=staged, added=added)
+
+
+def harmless(run, target, status, name, contents, old_blob):
+    """An interrupted update or changed line endings left this file. Nobody would miss it."""
+    if status != b" M" or not old_blob:
+        return False
+    if run("check-attr", "-z", "filter", "--", name).split(b"\0")[2] == b"lfs":
+        return False
     original = run("cat-file", "blob", old_blob.decode("ascii"))
     if contents == original:
-        return snapshot
+        return True
     if b"\0" not in contents and contents.replace(b"\r\n", b"\n") == original.replace(b"\r\n", b"\n"):
-        return snapshot
+        return True
+    return matches_target(run, target, name, contents)
+
+
+def matches_target(run, target, name, contents):
     entry = run("ls-tree", "-z", target, "--", name)
-    if entry.split(b" ", 1)[0] in REGULAR_GIT_MODES:
-        target_blob = run("rev-parse", "--verify", f"{target}:{name}").strip()
-        if run("hash-object", f"--path={name}", "--stdin", data=contents).strip() == target_blob:
-            return snapshot
-    return None
+    if entry.split(b" ", 1)[0] not in REGULAR_GIT_MODES:
+        return False
+    target_blob = run("rev-parse", "--verify", f"{target}:{name}").strip()
+    return run("hash-object", f"--path={name}", "--stdin", data=contents).strip() == target_blob
+
+
+def own_other_spelling(project, name, tracked):
+    """The update only changes capitals in the name of one of Amadeus's own files."""
+    known = tracked.get(name.casefold())
+    try:
+        return bool(known) and os.path.samefile(project / known, project / name)
+    except OSError:
+        return False
+
+
+def classify_clashes(run, project, head, target, known):
+    """The user's own files where the update brings a new file. Git would refuse the update, or replace an ignored one."""
+    safe, in_the_way = {}, []
+    added = run("diff", "--name-only", "--no-renames", "-z", "--diff-filter=A", head, target)
+    names = [os.fsdecode(name) for name in added.split(b"\0") if name]
+    if not names:
+        return safe, in_the_way
+    installed = {os.fsdecode(name) for name in run("ls-tree", "-r", "-z", "--name-only", head).split(b"\0") if name}
+    spellings = {name.casefold(): name for name in installed}
+    for name in names:
+        if name in known or PERSONAL_PATH.fullmatch(name.rsplit("/", 1)[-1]):
+            continue
+        if parent := blocker(project, name):
+            if parent not in installed:   # else the update turns its own file into a folder
+                in_the_way.append(parent)
+            continue
+        meta = info(project / name)
+        if meta is None or own_other_spelling(project, name, spellings):
+            continue
+        if name.startswith(USER_DATA):
+            in_the_way.append(name)
+            continue
+        if stat.S_ISDIR(meta.st_mode) and not link(meta):
+            # Its own folder becomes a file. Caches do not count, exactly as Git sees it.
+            if run("ls-files", "--others", "--exclude-standard", "-z", "--", name):
+                in_the_way.append(name)
+            continue
+        try:
+            contents, signature = file_snapshot(project / name)
+        except (OSError, ValueError):
+            in_the_way.append(name)
+            continue
+        safe[name] = Repair(contents, signature, not matches_target(run, target, name, contents), untracked=True,
+                            added=True)
+    return safe, in_the_way
 
 
 def classify_dirty(executable, project, head, target):
@@ -245,62 +385,179 @@ def classify_dirty(executable, project, head, target):
     target = run("rev-parse", "--verify", "--end-of-options", f"{target}^{{commit}}").strip().decode("ascii")
     if run("rev-parse", "--verify", "HEAD").strip() != head.encode("ascii"):
         raise RepairBlocked("The installed revision changed during the update check.")
-    status = run("status", "--porcelain", "-z", "--untracked-files=no", "--ignore-submodules=none")
-    safe, unsafe = {}, []
-    records = iter(filter(None, status.split(b"\0")))
-    for record in records:
+    if unfinished_git_work(project):
+        raise RepairBlocked("Someone started a Git merge or rebase in this folder. Finish or cancel it first.")
+    status = run("status", "--porcelain", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none")
+    safe, unsafe, in_the_way = {}, [], []
+    for record in filter(None, status.split(b"\0")):
         flags, name = record[:2], os.fsdecode(record[3:])
-        if any(flag in b"RC" for flag in flags):
-            unsafe.extend((name, os.fsdecode(next(records))))
-            continue
         if (flags not in (b"AA", b"DD") and all(flag in b" MADT" for flag in flags) and
                 PERSONAL_PATH.fullmatch(name.rsplit("/", 1)[-1])):
             continue
-        snapshot = repair_candidate(run, project, head, target, flags, name)
-        if snapshot is None:
+        if parent := blocker(project, name):
+            in_the_way.append(parent)
+            continue
+        repair = repair_candidate(run, project, head, target, flags, name)
+        if repair is None:
             unsafe.append(name)
         else:
-            safe[name] = snapshot
-    return safe, unsafe
+            safe[name] = repair
+    clashes, blocked = classify_clashes(run, project, head, target, {*safe, *unsafe})
+    return {**safe, **clashes}, unsafe, list(dict.fromkeys(in_the_way + blocked))
 
 
-def report_unsafe(project, unsafe):
+def needs_missing_lfs(executable, project, candidates):
+    """Without Git LFS, neither the repair nor a rollback can write these files."""
+    names = [os.fsencode(name) for name, repair in candidates.items() if not repair.added]
+    if not names:
+        return False
+    fields = repair_git(executable, project, "check-attr", "-z", "--stdin", "filter",
+                        data=b"\0".join(names) + b"\0").split(b"\0")
+    if b"lfs" not in fields[2::3]:
+        return False
+    try:
+        repair_git(executable, project, "lfs", "version")
+    except ValueError:
+        return True
+    return False
+
+
+def report_unsafe(executable, project, unsafe):
     print("Files with local changes that need your attention:")
     for name in unsafe:
         print(f"  {ascii(name)}")
+    # The command would delete a file the installed version does not have.
+    unsafe = [name for name in unsafe if repair_git(executable, project, "ls-tree", "-z", "HEAD", "--", name)]
+    if not unsafe:
+        return
     print("Back up the listed files and any staged changes first. To restore them from the installed revision, run:")
     if os.name == "nt":
         def quote(value):
             return "'" + value.replace("'", "''") + "'"
 
-        command = r'& "$HOME\.amadeus-tools\git\cmd\git.exe"'
+        command = "& " + quote(str(executable))
     else:
         quote = shlex.quote
-        command = '"$HOME/.amadeus-tools/git/bin/git"'
+        command = quote(str(executable))
     paths = " ".join(quote(name) for name in unsafe)
     print(f"  {command} -C {quote(str(project))} --literal-pathspecs restore --source=HEAD --staged --worktree -- {paths}")
 
 
 def check_dirty(executable, project, head, target):
-    safe, unsafe = classify_dirty(executable, project, head, target)
+    safe, unsafe, in_the_way = classify_dirty(executable, project, head, target)
+    if in_the_way:
+        print("These are in the way of Amadeus's own files:")
+        name_files(in_the_way)
+        raise RepairBlocked("Move or rename them, then start the update again.")
     if unsafe:
-        report_unsafe(project, unsafe)
+        report_unsafe(executable, project, unsafe)
         raise RepairBlocked("This folder has unsaved local changes.")
+    if needs_missing_lfs(executable, project, safe):
+        raise RepairBlocked("Git LFS is missing, so her voice files cannot be put back.")
     return safe
 
 
-def repair_checkout(executable, project, head, target, folder, saved, activate):
+def write_copy(path, contents, mode=0o600):
+    ordinary(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as stream:
+        stream.write(contents)
+        stream.flush()
+        os.fsync(stream.fileno())
+    path.chmod(stat.S_IMODE(mode) | stat.S_IWUSR)   # Windows cannot delete a read-only copy
+
+
+def set_aside(install, candidates):
+    """Copy the user's versions to a folder they can find. Returns it, or None when nothing was edited."""
+    edited = {name: repair for name, repair in candidates.items() if repair.edited}
+    if not edited:
+        return None
+    root = install / SET_ASIDE
+    ordinary(root)
+    root.mkdir(exist_ok=True)
+    stamp = time.strftime("%Y-%m-%d_%H%M%S")
+    folder = next(path for path in (root / f"{stamp}{end}" for end in ("", *(f"-{n}" for n in range(2, 100))))
+                  if info(path) is None)
+    folder.mkdir()
+    try:
+        for name, repair in edited.items():
+            if repair.contents is not None:
+                write_copy(folder / name, repair.contents, repair.signature[0])
+            if repair.staged is not None:
+                write_copy(folder / f"{name}.staged", repair.staged)
+    except BaseException:
+        drop_set_aside(install, {"set_aside": folder.name})
+        raise
+    return folder
+
+
+def drop_set_aside(install, saved):
+    """After a rollback the user's versions are back in the project, so the copies are not needed."""
+    name = (saved or {}).get("set_aside")
+    if not name:
+        return
+    if Path(name).name != name or name in (".", ".."):
+        raise ValueError("the update journal contains an unexpected folder for edited files")
+    folder = install / SET_ASIDE / name
+    ordinary(folder)
+    if info(folder):
+        try:
+            remove_tree(folder)
+        except OSError as exc:
+            print(f"Could not remove the copies of the edited files: {exc}", file=sys.stderr)
+    try:
+        folder.parent.rmdir()   # only when empty
+    except OSError:
+        pass
+
+
+def name_files(names):
+    for name in names[:NAMES_SHOWN]:
+        print(f"  {ascii(name)}")
+    if len(names) > NAMES_SHOWN:
+        print(f"  and {len(names) - NAMES_SHOWN} more")
+
+
+def report_repair(candidates, folder, vanished):
+    edited = [name for name, repair in candidates.items() if repair.edited]
+    missing = [name for name, repair in candidates.items() if repair.contents is None and not repair.added]
+    if edited:
+        print("Program files that were edited or added on this PC:")
+        name_files(edited)
+        print(f"Your versions are saved in: {folder}")
+        print("Amadeus updates with the original files, so those changes no longer apply.")
+    if missing:
+        print("Program files that were missing:")
+        name_files(missing)
+        print("They were put back.")
+    if vanished:
+        print("These files disappeared again at once. An antivirus may be removing them:")
+        name_files(vanished)
+    for name, repair in candidates.items():
+        if repair.contents is not None and not repair.edited:
+            print(f"Restored {ascii(name)} before updating Amadeus.")
+
+
+def restore_originals(executable, project, candidates):
+    for name, repair in candidates.items():
+        if repair.untracked:
+            remove_file(project / name)
+    tracked = [name for name, repair in candidates.items() if not repair.untracked]
+    for start in range(0, len(tracked), PATHS_PER_COMMAND):
+        repair_git(executable, project, "restore", "--source=HEAD", "--staged", "--worktree", "--",
+                   *tracked[start:start + PATHS_PER_COMMAND])
+
+
+def repair_checkout(install, executable, project, head, target, folder, saved, activate):
     candidates = check_dirty(executable, project, head, target)
-    for name, (contents, signature) in candidates.items():
-        backup = folder / "checkout-repair" / name
-        ordinary(backup)
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        with backup.open("xb") as stream:
-            stream.write(contents)
-            stream.flush()
-            os.fsync(stream.fileno())
-        backup.chmod(stat.S_IMODE(signature[0]))
-    saved["repaired_paths"] = list(candidates)
+    for name, repair in candidates.items():
+        if repair.contents is not None:
+            write_copy(folder / "checkout-repair" / name, repair.contents, repair.signature[0])
+    saved["repaired_paths"] = [name for name, repair in candidates.items() if repair.contents is not None]
+    saved["repaired_modes"] = [stat.S_IMODE(candidates[name].signature[0]) for name in saved["repaired_paths"]]
+    saved["absent_paths"] = [name for name, repair in candidates.items() if repair.contents is None]
+    aside = set_aside(install, candidates)
+    saved["set_aside"] = aside.name if aside else None
     activate()
     try:
         latest = check_dirty(executable, project, head, target)
@@ -311,10 +568,18 @@ def repair_checkout(executable, project, head, target, folder, saved, activate):
     if latest != candidates:
         changed = sorted(name for name in candidates.keys() | latest.keys() if candidates.get(name) != latest.get(name))
         raise RepairBlocked("Files changed during repair: " + ", ".join(map(ascii, changed)))
-    if candidates:
-        repair_git(executable, project, "checkout", "--", *candidates)
-        for name in candidates:
-            print(f"Restored {ascii(name)} before updating Amadeus.")
+    if not candidates:
+        return
+    # From here on a failure rolls the update back, which returns the user's versions.
+    try:
+        restore_originals(executable, project, candidates)
+    except ValueError as exc:
+        raise ValueError(f"the original program files could not be put back (was a download interrupted?): {exc}") from exc
+    left, unsafe, in_the_way = classify_dirty(executable, project, head, target)
+    vanished = [name for name, repair in left.items() if repair.contents is None]
+    if unsafe or in_the_way or len(vanished) != len(left):
+        raise ValueError("the original program files could not be put back")
+    report_repair(candidates, aside, vanished)
 
 
 def checkout_state(executable, project, target=None):
@@ -323,6 +588,8 @@ def checkout_state(executable, project, target=None):
         return None
     commit = git(executable, project, "rev-parse", "--verify", "HEAD^{commit}")
     branch = git(executable, project, "symbolic-ref", "-q", "HEAD", optional=True)
+    # Files that were only touched make `stash create` fail with "nothing to save" until Git looks at them again.
+    git(executable, project, "update-index", "-q", "--refresh", optional=True)
     worktree = git(executable, project, "stash", "create", "Amadeus before installer update")
     saved = {"commit": commit, "branch": branch, "worktree": worktree}
     if target:
@@ -452,11 +719,12 @@ def begin(install, owner, executable, target=None, repair=False):
     if repair:
         saved = state["checkouts"][0]
         try:
-            repair_checkout(executable, install / PROJECTS[0], saved["commit"], target, folder, saved, activate)
+            repair_checkout(install, executable, install / PROJECTS[0], saved["commit"], target, folder, saved, activate)
         except RepairBlocked:
             # No checkout was run. Leaving recovery active here would discard the newly detected edit.
             state["phase"] = "preparing"
             save(folder, state)
+            drop_set_aside(install, saved)
             raise
     else:
         activate()
@@ -658,13 +926,21 @@ def restore_checkout(executable, project, saved):
 
 
 def discard_journal(folder):
-    finished = folder.with_name(f"{folder.name}.finished")
-    ordinary(finished)
-    if info(finished):
-        shutil.rmtree(finished)
-    folder.rename(finished)
+    # A leftover that cannot be deleted must not stop this update or the next start.
+    for number in range(100):
+        finished = folder.with_name(f"{folder.name}.finished{f'-{number}' if number else ''}")
+        ordinary(finished)
+        if info(finished):
+            try:
+                remove_tree(finished)
+            except OSError:
+                continue
+        folder.rename(finished)
+        break
+    else:
+        raise ValueError("too many old update backups could not be deleted")
     try:
-        shutil.rmtree(finished)
+        remove_tree(finished)
     except OSError as exc:
         print(f"Could not clear the completed update backup: {exc}", file=sys.stderr)
 
@@ -721,12 +997,16 @@ def recover(install, owner=None):
         for rel, saved in reversed(list(zip(PROJECTS, state["checkouts"]))):
             if saved and not saved.get("restored"):
                 restore_checkout(state["git"], install / rel, saved)
-                for name in saved.get("repaired_paths", ()):
+                names = saved.get("repaired_paths", ())
+                for name, mode in zip(names, saved.get("repaired_modes") or [None] * len(names)):
                     backup = folder / "checkout-repair" / name
-                    destination = install / rel / name
-                    ordinary(backup)
-                    ordinary(destination)
-                    shutil.copy2(backup, destination)
+                    put_back(backup, install / rel / name,
+                             stat.S_IMODE(backup.stat().st_mode) if mode is None else mode)
+                for name in saved.get("absent_paths", ()):
+                    ordinary(install / rel / name)
+                    if info(install / rel / name):
+                        remove_file(install / rel / name)
+                drop_set_aside(install, saved)
                 saved["restored"] = True
                 save(folder, state)
         restore_snapshots(install, folder, state, git_files=True)
@@ -757,6 +1037,10 @@ def main():
     parser.add_argument("install", type=Path)
     parser.add_argument("values", nargs="*")
     args = parser.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        # A folder name this PC's console cannot show must not stop the update.
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="backslashreplace")
     try:
         ordinary(args.install)
         if args.action == "check-dirty":

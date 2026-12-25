@@ -286,7 +286,7 @@
 #     conversations, voice replay, connection test button, ...) instead of
 #     the original project.
 #   - Existing installs get gently updated from the fork when it is safe
-#     (never touches a folder that has unsaved local changes).
+#     (edited program files are saved in my-edits first).
 #   - No longer overwrites backend/llm.py - the project now ships a smarter
 #     one that re-finds your model server after Unsloth restarts.
 #   - (Superseded in v4.3: the installer no longer auto-saves a model
@@ -1314,6 +1314,14 @@ function Get-ProjectRevision($proj, $ref){
     if ($LASTEXITCODE -eq 0 -and $value -match '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') { return $value }
 }
 
+# The user has a file of their own where the update brings a new one.
+function Test-ProjectUpdateClash($git, $proj, $target){
+    foreach ($name in @(& $git -C $proj -c core.quotePath=false diff --name-only --no-renames --diff-filter=A HEAD $target 2>$null)) {
+        if ($name -and (Test-Path -LiteralPath (Join-Path $proj $name.Trim('"')))) { return $true }
+    }
+    return $false
+}
+
 function Get-ProjectUpdateDecision($proj, $target, [switch]$AllowRepair){
     # App settings may be dirty. Other tracked edits must stay with their checkout.
     $personal = "(^|/)((llm_server|llm_model|personality|api_key|chatgpt_model|chatgpt_reasoning)\.txt|chatgpt_(auth|settings)\.json|memory_bridge\.secret)$"
@@ -1338,7 +1346,10 @@ function Get-ProjectUpdateDecision($proj, $target, [switch]$AllowRepair){
     }
     $status = & $git -C $proj status --porcelain --untracked-files=no --ignore-submodules=none 2>$null
     if ($LASTEXITCODE -ne 0) { return $decision }
-    if ($status | Where-Object { $_ -notmatch '^[ MADT][ MADT] ' -or $_ -match '^AA|^DD' -or $_.Substring(3).Trim('"') -notmatch $personal }) {
+    # A missing file does not stop Git. The repair already tried to put it back.
+    if (-not $AllowRepair) { $status = $status | Where-Object { $_ -notmatch '^ D ' } }
+    if (($AllowRepair -and $target -and (Test-ProjectUpdateClash $git $proj $target)) -or
+        ($status | Where-Object { $_ -notmatch '^[ MADT][ MADT] ' -or $_ -match '^AA|^DD' -or $_.Substring(3).Trim('"') -notmatch $personal })) {
         $decision.Reason = 'This folder has unsaved local changes.'
         if (-not ($AllowRepair -and $target)) { return $decision }
         try {

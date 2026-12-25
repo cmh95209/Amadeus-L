@@ -457,7 +457,7 @@ ChatGPT bridge when the user has signed in and enabled background use.
 | `scripts/launcher_update.py` | startup prompt, installer download and handoff markers |
 | `scripts/install_windows.ps1`, `install_linux.sh`, `install_macos.sh` | one-shot installers, checkout verification, journaled runtime migration and final startup checks |
 | `scripts/installer_cleanup.py` | verified copying of the memory model, legacy component dating, and journaled cleanup outside the install |
-| `scripts/installer_state.py` | durable update checkpoints, move journal, and restoration of runtime folders and checkouts |
+| `scripts/installer_state.py` | durable update checkpoints, move journal, and restoration of runtime folders and checkouts. Before an update it puts missing program files back and saves edited ones in `my-edits/<date>/` in the install folder |
 | `scripts/runtime_repair.py` | shared prefix rebasing for installer moves and launcher startup after an install folder is moved or copied |
 | `backend/runtime_paths.py` | shared runtime and memory-venv lookup, and rebasing bundled model paths after a move |
 | `scripts/make_pinned_installers.py` | each release's pinned installers |

@@ -122,8 +122,18 @@ class _Handler(BaseHTTPRequestHandler):
             pass   # the client gave up (a timeout test)
 
 
+# Other test files leave their own copies in sys.modules, and the code under
+# test imports late: it must meet the modules patched here.
+_OWN_MODULES = {module.__name__: module for module in (
+    api, call_log, chat, chat.builtin_llm, cm_bridge, context_window, display_lang,
+    google_tier, inner, inner.reply_jobs, llm, store, thoughts)}
+
+
 class _Home(unittest.TestCase):
     def setUp(self):
+        own = patch.dict(sys.modules, _OWN_MODULES)
+        own.start()
+        self.addCleanup(own.stop)
         self._dir = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(self._dir.cleanup)
         home = Path(self._dir.name)

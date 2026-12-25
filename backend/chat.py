@@ -49,6 +49,7 @@ import prompt_reuse
 import reply_lang
 import meaning
 import self_awareness
+import outfit_reaction
 import reply_errors
 import reply_jobs
 import recall_diag
@@ -7242,14 +7243,20 @@ def generate_greeting(mode: str = "startup",
                       previous_conversation_id: int | None = None,
                       group: int | None = None,
                       presence_before: datetime | None = None, *,
-                      client=None) -> tuple[AmadeusPack, int, int]:
+                      client=None,
+                      outfit: tuple[str | None, str] | None = None) -> tuple[AmadeusPack, int, int]:
     # group: set only by regenerate_greeting - the new line is stored as a
     # further version of that greeting (same version group).
     switch = (mode == "switch")
     wake = (mode == "wake")
     poke = (mode == "poke")
     restart = (mode == "restart")
-    if poke:
+    outfit_change = (mode == "outfit")
+    if outfit_change:
+        if not outfit or outfit_reaction.normalize_outfit(outfit[1]) is None:
+            raise ValueError("Unknown outfit")
+        instruction = outfit_reaction.OUTFIT_INSTRUCTION
+    elif poke:
         instruction = POKE_INSTRUCTION
     elif wake:
         # The first-launch wake-up: same call ladder, same guards (the
@@ -7295,7 +7302,7 @@ def generate_greeting(mode: str = "startup",
     # line (load_internal_context) and the time-lie net below checks the
     # generated pack against it - computed once, up front.
     try:
-        situation = store.compute_greeting_situation(
+        situation = None if outfit_change else store.compute_greeting_situation(
             conversation_id,
             previous_conversation_id=previous_conversation_id,
             switch=switch, presence_before=presence_before)
@@ -7370,6 +7377,11 @@ def generate_greeting(mode: str = "startup",
         # The user restarted her on purpose: no ignored-greeting count and
         # no feelings about it (the startup branch's sting stays out).
         arrival = RESTART_ARRIVAL
+    elif outfit_change:
+        # The user changed her outfit in Settings: no ignored-greeting sting.
+        prev_outfit = outfit_reaction.normalize_outfit(outfit[0]) if outfit else None
+        curr_outfit = outfit_reaction.normalize_outfit(outfit[1])
+        arrival = outfit_reaction.arrival_line(prev_outfit, curr_outfit)
     else:
         # A wake-up is not "opening the app" - it is coming online.
         if wake:
@@ -7486,9 +7498,9 @@ def generate_greeting(mode: str = "startup",
             [instruction]
             + _optional_context(memory_block)
             + awareness_block
-            + [store.load_internal_context(is_greeting=True,
+            + [store.load_internal_context(is_greeting=not outfit_change,
                                            conversation_id=conversation_id,
-                                           is_return=not switch,
+                                           is_return=not switch and not outfit_change,
                                            previous_conversation_id=(
                                                previous_conversation_id
                                                if switch else None))],
@@ -7580,7 +7592,9 @@ def generate_greeting(mode: str = "startup",
     # exempt: the letter speaks of how long they have known each other ("3
     # months since we started"), which the net misreads as a claimed absence
     # (live run 8: Vertex reply bounced twice, stock line served).
-    if situation is not None and getattr(awareness_request.note, "letter", False):
+    if outfit_change:
+        net_result = "outfit"
+    elif situation is not None and getattr(awareness_request.note, "letter", False):
         net_result = "letter"
     elif situation is not None:
         net_result = "ok"
@@ -7625,6 +7639,7 @@ def generate_greeting(mode: str = "startup",
             else store.GREETING_KIND_WAKE if wake
             else store.GREETING_KIND_POKE if poke
             else store.GREETING_KIND_RESTART if restart
+            else store.GREETING_KIND_OUTFIT if outfit_change
             else store.GREETING_KIND_STARTUP)
     print(_greeting_timing_log_line(kind, conversation_id, situation, net_result))
     try:
@@ -7664,6 +7679,8 @@ def regenerate_greeting(message_id: int) -> tuple[AmadeusPack, int, int]:
         raise ValueError("This is a scripted line - it can't be regenerated")
     if row["kind"] == store.GREETING_KIND_ATTACH:
         raise ValueError("Her reaction to an attachment can't be regenerated")
+    if row["kind"] == store.GREETING_KIND_OUTFIT:
+        raise ValueError("Her reaction to an outfit change can't be regenerated")
     if not row["active"] or not row["is_latest"]:
         raise ValueError("Only her latest line can be regenerated")
     # Older greetings predate the saved kind: treat them as startup ones.

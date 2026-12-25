@@ -4,11 +4,13 @@ import { canHold, interactions } from "../interactions";
 import type { InteractionName } from "../interactions";
 import { aimSpots, allowsNearestSpot, resolveTouchSpot, TOUCH_AIM_TUNABLES } from "../touchAim";
 
-import { spotPosition, type Mode } from "../kurisu04/view";
+import { pompomPosition, spotPosition, type Mode } from "../kurisu04/view";
 
 type TouchViewportProps = {
   figureMode?: Mode;
+  holly?: boolean;
   onBoot?: (side: "left" | "right", phase: "quick" | "hold_start" | "hold_release") => void;
+  onPompom?: () => void;
   children: ReactNode;
   disabled: boolean;
   feedback: boolean;
@@ -31,12 +33,12 @@ type AimedPress = {
 type Feedback = { id: number; spot: InteractionName; left: string; top: string };
 
 export function TouchViewport({
-  figureMode = "classic", onBoot, children, disabled, feedback, recorded, scope, onStart, onEnd, onCancel, onTap,
+  figureMode = "classic", holly = false, onBoot, onPompom, children, disabled, feedback, recorded, scope, onStart, onEnd, onCancel, onTap,
 }: TouchViewportProps) {
   const viewport = useRef<HTMLDivElement>(null);
   const aimedPress = useRef<AimedPress | null>(null);
   const spots = useMemo(() => figureMode === "classic" ? undefined
-    : aimSpots((name) => spotPosition(figureMode, name)), [figureMode]);
+    : aimSpots((name) => spotPosition(figureMode, name, holly)), [figureMode, holly]);
   // Boots are local visuals only and never start a chat burst.
   const boot = useRef<{ id: number; finish: () => void } | null>(null);
   function endBoot(id?: number) {
@@ -168,9 +170,28 @@ export function TouchViewport({
           onClick={event => { if (!event.detail) onBoot(side, "quick"); }}
         />
       ))}
+      {figureMode !== "classic" && holly && onPompom && (() => {
+        const position = pompomPosition(figureMode);
+        if (!position) return null;
+        return (
+          <button
+            type="button"
+            aria-label="Tap pom-pom"
+            className="touch-button"
+            style={position}
+            disabled={disabled}
+            onPointerDown={event => {
+              if (!event.isPrimary || event.button !== 0) return;
+              onPompom();
+            }}
+            onContextMenu={event => event.preventDefault()}
+            onClick={event => { if (!event.detail) onPompom(); }}
+          />
+        );
+      })()}
       {(Object.keys(interactions) as InteractionName[]).map((spot) => {
         const interaction = interactions[spot];
-        const position = figureMode === "classic" ? interaction.position : spotPosition(figureMode, spot);
+        const position = figureMode === "classic" ? interaction.position : spotPosition(figureMode, spot, holly);
         if (!position) return null;
         return (
           <button

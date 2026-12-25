@@ -319,10 +319,13 @@ Cubism Web SDK.
 
 Settings > Preferences > Character view switches between portrait (the default),
 full body and the Classic model. Character model picks Kurisu 08 (the default) or
-Kurisu 04. Both have outfits and a lighting choice. Kurisu 08 also has a blush
+Kurisu 04. Both have outfits (Kurisu 08 includes Holly in Merlot, buttoned lab
+coat, open lab coat, and brown jacket) and a lighting choice; changing her outfit
+in Settings and saving or closing lets her react naturally to what she is wearing.
+On Holly in Merlot, tapping her hat's pom-pom plays a local visual bounce. Kurisu 08 also has a blush
 setting, previews of its new animations and optional 8K textures: put the matching
 files of the artist's 8K release in `frontend/public/live2d/Kurisu08/8k/`, named like
-the 4K ones, and build the page again. The choices are kept per browser. If Kurisu 08
+the 4K ones (for Holly, both `Kurisu08-Buttoned.png` and `Kurisu08-Holly.png`), and build the page again. The choices are kept per browser. If Kurisu 08
 cannot be shown on a device, she appears as Kurisu 04 and then as Classic, until the
 page is loaded again or you press Try Kurisu 08 again there.
 

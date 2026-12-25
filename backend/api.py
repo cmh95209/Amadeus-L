@@ -1,6 +1,7 @@
 from flask import Flask, abort, request, jsonify, Response, send_from_directory
 from werkzeug.exceptions import RequestEntityTooLarge
 
+import outfit_reaction
 import origin_guard
 
 from chat import (
@@ -4157,6 +4158,66 @@ def poke_conversation(conversation_id):
     except Exception as exc:
         print("[Flask] Poke failure:", repr(exc))
         return _llm_error_response(exc)
+    speech_id = _mint_speech_id(pack, assistant_id)
+    return jsonify({
+        "ready": True,
+        "response": pack.assistant_reply_ENG,
+        "speech_id": speech_id,
+        "assistant_id": assistant_id,
+        "conversation_id": conv_id,
+        **_thoughts_field(assistant_id),
+    })
+
+
+# pre: the conversation exists and is the one the user is looking at; outfit is
+#      a known Live2D outfit ID; the configured model is servable
+# post: the user changed her outfit in Settings: she reacts naturally with one
+#       line, stored as an outfit greeting in that tab, in the /greet shape.
+#       Claims reply_jobs so /reply-status reports busy while she writes it.
+@application.route("/conversations/<int:conversation_id>/outfit-reaction", methods=["POST"])
+def outfit_reaction_route(conversation_id):
+    ceremony_state = memory.load_ceremony_state()
+    if ceremony_state != memory.CEREMONY_DONE:
+        return jsonify({"ready": False,
+                        "reason": "first launch in progress",
+                        "ceremony": ceremony_state})
+    if not has_api_key():
+        return jsonify({"ready": False, "reason": "No API key"})
+    if not memory.conversation_exists(conversation_id):
+        return jsonify({"message": "Conversation not found"}), 404
+    body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        abort(400)
+    next_outfit = outfit_reaction.normalize_outfit(body.get("outfit"))
+    if next_outfit is None:
+        return jsonify({"message": "Unknown outfit"}), 400
+    prev_outfit = outfit_reaction.normalize_outfit(body.get("previous_outfit"))
+    if prev_outfit == next_outfit:
+        return jsonify({"ready": False, "reason": "outfit unchanged"})
+    ready = model_ready()
+    if not ready["ready"]:
+        return jsonify({"ready": False, "reason": ready["reason"]})
+    job = reply_jobs.claim(conversation_id)
+    if job is None:
+        return jsonify({"ready": False, "busy": True})
+    try:
+        with reply_jobs.work(job):
+            pack, assistant_id, conv_id = generate_greeting(
+                mode="outfit",
+                conversation_id=conversation_id,
+                client=_request_client(body),
+                outfit=(prev_outfit, next_outfit),
+            )
+    except GreetingSuperseded:
+        return jsonify({"ready": False, "reason": "user spoke first",
+                        "superseded": True})
+    except reply_jobs.Cancelled:
+        return jsonify({"ready": False, "cancelled": True})
+    except Exception as exc:
+        print("[Flask] Outfit reaction failure:", repr(exc))
+        return _llm_error_response(exc)
+    finally:
+        reply_jobs.finish(job)
     speech_id = _mint_speech_id(pack, assistant_id)
     return jsonify({
         "ready": True,

@@ -1710,6 +1710,7 @@
  },
  "codes": {
   "error.contextTooLarge": "Yêu cầu này vượt quá giới hạn ngữ cảnh hiện có. Hãy rút ngắn tin nhắn hoặc tệp đính kèm, hoặc tăng giới hạn lời nhắc trong phần Cài đặt.",
+  "error.modelContextTooSmall": "Mô hình của cô ấy chỉ chứa được {size} token, còn yêu cầu này cần nhiều hơn. Hãy rút ngắn tin nhắn hoặc tệp đính kèm, hoặc tăng kích thước ngữ cảnh của mô hình. Cô ấy cần ít nhất {least}.",
   "error.status": "Lỗi {status} ({label}) từ {who}: {what}{said}",
   "error.said": " Thông báo: \"{reason}\".",
   "error.this_model": "mô hình này",

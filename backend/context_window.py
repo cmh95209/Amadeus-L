@@ -33,7 +33,7 @@ DEFAULT_TOTAL_CAP_CLOUD = 65536
 DEFAULT_TOTAL_CAP_LOCAL = 16384     # a local server that does not report its window
 AUTOMATIC_CAP_LOCAL_MAX = 65536     # one that does: its window, up to this (long prompts are
                                     # slow to read on small PCs; a typed cap may go higher)
-LOCAL_WINDOW_FALLBACK = 8192
+SMALLEST_USEFUL_CONTEXT = 16384     # her instructions, a little chat and the reply
 MIN_MARGIN = 256
 MARGIN_SHARE = 0.05
 VERBATIM_HEADROOM = 0.10
@@ -89,7 +89,9 @@ class ModelLimits:
 
 
 UNKNOWN_LIMITS = ModelLimits(None, estimated=True)
-LOCAL_UNKNOWN_LIMITS = ModelLimits(LOCAL_WINDOW_FALLBACK, estimated=True)
+# A local server that does not report its size: the prompt cap decides. A guess
+# here would overrule the cap, and a small one leaves no room for her instructions.
+LOCAL_UNKNOWN_LIMITS = ModelLimits(None, estimated=True)
 
 # Published model cards: developers.openai.com/api/docs/models and
 # docs.cloud.google.com/gemini-enterprise-agent-platform/models.
@@ -222,6 +224,11 @@ def _model_missing(value):
     return isinstance(value, dict) and bool(value.get("model_missing"))
 
 
+def _may_change_soon(value):
+    """A missing model may be loading, and one that is not loaded loads with its first reply."""
+    return _model_missing(value) or isinstance(value, dict) and bool(value.get("not_loaded"))
+
+
 def _metadata_entry(key, fetch, retry_after, ttl_seconds, keep_stale):
     """(value, None) while fresh, else (last value, the running refresh)."""
     with _metadata_lock:
@@ -238,8 +245,7 @@ def _metadata_entry(key, fetch, retry_after, ttl_seconds, keep_stale):
                 except Exception:
                     result = None
                 with _metadata_lock:
-                    # A missing model may be loading: ask again soon.
-                    ttl = retry_after if result is None or _model_missing(result) else ttl_seconds
+                    ttl = retry_after if result is None or _may_change_soon(result) else ttl_seconds
                     if result is None and keep_stale and not _model_missing(value):
                         result = value
                     # A new model listing may have invalidated this exact fetch.
@@ -339,7 +345,7 @@ def _server_root(base_url):
 
 
 def _local_metadata_key(base_url, model):
-    return "local", _server_root(base_url), model.strip().lower()
+    return "local", _server_root(base_url), model.strip()   # llama.cpp tells "Qwen" and "qwen" apart
 
 
 def _without_state(facts):
@@ -400,6 +406,41 @@ def read_template_props(base_url, model, headers):
         return {}
 
 
+def _configured_context(row):
+    """The size a listed model will load with, from the options its server gives it."""
+    status = row.get("status") if isinstance(row, dict) else None
+    args = status.get("args") if isinstance(status, dict) else None
+    if not isinstance(args, list):
+        return 0
+    given = dict(zip(args, args[1:]))
+    if given.get("--parallel", "1") != "1" and "--kv-unified" not in args:
+        return 0   # split between the reply slots: only the loaded model knows
+    size = given.get("--ctx-size")
+    return int(size) if isinstance(size, str) and size.isdigit() else 0
+
+
+def _read_routed_properties(get, model):
+    """One model's properties on a llama.cpp server that offers several. Never
+    makes it load a model: Settings asks too, and a load can take minutes."""
+    response = get("/props", params={"model": model, "autoload": "false"})
+    if response.status_code == 200:
+        props = response.json()
+        return {**props, "routed": True} if isinstance(props, dict) else {}
+    if response.status_code != 400:
+        response.raise_for_status()
+        return {}
+    # Not loaded yet. Its first reply loads it; until then the listing knows.
+    context = 0
+    listing = get("/v1/models")
+    if listing.status_code == 200:
+        data = listing.json()
+        rows = data.get("data") if isinstance(data, dict) else None
+        for row in rows if isinstance(rows, list) else ():
+            if isinstance(row, dict) and row.get("id") == model:
+                context = _configured_context(row)
+    return {"routed": True, "not_loaded": True, "default_generation_settings": {"n_ctx": context}}
+
+
 def _read_local_properties(base_url, model, api_key):
     """One server's own answers, read together so they cannot disagree. The key
     goes only to the address it belongs to, and only when that asks for one."""
@@ -441,6 +482,8 @@ def _read_local_properties(base_url, model, api_key):
     props = response.json()
     if not isinstance(props, dict):
         return {}
+    if props.get("role") == "router" and model:
+        return {**_read_routed_properties(get, model), **keyed}
     if (local_server_caps.engine_of(props) == "basalt" and model
             and props.get("model_alias") != model):
         # A multi-model Basalt shows its current model by default.
@@ -1447,14 +1490,15 @@ def encoding_for(client):
     # Only configured servers with compatible metadata get raw text at /tokenize.
     with _metadata_lock:
         _, props, _ = _metadata.get(_local_metadata_key(base, model), (0, None, None))
-    if _local_context(props):   # an expired answer still names the right tokenizer
+    # Counting on a model that is not loaded would make its server load it.
+    if _local_context(props) and not props.get("not_loaded"):   # an expired answer still names the right tokenizer
         profile = local_server_caps.profile(model, props, listed=local_listing(base, model, props))
         if profile["tokenize"]:
             # Counts stay valid until another model or build answers here.
             identity = (model, *(str(props.get(k) or "") for k in ("model_alias", "model_path", "build_info")),
                         _local_context(props))
             return _LocalTokenizer(_server_root(base), identity,
-                                   model if profile["engine"] == "basalt" else None)
+                                   model if profile["engine"] == "basalt" or props.get("routed") else None)
     return _calibrated(base, model)
 
 

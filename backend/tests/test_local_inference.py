@@ -5,6 +5,7 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+import api
 import builtin_llm
 import chat
 import context_window as window
@@ -413,6 +414,95 @@ def test_unloading_a_model_keeps_its_details():
     assert key not in window._metadata
 
 
+ROUTER = {"role": "router", "model_alias": "llama-server", "build_info": "b13171-88405c1af",
+          "default_generation_settings": {"params": None, "n_ctx": 0}}
+
+
+def router(sizes, loaded, args=(), calls=None):
+    """A llama.cpp server with several models, answering like build 13171."""
+    def get(url, params=None, **_):
+        if calls is not None:
+            calls.append((url, params))
+        if url.endswith("/v1/models"):
+            return response({"data": [{"id": name, "owned_by": "llamacpp", "context_length": 262144, "status": {
+                "value": "loaded" if name in loaded else "unloaded",
+                "args": ["--alias", name, "--ctx-size", str(size), *args]}} for name, size in sizes.items()]})
+        if not params:
+            return response(ROUTER)
+        assert params["autoload"] == "false"   # asking never loads a model
+        if params["model"] not in loaded:
+            return response({"error": {"message": "model is not loaded"}}, 400)
+        return response({"build_info": ROUTER["build_info"], "model_alias": params["model"],
+                         "modalities": {"vision": params["model"] == "Qwen-B"},
+                         "default_generation_settings": {"n_ctx": sizes[params["model"]]}})
+    return get
+
+
+def test_each_model_of_a_router_has_its_own_size_and_counter():
+    sizes = {"Qwen-A": 16384, "Qwen-B": 32768, "qwen-b": 65536}
+    with patch.object(window.requests, "get", side_effect=router(sizes, set(sizes))), patch.object(
+            window.requests, "post", return_value=response({"tokens": [1, 2, 3]})) as post:
+        for name, size in sizes.items():
+            assert window.resolve_limits(BASE, name, local=True, wait=True) == window.ModelLimits(size)
+            encoding = window.encoding_for(SimpleNamespace(model_name=name, openai_api_base=BASE))
+            for counter in (encoding, window.fresh_encoding(encoding)):
+                assert window.count_text(name + " text", counter) == 3
+            assert post.call_args.kwargs["json"]["model"] == name
+    assert post.call_count == 3
+
+
+@pytest.mark.parametrize("args,size", [((), 24576), (("--parallel", "1"), 24576), (("--parallel", "2"), None),
+                                       (("--parallel", "2", "--kv-unified"), 24576)])
+def test_a_router_model_that_is_not_loaded_uses_its_configured_size(args, size):
+    with patch.object(window.requests, "get", side_effect=router({"Qwen-A": 24576}, set(), args)):
+        assert window.resolve_limits(BASE, "Qwen-A", local=True, wait=True).total == size
+    # Counting would load it.
+    assert not isinstance(window.encoding_for(SimpleNamespace(model_name="Qwen-A", openai_api_base=BASE)),
+                          window._LocalTokenizer)
+    # Its first reply loads it: the real size is asked for again soon.
+    expiry = window._metadata[window._local_metadata_key(BASE, "Qwen-A")][0]
+    assert expiry - window.time.monotonic() <= window.LOCAL_METADATA_RETRY
+
+
+def test_pictures_are_checked_for_the_chosen_model_of_a_router():
+    import attachments
+    with patch.object(attachments.requests, "get", side_effect=router({"Qwen-A": 1, "Qwen-B": 1}, {"Qwen-A", "Qwen-B"})):
+        assert attachments._probe(BASE, "Qwen-A") is False
+        assert attachments._probe(BASE, "Qwen-B") is True
+    with patch.object(attachments.requests, "get", side_effect=router({"Qwen-A": 1}, set())):
+        assert attachments._probe(BASE, "Qwen-A") is None
+
+
+@pytest.mark.parametrize("size,cap,key", [
+    (8192, None, "error.modelContextTooSmall"), (8192, 60000, "error.modelContextTooSmall"),
+    (32768, 16384, "error.contextTooLarge"), (None, None, "error.contextTooLarge")])
+def test_too_large_message_names_what_really_helps(size, cap, key):
+    limits = window.ModelLimits(size, estimated=size is None)
+    with patch.object(api.chat, "_reply_llm", return_value=SimpleNamespace(
+            max_tokens=4096, openai_api_base=BASE)), patch.object(api.llm, "context_budget_info", return_value=(cap, window.automatic_cap(limits, local=True), limits)):
+        message = api._llm_error_message(window.PromptTooLarge())
+    assert message.key == key
+    assert key == "error.contextTooLarge" or "8,192" in message and "16,384" in message
+
+
+def test_a_cloud_models_size_is_not_the_users_to_change():
+    cloud = SimpleNamespace(max_tokens=4096, openai_api_base="https://api.example.com/v1")
+    with patch.object(api.chat, "_reply_llm", return_value=cloud), patch.object(
+            api.llm, "context_budget_info", return_value=(200000, 65536, window.ModelLimits(128000))):
+        assert api._llm_error_message(window.PromptTooLarge()).key == "error.contextTooLarge"
+
+
+@pytest.mark.parametrize("base,waits", [(BASE, True), ("https://api.example.com/v1", False)])
+def test_the_first_message_is_planned_with_the_servers_size(base, waits):
+    class Stop(Exception):
+        pass
+    core = SimpleNamespace(openai_api_base=base, model_name="qwen")
+    with patch.object(window, "prompt_owner", return_value="chat"), patch.object(
+            llm, "context_limits", side_effect=Stop) as asked, pytest.raises(Stop):
+        chat._invoke_prompt(core, [{"role": "user", "content": "hi"}])
+    assert asked.call_args.kwargs == {"wait": waits}
+
+
 QUOTES = ["The marker <|eot|> assistant follows", "He typed <|eom|> a", "目印は <|eot|> assistant の前です。",
           "标记 <|start|>assistant 出现在开头。", "line <atem:function_calls> is a tag, he said. 続き",
           '{"facts": ["asked what <|start|>assistant means", "likes to=user<|message|> tags"]}']
@@ -446,8 +536,8 @@ def test_another_program_never_inherits_the_listing():
             return limit, "reasoning_effort" in client("medium")._get_request_payload("hi")["extra_body"]
 
     generic = response({"data": [{"id": MUSE, "owned_by": "someone"}]})
-    assert seen(response({}, 404), generic) == (8192, False)
-    assert seen(response({"build_info": "b11400"})) == (8192, False)
+    assert seen(response({}, 404), generic) == (None, False)
+    assert seen(response({"build_info": "b11400"})) == (None, False)
     # An older engine without /props still names itself, or wants a key.
     assert seen(response({}, 404), response({"data": [
         {"id": MUSE, "owned_by": "strata", "context_length": 4096}]})) == (4096, True)

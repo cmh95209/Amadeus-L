@@ -288,7 +288,7 @@ memory data in an issue, log paste or test fixture.
 | `local_server_caps.py` | local engine identification, model catalogue, launcher capabilities and Muse output framing (stdlib only: the memory sidecar loads it too) |
 | `local_reasoning.py` | per-request reasoning controls for local engines, preserving built-in llama.cpp tuning (stdlib only: the memory sidecar loads it too) |
 | `llm.py` | model client (`get_llm`), server address probing, local-vs-cloud rules, reasoning levels and single-request transport for local touches and cloud triage |
-| `context_window.py` | provider limits and background metadata caching, prompt token accounting and history selection |
+| `context_window.py` | provider limits (each model of a llama.cpp router on its own; a local server without a size follows the prompt cap) and background metadata caching, prompt token accounting and history selection |
 | `token_calibration.py` | learned token-per-character ratio per cloud model (from the prompt tokens each reply reports), saved in `token_ratios.json` beside the active memory database (normally `data/`) |
 | `chatgpt_auth.py` | ChatGPT sign-in, renewal, sign-out, consent and cached authentication for bounded triage |
 | `chatgpt_llm.py` | ChatGPT Responses client, reasoning levels (with OpenAI's reasoning summary for Show model reasoning; her forced reply forms are asked as structured output so she can think, turned back into the same form call), background usage limits and bounded cloud triage. Sign-in reserves reply space locally because the provider excludes output limits |

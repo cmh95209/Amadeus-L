@@ -1710,6 +1710,7 @@
  },
  "codes": {
   "error.contextTooLarge": "Esta solicitud supera el contexto disponible. Acorta el mensaje o sus archivos adjuntos, o aumenta el límite del prompt en la configuración.",
+  "error.modelContextTooSmall": "Su modelo solo puede retener {size} tokens y esta petición necesita más. Acorta el mensaje o sus adjuntos, o dale al modelo un contexto mayor. Necesita al menos {least}.",
   "error.status": "Error {status} ({label}) de {who}: {what}{said}",
   "error.said": " Dice: \"{reason}\".",
   "error.this_model": "este modelo",

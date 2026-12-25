@@ -352,10 +352,33 @@ def _provider_name() -> str:
         return ""
 
 
+def _model_size_in_the_way() -> int:
+    """Her local model's context size when a higher prompt cap would not help,
+    else 0. A cloud model's size is not the user's to change."""
+    try:
+        client = chat._reply_llm()
+        if not chat._is_local(client):
+            return 0
+        configured, default, limits = llm.context_budget_info(client)
+        reserve = context_window.reply_allowance(*context_window.client_options(client))
+        cap = llm.usable_prompt_cap(configured, default, limits, reserve)
+        return limits.total if limits.total and limits.total <= cap else 0
+    except Exception:
+        return 0
+
+
 def _llm_error_message(exc: Exception) -> str:
     """Translate a model-server failure into a plain-English message: what
     happened, the HTTP code and the provider's own reason (reply_errors)."""
     if isinstance(exc, context_window.PromptTooLarge):
+        size = _model_size_in_the_way()
+        if size:
+            return reply_errors.Coded(
+                f"Her model can only hold {size:,} tokens, and this request needs more. Shorten the "
+                "message or its attachments, or give the model a larger context size. She needs at "
+                f"least {context_window.SMALLEST_USEFUL_CONTEXT:,}.",
+                "error.modelContextTooSmall",
+                {"size": f"{size:,}", "least": f"{context_window.SMALLEST_USEFUL_CONTEXT:,}"})
         return reply_errors.Coded(
             "This request exceeds the available context. Shorten the message or its "
             "attachments, or increase the prompt cap in Settings.",

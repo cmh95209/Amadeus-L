@@ -216,15 +216,19 @@ class ProviderTests(unittest.TestCase):
             self.assertEqual(window.resolve_limits(base, "gemma", local=True, options={"n_ctx": 49152}),
                              window.ModelLimits(49152))
 
-    def test_unknown_local_context_keeps_the_8192_token_fallback(self):
+    def test_unknown_local_context_leaves_the_size_to_the_prompt_cap(self):
         response = Mock()
         response.json.return_value = {"default_generation_settings": {}}
         with patch.object(window, "_metadata", {}), patch.dict(
                 window.os.environ, {"AMADEUS_LLAMA_N_CTX": ""}), patch.object(
                 window.requests, "get", return_value=response) as get:
             limits = window.resolve_limits("http://127.0.0.1:1234/v1", "gemma", local=True, wait=True)
-            self.assertEqual(limits, window.ModelLimits(8192, estimated=True))
-            self.assertEqual(window.input_ceiling(limits, 120000, 4000), 3936)
+            self.assertEqual(limits, window.LOCAL_UNKNOWN_LIMITS)
+            automatic = window.automatic_cap(limits, local=True)
+            self.assertEqual(automatic, 16384)
+            # Room for her instructions (about 9,500 tokens before any chat).
+            self.assertGreater(window.input_ceiling(limits, automatic, 4096), 11000)
+            self.assertGreater(window.input_ceiling(limits, 120000, 4000), 100000)
             get.assert_called_once_with("http://127.0.0.1:1234/props",
                                         timeout=window.METADATA_TIMEOUT, allow_redirects=False)
 
@@ -273,7 +277,7 @@ class LocalTokenizerTests(unittest.TestCase):
                 window.requests, "get", return_value=response), patch.object(
                 window.requests, "post", return_value=tokens) as post:
             self.assertIsNone(window.encoding_for(client))
-            window.resolve_limits(client.openai_api_base, "gemma", local=True, wait=True)
+            window.resolve_limits(client.openai_api_base, client.model_name, local=True, wait=True)
             encoding = window.encoding_for(client)
             frame = window.RenderedVideoFrame("data:image/jpeg;base64,AA")
             message = {"content": [{"type": "text", "text": "frame"}, frame]}

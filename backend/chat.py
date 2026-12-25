@@ -3746,7 +3746,10 @@ def _invoke_prompt(client, messages, *, base_client=None, schema=None, deadline=
     if schema:
         options["tools"] = schema
     limits_for = getattr(_llm_module, "context_limits", None)
-    limits = limits_for(core, options) if limits_for else context_window.UNKNOWN_LIMITS
+    # A local server says its size quickly, and without it the first message
+    # after a start could be planned far too long. The request needs it anyway.
+    limits = (limits_for(core, options, wait=_is_local(core)) if limits_for
+              else context_window.UNKNOWN_LIMITS)
     builtin = getattr(core, "_amadeus_builtin", False)
     if builtin:
         configured, default = builtin_llm.total_budget_info()

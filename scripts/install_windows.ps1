@@ -1,4 +1,4 @@
-﻿# ============================================================================
+# ============================================================================
 #  AMADEUS - ONE-SHOT INSTALLER FOR WINDOWS   v3.7.1  (resumable / safe to re-run)
 #  Installs everything Amadeus needs to run.
 #

@@ -1419,8 +1419,11 @@ check_project_update() {
         return 1
     fi
     status="$(git -C "$PROJ" status --porcelain --untracked-files=no --ignore-submodules=none 2>/dev/null)" || return 1
-    if [ -n "$status" ] && { grep -Eq '^(AA|DD) ' <<< "$status" ||
-            grep -Eqv "^[ MADT][ MADT] (.*\/)?$(project_personal_paths)\"?$" <<< "$status"; }; then
+    # A missing file does not stop Git. The repair already tried to put it back.
+    [ "${1:-}" = allow-repair ] || status="$(grep -v '^ D ' <<< "$status" || true)"
+    if { [ -n "$status" ] && { grep -Eq '^(AA|DD) ' <<< "$status" ||
+            grep -Eqv "^[ MADT][ MADT] (.*/)?$(project_personal_paths)\"?$" <<< "$status"; }; } ||
+            { [ "${1:-}" = allow-repair ] && [ -n "$target" ] && project_update_clashes "$target"; }; then
         project_update_reason="This folder has unsaved local changes."
         [ "${1:-}" = allow-repair ] && [ -n "$target" ] || return 1
         check_project_repair "$target" || return 1
@@ -1442,6 +1445,15 @@ check_project_update() {
         return 1
     fi
     if [ "$switch" = 1 ]; then project_update_action=switch; else project_update_action=rewritten-history; fi
+}
+
+# The user has a file of their own where the update brings a new one.
+project_update_clashes() {
+    local name
+    while IFS= read -r -d '' name; do
+        if [ -e "$PROJ/$name" ] || [ -L "$PROJ/$name" ]; then return 0; fi
+    done < <(git -C "$PROJ" diff --name-only --no-renames -z --diff-filter=A HEAD "$1" 2>/dev/null)
+    return 1
 }
 
 check_project_repair() {

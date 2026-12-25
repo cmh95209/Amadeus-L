@@ -101,6 +101,10 @@ class InstallerUpdateCheckTests(unittest.TestCase):
         (self.proj / "backend" / "main.py").write_text("my edit\n", encoding="utf-8")
         self.assertEqual(self.check(), "skip")
 
+    def test_missing_project_file_does_not_block(self):
+        (self.proj / "backend" / "main.py").unlink()
+        self.assertEqual(self.check(), "fast-forward")
+
     def test_update_never_overwrites_an_extra_file(self):
         (self.src / "install_windows.ps1").write_text("# from the project\n", encoding="utf-8")
         self.git(self.src, "add", ".")

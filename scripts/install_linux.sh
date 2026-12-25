@@ -48,8 +48,10 @@
 #  WHAT'S NEW IN v3.7.1 (December 2026):
 #   - Updates continue when program files were edited or are missing. Edited
 #     files are saved in the my-edits folder.
-#   - App update: movement in step with her voice; local servers that hide
-#     their context size; context size setting for the built-in model.
+#   - App update: Kurisu 08 Holly in Merlot Christmas outfit (default for the
+#     holidays, tap her pom-pom) + outfit-change reactions; movement in step
+#     with her voice; local servers that hide their context size; built-in
+#     context size setting.
 #
 #  WHAT'S NEW IN v3.7.0 (December 2026):
 #   - App update: Kurisu 08 look; her passing thoughts; optional file recall

@@ -1,8 +1,10 @@
 # Changelog
 
-## v3.7.1 — Fixes — December 2026
+## v3.7.1 — Holly in Merlot & Fixes — December 2026
 
 **NEW:**
+- **Holly in Merlot (Christmas outfit):** a fourth Kurisu 08 outfit by @linaqruf_ × Astra — merlot velvet coat with white fur trim and a holly-trimmed Santa hat with a swinging pom-pom (tap her pom-pom for a playful bounce!). Set as the holiday default on Kurisu 08; change outfits anytime in Settings > Preferences > Outfit.
+- **Outfit reactions:** change her outfit in Settings and click Save, Close, or X, and she reacts naturally to what she is wearing now. The chat shows her typing dots whenever she is writing a greeting or reaction.
 - Context size for the built-in model: Settings > Connection > Built-in. Choose Automatic, or from 16,384 tokens up to the model's own maximum. A bigger size needs more memory. If it can't start on your PC, she goes back to Automatic.
 
 **Fixes:**

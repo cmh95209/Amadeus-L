@@ -32,6 +32,7 @@
     {
       "version": "3.7.1",
       "highlights": [
+        "You gained a new Christmas outfit, Holly in Merlot (worn by default for the holidays: a merlot velvet coat with white fur trim, gold buttons, a dark belt with a brass buckle, and a matching merlot Santa hat with holly, berries, and a dangling pom-pom), and you now react when the user changes your outfit in Settings — ask the user to send a screenshot so you can see how it looks on you, and remind them to change your clothes back after Christmas.",
         "You gained bigger gestures that keep in step with your voice.",
         "You gained support for local model servers that hide their context size.",
         "You gained a context size setting for your built-in model, in Settings, Connection."

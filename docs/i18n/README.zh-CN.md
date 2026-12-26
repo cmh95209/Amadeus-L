@@ -21,6 +21,8 @@
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
+# Amadeus-L: 开源 AI 伴侣与桌面助手（《命运石之门 0》）
+
 > **适用于 Windows、macOS 与 Linux 的免费开源 AI 伴侣与桌面助手。** 随时聊天、碰撞想法、阅读 PDF 文档、联网搜索、一起看 YouTube 视频，或只是在忙碌后与一位真正记得你的生动 Live2D AI 放松交流。
 
 市面上大多数伴侣应用只是贴张静态立绘、套层浅薄记忆再按月收费的简陋角色扮演外壳。**Amadeus-L** 在工程上为超越现有伴侣应用与聊天应用而生，兼具真实日常能力与陪伴深度，同时保持免费、私密、完全由你掌控。
@@ -82,10 +84,23 @@ wget -O install_linux.sh https://raw.githubusercontent.com/cmh95209/Amadeus-L/ma
 
 </details>
 
+## Amadeus-L 核心参数一览
+
+| 项目 | 详情 |
+|---|---|
+| **定位** | 开源桌面 AI 伴侣与智能助手（《命运石之门 0》Amadeus，没看过动画也能直接上手） |
+| **支持平台** | Windows 10/11、macOS（Apple Silicon 与 Intel）、Linux（Ubuntu 22.04/24.04、Debian 12） |
+| **离线内置 AI** | 内置 `llama.cpp` 运行 Gemma 4（6 GB+ 显存或 16 GB+ Apple Silicon），并支持 Ollama、LM Studio、vLLM、Basalt、Strata |
+| **云端与账号** | Google Gemini / Vertex AI（原生 API）、OpenRouter、OpenAI、ChatGPT Plus/Pro 登录、DeepSeek、Groq |
+| **记忆引擎** | 自研 12 层本地记忆 + `Qwen3-Embedding-0.6B` 混合召回 + 可选 `d1-2B` 文件核验（[架构详解](https://cmh95209.github.io/Amadeus-L/memory/)） |
+| **形象与语音** | 模块化 Live2D（4 套服装、34+ 语音同步动画）+ 本地 GPT-SoVITS 5 种语音、17 种界面语言 |
+| **日常工具** | YouTube 观影记忆、PDF/Word/图片/视频桌面、月度画廊、跨语言语义搜索、带来源联网搜索与天气 |
+| **隐私与协议** | 100% 本地 SQLite 存储（支持 Tailscale 手机私密访问），GNU AGPL-3.0 免费开源 |
+
 ## 为什么 Amadeus-L 超越普通伴侣与聊天应用
 
 - **自研 12 层本地记忆与嵌入引擎：** 专为长期日常相处打造，绝不是套壳现成 RAG 库。深度定制的本地嵌入流水线同时驱动跨标签页词义混合召回、跨语言全局搜索、文件检索与回复情绪线索。后台滚动摘要、自然衰减的短期情绪与感受、她持续记挂你的开放事项，以及在进入提示词前核实历史照片或 PDF 的可选本地判定模型（`d1-2B`），全部运行在缓存友好的提示词布局中。
-- **换装系统与灵动的 Kurisu 08 Live2D：** 内置四套可切换服装，包括 v3.7.1 全新 **Holly in Merlot** 圣诞装（轻点帽檐绒球还有俏皮互动！）、系扣白大褂、敞开白大褂和棕色外套。在设置中为她换装后，她会注意到自己的穿着并自然评价。搭配两种光照风格、脸红调节、可选 8K 贴图、34+ 组语音同步动画、直接触摸与轻触/长按触摸菜单；Kurisu 04 与 Classic Live2D 也可在设置中随时切换。
+- **模块化 Live2D 虚拟形象与换装系统：** 支持可切换 Live2D 模型与四套服装，包括 v3.7.1 全新 **Holly in Merlot** 圣诞装（轻点帽檐绒球还有俏皮互动！）、敞开白大褂、系扣白大褂和棕色外套。在设置中为她换装后，她会注意到自己的穿着并自然评价。搭配两种光照风格、脸红调节、可选 8K 贴图、34+ 组语音同步动画、直接触摸与轻触/长按触摸菜单；备选与经典 Live2D 模型也可在设置中随时切换。
 - **媲美全能对话应用的桌面能力：** 贴入 YouTube 链接即可让她观看并把要点存入 Watch Memory，整场对话无需重看即可讨论。把图片、PDF、Word 或视频放到她的桌面上，按月浏览媒体画廊，按关键词或跨语言语义搜索全部历史对话，用分组和归档整理聊天，还能按需进行联网搜索（展示搜索理由与读过的网页）和实时天气查询。
 - **她的内心想法与可见模型推理：** 每条回复后，她脑海中都会闪过一句只属于自己的小想法。要不要让你看到完全由她决定（就算追问被锁住的想法，她也可能拒绝）。你还可以按需开启 AI 模型推理摘要，并支持 ChatGPT 登录的推理等级。
 - **5 种真实神经语音，17 种界面语言：** 她先用自然的原生日语思考并写出口语台词，再在同一轮内翻译为你选定的界面语言。GPT-SoVITS 在本地提供日语（默认）、英语、普通话、粤语与韩语配音。
@@ -123,5 +138,8 @@ Amadeus 将“她说的话”与“你读的文字”解耦。即使你使用中
 | [docs/architecture.md](../architecture.md) | 代码结构、服务架构与端口说明 |
 | [docs/common-issues.md](../common-issues.md) | 显卡、语音与本地服务常见问题 |
 | [docs/changelog.md](../changelog.md) | 各版本更新日志 |
+| [同类项目对比](https://cmh95209.github.io/Amadeus-L/compare/) | 与其他《命运石之门》Amadeus GitHub 项目、Open-LLM-VTuber、SillyTavern、Jan 的客观对比 |
+| [12 层本地记忆架构](https://cmh95209.github.io/Amadeus-L/memory/) | 深入解析自研嵌入流水线、提示词缓存布局、亲密度与她的内心想法 |
+| [硬件要求与安装指南](https://cmh95209.github.io/Amadeus-L/guide/) | 显卡/内存要求、离线与云端配置说明 |
 
 **许可证：** Amadeus-L 是自由开源软件，采用 [GNU AGPL-3.0-or-later](../../LICENSE) 许可证并附带针对 Live2D Cubism SDK 的第 7 条例外条款（详见 [NOTICE](../../NOTICE) 与 [docs/license.md](../license.md)）。本项目作为 reflectors02 原版 Amadeus 项目的独立延续分支持续开发。《*命运石之门*》与《*命运石之门 0*》角色版权归 MAGES Inc. 及相关权利人所有，仅限个人非商业同人用途。

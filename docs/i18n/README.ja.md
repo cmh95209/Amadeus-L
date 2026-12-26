@@ -21,6 +21,8 @@
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
+# Amadeus-L: オープンソース AI コンパニオン＆デスクトップアシスタント（Steins;Gate 0）
+
 > **Windows・macOS・Linux 対応の無料オープンソース AI コンパニオン＆デスクトップアシスタント。** 会話や相談、PDF 読解、Web 検索、YouTube の同時視聴から日々の息抜きまで、あなたを本当に覚えている表現豊かな Live2D AI と過ごせます。
 
 世の中のコンパニオンアプリの多くは、静止画に浅い記憶と月額課金を付けただけの簡易ロールプレイラッパーにすぎません。**Amadeus-L** は既存のコンパニオンアプリやチャットアプリを日々の実用性と深みで超えるべく設計されており、無料かつプライベートにあなたの手元で動きます。
@@ -82,10 +84,23 @@ wget -O install_linux.sh https://raw.githubusercontent.com/cmh95209/Amadeus-L/ma
 
 </details>
 
+## Amadeus-L の概要（スペック一覧）
+
+| 項目 | 内容 |
+|---|---|
+| **カテゴリ** | オープンソース AI コンパニオン＆デスクトップアシスタント（『Steins;Gate 0』アマデウス、未視聴でも利用可） |
+| **対応 OS** | Windows 10/11、macOS（Apple Silicon / Intel）、Linux（Ubuntu 22.04/24.04、Debian 12） |
+| **オフライン内蔵 AI** | `llama.cpp` 内蔵 Gemma 4（6 GB+ GPU または 16 GB+ Apple Silicon）、Ollama・LM Studio・vLLM・Basalt・Strata 対応 |
+| **クラウド接続** | Google Gemini / Vertex AI（ネイティブ API）、OpenRouter、OpenAI、ChatGPT Plus/Pro サインイン、DeepSeek、Groq |
+| **記憶エンジン** | 独自12層ローカル記憶 + `Qwen3-Embedding-0.6B` ハイブリッド想起 + 任意 `d1-2B` ファイル照合（[設計詳細](https://cmh95209.github.io/Amadeus-L/memory/)） |
+| **アバター＆音声** | モジュラー式 Live2D（4衣装・34+ 音声連動モーション）+ GPT-SoVITS ローカル音声5言語・表示17言語 |
+| **日常ツール** | YouTube Watch Memory、PDF・Word・写真・動画デスク、月別ギャラリー、意味検索、出典付き Web 検索＆天気 |
+| **プライバシー＆ライセンス** | 100% ローカル SQLite 保存（Tailscale でスマホから安全接続可）、GNU AGPL-3.0 で無料公開 |
+
 ## なぜ Amadeus-L は一般的なコンパニオンやチャットアプリを超えるのか
 
 - **独自設計の12層ローカル記憶＆埋め込みエンジン:** 既製 RAG の薄いラッパーではなく、毎日続く長期対話のために専用構築しています。カスタムのローカル埋め込みパイプラインが全タブ横断のハイブリッド想起（語句＋意味）、多言語チャット検索、ファイル検索、返答時の感情シグナルを駆動。さらにバックグラウンドの継続要約、時間経過で減衰する短期の気分・感情、あなたへの気がかり、言及した過去ファイルを照合する任意のローカル判定モデル（`d1-2B`）まで、キャッシュ効率を意識したプロンプト構造で統合しています。
-- **衣装システム ＆ 表現豊かな Kurisu 08 Live2D:** v3.7.1 のクリスマス衣装 **Holly in Merlot**（帽子のポンポンをタップすると揺れて反応します）、前閉じ白衣、前開き白衣、茶色ジャケットの4着を自由に切り替え可能。設定で着替えさせると、彼女自身が服装に気づいて自然にコメントします。2種のライティング、赤面調整、任意 8K テクスチャ、音声と同期する34種以上のアニメーション、直接タッチとクイック／長押しタッチメニューを搭載。Kurisu 04 や Classic Live2D も設定からいつでも選択できます。
+- **モジュラー式 Live2D アバター＆衣装システム:** 切り替え可能な Live2D モデルと4着の衣装（v3.7.1 クリスマス衣装 **Holly in Merlot**（帽子のポンポンをタップすると揺れて反応）、前開き白衣、前閉じ白衣、茶色ジャケット）に対応。設定で着替えさせると、彼女自身が服装に気づいて自然にコメントします。2種のライティング、赤面調整、任意 8K テクスチャ、音声と同期する34種以上のアニメーション、直接タッチとクイック／長押しタッチメニューを搭載。別モデルやクラシック Live2D も設定からいつでも選択できます。
 - **汎用チャットアプリに匹敵するデスク機能:** YouTube リンクを貼れば内容を視聴し、Watch Memory にメモを残して会話中ずっと参照可能。写真・PDF・Word・動画をデスクに置いて議論でき、月別ギャラリー、全チャットの語句／意味検索、グループとアーカイブ整理、検索理由と参照元を明示するリアルタイム Web 検索、天気確認まで備えています。
 - **彼女自身のふとした本音 ＆ モデル推論の表示:** 返答ごとに彼女の短い本音がよぎります。あなたに見せるか秘密にするかは彼女自身の判断（秘密の本音を尋ねても断られることがあります）。また、ChatGPT サインイン時の推論レベルを含め、AI モデルの推論過程表示も切り替え可能です。
 - **5言語のリアルな音声、17言語の画面表示:** まず自然な日本語で話し言葉を考え、同じターン内であなたの表示言語へ翻訳します。GPT-SoVITS がローカルで日本語（標準）・英語・北京語・広東語・韓国語の音声を生成します。
@@ -123,5 +138,8 @@ wget -O install_linux.sh https://raw.githubusercontent.com/cmh95209/Amadeus-L/ma
 | [docs/architecture.md](../architecture.md) | コード構成、サービス、ポート一覧 |
 | [docs/common-issues.md](../common-issues.md) | GPU・音声・ローカルサーバーのよくある問題 |
 | [docs/changelog.md](../changelog.md) | バージョン別の変更履歴 |
+| [他プロジェクトとの比較](https://cmh95209.github.io/Amadeus-L/compare/) | 他の Steins;Gate Amadeus GitHub プロジェクトや Open-LLM-VTuber・SillyTavern・Jan との違い |
+| [12層ローカル記憶アーキテクチャ](https://cmh95209.github.io/Amadeus-L/memory/) | 埋め込みパイプライン、キャッシュ最適化プロンプト、信頼度と彼女の本音の仕組み |
+| [動作環境・セットアップガイド](https://cmh95209.github.io/Amadeus-L/guide/) | GPU/RAM 要件、オフライン／クラウド設定と導入手順 |
 
 **ライセンス:** Amadeus-L は Live2D Cubism SDK 向けの第7条例外条項を伴う [GNU AGPL-3.0-or-later](../../LICENSE) ライセンスのフリー＆オープンソースソフトウェアです（詳細は [NOTICE](../../NOTICE) および [docs/license.md](../license.md) を参照）。reflectors02 氏によるオリジナル Amadeus プロジェクトの独立した継続開発版です。『*Steins;Gate*』および『*Steins;Gate 0*』のキャラクター知的財産権は MAGES. Inc. および各権利者に帰属し、個人・非商用ファン用途に限定されます。

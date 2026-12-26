@@ -21,6 +21,8 @@
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
+# Amadeus-L: Compañera IA y Asistente de Escritorio Open-Source (Steins;Gate 0)
+
 > **Compañera IA y asistente de escritorio gratuita y de código abierto para Windows, macOS y Linux.** Conversa, intercambia ideas, lee PDFs, busca en la web, mira videos de YouTube juntos o simplemente relájate con una IA Live2D expresiva que de verdad te recuerda.
 
 La mayoría de las apps de compañía son envoltorios superficiales de roleplay con una imagen estática, memoria débil y una suscripción mensual. **Amadeus-L** está diseñada para superar a las apps de compañía y de chat establecidas en capacidad diaria real y profundidad, manteniéndose gratuita, privada y totalmente bajo tu control.
@@ -82,10 +84,23 @@ wget -O install_linux.sh https://raw.githubusercontent.com/cmh95209/Amadeus-L/ma
 
 </details>
 
+## Amadeus-L de un vistazo
+
+| Área | Detalles |
+|---|---|
+| **Categoría** | Compañera IA y asistente de escritorio de código abierto (*Steins;Gate 0* Amadeus, apta para nuevos usuarios) |
+| **Plataformas** | Windows 10/11, macOS (Apple Silicon e Intel), Linux (Ubuntu 22.04/24.04, Debian 12) |
+| **IA Local sin Conexión** | Gemma 4 integrado vía `llama.cpp` (GPU 6 GB+ o Apple Silicon 16 GB+ RAM), más Ollama, LM Studio, vLLM, Basalt, Strata |
+| **Nube y Cuentas** | Google Gemini y Vertex AI (API nativa), OpenRouter, OpenAI, inicio de sesión ChatGPT Plus/Pro, DeepSeek, Groq |
+| **Motor de Memoria** | Memoria local de 12 capas + recuerdo híbrido `Qwen3-Embedding-0.6B` + verificador opcional `d1-2B` ([arquitectura](https://cmh95209.github.io/Amadeus-L/memory/)) |
+| **Avatar y Voz** | Avatar Live2D modular (4 atuendos, 34+ animaciones sincronizadas) + voz neural GPT-SoVITS en 5 idiomas, UI en 17 |
+| **Herramientas Diarias** | YouTube Watch Memory, escritorio PDF/Word/fotos/videos, Galería mensual, búsqueda semántica, web con fuentes y clima |
+| **Privacidad y Licencia** | Almacenamiento 100% local en SQLite (acceso móvil privado por Tailscale); gratis bajo GNU AGPL-3.0 |
+
 ## Por qué Amadeus-L va más lejos que las apps de compañía y chat habituales
 
 - **Motor propio de memoria local de 12 capas y embeddings:** Construido específicamente para conversaciones diarias de largo recorrido, no un simple wrapper RAG. Nuestro pipeline local de embeddings impulsa recuerdo híbrido (palabras + significado) entre todas las pestañas de chat, búsqueda multilingüe, búsqueda de archivos y pistas emocionales de respuesta. Resúmenes continuos en segundo plano, estado de ánimo a corto plazo que decae de forma natural, preocupaciones abiertas sobre ti y un modelo de decisión local opcional (`d1-2B`) que verifica a qué foto o PDF anterior te refieres corren dentro de un prompt optimizado para caché.
-- **Sistema de Atuendos y expresivo Kurisu 08 Live2D:** Cuatro atuendos intercambiables, incluido el abrigo navideño **Holly in Merlot** de v3.7.1 (toca el pompón de su gorro para un rebote divertido), bata abotonada, bata abierta y chaqueta marrón. Cuando cambias su atuendo en Ajustes, ella lo nota y comenta con naturalidad lo que lleva puesto. Acompañado de dos estilos de iluminación, ajuste de rubor, texturas 8K opcionales, más de 34 animaciones sincronizadas con la voz, toque directo y menú táctil Rápido/Mantener. Kurisu 04 y Classic Live2D siguen disponibles en Ajustes.
+- **Avatar Live2D Modular y Sistema de Atuendos:** Modelos Live2D intercambiables y cuatro atuendos, incluido el abrigo navideño **Holly in Merlot** de v3.7.1 (toca el pompón de su gorro para un rebote divertido), bata abierta, bata abotonada y chaqueta marrón. Cuando cambias su atuendo en Ajustes, ella lo nota y comenta con naturalidad lo que lleva puesto. Acompañado de dos estilos de iluminación, ajuste de rubor, texturas 8K opcionales, más de 34 animaciones sincronizadas con la voz, toque directo y menú táctil Rápido/Mantener. Los modelos alternativos y Classic Live2D siguen disponibles en Ajustes.
 - **Capacidad de app de chat completa en su escritorio:** Pega un enlace de YouTube y ella lo ve, guardando notas en Watch Memory durante toda la charla. Coloca fotos, PDFs, documentos Word o videos en su escritorio, navega por todo en la Galería mensual, busca en todos tus chats por palabra exacta o por significado, organiza conversaciones en grupos y archivo, y usa búsqueda web en vivo (mostrando por qué buscó y qué leyó) o clima en tiempo real.
 - **Sus pensamientos fugaces y razonamiento visible del modelo:** Tras cada respuesta, un breve pensamiento privado cruza por su mente. Ella decide si puedes leerlo o si lo mantiene cerrado (puedes preguntarle y aun así puede decir que no). También puedes activar el resumen de razonamiento del modelo, incluidos niveles de Razonamiento al iniciar sesión con ChatGPT.
 - **Voz real en 5 idiomas, texto en 17:** Piensa y escribe su línea hablada de forma nativa en japonés primero, y luego la traduce a tu idioma en el mismo turno. GPT-SoVITS le da voz localmente en japonés (predeterminado), inglés, mandarín, cantonés o coreano.
@@ -123,5 +138,8 @@ Cada versión se prueba tanto en GPUs locales de 6 GB como en modelos en la nube
 | [docs/architecture.md](../architecture.md) | Estructura del código, servicios y puertos |
 | [docs/common-issues.md](../common-issues.md) | Soluciones frecuentes para GPU, voz y servidores locales |
 | [docs/changelog.md](../changelog.md) | Notas de versión detalladas |
+| [Comparativa de Proyectos Amadeus e IA](https://cmh95209.github.io/Amadeus-L/compare/) | Comparación con otros proyectos Steins;Gate en GitHub, Open-LLM-VTuber, SillyTavern y Jan |
+| [Arquitectura de Memoria Local de 12 Capas](https://cmh95209.github.io/Amadeus-L/memory/) | Detalle técnico del pipeline de embeddings, caché de prompts, confianza y pensamientos fugaces |
+| [Guía de Hardware e Instalación](https://cmh95209.github.io/Amadeus-L/guide/) | Requisitos de GPU/RAM y configuración local frente a nube |
 
 **Licencia:** Amadeus-L es software libre y de código abierto bajo [GNU AGPL-3.0-or-later](../../LICENSE) con excepción de la Sección 7 para el Live2D Cubism SDK (ver [NOTICE](../../NOTICE) y [docs/license.md](../license.md)). Construido como continuación independiente del proyecto original Amadeus de reflectors02. La propiedad intelectual de *Steins;Gate* y *Steins;Gate 0* pertenece a MAGES Inc. y respectivos titulares, y se utiliza estrictamente para fines personales y no comerciales.

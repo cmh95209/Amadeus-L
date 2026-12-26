@@ -21,6 +21,8 @@
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
+# Amadeus-L: Teman AI & Pembantu Desktop Sumber Terbuka (Steins;Gate 0)
+
 > **Teman AI dan pembantu desktop sumber terbuka percuma untuk Windows, macOS, dan Linux.** Berbual, bertukar idea, baca PDF, cari web, tonton video YouTube bersama, atau sekadar bersantai dengan AI Live2D ekspresif yang benar-benar mengingati anda.
 
 Kebanyakan aplikasi teman AI hanyalah pembalut main peranan cetek dengan gambar statik, memori lemah, dan langganan bulanan. **Amadeus-L** direka untuk mengatasi aplikasi teman dan sembang sedia ada dari segi keupayaan harian sebenar dan kedalaman, sambil kekal percuma, peribadi, dan sepenuhnya di bawah kawalan anda.
@@ -82,10 +84,23 @@ wget -O install_linux.sh https://raw.githubusercontent.com/cmh95209/Amadeus-L/ma
 
 </details>
 
+## Amadeus-L secara ringkas
+
+| Bahagian | Butiran |
+|---|---|
+| **Kategori** | Teman AI & pembantu desktop sumber terbuka (*Steins;Gate 0* Amadeus, sesuai walaupun belum menonton animenya) |
+| **Platform** | Windows 10/11, macOS (Apple Silicon & Intel), Linux (Ubuntu 22.04/24.04, Debian 12) |
+| **AI Tempatan Luar Talian** | Gemma 4 terbina melalui `llama.cpp` (GPU 6 GB+ atau Apple Silicon 16 GB+ RAM), serta Ollama, LM Studio, vLLM, Basalt, Strata |
+| **Awan & Log Masuk** | Google Gemini & Vertex AI (API natif), OpenRouter, OpenAI, log masuk ChatGPT Plus/Pro, DeepSeek, Groq |
+| **Enjin Memori** | Memori tempatan 12 lapisan tersuai + ingatan hibrid `Qwen3-Embedding-0.6B` + pengesah fail pilihan `d1-2B` ([seni bina](https://cmh95209.github.io/Amadeus-L/memory/)) |
+| **Avatar & Suara** | Avatar Live2D bermodul (4 pakaian, 34+ animasi segerak suara) + suara neural GPT-SoVITS dalam 5 bahasa, UI dalam 17 bahasa |
+| **Alat Harian** | YouTube Watch Memory, meja PDF/Word/foto/video, Galeri bulanan, carian semantik, carian web bersumber & cuaca |
+| **Privasi & Lesen** | 100% storan SQLite tempatan (akses telefon peribadi Tailscale); percuma di bawah GNU AGPL-3.0 |
+
 ## Mengapa Amadeus-L melangkaui aplikasi teman & sembang biasa
 
 - **Enjin memori tempatan 12 lapisan & pembenam tersuai:** Dibina khusus untuk perbualan harian jangka panjang, bukan pembalut RAG biasa. Saluran pembenam tempatan tersuai kami menggerakkan ingatan hibrid kata + semantik merentas semua tab sembang, carian merentas bahasa, carian fail dan isyarat perasaan balasan. Ringkasan bergulir di latar belakang, emosi jangka pendek yang memudar, perkara yang dibimbanginya tentang anda, serta model keputusan tempatan pilihan (`d1-2B`) yang mengesahkan foto atau PDF lama yang anda maksudkan semuanya berjalan dalam susun atur prompt mesra cache.
-- **Sistem Pakaian & Kurisu 08 Live2D yang ekspresif:** Empat pakaian boleh tukar, termasuk kot Krismas v3.7.1 **Holly in Merlot** (ketik pom-pom topinya untuk lantunan comel!), kot makmal berbutang, kot makmal terbuka, dan jaket coklat. Apabila anda menukar pakaiannya di Tetapan, dia akan menyedari dan mengulas secara semula jadi apa yang dipakainya. Digandingkan dengan dua gaya pencahayaan, pelarasan rona pipi, tekstur 8K pilihan, lebih 34 animasi segerak suara, sentuhan terus, dan Menu Sentuhan Pantas/Tahan. Kurisu 04 dan Classic Live2D kekal boleh dipilih di Tetapan.
+- **Avatar Live2D Bermodul & Sistem Pakaian:** Model Live2D boleh tukar dan empat pakaian, termasuk kot Krismas v3.7.1 **Holly in Merlot** (ketik pom-pom topinya untuk lantunan comel!), kot makmal terbuka, kot makmal berbutang, dan jaket coklat. Apabila anda menukar pakaiannya di Tetapan, dia akan menyedari dan mengulas secara semula jadi apa yang dipakainya. Digandingkan dengan dua gaya pencahayaan, pelarasan rona pipi, tekstur 8K pilihan, lebih 34 animasi segerak suara, sentuhan terus, dan Menu Sentuhan Pantas/Tahan. Model alternatif dan Classic Live2D kekal boleh dipilih di Tetapan.
 - **Keupayaan setaraf aplikasi sembang penuh di atas mejanya:** Tampal pautan YouTube dan dia menontonnya sambil menyimpan nota Watch Memory sepanjang sembang. Letakkan foto, PDF, dokumen Word atau video di atas mejanya, semak semuanya dalam Galeri bulanan, cari merentas semua sembang mengikut perkataan tepat atau makna, susun perbualan mengikut kumpulan dan arkib, serta jalankan carian web langsung (memaparkan sebab dia mencari dan halaman yang dibaca) atau cuaca masa nyata.
 - **Fikiran sepintas lalunya & penaakulan model yang boleh dilihat:** Selepas setiap balasan, satu fikiran peribadi ringkas terlintas di fikirannya. Dia sendiri menentukan sama ada anda boleh membacanya atau dia menyimpannya berkunci (anda boleh bertanya, dan dia masih boleh menolak). Anda juga boleh menghidupkan ringkasan penaakulan model AI, termasuk tahap Penaakulan pada log masuk ChatGPT.
 - **Suara sebenar dalam 5 bahasa, teks dalam 17 bahasa:** Dia berfikir dan menulis baris pertuturannya secara semula jadi dalam bahasa Jepun dahulu, kemudian menterjemahkannya ke bahasa paparan anda dalam giliran yang sama. GPT-SoVITS menyuarakannya secara tempatan dalam bahasa Jepun (lalai), Inggeris, Mandarin, Kantonis atau Korea, manakala paparan menyokong 17 bahasa termasuk Bahasa Melayu.
@@ -123,5 +138,8 @@ Setiap keluaran diuji pada kedua-dua GPU tempatan 6 GB dan model awan. Sejarah p
 | [docs/architecture.md](../architecture.md) | Susunan kod, perkhidmatan dan port |
 | [docs/common-issues.md](../common-issues.md) | Penyelesaian lazim untuk GPU, suara dan pelayan tempatan |
 | [docs/changelog.md](../changelog.md) | Nota keluaran mengikut versi |
+| [Perbandingan Projek Amadeus & Teman AI](https://cmh95209.github.io/Amadeus-L/compare/) | Perbandingan Amadeus-L dengan projek GitHub Steins;Gate lain, Open-LLM-VTuber, SillyTavern & Jan |
+| [Seni Bina Memori Tempatan 12 Lapisan](https://cmh95209.github.io/Amadeus-L/memory/) | Penjelasan teknikal pembenam tempatan, susun atur cache prompt, kepercayaan & fikiran sepintas lalu |
+| [Panduan Perkakasan & Pemasangan](https://cmh95209.github.io/Amadeus-L/guide/) | Keperluan GPU/RAM, pemasangan luar talian berbanding awan |
 
 **Lesen:** Amadeus-L ialah perisian bebas dan sumber terbuka di bawah lesen [GNU AGPL-3.0-or-later](../../LICENSE) dengan pengecualian Seksyen 7 untuk Live2D Cubism SDK (lihat [NOTICE](../../NOTICE) dan [docs/license.md](../license.md)). Dibina sebagai sambungan bebas daripada projek asal Amadeus oleh reflectors02. Harta intelek watak *Steins;Gate* dan *Steins;Gate 0* adalah milik MAGES Inc. serta pemegang hak berkaitan, dan digunakan semata-mata untuk tujuan peminat peribadi bukan komersial.

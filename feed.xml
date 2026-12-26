@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>Amadeus-L Releases &amp; Guides</title>
+  <subtitle>Open-source desktop AI companion and assistant (Steins;Gate 0) with custom 12-layer local memory, modular Live2D outfits, GPT-SoVITS voice, and offline Gemma 4 or cloud AI.</subtitle>
+  <link href="https://cmh95209.github.io/Amadeus-L/feed.xml" rel="self" type="application/atom+xml" />
+  <link href="https://cmh95209.github.io/Amadeus-L/" rel="alternate" type="text/html" />
+  <id>https://cmh95209.github.io/Amadeus-L/</id>
+  <updated>2026-12-26T14:55:00Z</updated>
+  <author>
+    <name>cmh95209</name>
+    <uri>https://github.com/cmh95209/Amadeus-L</uri>
+  </author>
+
+  <entry>
+    <title>Amadeus from Steins;Gate 0: Lore to Real Desktop AI (Amadeus-L)</title>
+    <link href="https://cmh95209.github.io/Amadeus-L/steins-gate-amadeus/" rel="alternate" type="text/html" />
+    <id>https://cmh95209.github.io/Amadeus-L/steins-gate-amadeus/</id>
+    <updated>2026-12-26T14:55:00Z</updated>
+    <summary>How Amadeus-L faithfully recreates Amadeus from Steins;Gate 0 as her own character (distinct from Makise Kurisu) for Windows, macOS, and Linux.</summary>
+  </entry>
+
+  <entry>
+    <title>Amadeus-L Long-Term Memory: Private 12-Layer Local AI Companion Memory</title>
+    <link href="https://cmh95209.github.io/Amadeus-L/memory/" rel="alternate" type="text/html" />
+    <id>https://cmh95209.github.io/Amadeus-L/memory/</id>
+    <updated>2026-12-26T14:55:00Z</updated>
+    <summary>Why Amadeus-L remembers months of daily chats, shared PDFs, photos, YouTube videos, and growing trust privately on your own computer.</summary>
+  </entry>
+
+  <entry>
+    <title>Amadeus-L vs Other Steins;Gate Amadeus GitHub Projects &amp; AI Companions (2026)</title>
+    <link href="https://cmh95209.github.io/Amadeus-L/compare/" rel="alternate" type="text/html" />
+    <id>https://cmh95209.github.io/Amadeus-L/compare/</id>
+    <updated>2026-12-26T14:30:00Z</updated>
+    <summary>Objective comparison of Amadeus-L against Yink/Amadeus, senkuuuuu/Amadeus, FrancescoCaracciolo/Amadeus, Open-LLM-VTuber, SillyTavern, Jan, and AnythingLLM.</summary>
+  </entry>
+
+  <entry>
+    <title>Amadeus-L Setup Guide &amp; Hardware Requirements (Windows, macOS, Linux)</title>
+    <link href="https://cmh95209.github.io/Amadeus-L/guide/" rel="alternate" type="text/html" />
+    <id>https://cmh95209.github.io/Amadeus-L/guide/</id>
+    <updated>2026-12-26T14:30:00Z</updated>
+    <summary>1-click installation instructions, GPU and Apple Silicon RAM requirements for offline Gemma 4, cloud API options, per-session controls, and Tailscale phone access.</summary>
+  </entry>
+
+  <entry>
+    <title>Amadeus-L v3.7.1: Holly in Merlot, Modular Live2D Outfits &amp; Her Passing Thoughts</title>
+    <link href="https://github.com/cmh95209/Amadeus-L/releases/tag/v3.7.1" rel="alternate" type="text/html" />
+    <id>https://github.com/cmh95209/Amadeus-L/releases/tag/v3.7.1</id>
+    <updated>2026-12-25T16:09:10Z</updated>
+    <summary>v3.7.1 introduces the Holly in Merlot Christmas outfit with interactive pom-pom tap, modular Live2D outfits with natural outfit-change reactions, Her Passing Thoughts, optional visible model reasoning, and resilient 1-click updates.</summary>
+  </entry>
+</feed>

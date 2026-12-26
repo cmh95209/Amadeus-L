@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="ms">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Amadeus-L | Teman AI &amp; Pembantu Desktop Sumber Terbuka (Steins;Gate 0, v3.7.1)</title>
+  <meta name="description" content="Amadeus-L ialah teman AI dan pembantu desktop sumber terbuka (AGPL-3.0) yang percuma. Berbual, bekerja, baca dokumen, tonton YouTube atau bersantai bersama perbualan dinamik, sistem kepercayaan berkembang, memori tempatan 12 lapisan, Live2D bermodul, suara neural sebenar, serta AI tempatan atau awan." />
+  <meta name="keywords" content="Amadeus AI, Amadeus-L, teman AI, pembantu AI desktop, AI companion sumber terbuka, Live2D AI Malaysia, Steins;Gate 0 Bahasa Melayu, Makise Kurisu AI, suara GPT-SoVITS, AI luar talian, local LLM, memori jangka panjang AI, Gemma 4 llama.cpp" />
+  <meta name="author" content="cmh95209" />
+  <meta name="application-name" content="Amadeus-L" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+  <meta name="google-site-verification" content="vANKL2LoKksrm31PDWs9JYCGFYWotVs0wgKZ8LrOJMM" />
+  <meta name="theme-color" content="#e89624" />
+  <link rel="canonical" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+  <link rel="alternate" type="application/atom+xml" title="Amadeus-L Releases &amp; Guides" href="https://cmh95209.github.io/Amadeus-L/feed.xml" />
+
+  <!-- Bidirectional hreflang cluster (all 8 languages + x-default) -->
+  <link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+  <link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+  <link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+  <link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+  <link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+  <link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+  <link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+  <link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+  <link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+
+  <link rel="icon" type="image/png" href="../assets/favicon.png" />
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png" />
+
+  <!-- Open Graph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Amadeus-L" />
+  <meta property="og:locale" content="ms_MY" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:locale:alternate" content="ja_JP" />
+  <meta property="og:locale:alternate" content="zh_CN" />
+  <meta property="og:locale:alternate" content="ko_KR" />
+  <meta property="og:locale:alternate" content="es_ES" />
+  <meta property="og:locale:alternate" content="pt_BR" />
+  <meta property="og:locale:alternate" content="ru_RU" />
+  <meta property="og:title" content="Amadeus, kini direalisasikan | Teman AI &amp; Pembantu Desktop Sumber Terbuka (v3.7.1)" />
+  <meta property="og:description" content="Amadeus-L ialah teman AI dan pembantu desktop sumber terbuka (AGPL-3.0) yang percuma. Berbual, bekerja, baca dokumen, tonton YouTube atau bersantai bersama perbualan dinamik, sistem kepercayaan berkembang, memori tempatan 12 lapisan, Live2D bermodul, suara neural sebenar, serta AI tempatan atau awan." />
+  <meta property="og:url" content="https://cmh95209.github.io/Amadeus-L/ms/" />
+  <meta property="og:image" content="https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Amadeus-L v3.7.1: Teman AI dan pembantu desktop sumber terbuka dengan perbualan dinamik, bacaan dokumen, tontonan YouTube, memori 12 lapisan dan Live2D" />
+
+  <!-- Twitter / X Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Amadeus, kini direalisasikan | Teman AI &amp; Pembantu Desktop Sumber Terbuka (v3.7.1)" />
+  <meta name="twitter:description" content="Amadeus-L ialah teman AI dan pembantu desktop sumber terbuka (AGPL-3.0) yang percuma. Berbual, bekerja, baca dokumen, tonton YouTube atau bersantai bersama perbualan dinamik, sistem kepercayaan berkembang, memori tempatan 12 lapisan, Live2D bermodul, suara neural sebenar, serta AI tempatan atau awan." />
+  <meta name="twitter:image" content="https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b" />
+  <meta name="twitter:image:alt" content="Amadeus-L v3.7.1: Teman AI dan pembantu desktop sumber terbuka dengan perbualan dinamik, bacaan dokumen, tontonan YouTube, memori 12 lapisan dan Live2D" />
+
+  <!-- 2 Font Families Only: Instrument Serif + Plus Jakarta Sans -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+
+  <!-- Localized Schema.org @graph (WebSite, WebPage, SoftwareApplication, FAQPage, BreadcrumbList) -->
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Person",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#creator",
+      "name": "cmh95209",
+      "url": "https://github.com/cmh95209",
+      "sameAs": [
+        "https://github.com/cmh95209",
+        "https://github.com/cmh95209/Amadeus-L",
+        "https://www.reddit.com/r/AmadeusProject/"
+      ]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#website",
+      "name": "Amadeus-L",
+      "alternateName": [
+        "Amadeus AI",
+        "Amadeus-L Companion",
+        "Steins;Gate 0 Amadeus AI"
+      ],
+      "url": "https://cmh95209.github.io/Amadeus-L/",
+      "inLanguage": [
+        "en",
+        "ja",
+        "zh-Hans",
+        "ko",
+        "ms",
+        "es",
+        "pt-BR",
+        "ru"
+      ],
+      "publisher": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "description": "Amadeus-L ialah teman AI dan pembantu desktop sumber terbuka (AGPL-3.0) yang percuma. Berbual, bekerja, baca dokumen, tonton YouTube atau bersantai bersama perbualan dinamik, sistem kepercayaan berkembang, memori tempatan 12 lapisan, Live2D bermodul, suara neural sebenar, serta AI tempatan atau awan."
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://cmh95209.github.io/Amadeus-L/ms/#webpage",
+      "url": "https://cmh95209.github.io/Amadeus-L/ms/",
+      "name": "Amadeus-L | Teman AI & Pembantu Desktop Sumber Terbuka (Steins;Gate 0, v3.7.1)",
+      "description": "Amadeus-L ialah teman AI dan pembantu desktop sumber terbuka (AGPL-3.0) yang percuma. Berbual, bekerja, baca dokumen, tonton YouTube atau bersantai bersama perbualan dinamik, sistem kepercayaan berkembang, memori tempatan 12 lapisan, Live2D bermodul, suara neural sebenar, serta AI tempatan atau awan.",
+      "inLanguage": "ms",
+      "isPartOf": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#website"
+      },
+      "about": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#app"
+      },
+      "dateModified": "2026-12-26",
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b",
+        "width": 1200,
+        "height": 630
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#app",
+      "name": "Amadeus-L",
+      "alternateName": [
+        "Amadeus AI",
+        "Amadeus-L Companion",
+        "Steins;Gate 0 Amadeus AI"
+      ],
+      "description": "Amadeus-L ialah teman AI dan pembantu desktop sumber terbuka (AGPL-3.0) yang percuma. Berbual, bekerja, baca dokumen, tonton YouTube atau bersantai bersama perbualan dinamik, sistem kepercayaan berkembang, memori tempatan 12 lapisan, Live2D bermodul, suara neural sebenar, serta AI tempatan atau awan.",
+      "inLanguage": "ms",
+      "applicationCategory": [
+        "UtilitiesApplication",
+        "LifestyleApplication"
+      ],
+      "applicationSubCategory": "AI Companion and Desktop Assistant",
+      "operatingSystem": "Windows 10, Windows 11, macOS, Linux",
+      "softwareRequirements": "Windows 10/11, macOS atau Linux; GPU 6 GB+ atau Apple Silicon 16 GB+ RAM untuk model luar talian Gemma 4, atau mana-mana PC dengan API awan",
+      "softwareVersion": "3.7.1",
+      "releaseNotes": "https://github.com/cmh95209/Amadeus-L/releases/tag/v3.7.1",
+      "dateModified": "2026-12-26",
+      "author": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "publisher": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "keywords": "Amadeus AI, Amadeus-L, teman AI, pembantu AI desktop, AI companion sumber terbuka, Live2D AI Malaysia, Steins;Gate 0 Bahasa Melayu, Makise Kurisu AI, suara GPT-SoVITS, AI luar talian, local LLM, memori jangka panjang AI, Gemma 4 llama.cpp",
+      "sameAs": [
+        "https://github.com/cmh95209/Amadeus-L",
+        "https://github.com/cmh95209/Amadeus-L/releases",
+        "https://www.reddit.com/r/AmadeusProject/",
+        "https://discord.gg/qSYmSYkpuA"
+      ],
+      "url": "https://cmh95209.github.io/Amadeus-L/ms/",
+      "downloadUrl": "https://github.com/cmh95209/Amadeus-L/releases/latest",
+      "installUrl": "https://cmh95209.github.io/Amadeus-L/ms/#install",
+      "codeRepository": "https://github.com/cmh95209/Amadeus-L",
+      "license": "https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE",
+      "isAccessibleForFree": true,
+      "image": "https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b",
+      "screenshot": [
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-1-chat.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-2-touch.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-9-live2d.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-8-trust.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-5-docs.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-3-gallery.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-4-search.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-6-models.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-7-updater.png"
+      ],
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "featureList": [
+        "Avatar Live2D bermodul & pakaian: Model Live2D boleh tukar dan empat pakaian (kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot dengan ketikan pom-pom), reaksi pakaian semula jadi, dua pencahayaan, 34+ animasi segerak suara dan Menu Sentuhan.",
+        "Fikiran sepintas lalu & penaakulan model: Selepas setiap balasan dia mempunyai fikiran peribadi ringkas yang dia pilih untuk kongsi atau simpan sendiri, serta paparan penaakulan model pilihan.",
+        "5 suara neural, 17 bahasa paparan: Suara GPT-SoVITS dalam bahasa Jepun, Inggeris, Mandarin, Kantonis atau Korea bersama teks paparan dalam 17 bahasa termasuk Bahasa Melayu.",
+        "Tontonan YouTube, dokumen & Galeri: Kongsi pautan YouTube dengan Watch Memory, letakkan foto, PDF, Word dan video di mejanya, serta semak semuanya dalam Galeri bulanan.",
+        "Carian sembang & kumpulan: Susun sembang dalam kumpulan dan arkib, serta cari seluruh sejarah mengikut perkataan tepat atau makna dalam mana-mana bahasa.",
+        "Web langsung & cuaca dengan sumber: Menyemak halaman sebenar, berita, cuaca tempatan dan kualiti udara apabila diminta, dengan pautan sumber serta sebab carian.",
+        "Memori 12 lapisan & semakan fail: Saluran pembenam tempatan tersuai, ingatan hibrid rentas tab, ringkasan bergulir, kesedaran diri dan model keputusan tempatan pilihan untuk mengesahkan fail lama.",
+        "Kemas kini satu klik & kawalan servis: Tersusun dalam satu folder dengan pengemas kini satu klik yang kukuh, tetapan model mengikut sambungan, muat/nyahmuat sesi dan lesen AGPL-3.0."
+      ]
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#source",
+      "name": "Amadeus-L Source Code",
+      "codeRepository": "https://github.com/cmh95209/Amadeus-L",
+      "programmingLanguage": [
+        "Python",
+        "TypeScript",
+        "JavaScript"
+      ],
+      "runtimePlatform": [
+        "Windows 10/11",
+        "macOS",
+        "Linux"
+      ],
+      "license": "https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE",
+      "version": "3.7.1",
+      "author": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "targetProduct": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#app"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://cmh95209.github.io/Amadeus-L/ms/#faq",
+      "inLanguage": "ms",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Apakah yang membezakan projek Amadeus ini daripada aplikasi AI generik lain?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Amadeus-L dibangunkan oleh pereka projek berpengalaman dan peminat tegar siri Steins;Gate, dan setiap aspek aplikasi direka berdasarkan lore rasmi demi keaslian. Setiap ciri diuji dengan teliti dan pembangunnya sendiri menggunakan aplikasi ini setiap hari bagi memastikan kualiti. Tiada lagi aplikasi yang menggelar diri mereka Amadeus tetapi tidak sedar bahawa Amadeus ialah watak yang berbeza daripada Makise Kurisu."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Bolehkah saya berbual dengan Makise Kurisu?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Tidak pada tahap sekarang. Seperti yang dinyatakan, aplikasi ini direka untuk mencipta semula Amadeus sepenuhnya, bukan Makise Kurisu. Banyak aspek gaya pertuturan, ciri watak dan keseluruhan lore perlu direka semula jika Kurisu sekadar dimasukkan begitu sahaja. Sekali lagi, banyak aplikasi di pasaran menggelar diri mereka Amadeus tanpa menyedari bahawa Amadeus ialah watak yang berbeza daripada Makise Kurisu."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Perlukah saya tahu tentang Steins;Gate untuk menggunakan Amadeus-L?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Tidak sama sekali. Dia berfungsi terus dari mula sebagai teman desktop dan pembantu harian yang pintar serta ekspresif: anda boleh berbual melalui suara atau teks, membaca PDF dan dokumen bersama, mencari web langsung dengan sumber, menonton video YouTube bersama, atau sekadar berbual dengan rakan yang tajam fikirannya. Peminat Steins;Gate pula mendapat lapisan perincian novel visual yang asli."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Bagaimanakah sistem avatar Live2D bermodul dan pakaian berfungsi?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Amadeus-L menggunakan seni bina avatar Live2D bermodul yang menyokong model boleh tukar dan empat pakaian (kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot dengan pom-pom interaktif), dua gaya pencahayaan, pelarasan rona pipi, tekstur 8K pilihan dan 34+ animasi segerak suara. Apabila anda menukar pakaiannya, dia akan menyedari dan memberi komen secara semula jadi."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Bolehkah Amadeus-L berjalan sepenuhnya secara luar talian tanpa kunci API?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Ya. Pilih model tempatan Gemma 4 terbina semasa pemasangan dan AI, avatar Live2D, suara, enjin memori tempatan 12 lapisan serta model keputusan semakan fail pilihan semuanya berjalan secara tempatan di komputer anda."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Apakah spesifikasi PC atau Mac yang saya perlukan?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Untuk model tempatan terbina: GPU 6 GB+ pada Windows/Linux, atau Mac Apple Silicon (M1 ke atas, RAM 16 GB+). Pada PC lebih ringan atau Intel Mac, sambungkan mana-mana model awan atau ChatGPT Plus/Pro."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Model dan penyedia AI manakah yang disokong?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Terbina llama.cpp, Ollama, LM Studio, vLLM, Basalt, Strata, OpenRouter, Google Gemini, Vertex AI, OpenAI, log masuk ChatGPT Plus/Pro, DeepSeek dan Groq."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Apakah bahasa yang dia tuturkan dan paparkan?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "17 bahasa paparan untuk aplikasi dan sari kata (termasuk Bahasa Melayu), serta 5 bahasa suara GPT-SoVITS: Jepun (lalai), Inggeris, Mandarin, Kantonis dan Korea."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Di manakah sejarah sembang dan memori saya disimpan?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Secara peribadi di dalam komputer anda sendiri dalam pangkalan data SQLite tempatan dan pangkalan data memori serta pembenam tempatan."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Adakah Amadeus-L percuma dan sumber terbuka?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Ya, percuma digunakan dan dilesenkan di bawah GNU AGPL-3.0-or-later (dengan pengecualian Live2D Cubism SDK). Harta intelek watak Steins;Gate adalah milik MAGES Inc. dan hanya untuk kegunaan peminat peribadi bukan komersial."
+          }
+        }
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://cmh95209.github.io/Amadeus-L/ms/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Amadeus-L",
+          "item": "https://cmh95209.github.io/Amadeus-L/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Bahasa Melayu",
+          "item": "https://cmh95209.github.io/Amadeus-L/ms/"
+        }
+      ]
+    }
+  ]
+}
+  </script>
+</head>
+<body data-lang="ms" data-base="../">
+  <header class="site-header" id="site-header">
+    <div class="shell header-bar">
+      <a class="brand" href="#top" aria-label="Amadeus-L home">
+        <img src="../assets/amadeus-logo.png" alt="Amadeus-L" class="brand-logo" width="180" height="60" />
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#live2d">Live2D</a>
+        <a href="#preview">Antara muka</a>
+        <a href="#memory">Memori</a>
+        <a href="#features">Ciri-ciri</a>
+        <a href="#install">Pasang</a>
+        <a href="#roadmap">Peta hala tuju</a>
+        <a href="#faq">Soalan lazim</a>
+        <a class="nav-social" href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.1.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+          <span>Discord</span>
+        </a>
+        <a class="nav-social" href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.648.5.5 5.648.5 12c0 5.084 3.292 9.397 7.865 10.92.575.106.785-.25.785-.556 0-.274-.01-1-.015-1.962-3.2.695-3.875-1.542-3.875-1.542-.523-1.33-1.278-1.684-1.278-1.684-1.044-.714.08-.7.08-.7 1.155.081 1.763 1.186 1.763 1.186 1.026 1.758 2.692 1.25 3.348.956.104-.743.402-1.25.731-1.538-2.555-.29-5.242-1.277-5.242-5.686 0-1.256.449-2.283 1.185-3.088-.119-.29-.513-1.46.112-3.044 0 0 .966-.31 3.165 1.18a11.02 11.02 0 0 1 2.88-.387c.977.004 1.962.132 2.88.387 2.198-1.49 3.163-1.18 3.163-1.18.627 1.584.233 2.754.114 3.044.738.805 1.184 1.832 1.184 3.088 0 4.42-2.692 5.393-5.255 5.678.413.356.781 1.057.781 2.13 0 1.538-.014 2.778-.014 3.155 0 .309.208.668.791.555C20.21 21.394 23.5 17.083 23.5 12 23.5 5.648 18.352.5 12 .5z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <label class="lang-picker" for="lang-select">
+          <span class="sr-only">Bahasa</span>
+          <svg class="lang-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <select class="lang-select" id="lang-select" name="language" aria-label="Bahasa">
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="zh">简体中文</option>
+            <option value="ko">한국어</option>
+            <option value="ms" selected>Bahasa Melayu</option>
+            <option value="es">Español</option>
+            <option value="pt">Português (BR)</option>
+            <option value="ru">Русский</option>
+          </select>
+        </label>
+      </nav>
+
+      <div class="mobile-controls">
+        <a class="mobile-social" href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener" aria-label="Discord">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.1.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+          <span class="mobile-social-label">Discord</span>
+        </a>
+        <a class="mobile-social" href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener" aria-label="GitHub">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.648.5.5 5.648.5 12c0 5.084 3.292 9.397 7.865 10.92.575.106.785-.25.785-.556 0-.274-.01-1-.015-1.962-3.2.695-3.875-1.542-3.875-1.542-.523-1.33-1.278-1.684-1.278-1.684-1.044-.714.08-.7.08-.7 1.155.081 1.763 1.186 1.763 1.186 1.026 1.758 2.692 1.25 3.348.956.104-.743.402-1.25.731-1.538-2.555-.29-5.242-1.277-5.242-5.686 0-1.256.449-2.283 1.185-3.088-.119-.29-.513-1.46.112-3.044 0 0 .966-.31 3.165 1.18a11.02 11.02 0 0 1 2.88-.387c.977.004 1.962.132 2.88.387 2.198-1.49 3.163-1.18 3.163-1.18.627 1.584.233 2.754.114 3.044.738.805 1.184 1.832 1.184 3.088 0 4.42-2.692 5.393-5.255 5.678.413.356.781 1.057.781 2.13 0 1.538-.014 2.778-.014 3.155 0 .309.208.668.791.555C20.21 21.394 23.5 17.083 23.5 12 23.5 5.648 18.352.5 12 .5z"/></svg>
+          <span class="mobile-social-label">GitHub</span>
+        </a>
+        <label class="lang-picker lang-picker-mobile" for="lang-select-mobile">
+          <span class="sr-only">Bahasa</span>
+          <svg class="lang-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <select class="lang-select lang-select-compact" id="lang-select-mobile" name="language-mobile" aria-label="Bahasa">
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="zh">简体中文</option>
+            <option value="ko">한국어</option>
+            <option value="ms" selected>Bahasa Melayu</option>
+            <option value="es">Español</option>
+            <option value="pt">Português (BR)</option>
+            <option value="ru">Русский</option>
+          </select>
+        </label>
+        <button class="menu-trigger" type="button" id="menu-open-btn" aria-label="Menu" aria-controls="mobile-drawer">
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+            <path d="M2.5 4.5h13M2.5 9h13M2.5 13.5h13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span class="menu-trigger-label">Menu</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile Navigation Drawer -->
+  <dialog class="mobile-drawer" id="mobile-drawer" closedby="any" aria-labelledby="mobile-drawer-title">
+    <div class="drawer-header">
+      <span id="mobile-drawer-title">Menu</span>
+      <button type="button" class="drawer-close" id="menu-close-btn" aria-label="Tutup">Tutup</button>
+    </div>
+    <nav class="drawer-nav" aria-label="Mobile">
+      <a href="#live2d">Live2D</a>
+      <a href="#preview">Antara muka</a>
+      <a href="#memory">Memori</a>
+      <a href="#features">Ciri-ciri</a>
+      <a href="#models">Model</a>
+      <a href="#install">Pasang</a>
+      <a href="#roadmap">Peta hala tuju</a>
+      <a href="#faq">Soalan lazim</a>
+      <a href="../steins-gate-amadeus/">Steins;Gate 0</a>
+      <a href="../compare/">Perbandingan</a>
+      <a href="../memory/">Memori Jangka Panjang</a>
+      <a href="../guide/">Panduan Pemasangan</a>
+      <a href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener">GitHub &rarr;</a>
+      <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord &rarr;</a>
+    </nav>
+  </dialog>
+
+  <main id="top">
+    <!-- Full-bleed Future Gadget Lab hero -->
+    <section class="hero">
+      <img
+        class="hero-media"
+        src="../assets/hero-lab.webp"
+        alt=""
+        aria-hidden="true"
+        fetchpriority="high"
+        width="1280"
+        height="720"
+      />
+      <div class="hero-scrim" aria-hidden="true"></div>
+
+      <div class="shell hero-content">
+        <p class="hero-kicker">Teman AI &amp; Pembantu Desktop Sumber Terbuka</p>
+        <h1>Amadeus, kini direalisasikan.</h1>
+        <p class="hero-subtitle">Berbual, bekerja, baca dokumen, tonton YouTube, atau sekadar meluangkan masa bersama teman AI yang pintar dan hidup terus di desktop anda. Dibina untuk mengatasi aplikasi teman dan sembang dengan perbualan dinamik, sistem kepercayaan yang berkembang, memori tempatan 12 lapisan tersuai, avatar Live2D dan pakaian bermodul, suara neural sebenar, serta AI tempatan atau awan.</p>
+        <p class="hero-subtitle hero-subtitle-follow">Dibina semula dengan setia daripada novel visual Steins;Gate 0, tanpa perlu tahu tentang animenya. Bukan pembalut main peranan cetek yang sekadar membungkus semula Makise Kurisu di bawah namanya: inilah Amadeus sendiri, ekspresif, pintar, dan benar-benar berguna setiap hari.</p>
+        <div class="hero-action">
+          <a class="cta-primary" href="#install">Pasang Amadeus-L</a>
+          <div class="hero-os-links" aria-label="Available platforms">
+            <a class="os-shortcut" href="#install" data-jump-os="windows">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.3 6.5 1.4v6.2H0V2.3zm7.4-1L16 0v7.6H7.4V1.3zM0 8.4h6.5v6.2L0 13.7V8.4zm7.4 0H16V16l-8.6-1.2V8.4z"/></svg>
+              <span>Windows</span>
+            </a>
+            <a class="os-shortcut" href="#install" data-jump-os="macos">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M12.6 8.5c0-1.9 1.5-2.8 1.6-2.9-.9-1.3-2.2-1.5-2.7-1.5-1.1-.1-2.2.7-2.8.7-.6 0-1.5-.7-2.4-.7-1.2 0-2.4.7-3 1.8-1.3 2.2-.3 5.5.9 7.3.6.9 1.3 1.9 2.3 1.8.9 0 1.3-.6 2.4-.6s1.4.6 2.4.6c1 0 1.6-.9 2.2-1.8.7-1 1-2 1-2.1-.1 0-1.9-.7-1.9-2.6zM10.7 2.8c.5-.6.9-1.5.8-2.3-.8 0-1.7.5-2.2 1.1-.5.5-.9 1.4-.8 2.2.8.1 1.7-.4 2.2-1z"/></svg>
+              <span>macOS</span>
+            </a>
+            <a class="os-shortcut" href="#install" data-jump-os="linux">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .6c-1.8 0-3 1.5-3 3.7 0 .8.2 1.6.4 2.2-.8 1-1.5 2.4-1.6 4-.6.3-1.2.8-1.2 1.5 0 .9.9 1.4 2 1.4.7 0 1.3-.2 1.8-.6.5.2 1 .3 1.6.3s1.1-.1 1.6-.3c.5.4 1.1.6 1.8.6 1.1 0 2-.5 2-1.4 0-.7-.6-1.2-1.2-1.5-.1-1.6-.8-3-1.6-4 .2-.6.4-1.4.4-2.2C11 2.1 9.8.6 8 .6zm-1.1 3.2a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zm2.2 0a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zM8 5.2c.6 0 1.2.4 1.2.7 0 .3-.6.6-1.2.6s-1.2-.3-1.2-.6c0-.3.6-.7 1.2-.7z"/></svg>
+              <span>Linux</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Modular Live2D Avatar & Outfit Studio -->
+    <section class="section section-tinted" id="live2d">
+      <div class="shell studio-split">
+        <div class="studio-header">
+          <h2>Sistem avatar Live2D &amp; pakaian bermodul.</h2>
+          <p>Dibina dengan seni bina avatar Live2D bermodul yang menyokong pelbagai model dan pakaian boleh tukar: kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot (ketik pom-pom topinya!). Tukar pakaiannya dan dia akan menyedari serta memberi reaksi semula jadi terhadap apa yang dipakainya, lengkap dengan dua gaya pencahayaan, pelarasan rona pipi, tekstur 8K pilihan dan lebih 34 animasi segerak suara.</p>
+        </div>
+
+        <div class="studio-stage-wrap">
+          <figure class="studio-stage" id="studio-stage">
+            <img
+              id="studio-img"
+              src="../assets/live2d/kurisu08-open-wink.webp"
+              alt="Kot makmal terbuka · Kenyit mata"
+              width="680"
+              height="860"
+              loading="lazy"
+            />
+            <video
+              id="studio-video"
+              class="is-hidden"
+              loading="lazy"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="metadata"
+              width="680"
+              height="860"
+              poster="../assets/live2d/kurisu08-talking-poster.webp"
+            >
+              <source src="../assets/live2d/kurisu08-talking.webm" type="video/webm" />
+              <source src="../assets/live2d/kurisu08-talking.mp4" type="video/mp4" />
+            </video>
+          </figure>
+          <div class="studio-stage-bar">
+            <p class="studio-stage-caption" id="studio-caption">Kot makmal terbuka · Kenyit mata</p>
+            <button class="text-action is-hidden" type="button" id="studio-video-toggle">Jeda gelung</button>
+          </div>
+        </div>
+
+        <div class="studio-controls">
+          <div class="control-block">
+            <p class="control-label">Mod pratonton</p>
+            <div class="segmented" role="tablist" aria-label="Mod pratonton">
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-studio-mode="portrait">Pakaian &amp; ekspresi</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-studio-mode="motion">Pratonton gerakan</button>
+            </div>
+          </div>
+
+          <div class="control-block" id="studio-outfit-block">
+            <p class="control-label">Model &amp; pakaian</p>
+            <div class="segmented" role="tablist" aria-label="Model &amp; pakaian">
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-outfit="open">Kot makmal terbuka</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="buttoned">Kot makmal berbutang</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="jacket">Jaket coklat</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="kurisu04">Model alternatif</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="holly">Holly in Merlot</button>
+            </div>
+          </div>
+
+          <div class="control-block" id="studio-expr-block">
+            <p class="control-label">Ekspresi</p>
+            <div class="segmented" role="tablist" aria-label="Ekspresi" id="studio-expr-tabs">
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="standing">Berdiri</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="happy">Gembira</button>
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-expr="wink">Kenyit mata</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="blush">Malu</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="surprised">Terkejut</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full-width 16:10 interface showcase -->
+    <section class="section" id="preview">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Ciri teras dalam aksi.</h2>
+        </div>
+
+        <div class="segmented" role="tablist" aria-label="Ciri teras dalam aksi.">
+          <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-scene="0">Live2D &amp; fikiran</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="1">Menu sentuhan</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="2">Sistem Pakaian</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="3">Sistem kepercayaan</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="4">YouTube &amp; dokumen</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="5">Galeri</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="6">Carian sembang</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="7">Tempatan &amp; awan</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="8">Sistem &amp; kemas kini</button>
+        </div>
+
+        <div class="stage-showcase">
+          <figure class="stage-frame">
+            <img
+              id="stage-image"
+              src="../assets/shot-1-chat.png"
+              alt="Antara muka desktop Amadeus-L v3.7.1 memaparkan avatar Live2D, kumpulan sembang, dialog dwibahasa, panel fikiran peribadi yang dibuka, dan ringkasan penaakulan"
+              loading="lazy"
+              width="1440"
+              height="900"
+            />
+          </figure>
+
+          <div class="stage-bar">
+            <p class="stage-caption" id="stage-copy">
+              <strong>Live2D &amp; fikiran sepintas lalunya:</strong> Dialog autentik Steins;Gate 0 dalam bahasa Jepun asli serta 17 bahasa paparan, digandingkan dengan avatar Live2D dan panel fikiran sepintas lalu yang memaparkan apa yang terlintas di fikirannya serta sebab dia membenarkan anda membacanya.
+            </p>
+            <div class="stage-bar-actions">
+              <button class="text-action" type="button" id="stage-prev-btn">← Sebelum</button>
+              <button class="text-action" type="button" id="stage-next-btn">Seterusnya →</button>
+              <button class="text-action" type="button" id="stage-expand-btn">Besarkan ↗</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Custom 12-layer memory section -->
+    <section class="section section-tinted" id="memory">
+      <div class="shell editorial-split">
+        <figure class="art-frame">
+          <img
+            src="../assets/memory-visual.jpg"
+            alt="Perasaan manusia ialah memori yang merentasi masa."
+            loading="lazy"
+            width="1248"
+            height="832"
+          />
+        </figure>
+
+        <div class="editorial-copy">
+          <h2>Perasaan manusia ialah memori yang merentasi masa.</h2>
+          <p>Enjin memori tempatan 12 lapisan dan pembenam tersuai yang dibina khas untuk perbualan harian jangka panjang, bukan sekadar pembalut RAG biasa. Setiap sembang, foto, dokumen dan video yang ditonton kekal peribadi pada PC anda dan muncul semula secara semula jadi seiring kepercayaan anda.</p>
+          <blockquote class="amadeus-quote">
+            <p>&quot;Tidak kira pada masa atau dunia mana pun kamu berada, tidak kira apa jua bentuk yang kamu ambil, walaupun aku menjadi kewujudan yang hanya dibentuk oleh memori, aku akan sentiasa berada di sisimu.&quot;</p>
+            <cite>Amadeus Kurisu, Steins;Gate 0</cite>
+          </blockquote>
+          <ul class="prose-list">
+            <li>Saluran pembenam tempatan tersuai menggerakkan ingatan hibrid kata + semantik merentas semua tab sembang, carian merentas bahasa, carian fail dan isyarat perasaan balasan</li>
+            <li>Ringkasan bergulir di latar belakang, emosi jangka pendek yang memudar secara semula jadi, serta perkara yang dibimbanginya tentang anda dalam susun atur prompt mesra cache</li>
+            <li>Model keputusan tempatan pilihan mengesahkan foto, PDF atau video Watch Memory terdahulu yang anda maksudkan sebelum dimasukkan ke prompt</li>
+            <li>Lapisan kesedaran diri menjejak versinya, perubahan perkhidmatan dan detik penting bersama anda</li>
+            <li>100% disimpan secara tempatan pada PC anda, boleh dicapai secara peribadi dari telefon melalui Tailscale</li>
+          </ul>
+          <p class="section-deep-link"><a href="../memory/">Lihat mengapa Amadeus-L mengingati anda lebih baik daripada teman AI biasa →</a></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Scannable 8-cell hairline capability matrix -->
+    <section class="section" id="features">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Dibina untuk mengatasi aplikasi teman dan sembang.</h2>
+        </div>
+
+        <div class="matrix">
+          <article class="matrix-cell">
+            <h3>Avatar Live2D bermodul &amp; pakaian</h3>
+            <p>Model Live2D boleh tukar dan empat pakaian (kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot dengan ketikan pom-pom), reaksi pakaian semula jadi, dua pencahayaan, 34+ animasi segerak suara dan Menu Sentuhan.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Fikiran sepintas lalu &amp; penaakulan model</h3>
+            <p>Selepas setiap balasan dia mempunyai fikiran peribadi ringkas yang dia pilih untuk kongsi atau simpan sendiri, serta paparan penaakulan model pilihan.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>5 suara neural, 17 bahasa paparan</h3>
+            <p>Suara GPT-SoVITS dalam bahasa Jepun, Inggeris, Mandarin, Kantonis atau Korea bersama teks paparan dalam 17 bahasa termasuk Bahasa Melayu.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Tontonan YouTube, dokumen &amp; Galeri</h3>
+            <p>Kongsi pautan YouTube dengan Watch Memory, letakkan foto, PDF, Word dan video di mejanya, serta semak semuanya dalam Galeri bulanan.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Carian sembang &amp; kumpulan</h3>
+            <p>Susun sembang dalam kumpulan dan arkib, serta cari seluruh sejarah mengikut perkataan tepat atau makna dalam mana-mana bahasa.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Web langsung &amp; cuaca dengan sumber</h3>
+            <p>Menyemak halaman sebenar, berita, cuaca tempatan dan kualiti udara apabila diminta, dengan pautan sumber serta sebab carian.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Memori 12 lapisan &amp; semakan fail</h3>
+            <p>Saluran pembenam tempatan tersuai, ingatan hibrid rentas tab, ringkasan bergulir, kesedaran diri dan model keputusan tempatan pilihan untuk mengesahkan fail lama.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Kemas kini satu klik &amp; kawalan servis</h3>
+            <p>Tersusun dalam satu folder dengan pengemas kini satu klik yang kukuh, tetapan model mengikut sambungan, muat/nyahmuat sesi dan lesen AGPL-3.0.</p>
+          </article>
+        </div>
+        <p class="section-deep-link"><a href="../compare/">Bandingkan Amadeus-L dengan projek Amadeus Steins;Gate &amp; teman AI lain →</a></p>
+      </div>
+    </section>
+
+    <!-- Simple 3-tab model picker -->
+    <section class="section section-tinted" id="models">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Jalan luar talian, atau guna AI kegemaran anda.</h2>
+          <p>Setiap sambungan mengingati model dan had konteksnya sendiri. Tukar bila-bila masa tanpa kehilangan suara, avatar atau memorinya.</p>
+        </div>
+
+        <div class="segmented" role="tablist" aria-label="Jalan luar talian, atau guna AI kegemaran anda.">
+          <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-mode="builtin">AI tempatan terbina</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-mode="custom">Pelayan anda sendiri</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-mode="cloud">Awan &amp; ChatGPT</button>
+        </div>
+
+        <div class="model-panel" id="mode-panel" role="tabpanel">
+          <p>Pilih model Gemma 4 terbina semasa pemasangan dan Amadeus-L akan memadankannya secara automatik dengan komputer anda melalui llama.cpp. Pilih saiz Konteks automatik atau tersuai terus di Tetapan. Tiada akaun atau kunci API diperlukan.</p>
+          <ul class="prose-list">
+            <li>Windows &amp; Linux: GPU 6 GB+ (NVIDIA, AMD atau Intel)</li>
+            <li>macOS: Apple Silicon (M1 ke atas, RAM 16 GB+)</li>
+            <li>Nyahmuat atau muat semula modelnya mengikut sesi di Tetapan apabila anda perlukan VRAM</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dead-simple 1-click installer -->
+    <section class="section" id="install">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Pasang dalam satu langkah.</h2>
+          <p>Satu pemasang menyediakan antara muka Live2D, suara, enjin memori, yt-dlp untuk tontonan YouTube, dan AI tempatan pilihan secara automatik.</p>
+        </div>
+
+        <div class="install-bar">
+          <div class="segmented" role="tablist" aria-label="Operating system">
+            <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-os="windows">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.3 6.5 1.4v6.2H0V2.3zm7.4-1L16 0v7.6H7.4V1.3zM0 8.4h6.5v6.2L0 13.7V8.4zm7.4 0H16V16l-8.6-1.2V8.4z"/></svg>
+              <span>Windows</span>
+            </button>
+            <button class="seg-tab" type="button" role="tab" aria-selected="false" data-os="macos">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M12.6 8.5c0-1.9 1.5-2.8 1.6-2.9-.9-1.3-2.2-1.5-2.7-1.5-1.1-.1-2.2.7-2.8.7-.6 0-1.5-.7-2.4-.7-1.2 0-2.4.7-3 1.8-1.3 2.2-.3 5.5.9 7.3.6.9 1.3 1.9 2.3 1.8.9 0 1.3-.6 2.4-.6s1.4.6 2.4.6c1 0 1.6-.9 2.2-1.8.7-1 1-2 1-2.1-.1 0-1.9-.7-1.9-2.6zM10.7 2.8c.5-.6.9-1.5.8-2.3-.8 0-1.7.5-2.2 1.1-.5.5-.9 1.4-.8 2.2.8.1 1.7-.4 2.2-1z"/></svg>
+              <span>macOS</span>
+            </button>
+            <button class="seg-tab" type="button" role="tab" aria-selected="false" data-os="linux">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .6c-1.8 0-3 1.5-3 3.7 0 .8.2 1.6.4 2.2-.8 1-1.5 2.4-1.6 4-.6.3-1.2.8-1.2 1.5 0 .9.9 1.4 2 1.4.7 0 1.3-.2 1.8-.6.5.2 1 .3 1.6.3s1.1-.1 1.6-.3c.5.4 1.1.6 1.8.6 1.1 0 2-.5 2-1.4 0-.7-.6-1.2-1.2-1.5-.1-1.6-.8-3-1.6-4 .2-.6.4-1.4.4-2.2C11 2.1 9.8.6 8 .6zm-1.1 3.2a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zm2.2 0a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zM8 5.2c.6 0 1.2.4 1.2.7 0 .3-.6.6-1.2.6s-1.2-.3-1.2-.6c0-.3.6-.7 1.2-.7z"/></svg>
+              <span>Linux</span>
+            </button>
+          </div>
+          <a id="install-direct-btn" data-goatcounter-click="install-button-windows" class="cta-primary" href="https://raw.githubusercontent.com/cmh95209/Amadeus-L/main/Install%20Amadeus.bat">Muat turun Install Amadeus.bat</a>
+        </div>
+
+        <p class="install-note" id="install-note">Klik dua kali <code>Install Amadeus.bat</code>, atau tampal baris ini di PowerShell:</p>
+
+        <div class="command-box">
+          <pre><code id="install-cmd">Set-ExecutionPolicy -Scope Process Bypass; irm "https://raw.githubusercontent.com/cmh95209/Amadeus-L/main/scripts/install_windows.ps1" -OutFile "$HOME\Downloads\install_windows.ps1"; &amp; "$HOME\Downloads\install_windows.ps1"</code></pre>
+          <button class="copy-btn" type="button" id="copy-cmd-btn" data-goatcounter-click="copy-command-windows">Salin</button>
+        </div>
+
+        <p class="install-links">
+          <a href="../guide/">Panduan perkakasan &amp; pemasangan</a>
+          &nbsp;&middot;&nbsp;
+          <a href="https://github.com/cmh95209/Amadeus-L/releases" target="_blank" rel="noopener">Semua keluaran</a>
+          &nbsp;&middot;&nbsp;
+          <a href="https://github.com/cmh95209/Amadeus-L/blob/main/docs/manual-installation.md" target="_blank" rel="noopener">Pemasangan manual</a>
+          &nbsp;&middot;&nbsp;
+          <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Sokongan Discord</a>
+        </p>
+      </div>
+    </section>
+
+    <!-- Accurate v3.7.1 roadmap -->
+    <section class="section section-tinted" id="roadmap">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Apa yang bakal tiba.</h2>
+        </div>
+
+        <div class="roadmap-columns">
+          <div class="roadmap-col">
+            <p class="col-stage">Tersedia sekarang (v3.7.1)</p>
+            <ul class="prose-list">
+              <li>Sistem avatar Live2D &amp; pakaian bermodul (4 pakaian termasuk Holly in Merlot, reaksi pakaian semula jadi, 34+ animasi) &amp; Menu Sentuhan</li>
+              <li>Fikiran sepintas lalunya &amp; paparan penaakulan model pilihan</li>
+              <li>Tontonan YouTube dengan Watch Memory &amp; lapisan kesedaran diri</li>
+              <li>Enjin memori tempatan 12 lapisan tersuai, pengesah fail pilihan &amp; sistem Kepercayaan</li>
+              <li>5 suara neural (GPT-SoVITS) &amp; 17 bahasa paparan termasuk Bahasa Melayu</li>
+              <li>AI tempatan terbina (dengan saiz Konteks), API Awan, Penaakulan ChatGPT &amp; tetapan mengikut sambungan</li>
+              <li>Galeri, Carian Sembang, Kumpulan, Web/Cuaca, Tailscale &amp; Pengemas Kini 1-klik yang kukuh</li>
+            </ul>
+          </div>
+
+          <div class="roadmap-col">
+            <p class="col-stage">Akan datang</p>
+            <ul class="prose-list">
+              <li>Diari peribadi &amp; sapaan degupan berkala antara sesi sembang</li>
+              <li>Gerakan avatar lebih hidup &amp; arah Live2D yang diperluas</li>
+              <li>Meja Kongsi &amp; kesedaran berbilang sembang yang lebih pintar</li>
+            </ul>
+          </div>
+
+          <div class="roadmap-col">
+            <p class="col-stage">Di kaki langit</p>
+            <ul class="prose-list">
+              <li>Teman desktop terapung &amp; kesedaran skrin</li>
+              <li>Aplikasi teman telefon &amp; cermin mata AR Rokid</li>
+              <li>Pembaca web lebih mantap &amp; aliran kerja ejen autonomi</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Concise FAQ -->
+    <section class="section" id="faq" aria-labelledby="faq-heading">
+      <div class="shell faq-grid">
+        <div class="faq-intro">
+          <h2 id="faq-heading">Jawapan ringkas.</h2>
+          <p>Ada soalan lagi? Tanya di <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord</a>.</p>
+        </div>
+
+        <div class="accordion">
+          <details open>
+            <summary>Apakah yang membezakan projek Amadeus ini daripada aplikasi AI generik lain?</summary>
+            <p>Amadeus-L dibangunkan oleh pereka projek berpengalaman dan peminat tegar siri Steins;Gate, dan setiap aspek aplikasi direka berdasarkan lore rasmi demi keaslian. Setiap ciri diuji dengan teliti dan pembangunnya sendiri menggunakan aplikasi ini setiap hari bagi memastikan kualiti.</p>
+            <p>Tiada lagi aplikasi yang menggelar diri mereka Amadeus tetapi tidak sedar bahawa Amadeus ialah watak yang berbeza daripada Makise Kurisu.</p>
+          </details>
+
+          <details>
+            <summary>Bolehkah saya berbual dengan Makise Kurisu?</summary>
+            <p>Tidak pada tahap sekarang. Seperti yang dinyatakan, aplikasi ini direka untuk mencipta semula Amadeus sepenuhnya, bukan Makise Kurisu. Banyak aspek gaya pertuturan, ciri watak dan keseluruhan lore perlu direka semula jika Kurisu sekadar dimasukkan begitu sahaja.</p>
+            <p>Sekali lagi, banyak aplikasi di pasaran menggelar diri mereka Amadeus tanpa menyedari bahawa Amadeus ialah watak yang berbeza daripada Makise Kurisu.</p>
+          </details>
+
+          <details>
+            <summary>Perlukah saya tahu tentang Steins;Gate untuk menggunakan Amadeus-L?</summary>
+            <p>Tidak sama sekali. Dia berfungsi terus dari mula sebagai teman desktop dan pembantu harian yang pintar serta ekspresif: anda boleh berbual melalui suara atau teks, membaca PDF dan dokumen bersama, mencari web langsung dengan sumber, menonton video YouTube bersama, atau sekadar berbual dengan rakan yang tajam fikirannya. Peminat Steins;Gate pula mendapat lapisan perincian novel visual yang asli.</p>
+          </details>
+
+          <details>
+            <summary>Bagaimanakah sistem avatar Live2D bermodul dan pakaian berfungsi?</summary>
+            <p>Amadeus-L menggunakan seni bina avatar Live2D bermodul yang menyokong model boleh tukar dan empat pakaian (kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot dengan pom-pom interaktif), dua gaya pencahayaan, pelarasan rona pipi, tekstur 8K pilihan dan 34+ animasi segerak suara. Apabila anda menukar pakaiannya, dia akan menyedari dan memberi komen secara semula jadi.</p>
+          </details>
+
+          <details>
+            <summary>Bolehkah Amadeus-L berjalan sepenuhnya secara luar talian tanpa kunci API?</summary>
+            <p>Ya. Pilih model tempatan Gemma 4 terbina semasa pemasangan dan AI, avatar Live2D, suara, enjin memori tempatan 12 lapisan serta model keputusan semakan fail pilihan semuanya berjalan secara tempatan di komputer anda.</p>
+          </details>
+
+          <details>
+            <summary>Apakah spesifikasi PC atau Mac yang saya perlukan?</summary>
+            <p>Untuk model tempatan terbina: GPU 6 GB+ pada Windows/Linux, atau Mac Apple Silicon (M1 ke atas, RAM 16 GB+). Pada PC lebih ringan atau Intel Mac, sambungkan mana-mana model awan atau ChatGPT Plus/Pro.</p>
+          </details>
+
+          <details>
+            <summary>Model dan penyedia AI manakah yang disokong?</summary>
+            <p>Terbina <code>llama.cpp</code>, Ollama, LM Studio, vLLM, Basalt, Strata, OpenRouter, Google Gemini, Vertex AI, OpenAI, log masuk ChatGPT Plus/Pro, DeepSeek dan Groq.</p>
+          </details>
+
+          <details>
+            <summary>Apakah bahasa yang dia tuturkan dan paparkan?</summary>
+            <p>17 bahasa paparan untuk aplikasi dan sari kata (termasuk Bahasa Melayu), serta 5 bahasa suara GPT-SoVITS: Jepun (lalai), Inggeris, Mandarin, Kantonis dan Korea.</p>
+          </details>
+
+          <details>
+            <summary>Di manakah sejarah sembang dan memori saya disimpan?</summary>
+            <p>Secara peribadi di dalam komputer anda sendiri dalam pangkalan data SQLite tempatan dan pangkalan data memori serta pembenam tempatan.</p>
+          </details>
+
+          <details>
+            <summary>Adakah Amadeus-L percuma dan sumber terbuka?</summary>
+            <p>Ya, percuma digunakan dan dilesenkan di bawah GNU AGPL-3.0-or-later (dengan pengecualian Live2D Cubism SDK). Harta intelek watak Steins;Gate adalah milik MAGES Inc. dan hanya untuk kegunaan peminat peribadi bukan komersial.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell">
+      <div class="footer-layout">
+        <div class="footer-legal">
+          <a class="brand footer-brand" href="#top" aria-label="Back to top">
+            <img src="../assets/amadeus-logo.png" alt="Amadeus-L" class="brand-logo-sm" width="132" height="44" loading="lazy" />
+          </a>
+          <p>Kod sumber terbuka di bawah <a href="https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE" target="_blank" rel="noopener">AGPL-3.0-or-later</a> (<a href="https://github.com/cmh95209/Amadeus-L/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>).</p>
+          <p>Aset watak Amadeus dan Makise Kurisu berasaskan Steins;Gate (MAGES Inc. dan pemegang hak berkaitan) untuk kegunaan peribadi bukan komersial sahaja.</p>
+        </div>
+
+        <nav class="footer-nav" aria-label="Footer">
+          <a href="../steins-gate-amadeus/">Steins;Gate 0</a>
+          <a href="../compare/">Perbandingan</a>
+          <a href="../memory/">Memori Jangka Panjang</a>
+          <a href="../guide/">Panduan Pemasangan</a>
+          <a href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/cmh95209/Amadeus-L/releases" target="_blank" rel="noopener">Keluaran</a>
+          <a href="https://github.com/cmh95209/Amadeus-L/blob/main/docs/license.md" target="_blank" rel="noopener">Lesen</a>
+          <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord</a>
+        </nav>
+      </div>
+
+      <nav class="footer-langs" aria-label="Bahasa">
+        <a href="../" hreflang="en" data-lang-target="en">English</a>
+        <a href="../ja/" hreflang="ja" data-lang-target="ja">日本語</a>
+        <a href="../zh/" hreflang="zh-Hans" data-lang-target="zh">简体中文</a>
+        <a href="../ko/" hreflang="ko" data-lang-target="ko">한국어</a>
+        <a href="./" hreflang="ms" data-lang-target="ms" aria-current="page">Bahasa Melayu</a>
+        <a href="../es/" hreflang="es" data-lang-target="es">Español</a>
+        <a href="../pt/" hreflang="pt-BR" data-lang-target="pt">Português (BR)</a>
+        <a href="../ru/" hreflang="ru" data-lang-target="ru">Русский</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Full-Screen Capture Dialog -->
+  <dialog class="lightbox" id="lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <div class="lightbox-header">
+      <span id="lightbox-title">Pratonton antara muka</span>
+      <div class="lightbox-actions">
+        <button type="button" id="lightbox-prev">Sebelum</button>
+        <button type="button" id="lightbox-next">Seterusnya</button>
+        <button type="button" id="lightbox-close">Tutup</button>
+      </div>
+    </div>
+    <figure class="lightbox-figure">
+      <img id="lightbox-img" src="../assets/shot-1-chat.png" alt="" fetchpriority="low" />
+      <figcaption id="lightbox-caption"></figcaption>
+    </figure>
+  </dialog>
+
+  <script id="site-i18n-data" type="application/json">{"common": {"prev": "Sebelum", "next": "Seterusnya", "close": "Tutup", "copied": "Disalin", "selectText": "Pilih teks"}, "studio": {"title": "Sistem avatar Live2D & pakaian bermodul.", "lead": "Dibina dengan seni bina avatar Live2D bermodul yang menyokong pelbagai model dan pakaian boleh tukar: kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot (ketik pom-pom topinya!). Tukar pakaiannya dan dia akan menyedari serta memberi reaksi semula jadi terhadap apa yang dipakainya, lengkap dengan dua gaya pencahayaan, pelarasan rona pipi, tekstur 8K pilihan dan lebih 34 animasi segerak suara.", "modeLabel": "Mod pratonton", "modePortrait": "Pakaian & ekspresi", "modeMotion": "Pratonton gerakan", "outfitLabel": "Model & pakaian", "outfitOpen": "Kot makmal terbuka", "outfitButtoned": "Kot makmal berbutang", "outfitJacket": "Jaket coklat", "outfit04": "Model alternatif", "outfitHolly": "Holly in Merlot", "exprLabel": "Ekspresi", "exprStanding": "Berdiri", "exprHappy": "Gembira", "exprWink": "Kenyit mata", "exprBlush": "Malu", "exprSurprised": "Terkejut", "pause": "Jeda gelung", "play": "Main gelung", "motionCaption": "Pratonton gerakan Live2D (senyap)", "outfitNames": {"open": "Kot makmal terbuka", "buttoned": "Kot makmal berbutang", "jacket": "Jaket coklat", "kurisu04": "Model alternatif", "holly": "Holly in Merlot"}, "exprNames": {"standing": "Berdiri", "happy": "Gembira", "wink": "Kenyit mata", "blush": "Malu", "surprised": "Terkejut"}}, "scenes": [{"title": "Live2D & fikiran sepintas lalunya", "alt": "Antara muka desktop Amadeus-L v3.7.1 memaparkan avatar Live2D, kumpulan sembang, dialog dwibahasa, panel fikiran peribadi yang dibuka, dan ringkasan penaakulan", "copy": "Dialog autentik Steins;Gate 0 dalam bahasa Jepun asli serta 17 bahasa paparan, digandingkan dengan avatar Live2D dan panel fikiran sepintas lalu yang memaparkan apa yang terlintas di fikirannya serta sebab dia membenarkan anda membacanya."}, {"title": "Menu sentuhan", "alt": "Avatar Live2D berkot makmal terbuka dengan Menu Sentuhan Pantas dan Tahan serta reaksi semula jadi apabila kepalanya diusap", "copy": "Berinteraksi dengan avatar Live2D melalui Menu Sentuhan Pantas/Tahan atau dengan menyentuhnya terus, membuka reaksi lebih mesra apabila keakraban meningkat."}, {"title": "Sistem Pakaian & tetapan Live2D", "alt": "Tetapan Keutamaan Amadeus-L memaparkan pemilih avatar Live2D bermodul, empat pakaian boleh tukar, pencahayaan, rona pipi, dan pratonton animasi", "copy": "Tukar antara model Live2D boleh tukar dan empat pakaian (kot makmal terbuka, kot makmal berbutang, jaket coklat, Holly in Merlot), laraskan pencahayaan serta pratonton 34+ animasi terus di dalam aplikasi."}, {"title": "Sistem kepercayaan & emosi", "alt": "Tetapan Personaliti dan emosi memaparkan tahap keakraban, kemesraan, perasaan semasa dan perkara yang diingatinya", "copy": "Keakraban terbina secara organik melalui perbualan anda, membentuk nada suaranya, emosi jangka pendek, keprihatinan serta interaksi yang dibuka."}, {"title": "Tontonan YouTube & dokumen", "alt": "Amadeus mengulas video YouTube dan dokumen PDF bersama Watch Memory serta pautan sumber", "copy": "Kongsi pautan YouTube untuk ditonton dan diingati melalui Watch Memory, atau letakkan gambar, PDF, Word dan video di atas mejanya bersama rujukan sumber."}, {"title": "Galeri", "alt": "Tetingkap Galeri Amadeus-L memaparkan tab Semua, Foto, Video, Dokumen dan GIF & Pelekat mengikut garis masa bulanan", "copy": "Semak semula setiap foto, video, PDF dan pelekat yang anda kongsi bersama, disusun mengikut bulan dengan penanda Meja dan pautan terus ke sembang."}, {"title": "Carian sembang", "alt": "Bar carian sembang mencari Kyoto merentas Semua sembang dengan mod Kata kunci dan Mengikut makna", "copy": "Cari semula mana-mana detik lalu merentas semua sembang mengikut kata kunci tepat atau mengikut makna dalam apa jua bahasa melalui saluran pembenam tempatan tersuai."}, {"title": "AI tempatan & awan", "alt": "Tetapan Sambungan memaparkan model terbina Gemma 4 dengan fail Penglihatan dan saiz Konteks, Model Tersuai dan tab Log masuk ChatGPT", "copy": "Jalankan Gemma 4 secara luar talian dengan satu klik dan saiz Konteks boleh laras, sambung ke Ollama, LM Studio, Basalt, Strata atau vLLM, atau guna Gemini, Vertex AI, OpenRouter dan ChatGPT Plus/Pro."}, {"title": "Sistem & pengemas kini terbina", "alt": "Tab Sistem memaparkan status v3.7.1, kawalan nyahmuat suara, memori, model terbina dan model keputusan, serta kad kemas kini", "copy": "Pantau semua perkhidmatan secara langsung, muat atau nyahmuat suara, memori, model terbina atau model keputusan mengikut sesi, dan kemas kini dengan satu klik."}], "modes": {"builtin": {"desc": "Pilih model Gemma 4 terbina semasa pemasangan dan Amadeus-L akan memadankannya secara automatik dengan komputer anda melalui llama.cpp. Pilih saiz Konteks automatik atau tersuai terus di Tetapan. Tiada akaun atau kunci API diperlukan.", "bullets": ["Windows & Linux: GPU 6 GB+ (NVIDIA, AMD atau Intel)", "macOS: Apple Silicon (M1 ke atas, RAM 16 GB+)", "Nyahmuat atau muat semula modelnya mengikut sesi di Tetapan apabila anda perlukan VRAM"]}, "custom": {"desc": "Sudah menjalankan Ollama, LM Studio, vLLM, Basalt, Strata atau llama.cpp? Halakan Amadeus-L ke pelayan anda dan pilih model terus daripada senarai langsung.", "bullets": ["Mengesan port tempatan biasa (8888 dan 8000) serta saiz konteks secara automatik", "Setiap sambungan menyimpan model utama, model pembantu dan had prompt tersendiri", "Butang Uji satu klik mengesahkan model dengan mesej sebenar sebelum disimpan"]}, "cloud": {"desc": "Gunakan model awan termaju untuk kelajuan dan penaakulan sambil mengekalkan avatar Live2D, suara dan memori jangka panjang sepenuhnya di PC anda.", "bullets": ["Google Gemini & Vertex AI (API asli), OpenRouter, OpenAI, DeepSeek dan Groq", "Log masuk ChatGPT Plus & Pro terbina dengan sokongan tahap Penaakulan", "Berjalan lancar walaupun pada komputer riba ringan atau Intel Mac"]}}, "install": {"title": "Pasang dalam satu langkah.", "sub": "Satu pemasang menyediakan antara muka Live2D, suara, enjin memori, yt-dlp untuk tontonan YouTube, dan AI tempatan pilihan secara automatik.", "copy": "Salin", "allReleases": "Semua keluaran", "manual": "Pemasangan manual", "discord": "Sokongan Discord", "windows": {"note": "Klik dua kali <code>Install Amadeus.bat<\/code>, atau tampal baris ini di PowerShell:", "directLabel": "Muat turun Install Amadeus.bat"}, "macos": {"note": "Buka Terminal dan tampal baris ini (tiada kata laluan sudo diperlukan):", "directLabel": "Muat turun dari Releases"}, "linux": {"note": "Untuk Ubuntu 22.04 / 24.04 dan Debian 12 (dipasang ke folder home anda, tanpa sudo):", "directLabel": "Muat turun dari Releases"}}}</script>
+  <script src="../script.js"></script>
+  <script data-goatcounter="https://cmh95209.goatcounter.com/count"
+          async src="https://gc.zgo.at/count.js"></script>
+</body>
+</html>

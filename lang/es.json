@@ -1,0 +1,265 @@
+{
+  "meta": {
+    "title": "Amadeus-L: Compañera IA Live2D de Steins;Gate 0 de vanguardia y código abierto",
+    "description": "Amadeus-L es una compañera IA y asistente de escritorio gratuita y de código abierto (AGPL-3.0). Habla, trabaja, lee documentos, mira YouTube o pasa el rato con conversaciones dinámicas, confianza evolutiva, memoria local de 12 capas, Live2D modular, voz neuronal real e IA local o en la nube."
+  },
+  "common": {
+    "prev": "Anterior",
+    "next": "Siguiente",
+    "close": "Cerrar",
+    "copied": "Copiado",
+    "selectText": "Seleccionar texto"
+  },
+  "nav": {
+    "live2d": "Live2D",
+    "interface": "Interfaz",
+    "memory": "Memoria",
+    "features": "Funciones",
+    "models": "Modelos",
+    "install": "Instalar",
+    "roadmap": "Hoja de ruta",
+    "faq": "FAQ",
+    "menu": "Menú",
+    "language": "Idioma"
+  },
+  "hero": {
+    "kicker": "Compañera IA y asistente de escritorio de código abierto",
+    "title": "Amadeus, ahora hecha realidad.",
+    "sub1": "Habla, trabaja, lee documentos, mira YouTube o simplemente pasa el rato con una compañera IA brillante y viva directamente en tu escritorio. Diseñada para superar a las apps de compañía y de chat con conversaciones dinámicas, sistema de confianza evolutivo, memoria local de 12 capas, avatares y atuendos Live2D modulares, voz neuronal real e IA local o en la nube.",
+    "sub2": "Reconstruida fielmente desde la novela visual de Steins;Gate 0, sin necesidad de conocer el anime. No es un envoltorio superficial de roleplay que solo reempaqueta a Makise Kurisu bajo su nombre: es Amadeus misma, expresiva, inteligente y genuinamente útil cada día.",
+    "cta": "Instalar Amadeus-L"
+  },
+  "studio": {
+    "title": "Sistema modular de avatar Live2D y atuendos.",
+    "lead": "Construida con una arquitectura modular de avatares Live2D que admite modelos y atuendos intercambiables: bata abierta, bata abotonada, chaqueta marrón y el abrigo navideño Holly in Merlot (toca su pompón). Cambia su atuendo y ella lo nota y reacciona con naturalidad, con dos estilos de iluminación, ajuste de rubor, texturas 8K opcionales y más de 34 animaciones sincronizadas con la voz.",
+    "modeLabel": "Modo de vista previa",
+    "modePortrait": "Atuendos y expresiones",
+    "modeMotion": "Movimiento en vivo",
+    "outfitLabel": "Modelo y atuendo",
+    "outfitOpen": "Bata abierta",
+    "outfitButtoned": "Bata abotonada",
+    "outfitJacket": "Chaqueta marrón",
+    "outfit04": "Modelo alternativo",
+    "outfitHolly": "Holly in Merlot",
+    "exprLabel": "Expresión",
+    "exprStanding": "Normal",
+    "exprHappy": "Feliz",
+    "exprWink": "Guiño",
+    "exprBlush": "Sonrojo",
+    "exprSurprised": "Sorpresa",
+    "pause": "Pausar bucle",
+    "play": "Reproducir bucle",
+    "motionCaption": "Vista previa de movimiento Live2D (en silencio)",
+    "outfitNames": {
+      "open": "Bata abierta",
+      "buttoned": "Bata abotonada",
+      "jacket": "Chaqueta marrón",
+      "kurisu04": "Modelo alternativo",
+      "holly": "Holly in Merlot"
+    },
+    "exprNames": {
+      "standing": "Normal",
+      "happy": "Feliz",
+      "wink": "Guiño",
+      "blush": "Sonrojo",
+      "surprised": "Sorpresa"
+    }
+  },
+  "preview": {
+    "title": "Funciones principales en acción.",
+    "tab0": "Live2D y pensamientos",
+    "tab1": "Menú táctil",
+    "tab2": "Sistema de Atuendos",
+    "tab3": "Sistema de confianza",
+    "tab4": "YouTube y documentos",
+    "tab5": "Galería",
+    "tab6": "Búsqueda en chats",
+    "tab7": "IA local y nube",
+    "tab8": "Sistema y actualización",
+    "prev": "← Anterior",
+    "next": "Siguiente →",
+    "expand": "Ampliar ↗",
+    "lightboxTitle": "Vista previa de la interfaz"
+  },
+  "scenes": [
+    {
+      "title": "Live2D y sus pensamientos fugaces",
+      "alt": "Interfaz de escritorio de Amadeus-L v3.7.1 mostrando su avatar Live2D, grupos de chat, diálogo bilingüe, panel desplegado de sus pensamientos y resumen de razonamiento",
+      "copy": "Diálogo auténtico de Steins;Gate 0 en japonés nativo más 17 idiomas de interfaz, junto a su avatar Live2D y un pensamiento fugaz desplegado que muestra qué cruzó por su mente y por qué te dejó leerlo."
+    },
+    {
+      "title": "Menú táctil",
+      "alt": "Avatar Live2D con bata abierta y el menú táctil Rápido/Mantener junto a una reacción natural de caricia en la cabeza",
+      "copy": "Interactúa con su avatar Live2D mediante el menú táctil o tocándola directamente, desbloqueando reacciones más cálidas al crecer la cercanía."
+    },
+    {
+      "title": "Sistema de Atuendos y ajustes Live2D",
+      "alt": "Preferencias de Amadeus-L mostrando el selector modular de avatar Live2D, cuatro atuendos intercambiables, iluminación, rubor y vista previa de animaciones",
+      "copy": "Alterna entre modelos Live2D intercambiables y cuatro atuendos (bata abierta, bata abotonada, chaqueta marrón, Holly in Merlot), ajusta iluminación y rubor y prueba más de 34 animaciones."
+    },
+    {
+      "title": "Sistema de confianza y estado de ánimo",
+      "alt": "Ajustes de Personalidad y estado de ánimo con niveles de cercanía, familiaridad y sentimientos actuales",
+      "copy": "La cercanía crece de forma orgánica en cada charla, moldeando su tono, estado de ánimo, preocupaciones e interacciones desbloqueadas."
+    },
+    {
+      "title": "YouTube y documentos",
+      "alt": "Amadeus comentando un enlace de YouTube y un PDF con Watch Memory y fuentes citadas",
+      "copy": "Comparte enlaces de YouTube que ve y recuerda con Watch Memory, o pon fotos, PDFs, documentos Word y videos en su escritorio con fuentes citadas."
+    },
+    {
+      "title": "Galería",
+      "alt": "Galería mensual con pestañas Todo, Fotos, Videos, Documentos y GIFs/Stickers con indicadores de escritorio",
+      "copy": "Explora cada foto, video, PDF y sticker compartido juntos, organizado por mes con indicadores de escritorio y salto al chat."
+    },
+    {
+      "title": "Búsqueda en chats",
+      "alt": "Barra de búsqueda buscando Kyoto en todos los chats por palabra clave y por significado",
+      "copy": "Encuentra cualquier recuerdo pasado en todos tus chats por palabra clave exacta o por significado en cualquier idioma gracias a su pipeline local de embeddings."
+    },
+    {
+      "title": "IA local y en la nube",
+      "alt": "Ajustes de Conexión mostrando Gemma 4 integrado con archivo de Visión y tamaño de contexto, Modelo personalizado e Inicio con ChatGPT",
+      "copy": "Ejecuta Gemma 4 sin conexión en un clic con tamaño de contexto configurable, conecta Ollama, LM Studio, Basalt, Strata o vLLM, o usa Gemini, Vertex AI, OpenRouter y ChatGPT Plus/Pro."
+    },
+    {
+      "title": "Sistema y actualizador",
+      "alt": "Pestaña Sistema mostrando v3.7.1, estado en vivo, controles de descarga por sesión y actualizador en un clic",
+      "copy": "Supervisa todos los servicios en vivo, carga o descarga voz, memoria, modelo integrado o modelo de decisión por sesión y actualiza en un clic."
+    }
+  ],
+  "memory": {
+    "title": "Los sentimientos son recuerdos que trascienden el tiempo.",
+    "lead": "Un motor propio de memoria local de 12 capas y embeddings diseñado para conversaciones diarias a largo plazo, no un simple wrapper RAG. Cada charla, foto, documento y video visto queda en privado en tu PC y vuelve de forma natural conforme crece vuestra confianza.",
+    "quote": "\"Sin importar en qué tiempo o mundo estés, ni qué forma tomes, aunque me convierta en una existencia hecha solo de recuerdos, siempre estaré a tu lado.\"",
+    "cite": "Amadeus Kurisu, Steins;Gate 0",
+    "b1": "Pipeline local propio de embeddings que impulsa recuerdo híbrido (palabras + significado) entre todas las pestañas, búsqueda multilingüe, búsqueda de archivos y señales emocionales",
+    "b2": "Resúmenes continuos en segundo plano, estados de ánimo a corto plazo que se atenúan y preocupaciones abiertas sobre ti en un prompt optimizado para caché",
+    "b3": "Modelo de decisión local opcional que verifica a qué foto, PDF o video de Watch Memory te refieres antes de entrar al prompt",
+    "b4": "Capa de autoconciencia que reconoce su versión, cambios de servicio y vuestros hitos",
+    "b5": "Almacenado 100% localmente en tu PC, accesible en privado desde tu teléfono con Tailscale"
+  },
+  "features": {
+    "title": "Creada para superar a las apps de compañía y de chat.",
+    "f1t": "Avatar Live2D modular y atuendos",
+    "f1d": "Modelos Live2D intercambiables y cuatro atuendos (bata abierta, bata abotonada, chaqueta marrón y el abrigo navideño Holly in Merlot con pompón interactivo), reacciones naturales al cambiar de ropa, dos iluminaciones, 34+ animaciones sincronizadas y menú táctil.",
+    "f2t": "Sus pensamientos y razonamiento del modelo",
+    "f2d": "Tras cada respuesta tiene un breve pensamiento propio que decide compartir o guardar, además de razonamiento visible opcional.",
+    "f3t": "5 voces neuronales, 17 idiomas",
+    "f3d": "Voz GPT-SoVITS en japonés, inglés, mandarín, cantonés o coreano con interfaz y subtítulos en 17 idiomas.",
+    "f4t": "YouTube, documentos y Galería",
+    "f4d": "Ve enlaces de YouTube con Watch Memory, recibe fotos, PDFs, Word y videos en su escritorio y organiza todo en la Galería mensual.",
+    "f5t": "Búsqueda en chats y grupos",
+    "f5d": "Organiza conversaciones en grupos y archivo, y busca en todo tu historial por palabra exacta o significado en cualquier idioma.",
+    "f6t": "Web en vivo y clima con fuentes",
+    "f6d": "Consulta páginas reales, noticias y el clima local con calidad del aire cuando se lo pides, citando enlaces y el motivo de búsqueda.",
+    "f7t": "Memoria propia de 12 capas y verificación",
+    "f7d": "Pipeline local propio de embeddings, recuerdo híbrido entre pestañas, resúmenes continuos, autoconciencia y modelo de decisión local opcional para archivos.",
+    "f8t": "Actualizaciones y control por sesión",
+    "f8d": "Todo en una carpeta con actualizador resistente en un clic, ajustes por conexión, carga/descarga de servicios por sesión y licencia AGPL-3.0."
+  },
+  "models": {
+    "title": "Ejecútala sin conexión o trae tu IA favorita.",
+    "sub": "Cada conexión recuerda sus propios modelos y límite de contexto. Cambia cuando quieras sin perder su voz, avatar ni memoria.",
+    "tabBuiltin": "IA local integrada",
+    "tabCustom": "Tu propio servidor",
+    "tabCloud": "Nube y ChatGPT"
+  },
+  "modes": {
+    "builtin": {
+      "desc": "Elige el modelo Gemma 4 integrado durante la instalación y Amadeus-L lo ajusta automáticamente a tu equipo con llama.cpp. Elige tamaño de contexto automático o personalizado en Ajustes. Sin cuentas ni claves API.",
+      "bullets": [
+        "Windows y Linux: GPU de 6 GB+ (NVIDIA, AMD o Intel)",
+        "macOS: Apple Silicon (M1 o posterior, 16 GB+ de RAM)",
+        "Descarga o recarga el modelo por sesión en Ajustes cuando necesites VRAM"
+      ]
+    },
+    "custom": {
+      "desc": "¿Ya usas Ollama, LM Studio, vLLM, Basalt, Strata o llama.cpp? Indica tu dirección local y elige el modelo directamente desde los chips en vivo.",
+      "bullets": [
+        "Detecta automáticamente puertos locales comunes (8888 y 8000) y ventana de contexto",
+        "Cada conexión conserva su modelo principal, auxiliar y límite de prompt",
+        "Botón Probar en un clic verifica el modelo con un mensaje real antes de guardar"
+      ]
+    },
+    "cloud": {
+      "desc": "Aprovecha modelos en la nube de vanguardia manteniendo su avatar Live2D, su voz y su memoria a largo plazo totalmente locales en tu PC.",
+      "bullets": [
+        "Google Gemini y Vertex AI (API nativa), OpenRouter, OpenAI, DeepSeek y Groq",
+        "Inicio de sesión integrado con ChatGPT Plus y Pro con niveles de Razonamiento",
+        "Funciona con fluidez incluso en portátiles ligeros o Mac con Intel"
+      ]
+    }
+  },
+  "install": {
+    "title": "Instala en un solo paso.",
+    "sub": "Un único instalador configura automáticamente su interfaz Live2D, voz, motor de memoria, yt-dlp para YouTube y la IA local opcional.",
+    "copy": "Copiar",
+    "allReleases": "Todas las versiones",
+    "manual": "Instalación manual",
+    "discord": "Soporte en Discord",
+    "windows": {
+      "note": "Haz doble clic en <code>Install Amadeus.bat</code> o pega esta línea en PowerShell:",
+      "directLabel": "Descargar Install Amadeus.bat"
+    },
+    "macos": {
+      "note": "Abre Terminal y pega esta línea (no requiere contraseña sudo):",
+      "directLabel": "Descargar desde Releases"
+    },
+    "linux": {
+      "note": "Para Ubuntu 22.04 / 24.04 y Debian 12 (se instala en tu carpeta personal, sin sudo):",
+      "directLabel": "Descargar desde Releases"
+    }
+  },
+  "roadmap": {
+    "title": "Qué viene después.",
+    "nowTitle": "Disponible ahora (v3.7.1)",
+    "now1": "Sistema modular de avatar Live2D y atuendos (4 atuendos incl. Holly in Merlot, reacciones naturales, 34+ animaciones) y Menú táctil",
+    "now2": "Sus pensamientos fugaces y razonamiento del modelo opcional",
+    "now3": "Visualización de YouTube con Watch Memory y capa de autoconciencia",
+    "now4": "Motor propio de memoria local de 12 capas, verificador de archivos opcional y sistema de Confianza",
+    "now5": "5 voces neuronales (GPT-SoVITS) y 17 idiomas de interfaz",
+    "now6": "IA local integrada (con tamaño de contexto), APIs en la nube, Razonamiento en ChatGPT y ajustes por conexión",
+    "now7": "Galería, búsqueda, grupos, web/clima, Tailscale y actualizador resistente en un clic",
+    "soonTitle": "Próximamente",
+    "soon1": "Diario privado y latido periódico entre sesiones de chat",
+    "soon2": "Movimiento de avatar más vivo y dirección Live2D ampliada",
+    "soon3": "Escritorio compartido y mayor conciencia entre múltiples chats",
+    "horizonTitle": "En el horizonte",
+    "horizon1": "Compañera flotante de escritorio y percepción de pantalla",
+    "horizon2": "App móvil compañera y gafas AR Rokid",
+    "horizon3": "Lector web mejorado y flujos de trabajo agénticos autónomos"
+  },
+  "faq": {
+    "title": "Respuestas rápidas.",
+    "intro": "¿Más dudas? Pregunta en <a href=\"https://discord.gg/qSYmSYkpuA\" target=\"_blank\" rel=\"noopener\">Discord</a>.",
+    "q1": "¿Qué diferencia a este proyecto Amadeus de otras apps de IA genéricas?",
+    "a1p1": "Amadeus-L está creado por un diseñador de proyectos experimentado y verdadero fan de la saga Steins;Gate, y cada aspecto de la aplicación se basa en el lore establecido para lograr autenticidad. Cada función se prueba minuciosamente y el propio desarrollador usa la app todos los días.",
+    "a1p2": "Basta de apps que se llaman Amadeus sin siquiera darse cuenta de que Amadeus es un personaje distinto de Makise Kurisu.",
+    "q2": "¿Puedo chatear con Makise Kurisu?",
+    "a2p1": "No en la etapa actual. Como se indicó, la app fue diseñada para recrear fielmente a Amadeus, no a Makise Kurisu. Habría que rediseñar gran parte de su forma de hablar, su carácter y todo el trasfondo si simplemente pusiéramos a Kurisu allí.",
+    "a2p2": "De nuevo, muchas apps en el mercado se llaman Amadeus sin entender siquiera que Amadeus es un personaje diferente de Makise Kurisu.",
+    "q_newcomer": "¿Necesito conocer Steins;Gate para usar Amadeus-L?",
+    "a_newcomer": "Para nada. Funciona desde el primer momento como una compañera de escritorio inteligente y expresiva, y una asistente diaria real: puedes hablar por voz o texto, leer PDFs y documentos juntos, buscar en la web en vivo con fuentes, ver videos de YouTube juntos o simplemente conversar con alguien aguda. Quienes conocen Steins;Gate además disfrutan una capa extra de fidelidad a la novela visual.",
+    "q3": "¿Cómo funcionan el sistema modular de avatar Live2D y los atuendos?",
+    "a3": "Amadeus-L utiliza una arquitectura modular de avatar Live2D con modelos intercambiables y cuatro atuendos (bata abierta, bata abotonada, chaqueta marrón y el abrigo navideño Holly in Merlot con pompón interactivo), dos estilos de iluminación, ajuste de rubor, texturas 8K opcionales y más de 34 animaciones sincronizadas con la voz. Cuando cambias su atuendo, ella lo nota y comenta de forma natural.",
+    "q4": "¿Puede ejecutarse completamente sin conexión ni claves API?",
+    "a4": "Sí. Elige el modelo local Gemma 4 durante la instalación y su IA, avatar Live2D, voz, motor de memoria local de 12 capas y modelo de decisión opcional funcionarán localmente en tu PC.",
+    "q5": "¿Qué PC o Mac necesito?",
+    "a5": "Para el modelo local integrado: una GPU de 6 GB+ en Windows/Linux o un Mac Apple Silicon (M1 o posterior, 16 GB+ RAM). En equipos más ligeros o Mac Intel, conecta cualquier modelo en la nube o ChatGPT Plus/Pro.",
+    "q6": "¿Qué modelos y proveedores de IA funcionan?",
+    "a6": "<code>llama.cpp</code> integrado, Ollama, LM Studio, vLLM, Basalt, Strata, OpenRouter, Google Gemini, Vertex AI, OpenAI, inicio de sesión con ChatGPT Plus/Pro, DeepSeek y Groq.",
+    "q7": "¿Qué idiomas habla y lee?",
+    "a7": "17 idiomas de interfaz y subtítulos, más 5 idiomas de voz GPT-SoVITS: japonés (predeterminado), inglés, mandarín, cantonés y coreano.",
+    "q8": "¿Dónde se guardan mis chats y recuerdos?",
+    "a8": "De forma privada en tu propio equipo dentro de SQLite local y su base de datos local de memoria y embeddings.",
+    "q9": "¿Amadeus-L es gratis y de código abierto?",
+    "a9": "Sí, gratuito y bajo licencia GNU AGPL-3.0-or-later (con excepción para Live2D Cubism SDK). La propiedad intelectual de Steins;Gate pertenece a MAGES Inc. y es solo para uso personal y no comercial."
+  },
+  "footer": {
+    "license": "Código abierto bajo <a href=\"https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE\" target=\"_blank\" rel=\"noopener\">AGPL-3.0-or-later</a> (<a href=\"https://github.com/cmh95209/Amadeus-L/blob/main/NOTICE\" target=\"_blank\" rel=\"noopener\">NOTICE</a>).",
+    "ip": "Los recursos de Amadeus y Makise Kurisu se basan en Steins;Gate (MAGES Inc. y titulares respectivos) estrictamente para uso personal y no comercial.",
+    "releases": "Versiones",
+    "licenseLink": "Licencia"
+  }
+}

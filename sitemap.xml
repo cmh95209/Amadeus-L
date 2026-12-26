@@ -1,0 +1,193 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+    <xhtml:link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b</image:loc>
+      <image:title>Amadeus-L v3.7.1 Open-Source Desktop AI Companion and Assistant</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/shot-1-chat.png</image:loc>
+      <image:title>Amadeus-L Live2D Avatar, Bilingual Dialogue, and Passing Thoughts</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/shot-2-touch.png</image:loc>
+      <image:title>Amadeus-L Quick and Hold Touch Menu with Natural Reactions</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/shot-9-live2d.png</image:loc>
+      <image:title>Amadeus-L Modular Live2D Outfit System and Animation Settings</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/shot-8-trust.png</image:loc>
+      <image:title>Amadeus-L Trust Progression and Mood System</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/shot-5-docs.png</image:loc>
+      <image:title>Amadeus-L YouTube Watch Memory and PDF Desk with Cited Sources</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/shot-3-gallery.png</image:loc>
+      <image:title>Amadeus-L Monthly Shared Media Gallery</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/shot-4-search.png</image:loc>
+      <image:title>Amadeus-L Multilingual Semantic and Keyword Chat Search</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/shot-6-models.png</image:loc>
+      <image:title>Amadeus-L Built-In Offline Gemma 4 and Cloud Model Settings</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/shot-7-updater.png</image:loc>
+      <image:title>Amadeus-L System Controls and One-Click Updater</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://cmh95209.github.io/Amadeus-L/assets/memory-visual.jpg</image:loc>
+      <image:title>Amadeus-L Custom 12-Layer Local Long-Term Memory</image:title>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/ja/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+    <xhtml:link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/zh/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+    <xhtml:link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/ko/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+    <xhtml:link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/ms/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+    <xhtml:link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/es/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+    <xhtml:link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/pt/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+    <xhtml:link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/ru/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+    <xhtml:link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+    <xhtml:link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+    <xhtml:link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+    <xhtml:link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+    <xhtml:link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+    <xhtml:link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+    <xhtml:link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+    <xhtml:link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/steins-gate-amadeus/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/compare/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/memory/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://cmh95209.github.io/Amadeus-L/guide/</loc>
+    <lastmod>2026-12-26</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.85</priority>
+  </url>
+</urlset>

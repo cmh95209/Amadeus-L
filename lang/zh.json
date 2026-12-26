@@ -1,0 +1,265 @@
+{
+  "meta": {
+    "title": "Amadeus-L：前沿开源《命运石之门 0》Live2D AI 伴侣",
+    "description": "Amadeus-L 是一款免费开源（AGPL-3.0）的桌面 AI 伴侣与智能助手。陪你聊天、工作、读文档、看 YouTube，融合灵动自然的对话、持续演进的信任系统、自研12层本地记忆、模块化 Live2D 形象与换装、真实神经语音以及本地或云端 AI。"
+  },
+  "common": {
+    "prev": "上一张",
+    "next": "下一张",
+    "close": "关闭",
+    "copied": "已复制",
+    "selectText": "请选择文本"
+  },
+  "nav": {
+    "live2d": "Live2D",
+    "interface": "界面",
+    "memory": "记忆",
+    "features": "特性",
+    "models": "模型",
+    "install": "安装",
+    "roadmap": "路线图",
+    "faq": "常见问题",
+    "menu": "菜单",
+    "language": "语言"
+  },
+  "hero": {
+    "kicker": "开源 AI 伴侣与桌面智能助手",
+    "title": "Amadeus，此刻成真。",
+    "sub1": "陪你聊天、梳理思路、阅读文档、一起看 YouTube，或是在桌面上随时放松闲聊。这是一款为超越现有伴侣与聊天应用而生的开源桌面 AI 伴侣与助手，具备灵动自然的对话、持续演进的信任系统、自研12层本地记忆、模块化 Live2D 形象与换装、真实神经语音以及本地或云端 AI。",
+    "sub2": "直接取材自《命运石之门 0》原作视觉小说，没看过动画也能轻松上手。她不是把牧濑红莉栖套个名字的廉价角色扮演套壳，而是聪慧、鲜活、每天都真正派得上用场的 Amadeus 本人。",
+    "cta": "安装 Amadeus-L"
+  },
+  "studio": {
+    "title": "模块化 Live2D 形象与换装系统。",
+    "lead": "基于模块化 Live2D 形象架构，支持自由切换多套模型与服装：敞开白大褂、系扣白大褂、棕色外套，以及节日圣诞装 Holly in Merlot（可轻点帽檐绒球互动）。为她换装后，她会注意到自己的穿着并给出自然反应，搭配两种光照风格、脸红调节、可选 8K 贴图及 34+ 组语音同步动画。",
+    "modeLabel": "预览模式",
+    "modePortrait": "服装与表情",
+    "modeMotion": "动态预览",
+    "outfitLabel": "模型与服装",
+    "outfitOpen": "敞开白大褂",
+    "outfitButtoned": "系扣白大褂",
+    "outfitJacket": "棕色外套",
+    "outfit04": "备选模型",
+    "outfitHolly": "Holly in Merlot",
+    "exprLabel": "表情",
+    "exprStanding": "站立",
+    "exprHappy": "开心",
+    "exprWink": "眨眼",
+    "exprBlush": "脸红",
+    "exprSurprised": "惊讶",
+    "pause": "暂停循环",
+    "play": "播放循环",
+    "motionCaption": "Live2D 静音动态预览",
+    "outfitNames": {
+      "open": "敞开白大褂",
+      "buttoned": "系扣白大褂",
+      "jacket": "棕色外套",
+      "kurisu04": "备选模型",
+      "holly": "Holly in Merlot"
+    },
+    "exprNames": {
+      "standing": "站立",
+      "happy": "开心",
+      "wink": "眨眼",
+      "blush": "脸红",
+      "surprised": "惊讶"
+    }
+  },
+  "preview": {
+    "title": "核心功能实机预览。",
+    "tab0": "Live2D 与想法",
+    "tab1": "触摸菜单",
+    "tab2": "换装系统",
+    "tab3": "信任系统",
+    "tab4": "YouTube 与文档",
+    "tab5": "媒体画廊",
+    "tab6": "聊天搜索",
+    "tab7": "本地与云端",
+    "tab8": "系统与更新",
+    "prev": "← 上一张",
+    "next": "下一张 →",
+    "expand": "放大 ↗",
+    "lightboxTitle": "界面预览"
+  },
+  "scenes": [
+    {
+      "title": "Live2D 与她的内心想法",
+      "alt": "Amadeus-L v3.7.1 桌面界面，展示 Live2D 形象、聊天分组、双语对话、展开的她的想法面板与推理摘要",
+      "copy": "还原《命运石之门 0》语感的原生日语台词与 17 种显示语言，搭配 Live2D 形象以及每条回复下展开的她的内心想法（并说明为何愿意让你看到）。"
+    },
+    {
+      "title": "触摸菜单",
+      "alt": "敞开白大褂的 Live2D 形象、轻触/长按触摸菜单与摸头自然反应界面",
+      "copy": "通过轻触/长按触摸菜单或直接点击她的 Live2D 互动，随着亲密度提升解锁更多细腻反应。"
+    },
+    {
+      "title": "换装系统与 Live2D 设置",
+      "alt": "设置偏好页面中的模块化 Live2D 模型切换、四套服装、光照、脸红与动画预览选项",
+      "copy": "随时切换不同 Live2D 模型与四套服装（敞开白大褂、系扣白大褂、棕色外套、Holly in Merlot），自定义光照与脸红并直接预览 34+ 组动画。"
+    },
+    {
+      "title": "信任与心情系统",
+      "alt": "性格与心情设置界面，展示亲密度等级、熟悉度、当前心情与牵挂事项",
+      "copy": "亲密度会随着日常对话自然成长，悄然影响她的语气、即时心情、对你的牵挂以及解锁的互动。"
+    },
+    {
+      "title": "YouTube 观影与文档理解",
+      "alt": "结合 Watch Memory 与引用来源解读分享的 YouTube 视频与 PDF 文档的界面",
+      "copy": "发给她 YouTube 链接即可直接观看并存入 Watch Memory，也可把图片、PDF、Word 与视频放在她的桌面上一起讨论。"
+    },
+    {
+      "title": "媒体画廊",
+      "alt": "按月份分组展示照片、视频、文档与贴纸并带有桌面标记的画廊弹窗",
+      "copy": "按月浏览你们共同分享过的每一张照片、视频、PDF 和表情贴纸，支持桌面状态标记与一键跳转原对话。"
+    },
+    {
+      "title": "跨聊天搜索",
+      "alt": "聊天搜索栏按关键词与语义模式跨所有对话搜索并高亮匹配结果",
+      "copy": "依托定制的本地嵌入流水线，按精确关键词或跨语言语义快速检索全部历史对话中的每一个瞬间。"
+    },
+    {
+      "title": "本地与云端 AI",
+      "alt": "连接设置页面展示已加载视觉文件与上下文长度设置的内置 Gemma 4、自定义模型与 ChatGPT 登录标签",
+      "copy": "一键离线运行内置 Gemma 4（支持自由设定上下文长度），或接入 Ollama、LM Studio、Basalt、Strata、vLLM、Gemini、Vertex AI、OpenRouter 与 ChatGPT Plus/Pro。"
+    },
+    {
+      "title": "系统控制与一键更新",
+      "alt": "系统设置页面显示 v3.7.1 服务运行状态、按会话卸载模型按钮与内置更新卡片",
+      "copy": "实时查看所有组件状态，按当前会话灵活加载或卸载语音、记忆、内置模型与判定模型，并支持保护个人修改的一键更新。"
+    }
+  ],
+  "memory": {
+    "title": "人的情感，是超越时间的记忆。",
+    "lead": "专为长期日常相处深度定制的 12 层本地记忆与嵌入引擎，绝非简单套壳 RAG。每一段对话、照片、文档和看过的视频都私密留在你的电脑上，并随着彼此信任自然唤起。",
+    "quote": "“无论你在哪个时间、哪个世界，无论你变成什么模样，哪怕我只剩下由记忆构成的存在，我也永远会在你身边。”",
+    "cite": "Amadeus 红莉栖，《命运石之门 0》",
+    "b1": "深度定制的本地嵌入流水线同时驱动跨标签页混合词义召回、跨语言聊天搜索、文件检索与回复情绪线索",
+    "b2": "后台滚动摘要、自然衰减的短期情绪与感受，以及她持续记挂你的开放事项，全部融入缓存友好的提示词布局",
+    "b3": "可选本地判定模型在送入主模型前精准核实你提到的历史照片、PDF 或 Watch Memory 视频",
+    "b4": "自我认知层持续记录她的版本变化、服务状态切换以及与你相处的里程碑",
+    "b5": "100% 私密保存在你的电脑本地，可通过 Tailscale 从手机安全访问"
+  },
+  "features": {
+    "title": "为超越伴侣与聊天应用而打造。",
+    "f1t": "模块化 Live2D 形象与换装系统",
+    "f1d": "可切换 Live2D 模型与四套服装（敞开白大褂、系扣白大褂、棕色外套与带绒球互动的 Holly in Merlot 圣诞装）、换装自然反应、两种光照、34+ 组语音同步动画与触摸菜单。",
+    "f2t": "她的内心想法与模型推理",
+    "f2d": "每条回复后生成她自己的简短心声，可由她决定是否给你看，同时支持按需显示 AI 模型推理过程。",
+    "f3t": "5 种神经语音，17 种界面语言",
+    "f3d": "GPT-SoVITS 支持日语、英语、普通话、粤语、韩语语音，配合 17 种显示与翻译语言。",
+    "f4t": "YouTube 观影、文档与画廊",
+    "f4d": "分享 YouTube 链接自动建立 Watch Memory，将图片、PDF、Word 与视频放上桌面，并在按月画廊中回看。",
+    "f5t": "跨聊天搜索与分组归档",
+    "f5d": "用分组与归档井井有条地管理对话，支持任意语言的关键词与语义全局检索。",
+    "f6t": "联网搜索、天气与透明来源",
+    "f6d": "按需查阅真实网页、新闻与实时天气及空气质量，附带完整来源并说明她搜索的原因。",
+    "f7t": "自研 12 层记忆与文件核查",
+    "f7d": "定制本地嵌入流水线、跨标签页混合召回、滚动摘要、自我认知，以及可选本地判定模型精准核对旧文件。",
+    "f8t": "一键更新与会话服务控制",
+    "f8d": "独立单文件夹结构，支持自动保留本地修改的一键更新、按连接保存独立模型设置、会话内加载/卸载服务与 AGPL-3.0。"
+  },
+  "models": {
+    "title": "完全离线运行，或接入你喜爱的 AI。",
+    "sub": "每个连接独立记住自己的主模型、辅助模型与上下文上限，随时切换而不丢失她的声音、形象与记忆。",
+    "tabBuiltin": "内置本地 AI",
+    "tabCustom": "自建本地服务",
+    "tabCloud": "云端与 ChatGPT"
+  },
+  "modes": {
+    "builtin": {
+      "desc": "安装时选择内置 Gemma 4 模型，Amadeus-L 会通过 llama.cpp 自动匹配你的硬件配置，并可在设置中自由切换自动或自定义上下文长度，无需账号或 API 密钥。",
+      "bullets": [
+        "Windows 与 Linux：6 GB 及以上显存显卡（NVIDIA / AMD / Intel）",
+        "macOS：Apple Silicon（M1 及更新机型，16 GB+ 内存）",
+        "需要释放显存时，可直接在设置中按会话卸载或重新加载"
+      ]
+    },
+    "custom": {
+      "desc": "已经在运行 Ollama、LM Studio、vLLM、Basalt、Strata 或 llama.cpp？填入服务地址即可从实时标签中直接选模。",
+      "bullets": [
+        "自动探测常见本地端口（8888 / 8000）与上下文窗口大小",
+        "每个连接独立保留主模型、辅助模型与上下文上限",
+        "一键测试按钮在保存前发送真实消息验证连通性"
+      ]
+    },
+    "cloud": {
+      "desc": "在云端调用前沿大模型获得高速与深度推理，同时将她的 Live2D、语音与长期记忆完整留在你自己的电脑里。",
+      "bullets": [
+        "Google Gemini 与 Vertex AI（原生 API）、OpenRouter、OpenAI、DeepSeek、Groq",
+        "内置 ChatGPT Plus / Pro 登录并支持推理等级调节",
+        "轻薄笔记本或 Intel Mac 也能流畅体验"
+      ]
+    }
+  },
+  "install": {
+    "title": "一步完成安装。",
+    "sub": "一个安装器自动配好 Live2D 界面、语音引擎、记忆引擎、YouTube 观影所需的 yt-dlp 与可选内置本地 AI。",
+    "copy": "复制",
+    "allReleases": "全部版本",
+    "manual": "手动安装指南",
+    "discord": "Discord 社区支持",
+    "windows": {
+      "note": "双击 <code>Install Amadeus.bat</code>，或在 PowerShell 中粘贴运行此命令：",
+      "directLabel": "下载 Install Amadeus.bat"
+    },
+    "macos": {
+      "note": "打开终端粘贴运行此命令（无需 sudo 密码）：",
+      "directLabel": "前往 Releases 下载"
+    },
+    "linux": {
+      "note": "适用于 Ubuntu 22.04 / 24.04 与 Debian 12（安装至用户主目录，无需 sudo）：",
+      "directLabel": "前往 Releases 下载"
+    }
+  },
+  "roadmap": {
+    "title": "未来规划。",
+    "nowTitle": "现已发布（v3.7.1）",
+    "now1": "模块化 Live2D 形象与换装系统（含 Holly in Merlot 共4套服装、自然换装反应、34+ 组动画）与触摸菜单",
+    "now2": "她的内心想法与可选模型推理显示",
+    "now3": "YouTube 观影（Watch Memory）与自我认知层",
+    "now4": "自研 12 层本地记忆与嵌入引擎、可选文件核查模型与信任系统",
+    "now5": "5 种神经语音（GPT-SoVITS）与 17 种显示语言",
+    "now6": "内置本地 AI（含上下文长度设置）、云端 API、ChatGPT 推理与连接独立设置",
+    "now7": "媒体画廊、聊天搜索、分组、联网与天气、Tailscale 与一键更新",
+    "soonTitle": "即将推出",
+    "soon1": "私密日记与周期性心跳关怀（关闭页面后也有内心生活）",
+    "soon2": "更丰富的灵动形象与 Live2D 导演系统扩展",
+    "soon3": "共享桌面与更智能的多聊天联动记忆",
+    "horizonTitle": "远景蓝图",
+    "horizon1": "悬浮桌面伴侣模式与实时屏幕感知",
+    "horizon2": "手机伴侣端与 Rokid AR 智能眼镜支持",
+    "horizon3": "更强大的网页阅读器与自主智能体工作流"
+  },
+  "faq": {
+    "title": "快速解答。",
+    "intro": "还有疑问？欢迎来 <a href=\"https://discord.gg/qSYmSYkpuA\" target=\"_blank\" rel=\"noopener\">Discord</a> 交流。",
+    "q1": "这个 Amadeus 项目和市面上其他敷衍的 AI 套壳应用有什么不同？",
+    "a1p1": "Amadeus-L 由经验丰富的项目设计师兼《命运石之门》铁杆粉丝打造，应用的每一个细节都严格依据原作设定打磨以还原真实感。每项功能都经过细致测试，开发者本人每天都在亲自使用以确保品质。",
+    "a1p2": "不再是那些自称 Amadeus、却连 Amadeus 和牧濑红莉栖是两个不同角色都分不清的劣质应用。",
+    "q2": "我能和牧濑红莉栖本人聊天吗？",
+    "a2p1": "目前阶段不能。如前所述，这款应用旨在完整还原 Amadeus，而不是牧濑红莉栖本人。如果只是生硬地塞进红莉栖，她的说话方式、性格特征以及整个应用的背景设定都需要彻底推倒重做。",
+    "a2p2": "同样，市面上许多打着 Amadeus 旗号的应用根本没有意识到 Amadeus 与牧濑红莉栖的本质区别。",
+    "q_newcomer": "没看过《命运石之门》也能用 Amadeus-L 吗？",
+    "a_newcomer": "完全可以。即使不了解原作，她依然是一款聪慧生动、开箱即用的桌面 AI 伴侣与日常助手：语音或文字交流、一起读 PDF 与文档、带来源链接的联网搜索、同步看 YouTube 视频，或者只是找个敏锐的伙伴聊聊天。看过《命运石之门》的用户则会收获更多忠于原作的细节。",
+    "q3": "模块化 Live2D 形象与换装系统是如何运作的？",
+    "a3": "Amadeus-L 采用模块化 Live2D 形象架构，支持自由切换多套模型与四套服装（敞开白大褂、系扣白大褂、棕色外套与带可点击绒球的 Holly in Merlot 圣诞装）、两种光照风格、脸红调节、可选 8K 贴图和 34+ 组语音同步动画。更换服装后，她会注意到并自然评价自己的装扮。",
+    "q4": "没有 API 密钥可以完全离线运行吗？",
+    "a4": "可以。安装时选择内置本地 Gemma 4 模型，她的对话 AI、Live2D、语音、自研 12 层本地记忆以及可选文件回忆判定模型全部在你的电脑本地运行。",
+    "q5": "需要什么配置的 PC 或 Mac？",
+    "a5": "运行内置本地模型需要 Windows/Linux 上 6 GB 及以上显存的显卡，或 16 GB+ 内存的 Apple Silicon Mac（M1 及更新）。配置较轻的电脑或 Intel Mac 也可连接任意云端模型或 ChatGPT Plus/Pro。",
+    "q6": "支持哪些 AI 模型和服务商？",
+    "a6": "支持内置 <code>llama.cpp</code>、Ollama、LM Studio、vLLM、Basalt、Strata、OpenRouter、Google Gemini、Vertex AI、OpenAI、ChatGPT Plus/Pro 登录、DeepSeek 和 Groq。",
+    "q7": "她支持哪些语音与显示语言？",
+    "a7": "界面与字幕支持 17 种显示语言，GPT-SoVITS 语音支持日语（默认）、英语、普通话、粤语和韩语 5 种语言。",
+    "q8": "我的聊天记录和记忆保存在哪里？",
+    "a8": "完全私密地保存在你自己的电脑上，存放于本地 SQLite 数据库和本地记忆与嵌入数据库中。",
+    "q9": "Amadeus-L 免费且开源吗？",
+    "a9": "是的，免费下载使用，代码采用 GNU AGPL-3.0-or-later 许可（附带 Live2D Cubism SDK 例外条款）。《命运石之门》角色版权归 MAGES Inc. 所有，仅限个人非商业同人用途。"
+  },
+  "footer": {
+    "license": "开源代码遵循 <a href=\"https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE\" target=\"_blank\" rel=\"noopener\">AGPL-3.0-or-later</a>（<a href=\"https://github.com/cmh95209/Amadeus-L/blob/main/NOTICE\" target=\"_blank\" rel=\"noopener\">NOTICE</a>）。",
+    "ip": "Amadeus 与牧濑红莉栖角色素材基于《命运石之门》（MAGES Inc. 及相关版权方），仅供个人非商业用途。",
+    "releases": "发行版本",
+    "licenseLink": "许可证"
+  }
+}

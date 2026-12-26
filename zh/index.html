@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="zh-Hans">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Amadeus-L | 开源 AI 伴侣与桌面助手（《命运石之门 0》Live2D, v3.7.1）</title>
+  <meta name="description" content="Amadeus-L 是一款免费开源（AGPL-3.0）的桌面 AI 伴侣与智能助手。陪你聊天、工作、读文档、看 YouTube，融合灵动自然的对话、持续演进的信任系统、自研12层本地记忆、模块化 Live2D 形象与换装、真实神经语音以及本地或云端 AI。" />
+  <meta name="keywords" content="Amadeus AI, Amadeus-L, 开源 AI 伴侣, 桌面 AI 助手, Live2D AI 伴侣, 命运石之门 0, Steins;Gate 0, 牧濑红莉栖 AI, 助手 AI, 本地大模型 桌宠, 离线 AI 伴侣, GPT-SoVITS 语音, 长期记忆 AI, Gemma 4 llama.cpp" />
+  <meta name="author" content="cmh95209" />
+  <meta name="application-name" content="Amadeus-L" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+  <meta name="google-site-verification" content="vANKL2LoKksrm31PDWs9JYCGFYWotVs0wgKZ8LrOJMM" />
+  <meta name="theme-color" content="#e89624" />
+  <link rel="canonical" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+  <link rel="alternate" type="application/atom+xml" title="Amadeus-L Releases &amp; Guides" href="https://cmh95209.github.io/Amadeus-L/feed.xml" />
+
+  <!-- Bidirectional hreflang cluster (all 8 languages + x-default) -->
+  <link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+  <link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+  <link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+  <link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+  <link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+  <link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+  <link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+  <link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+  <link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+
+  <link rel="icon" type="image/png" href="../assets/favicon.png" />
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png" />
+
+  <!-- Open Graph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Amadeus-L" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:locale:alternate" content="ja_JP" />
+  <meta property="og:locale:alternate" content="ko_KR" />
+  <meta property="og:locale:alternate" content="ms_MY" />
+  <meta property="og:locale:alternate" content="es_ES" />
+  <meta property="og:locale:alternate" content="pt_BR" />
+  <meta property="og:locale:alternate" content="ru_RU" />
+  <meta property="og:title" content="Amadeus，此刻成真 | 开源 AI 伴侣与桌面助手 (v3.7.1)" />
+  <meta property="og:description" content="Amadeus-L 是一款免费开源（AGPL-3.0）的桌面 AI 伴侣与智能助手。陪你聊天、工作、读文档、看 YouTube，融合灵动自然的对话、持续演进的信任系统、自研12层本地记忆、模块化 Live2D 形象与换装、真实神经语音以及本地或云端 AI。" />
+  <meta property="og:url" content="https://cmh95209.github.io/Amadeus-L/zh/" />
+  <meta property="og:image" content="https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Amadeus-L v3.7.1：陪你聊天、办公、读文档、看 YouTube 的开源桌面 AI 伴侣与智能助手，支持12层本地记忆与模块化 Live2D" />
+
+  <!-- Twitter / X Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Amadeus，此刻成真 | 开源 AI 伴侣与桌面助手 (v3.7.1)" />
+  <meta name="twitter:description" content="Amadeus-L 是一款免费开源（AGPL-3.0）的桌面 AI 伴侣与智能助手。陪你聊天、工作、读文档、看 YouTube，融合灵动自然的对话、持续演进的信任系统、自研12层本地记忆、模块化 Live2D 形象与换装、真实神经语音以及本地或云端 AI。" />
+  <meta name="twitter:image" content="https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b" />
+  <meta name="twitter:image:alt" content="Amadeus-L v3.7.1：陪你聊天、办公、读文档、看 YouTube 的开源桌面 AI 伴侣与智能助手，支持12层本地记忆与模块化 Live2D" />
+
+  <!-- 2 Font Families Only: Instrument Serif + Plus Jakarta Sans -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+
+  <!-- Localized Schema.org @graph (WebSite, WebPage, SoftwareApplication, FAQPage, BreadcrumbList) -->
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Person",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#creator",
+      "name": "cmh95209",
+      "url": "https://github.com/cmh95209",
+      "sameAs": [
+        "https://github.com/cmh95209",
+        "https://github.com/cmh95209/Amadeus-L",
+        "https://www.reddit.com/r/AmadeusProject/"
+      ]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#website",
+      "name": "Amadeus-L",
+      "alternateName": [
+        "Amadeus AI",
+        "Amadeus-L Companion",
+        "Steins;Gate 0 Amadeus AI"
+      ],
+      "url": "https://cmh95209.github.io/Amadeus-L/",
+      "inLanguage": [
+        "en",
+        "ja",
+        "zh-Hans",
+        "ko",
+        "ms",
+        "es",
+        "pt-BR",
+        "ru"
+      ],
+      "publisher": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "description": "Amadeus-L 是一款免费开源（AGPL-3.0）的桌面 AI 伴侣与智能助手。陪你聊天、工作、读文档、看 YouTube，融合灵动自然的对话、持续演进的信任系统、自研12层本地记忆、模块化 Live2D 形象与换装、真实神经语音以及本地或云端 AI。"
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://cmh95209.github.io/Amadeus-L/zh/#webpage",
+      "url": "https://cmh95209.github.io/Amadeus-L/zh/",
+      "name": "Amadeus-L | 开源 AI 伴侣与桌面助手（《命运石之门 0》Live2D, v3.7.1）",
+      "description": "Amadeus-L 是一款免费开源（AGPL-3.0）的桌面 AI 伴侣与智能助手。陪你聊天、工作、读文档、看 YouTube，融合灵动自然的对话、持续演进的信任系统、自研12层本地记忆、模块化 Live2D 形象与换装、真实神经语音以及本地或云端 AI。",
+      "inLanguage": "zh-Hans",
+      "isPartOf": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#website"
+      },
+      "about": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#app"
+      },
+      "dateModified": "2026-12-26",
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b",
+        "width": 1200,
+        "height": 630
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#app",
+      "name": "Amadeus-L",
+      "alternateName": [
+        "Amadeus AI",
+        "Amadeus-L Companion",
+        "Steins;Gate 0 Amadeus AI"
+      ],
+      "description": "Amadeus-L 是一款免费开源（AGPL-3.0）的桌面 AI 伴侣与智能助手。陪你聊天、工作、读文档、看 YouTube，融合灵动自然的对话、持续演进的信任系统、自研12层本地记忆、模块化 Live2D 形象与换装、真实神经语音以及本地或云端 AI。",
+      "inLanguage": "zh-Hans",
+      "applicationCategory": [
+        "UtilitiesApplication",
+        "LifestyleApplication"
+      ],
+      "applicationSubCategory": "AI Companion and Desktop Assistant",
+      "operatingSystem": "Windows 10, Windows 11, macOS, Linux",
+      "softwareRequirements": "支持 Windows 10/11、macOS 与 Linux；运行内置离线 Gemma 4 需 6 GB+ 显存或 16 GB+ 内存 Apple Silicon，连接云端 API 无硬件门槛",
+      "softwareVersion": "3.7.1",
+      "releaseNotes": "https://github.com/cmh95209/Amadeus-L/releases/tag/v3.7.1",
+      "dateModified": "2026-12-26",
+      "author": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "publisher": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "keywords": "Amadeus AI, Amadeus-L, 开源 AI 伴侣, 桌面 AI 助手, Live2D AI 伴侣, 命运石之门 0, Steins;Gate 0, 牧濑红莉栖 AI, 助手 AI, 本地大模型 桌宠, 离线 AI 伴侣, GPT-SoVITS 语音, 长期记忆 AI, Gemma 4 llama.cpp",
+      "sameAs": [
+        "https://github.com/cmh95209/Amadeus-L",
+        "https://github.com/cmh95209/Amadeus-L/releases",
+        "https://www.reddit.com/r/AmadeusProject/",
+        "https://discord.gg/qSYmSYkpuA"
+      ],
+      "url": "https://cmh95209.github.io/Amadeus-L/zh/",
+      "downloadUrl": "https://github.com/cmh95209/Amadeus-L/releases/latest",
+      "installUrl": "https://cmh95209.github.io/Amadeus-L/zh/#install",
+      "codeRepository": "https://github.com/cmh95209/Amadeus-L",
+      "license": "https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE",
+      "isAccessibleForFree": true,
+      "image": "https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b",
+      "screenshot": [
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-1-chat.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-2-touch.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-9-live2d.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-8-trust.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-5-docs.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-3-gallery.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-4-search.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-6-models.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-7-updater.png"
+      ],
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "featureList": [
+        "模块化 Live2D 形象与换装系统: 可切换 Live2D 模型与四套服装（敞开白大褂、系扣白大褂、棕色外套与带绒球互动的 Holly in Merlot 圣诞装）、换装自然反应、两种光照、34+ 组语音同步动画与触摸菜单。",
+        "她的内心想法与模型推理: 每条回复后生成她自己的简短心声，可由她决定是否给你看，同时支持按需显示 AI 模型推理过程。",
+        "5 种神经语音，17 种界面语言: GPT-SoVITS 支持日语、英语、普通话、粤语、韩语语音，配合 17 种显示与翻译语言。",
+        "YouTube 观影、文档与画廊: 分享 YouTube 链接自动建立 Watch Memory，将图片、PDF、Word 与视频放上桌面，并在按月画廊中回看。",
+        "跨聊天搜索与分组归档: 用分组与归档井井有条地管理对话，支持任意语言的关键词与语义全局检索。",
+        "联网搜索、天气与透明来源: 按需查阅真实网页、新闻与实时天气及空气质量，附带完整来源并说明她搜索的原因。",
+        "自研 12 层记忆与文件核查: 定制本地嵌入流水线、跨标签页混合召回、滚动摘要、自我认知，以及可选本地判定模型精准核对旧文件。",
+        "一键更新与会话服务控制: 独立单文件夹结构，支持自动保留本地修改的一键更新、按连接保存独立模型设置、会话内加载/卸载服务与 AGPL-3.0。"
+      ]
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#source",
+      "name": "Amadeus-L Source Code",
+      "codeRepository": "https://github.com/cmh95209/Amadeus-L",
+      "programmingLanguage": [
+        "Python",
+        "TypeScript",
+        "JavaScript"
+      ],
+      "runtimePlatform": [
+        "Windows 10/11",
+        "macOS",
+        "Linux"
+      ],
+      "license": "https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE",
+      "version": "3.7.1",
+      "author": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "targetProduct": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#app"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://cmh95209.github.io/Amadeus-L/zh/#faq",
+      "inLanguage": "zh-Hans",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "这个 Amadeus 项目和市面上其他敷衍的 AI 套壳应用有什么不同？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Amadeus-L 由经验丰富的项目设计师兼《命运石之门》铁杆粉丝打造，应用的每一个细节都严格依据原作设定打磨以还原真实感。每项功能都经过细致测试，开发者本人每天都在亲自使用以确保品质。 不再是那些自称 Amadeus、却连 Amadeus 和牧濑红莉栖是两个不同角色都分不清的劣质应用。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "我能和牧濑红莉栖本人聊天吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "目前阶段不能。如前所述，这款应用旨在完整还原 Amadeus，而不是牧濑红莉栖本人。如果只是生硬地塞进红莉栖，她的说话方式、性格特征以及整个应用的背景设定都需要彻底推倒重做。 同样，市面上许多打着 Amadeus 旗号的应用根本没有意识到 Amadeus 与牧濑红莉栖的本质区别。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "没看过《命运石之门》也能用 Amadeus-L 吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "完全可以。即使不了解原作，她依然是一款聪慧生动、开箱即用的桌面 AI 伴侣与日常助手：语音或文字交流、一起读 PDF 与文档、带来源链接的联网搜索、同步看 YouTube 视频，或者只是找个敏锐的伙伴聊聊天。看过《命运石之门》的用户则会收获更多忠于原作的细节。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "模块化 Live2D 形象与换装系统是如何运作的？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Amadeus-L 采用模块化 Live2D 形象架构，支持自由切换多套模型与四套服装（敞开白大褂、系扣白大褂、棕色外套与带可点击绒球的 Holly in Merlot 圣诞装）、两种光照风格、脸红调节、可选 8K 贴图和 34+ 组语音同步动画。更换服装后，她会注意到并自然评价自己的装扮。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "没有 API 密钥可以完全离线运行吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "可以。安装时选择内置本地 Gemma 4 模型，她的对话 AI、Live2D、语音、自研 12 层本地记忆以及可选文件回忆判定模型全部在你的电脑本地运行。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "需要什么配置的 PC 或 Mac？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "运行内置本地模型需要 Windows/Linux 上 6 GB 及以上显存的显卡，或 16 GB+ 内存的 Apple Silicon Mac（M1 及更新）。配置较轻的电脑或 Intel Mac 也可连接任意云端模型或 ChatGPT Plus/Pro。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "支持哪些 AI 模型和服务商？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "支持内置 llama.cpp、Ollama、LM Studio、vLLM、Basalt、Strata、OpenRouter、Google Gemini、Vertex AI、OpenAI、ChatGPT Plus/Pro 登录、DeepSeek 和 Groq。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "她支持哪些语音与显示语言？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "界面与字幕支持 17 种显示语言，GPT-SoVITS 语音支持日语（默认）、英语、普通话、粤语和韩语 5 种语言。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "我的聊天记录和记忆保存在哪里？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "完全私密地保存在你自己的电脑上，存放于本地 SQLite 数据库和本地记忆与嵌入数据库中。"
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Amadeus-L 免费且开源吗？",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "是的，免费下载使用，代码采用 GNU AGPL-3.0-or-later 许可（附带 Live2D Cubism SDK 例外条款）。《命运石之门》角色版权归 MAGES Inc. 所有，仅限个人非商业同人用途。"
+          }
+        }
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://cmh95209.github.io/Amadeus-L/zh/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Amadeus-L",
+          "item": "https://cmh95209.github.io/Amadeus-L/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "简体中文",
+          "item": "https://cmh95209.github.io/Amadeus-L/zh/"
+        }
+      ]
+    }
+  ]
+}
+  </script>
+</head>
+<body data-lang="zh" data-base="../">
+  <header class="site-header" id="site-header">
+    <div class="shell header-bar">
+      <a class="brand" href="#top" aria-label="Amadeus-L home">
+        <img src="../assets/amadeus-logo.png" alt="Amadeus-L" class="brand-logo" width="180" height="60" />
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#live2d">Live2D</a>
+        <a href="#preview">界面</a>
+        <a href="#memory">记忆</a>
+        <a href="#features">特性</a>
+        <a href="#install">安装</a>
+        <a href="#roadmap">路线图</a>
+        <a href="#faq">常见问题</a>
+        <a class="nav-social" href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.1.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+          <span>Discord</span>
+        </a>
+        <a class="nav-social" href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.648.5.5 5.648.5 12c0 5.084 3.292 9.397 7.865 10.92.575.106.785-.25.785-.556 0-.274-.01-1-.015-1.962-3.2.695-3.875-1.542-3.875-1.542-.523-1.33-1.278-1.684-1.278-1.684-1.044-.714.08-.7.08-.7 1.155.081 1.763 1.186 1.763 1.186 1.026 1.758 2.692 1.25 3.348.956.104-.743.402-1.25.731-1.538-2.555-.29-5.242-1.277-5.242-5.686 0-1.256.449-2.283 1.185-3.088-.119-.29-.513-1.46.112-3.044 0 0 .966-.31 3.165 1.18a11.02 11.02 0 0 1 2.88-.387c.977.004 1.962.132 2.88.387 2.198-1.49 3.163-1.18 3.163-1.18.627 1.584.233 2.754.114 3.044.738.805 1.184 1.832 1.184 3.088 0 4.42-2.692 5.393-5.255 5.678.413.356.781 1.057.781 2.13 0 1.538-.014 2.778-.014 3.155 0 .309.208.668.791.555C20.21 21.394 23.5 17.083 23.5 12 23.5 5.648 18.352.5 12 .5z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <label class="lang-picker" for="lang-select">
+          <span class="sr-only">语言</span>
+          <svg class="lang-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <select class="lang-select" id="lang-select" name="language" aria-label="语言">
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="zh" selected>简体中文</option>
+            <option value="ko">한국어</option>
+            <option value="ms">Bahasa Melayu</option>
+            <option value="es">Español</option>
+            <option value="pt">Português (BR)</option>
+            <option value="ru">Русский</option>
+          </select>
+        </label>
+      </nav>
+
+      <div class="mobile-controls">
+        <a class="mobile-social" href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener" aria-label="Discord">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.1.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+          <span class="mobile-social-label">Discord</span>
+        </a>
+        <a class="mobile-social" href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener" aria-label="GitHub">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.648.5.5 5.648.5 12c0 5.084 3.292 9.397 7.865 10.92.575.106.785-.25.785-.556 0-.274-.01-1-.015-1.962-3.2.695-3.875-1.542-3.875-1.542-.523-1.33-1.278-1.684-1.278-1.684-1.044-.714.08-.7.08-.7 1.155.081 1.763 1.186 1.763 1.186 1.026 1.758 2.692 1.25 3.348.956.104-.743.402-1.25.731-1.538-2.555-.29-5.242-1.277-5.242-5.686 0-1.256.449-2.283 1.185-3.088-.119-.29-.513-1.46.112-3.044 0 0 .966-.31 3.165 1.18a11.02 11.02 0 0 1 2.88-.387c.977.004 1.962.132 2.88.387 2.198-1.49 3.163-1.18 3.163-1.18.627 1.584.233 2.754.114 3.044.738.805 1.184 1.832 1.184 3.088 0 4.42-2.692 5.393-5.255 5.678.413.356.781 1.057.781 2.13 0 1.538-.014 2.778-.014 3.155 0 .309.208.668.791.555C20.21 21.394 23.5 17.083 23.5 12 23.5 5.648 18.352.5 12 .5z"/></svg>
+          <span class="mobile-social-label">GitHub</span>
+        </a>
+        <label class="lang-picker lang-picker-mobile" for="lang-select-mobile">
+          <span class="sr-only">语言</span>
+          <svg class="lang-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <select class="lang-select lang-select-compact" id="lang-select-mobile" name="language-mobile" aria-label="语言">
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="zh" selected>简体中文</option>
+            <option value="ko">한국어</option>
+            <option value="ms">Bahasa Melayu</option>
+            <option value="es">Español</option>
+            <option value="pt">Português (BR)</option>
+            <option value="ru">Русский</option>
+          </select>
+        </label>
+        <button class="menu-trigger" type="button" id="menu-open-btn" aria-label="菜单" aria-controls="mobile-drawer">
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+            <path d="M2.5 4.5h13M2.5 9h13M2.5 13.5h13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span class="menu-trigger-label">菜单</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile Navigation Drawer -->
+  <dialog class="mobile-drawer" id="mobile-drawer" closedby="any" aria-labelledby="mobile-drawer-title">
+    <div class="drawer-header">
+      <span id="mobile-drawer-title">菜单</span>
+      <button type="button" class="drawer-close" id="menu-close-btn" aria-label="关闭">关闭</button>
+    </div>
+    <nav class="drawer-nav" aria-label="Mobile">
+      <a href="#live2d">Live2D</a>
+      <a href="#preview">界面</a>
+      <a href="#memory">记忆</a>
+      <a href="#features">特性</a>
+      <a href="#models">模型</a>
+      <a href="#install">安装</a>
+      <a href="#roadmap">路线图</a>
+      <a href="#faq">常见问题</a>
+      <a href="../steins-gate-amadeus/">命运石之门 0 详解</a>
+      <a href="../compare/">项目对比</a>
+      <a href="../memory/">本地长期记忆</a>
+      <a href="../guide/">硬件与安装指南</a>
+      <a href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener">GitHub &rarr;</a>
+      <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord &rarr;</a>
+    </nav>
+  </dialog>
+
+  <main id="top">
+    <!-- Full-bleed Future Gadget Lab hero -->
+    <section class="hero">
+      <img
+        class="hero-media"
+        src="../assets/hero-lab.webp"
+        alt=""
+        aria-hidden="true"
+        fetchpriority="high"
+        width="1280"
+        height="720"
+      />
+      <div class="hero-scrim" aria-hidden="true"></div>
+
+      <div class="shell hero-content">
+        <p class="hero-kicker">开源 AI 伴侣与桌面智能助手</p>
+        <h1>Amadeus，此刻成真。</h1>
+        <p class="hero-subtitle">陪你聊天、梳理思路、阅读文档、一起看 YouTube，或是在桌面上随时放松闲聊。这是一款为超越现有伴侣与聊天应用而生的开源桌面 AI 伴侣与助手，具备灵动自然的对话、持续演进的信任系统、自研12层本地记忆、模块化 Live2D 形象与换装、真实神经语音以及本地或云端 AI。</p>
+        <p class="hero-subtitle hero-subtitle-follow">直接取材自《命运石之门 0》原作视觉小说，没看过动画也能轻松上手。她不是把牧濑红莉栖套个名字的廉价角色扮演套壳，而是聪慧、鲜活、每天都真正派得上用场的 Amadeus 本人。</p>
+        <div class="hero-action">
+          <a class="cta-primary" href="#install">安装 Amadeus-L</a>
+          <div class="hero-os-links" aria-label="Available platforms">
+            <a class="os-shortcut" href="#install" data-jump-os="windows">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.3 6.5 1.4v6.2H0V2.3zm7.4-1L16 0v7.6H7.4V1.3zM0 8.4h6.5v6.2L0 13.7V8.4zm7.4 0H16V16l-8.6-1.2V8.4z"/></svg>
+              <span>Windows</span>
+            </a>
+            <a class="os-shortcut" href="#install" data-jump-os="macos">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M12.6 8.5c0-1.9 1.5-2.8 1.6-2.9-.9-1.3-2.2-1.5-2.7-1.5-1.1-.1-2.2.7-2.8.7-.6 0-1.5-.7-2.4-.7-1.2 0-2.4.7-3 1.8-1.3 2.2-.3 5.5.9 7.3.6.9 1.3 1.9 2.3 1.8.9 0 1.3-.6 2.4-.6s1.4.6 2.4.6c1 0 1.6-.9 2.2-1.8.7-1 1-2 1-2.1-.1 0-1.9-.7-1.9-2.6zM10.7 2.8c.5-.6.9-1.5.8-2.3-.8 0-1.7.5-2.2 1.1-.5.5-.9 1.4-.8 2.2.8.1 1.7-.4 2.2-1z"/></svg>
+              <span>macOS</span>
+            </a>
+            <a class="os-shortcut" href="#install" data-jump-os="linux">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .6c-1.8 0-3 1.5-3 3.7 0 .8.2 1.6.4 2.2-.8 1-1.5 2.4-1.6 4-.6.3-1.2.8-1.2 1.5 0 .9.9 1.4 2 1.4.7 0 1.3-.2 1.8-.6.5.2 1 .3 1.6.3s1.1-.1 1.6-.3c.5.4 1.1.6 1.8.6 1.1 0 2-.5 2-1.4 0-.7-.6-1.2-1.2-1.5-.1-1.6-.8-3-1.6-4 .2-.6.4-1.4.4-2.2C11 2.1 9.8.6 8 .6zm-1.1 3.2a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zm2.2 0a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zM8 5.2c.6 0 1.2.4 1.2.7 0 .3-.6.6-1.2.6s-1.2-.3-1.2-.6c0-.3.6-.7 1.2-.7z"/></svg>
+              <span>Linux</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Modular Live2D Avatar & Outfit Studio -->
+    <section class="section section-tinted" id="live2d">
+      <div class="shell studio-split">
+        <div class="studio-header">
+          <h2>模块化 Live2D 形象与换装系统。</h2>
+          <p>基于模块化 Live2D 形象架构，支持自由切换多套模型与服装：敞开白大褂、系扣白大褂、棕色外套，以及节日圣诞装 Holly in Merlot（可轻点帽檐绒球互动）。为她换装后，她会注意到自己的穿着并给出自然反应，搭配两种光照风格、脸红调节、可选 8K 贴图及 34+ 组语音同步动画。</p>
+        </div>
+
+        <div class="studio-stage-wrap">
+          <figure class="studio-stage" id="studio-stage">
+            <img
+              id="studio-img"
+              src="../assets/live2d/kurisu08-open-wink.webp"
+              alt="敞开白大褂 · 眨眼"
+              width="680"
+              height="860"
+              loading="lazy"
+            />
+            <video
+              id="studio-video"
+              class="is-hidden"
+              loading="lazy"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="metadata"
+              width="680"
+              height="860"
+              poster="../assets/live2d/kurisu08-talking-poster.webp"
+            >
+              <source src="../assets/live2d/kurisu08-talking.webm" type="video/webm" />
+              <source src="../assets/live2d/kurisu08-talking.mp4" type="video/mp4" />
+            </video>
+          </figure>
+          <div class="studio-stage-bar">
+            <p class="studio-stage-caption" id="studio-caption">敞开白大褂 · 眨眼</p>
+            <button class="text-action is-hidden" type="button" id="studio-video-toggle">暂停循环</button>
+          </div>
+        </div>
+
+        <div class="studio-controls">
+          <div class="control-block">
+            <p class="control-label">预览模式</p>
+            <div class="segmented" role="tablist" aria-label="预览模式">
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-studio-mode="portrait">服装与表情</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-studio-mode="motion">动态预览</button>
+            </div>
+          </div>
+
+          <div class="control-block" id="studio-outfit-block">
+            <p class="control-label">模型与服装</p>
+            <div class="segmented" role="tablist" aria-label="模型与服装">
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-outfit="open">敞开白大褂</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="buttoned">系扣白大褂</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="jacket">棕色外套</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="kurisu04">备选模型</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="holly">Holly in Merlot</button>
+            </div>
+          </div>
+
+          <div class="control-block" id="studio-expr-block">
+            <p class="control-label">表情</p>
+            <div class="segmented" role="tablist" aria-label="表情" id="studio-expr-tabs">
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="standing">站立</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="happy">开心</button>
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-expr="wink">眨眼</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="blush">脸红</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="surprised">惊讶</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full-width 16:10 interface showcase -->
+    <section class="section" id="preview">
+      <div class="shell">
+        <div class="section-header">
+          <h2>核心功能实机预览。</h2>
+        </div>
+
+        <div class="segmented" role="tablist" aria-label="核心功能实机预览。">
+          <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-scene="0">Live2D 与想法</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="1">触摸菜单</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="2">换装系统</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="3">信任系统</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="4">YouTube 与文档</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="5">媒体画廊</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="6">聊天搜索</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="7">本地与云端</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="8">系统与更新</button>
+        </div>
+
+        <div class="stage-showcase">
+          <figure class="stage-frame">
+            <img
+              id="stage-image"
+              src="../assets/shot-1-chat.png"
+              alt="Amadeus-L v3.7.1 桌面界面，展示 Live2D 形象、聊天分组、双语对话、展开的她的想法面板与推理摘要"
+              loading="lazy"
+              width="1440"
+              height="900"
+            />
+          </figure>
+
+          <div class="stage-bar">
+            <p class="stage-caption" id="stage-copy">
+              <strong>Live2D 与她的内心想法:</strong> 还原《命运石之门 0》语感的原生日语台词与 17 种显示语言，搭配 Live2D 形象以及每条回复下展开的她的内心想法（并说明为何愿意让你看到）。
+            </p>
+            <div class="stage-bar-actions">
+              <button class="text-action" type="button" id="stage-prev-btn">← 上一张</button>
+              <button class="text-action" type="button" id="stage-next-btn">下一张 →</button>
+              <button class="text-action" type="button" id="stage-expand-btn">放大 ↗</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Custom 12-layer memory section -->
+    <section class="section section-tinted" id="memory">
+      <div class="shell editorial-split">
+        <figure class="art-frame">
+          <img
+            src="../assets/memory-visual.jpg"
+            alt="人的情感，是超越时间的记忆。"
+            loading="lazy"
+            width="1248"
+            height="832"
+          />
+        </figure>
+
+        <div class="editorial-copy">
+          <h2>人的情感，是超越时间的记忆。</h2>
+          <p>专为长期日常相处深度定制的 12 层本地记忆与嵌入引擎，绝非简单套壳 RAG。每一段对话、照片、文档和看过的视频都私密留在你的电脑上，并随着彼此信任自然唤起。</p>
+          <blockquote class="amadeus-quote">
+            <p>“无论你在哪个时间、哪个世界，无论你变成什么模样，哪怕我只剩下由记忆构成的存在，我也永远会在你身边。”</p>
+            <cite>Amadeus 红莉栖，《命运石之门 0》</cite>
+          </blockquote>
+          <ul class="prose-list">
+            <li>深度定制的本地嵌入流水线同时驱动跨标签页混合词义召回、跨语言聊天搜索、文件检索与回复情绪线索</li>
+            <li>后台滚动摘要、自然衰减的短期情绪与感受，以及她持续记挂你的开放事项，全部融入缓存友好的提示词布局</li>
+            <li>可选本地判定模型在送入主模型前精准核实你提到的历史照片、PDF 或 Watch Memory 视频</li>
+            <li>自我认知层持续记录她的版本变化、服务状态切换以及与你相处的里程碑</li>
+            <li>100% 私密保存在你的电脑本地，可通过 Tailscale 从手机安全访问</li>
+          </ul>
+          <p class="section-deep-link"><a href="../memory/">了解为什么 Amadeus-L 比普通 AI 伴侣更真正记得你 →</a></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Scannable 8-cell hairline capability matrix -->
+    <section class="section" id="features">
+      <div class="shell">
+        <div class="section-header">
+          <h2>为超越伴侣与聊天应用而打造。</h2>
+        </div>
+
+        <div class="matrix">
+          <article class="matrix-cell">
+            <h3>模块化 Live2D 形象与换装系统</h3>
+            <p>可切换 Live2D 模型与四套服装（敞开白大褂、系扣白大褂、棕色外套与带绒球互动的 Holly in Merlot 圣诞装）、换装自然反应、两种光照、34+ 组语音同步动画与触摸菜单。</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>她的内心想法与模型推理</h3>
+            <p>每条回复后生成她自己的简短心声，可由她决定是否给你看，同时支持按需显示 AI 模型推理过程。</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>5 种神经语音，17 种界面语言</h3>
+            <p>GPT-SoVITS 支持日语、英语、普通话、粤语、韩语语音，配合 17 种显示与翻译语言。</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>YouTube 观影、文档与画廊</h3>
+            <p>分享 YouTube 链接自动建立 Watch Memory，将图片、PDF、Word 与视频放上桌面，并在按月画廊中回看。</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>跨聊天搜索与分组归档</h3>
+            <p>用分组与归档井井有条地管理对话，支持任意语言的关键词与语义全局检索。</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>联网搜索、天气与透明来源</h3>
+            <p>按需查阅真实网页、新闻与实时天气及空气质量，附带完整来源并说明她搜索的原因。</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>自研 12 层记忆与文件核查</h3>
+            <p>定制本地嵌入流水线、跨标签页混合召回、滚动摘要、自我认知，以及可选本地判定模型精准核对旧文件。</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>一键更新与会话服务控制</h3>
+            <p>独立单文件夹结构，支持自动保留本地修改的一键更新、按连接保存独立模型设置、会话内加载/卸载服务与 AGPL-3.0。</p>
+          </article>
+        </div>
+        <p class="section-deep-link"><a href="../compare/">对比 Amadeus-L 与其他《命运石之门》Amadeus 项目及 AI 伴侣 →</a></p>
+      </div>
+    </section>
+
+    <!-- Simple 3-tab model picker -->
+    <section class="section section-tinted" id="models">
+      <div class="shell">
+        <div class="section-header">
+          <h2>完全离线运行，或接入你喜爱的 AI。</h2>
+          <p>每个连接独立记住自己的主模型、辅助模型与上下文上限，随时切换而不丢失她的声音、形象与记忆。</p>
+        </div>
+
+        <div class="segmented" role="tablist" aria-label="完全离线运行，或接入你喜爱的 AI。">
+          <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-mode="builtin">内置本地 AI</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-mode="custom">自建本地服务</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-mode="cloud">云端与 ChatGPT</button>
+        </div>
+
+        <div class="model-panel" id="mode-panel" role="tabpanel">
+          <p>安装时选择内置 Gemma 4 模型，Amadeus-L 会通过 llama.cpp 自动匹配你的硬件配置，并可在设置中自由切换自动或自定义上下文长度，无需账号或 API 密钥。</p>
+          <ul class="prose-list">
+            <li>Windows 与 Linux：6 GB 及以上显存显卡（NVIDIA / AMD / Intel）</li>
+            <li>macOS：Apple Silicon（M1 及更新机型，16 GB+ 内存）</li>
+            <li>需要释放显存时，可直接在设置中按会话卸载或重新加载</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dead-simple 1-click installer -->
+    <section class="section" id="install">
+      <div class="shell">
+        <div class="section-header">
+          <h2>一步完成安装。</h2>
+          <p>一个安装器自动配好 Live2D 界面、语音引擎、记忆引擎、YouTube 观影所需的 yt-dlp 与可选内置本地 AI。</p>
+        </div>
+
+        <div class="install-bar">
+          <div class="segmented" role="tablist" aria-label="Operating system">
+            <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-os="windows">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.3 6.5 1.4v6.2H0V2.3zm7.4-1L16 0v7.6H7.4V1.3zM0 8.4h6.5v6.2L0 13.7V8.4zm7.4 0H16V16l-8.6-1.2V8.4z"/></svg>
+              <span>Windows</span>
+            </button>
+            <button class="seg-tab" type="button" role="tab" aria-selected="false" data-os="macos">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M12.6 8.5c0-1.9 1.5-2.8 1.6-2.9-.9-1.3-2.2-1.5-2.7-1.5-1.1-.1-2.2.7-2.8.7-.6 0-1.5-.7-2.4-.7-1.2 0-2.4.7-3 1.8-1.3 2.2-.3 5.5.9 7.3.6.9 1.3 1.9 2.3 1.8.9 0 1.3-.6 2.4-.6s1.4.6 2.4.6c1 0 1.6-.9 2.2-1.8.7-1 1-2 1-2.1-.1 0-1.9-.7-1.9-2.6zM10.7 2.8c.5-.6.9-1.5.8-2.3-.8 0-1.7.5-2.2 1.1-.5.5-.9 1.4-.8 2.2.8.1 1.7-.4 2.2-1z"/></svg>
+              <span>macOS</span>
+            </button>
+            <button class="seg-tab" type="button" role="tab" aria-selected="false" data-os="linux">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .6c-1.8 0-3 1.5-3 3.7 0 .8.2 1.6.4 2.2-.8 1-1.5 2.4-1.6 4-.6.3-1.2.8-1.2 1.5 0 .9.9 1.4 2 1.4.7 0 1.3-.2 1.8-.6.5.2 1 .3 1.6.3s1.1-.1 1.6-.3c.5.4 1.1.6 1.8.6 1.1 0 2-.5 2-1.4 0-.7-.6-1.2-1.2-1.5-.1-1.6-.8-3-1.6-4 .2-.6.4-1.4.4-2.2C11 2.1 9.8.6 8 .6zm-1.1 3.2a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zm2.2 0a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zM8 5.2c.6 0 1.2.4 1.2.7 0 .3-.6.6-1.2.6s-1.2-.3-1.2-.6c0-.3.6-.7 1.2-.7z"/></svg>
+              <span>Linux</span>
+            </button>
+          </div>
+          <a id="install-direct-btn" data-goatcounter-click="install-button-windows" class="cta-primary" href="https://raw.githubusercontent.com/cmh95209/Amadeus-L/main/Install%20Amadeus.bat">下载 Install Amadeus.bat</a>
+        </div>
+
+        <p class="install-note" id="install-note">双击 <code>Install Amadeus.bat</code>，或在 PowerShell 中粘贴运行此命令：</p>
+
+        <div class="command-box">
+          <pre><code id="install-cmd">Set-ExecutionPolicy -Scope Process Bypass; irm "https://raw.githubusercontent.com/cmh95209/Amadeus-L/main/scripts/install_windows.ps1" -OutFile "$HOME\Downloads\install_windows.ps1"; &amp; "$HOME\Downloads\install_windows.ps1"</code></pre>
+          <button class="copy-btn" type="button" id="copy-cmd-btn" data-goatcounter-click="copy-command-windows">复制</button>
+        </div>
+
+        <p class="install-links">
+          <a href="../guide/">硬件与安装指南</a>
+          &nbsp;&middot;&nbsp;
+          <a href="https://github.com/cmh95209/Amadeus-L/releases" target="_blank" rel="noopener">全部版本</a>
+          &nbsp;&middot;&nbsp;
+          <a href="https://github.com/cmh95209/Amadeus-L/blob/main/docs/manual-installation.md" target="_blank" rel="noopener">手动安装指南</a>
+          &nbsp;&middot;&nbsp;
+          <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord 社区支持</a>
+        </p>
+      </div>
+    </section>
+
+    <!-- Accurate v3.7.1 roadmap -->
+    <section class="section section-tinted" id="roadmap">
+      <div class="shell">
+        <div class="section-header">
+          <h2>未来规划。</h2>
+        </div>
+
+        <div class="roadmap-columns">
+          <div class="roadmap-col">
+            <p class="col-stage">现已发布（v3.7.1）</p>
+            <ul class="prose-list">
+              <li>模块化 Live2D 形象与换装系统（含 Holly in Merlot 共4套服装、自然换装反应、34+ 组动画）与触摸菜单</li>
+              <li>她的内心想法与可选模型推理显示</li>
+              <li>YouTube 观影（Watch Memory）与自我认知层</li>
+              <li>自研 12 层本地记忆与嵌入引擎、可选文件核查模型与信任系统</li>
+              <li>5 种神经语音（GPT-SoVITS）与 17 种显示语言</li>
+              <li>内置本地 AI（含上下文长度设置）、云端 API、ChatGPT 推理与连接独立设置</li>
+              <li>媒体画廊、聊天搜索、分组、联网与天气、Tailscale 与一键更新</li>
+            </ul>
+          </div>
+
+          <div class="roadmap-col">
+            <p class="col-stage">即将推出</p>
+            <ul class="prose-list">
+              <li>私密日记与周期性心跳关怀（关闭页面后也有内心生活）</li>
+              <li>更丰富的灵动形象与 Live2D 导演系统扩展</li>
+              <li>共享桌面与更智能的多聊天联动记忆</li>
+            </ul>
+          </div>
+
+          <div class="roadmap-col">
+            <p class="col-stage">远景蓝图</p>
+            <ul class="prose-list">
+              <li>悬浮桌面伴侣模式与实时屏幕感知</li>
+              <li>手机伴侣端与 Rokid AR 智能眼镜支持</li>
+              <li>更强大的网页阅读器与自主智能体工作流</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Concise FAQ -->
+    <section class="section" id="faq" aria-labelledby="faq-heading">
+      <div class="shell faq-grid">
+        <div class="faq-intro">
+          <h2 id="faq-heading">快速解答。</h2>
+          <p>还有疑问？欢迎来 <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord</a> 交流。</p>
+        </div>
+
+        <div class="accordion">
+          <details open>
+            <summary>这个 Amadeus 项目和市面上其他敷衍的 AI 套壳应用有什么不同？</summary>
+            <p>Amadeus-L 由经验丰富的项目设计师兼《命运石之门》铁杆粉丝打造，应用的每一个细节都严格依据原作设定打磨以还原真实感。每项功能都经过细致测试，开发者本人每天都在亲自使用以确保品质。</p>
+            <p>不再是那些自称 Amadeus、却连 Amadeus 和牧濑红莉栖是两个不同角色都分不清的劣质应用。</p>
+          </details>
+
+          <details>
+            <summary>我能和牧濑红莉栖本人聊天吗？</summary>
+            <p>目前阶段不能。如前所述，这款应用旨在完整还原 Amadeus，而不是牧濑红莉栖本人。如果只是生硬地塞进红莉栖，她的说话方式、性格特征以及整个应用的背景设定都需要彻底推倒重做。</p>
+            <p>同样，市面上许多打着 Amadeus 旗号的应用根本没有意识到 Amadeus 与牧濑红莉栖的本质区别。</p>
+          </details>
+
+          <details>
+            <summary>没看过《命运石之门》也能用 Amadeus-L 吗？</summary>
+            <p>完全可以。即使不了解原作，她依然是一款聪慧生动、开箱即用的桌面 AI 伴侣与日常助手：语音或文字交流、一起读 PDF 与文档、带来源链接的联网搜索、同步看 YouTube 视频，或者只是找个敏锐的伙伴聊聊天。看过《命运石之门》的用户则会收获更多忠于原作的细节。</p>
+          </details>
+
+          <details>
+            <summary>模块化 Live2D 形象与换装系统是如何运作的？</summary>
+            <p>Amadeus-L 采用模块化 Live2D 形象架构，支持自由切换多套模型与四套服装（敞开白大褂、系扣白大褂、棕色外套与带可点击绒球的 Holly in Merlot 圣诞装）、两种光照风格、脸红调节、可选 8K 贴图和 34+ 组语音同步动画。更换服装后，她会注意到并自然评价自己的装扮。</p>
+          </details>
+
+          <details>
+            <summary>没有 API 密钥可以完全离线运行吗？</summary>
+            <p>可以。安装时选择内置本地 Gemma 4 模型，她的对话 AI、Live2D、语音、自研 12 层本地记忆以及可选文件回忆判定模型全部在你的电脑本地运行。</p>
+          </details>
+
+          <details>
+            <summary>需要什么配置的 PC 或 Mac？</summary>
+            <p>运行内置本地模型需要 Windows/Linux 上 6 GB 及以上显存的显卡，或 16 GB+ 内存的 Apple Silicon Mac（M1 及更新）。配置较轻的电脑或 Intel Mac 也可连接任意云端模型或 ChatGPT Plus/Pro。</p>
+          </details>
+
+          <details>
+            <summary>支持哪些 AI 模型和服务商？</summary>
+            <p>支持内置 <code>llama.cpp</code>、Ollama、LM Studio、vLLM、Basalt、Strata、OpenRouter、Google Gemini、Vertex AI、OpenAI、ChatGPT Plus/Pro 登录、DeepSeek 和 Groq。</p>
+          </details>
+
+          <details>
+            <summary>她支持哪些语音与显示语言？</summary>
+            <p>界面与字幕支持 17 种显示语言，GPT-SoVITS 语音支持日语（默认）、英语、普通话、粤语和韩语 5 种语言。</p>
+          </details>
+
+          <details>
+            <summary>我的聊天记录和记忆保存在哪里？</summary>
+            <p>完全私密地保存在你自己的电脑上，存放于本地 SQLite 数据库和本地记忆与嵌入数据库中。</p>
+          </details>
+
+          <details>
+            <summary>Amadeus-L 免费且开源吗？</summary>
+            <p>是的，免费下载使用，代码采用 GNU AGPL-3.0-or-later 许可（附带 Live2D Cubism SDK 例外条款）。《命运石之门》角色版权归 MAGES Inc. 所有，仅限个人非商业同人用途。</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell">
+      <div class="footer-layout">
+        <div class="footer-legal">
+          <a class="brand footer-brand" href="#top" aria-label="Back to top">
+            <img src="../assets/amadeus-logo.png" alt="Amadeus-L" class="brand-logo-sm" width="132" height="44" loading="lazy" />
+          </a>
+          <p>开源代码遵循 <a href="https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE" target="_blank" rel="noopener">AGPL-3.0-or-later</a>（<a href="https://github.com/cmh95209/Amadeus-L/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>）。</p>
+          <p>Amadeus 与牧濑红莉栖角色素材基于《命运石之门》（MAGES Inc. 及相关版权方），仅供个人非商业用途。</p>
+        </div>
+
+        <nav class="footer-nav" aria-label="Footer">
+          <a href="../steins-gate-amadeus/">命运石之门 0 详解</a>
+          <a href="../compare/">项目对比</a>
+          <a href="../memory/">本地长期记忆</a>
+          <a href="../guide/">硬件与安装指南</a>
+          <a href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/cmh95209/Amadeus-L/releases" target="_blank" rel="noopener">发行版本</a>
+          <a href="https://github.com/cmh95209/Amadeus-L/blob/main/docs/license.md" target="_blank" rel="noopener">许可证</a>
+          <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord</a>
+        </nav>
+      </div>
+
+      <nav class="footer-langs" aria-label="语言">
+        <a href="../" hreflang="en" data-lang-target="en">English</a>
+        <a href="../ja/" hreflang="ja" data-lang-target="ja">日本語</a>
+        <a href="./" hreflang="zh-Hans" data-lang-target="zh" aria-current="page">简体中文</a>
+        <a href="../ko/" hreflang="ko" data-lang-target="ko">한국어</a>
+        <a href="../ms/" hreflang="ms" data-lang-target="ms">Bahasa Melayu</a>
+        <a href="../es/" hreflang="es" data-lang-target="es">Español</a>
+        <a href="../pt/" hreflang="pt-BR" data-lang-target="pt">Português (BR)</a>
+        <a href="../ru/" hreflang="ru" data-lang-target="ru">Русский</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Full-Screen Capture Dialog -->
+  <dialog class="lightbox" id="lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <div class="lightbox-header">
+      <span id="lightbox-title">界面预览</span>
+      <div class="lightbox-actions">
+        <button type="button" id="lightbox-prev">上一张</button>
+        <button type="button" id="lightbox-next">下一张</button>
+        <button type="button" id="lightbox-close">关闭</button>
+      </div>
+    </div>
+    <figure class="lightbox-figure">
+      <img id="lightbox-img" src="../assets/shot-1-chat.png" alt="" fetchpriority="low" />
+      <figcaption id="lightbox-caption"></figcaption>
+    </figure>
+  </dialog>
+
+  <script id="site-i18n-data" type="application/json">{"common": {"prev": "上一张", "next": "下一张", "close": "关闭", "copied": "已复制", "selectText": "请选择文本"}, "studio": {"title": "模块化 Live2D 形象与换装系统。", "lead": "基于模块化 Live2D 形象架构，支持自由切换多套模型与服装：敞开白大褂、系扣白大褂、棕色外套，以及节日圣诞装 Holly in Merlot（可轻点帽檐绒球互动）。为她换装后，她会注意到自己的穿着并给出自然反应，搭配两种光照风格、脸红调节、可选 8K 贴图及 34+ 组语音同步动画。", "modeLabel": "预览模式", "modePortrait": "服装与表情", "modeMotion": "动态预览", "outfitLabel": "模型与服装", "outfitOpen": "敞开白大褂", "outfitButtoned": "系扣白大褂", "outfitJacket": "棕色外套", "outfit04": "备选模型", "outfitHolly": "Holly in Merlot", "exprLabel": "表情", "exprStanding": "站立", "exprHappy": "开心", "exprWink": "眨眼", "exprBlush": "脸红", "exprSurprised": "惊讶", "pause": "暂停循环", "play": "播放循环", "motionCaption": "Live2D 静音动态预览", "outfitNames": {"open": "敞开白大褂", "buttoned": "系扣白大褂", "jacket": "棕色外套", "kurisu04": "备选模型", "holly": "Holly in Merlot"}, "exprNames": {"standing": "站立", "happy": "开心", "wink": "眨眼", "blush": "脸红", "surprised": "惊讶"}}, "scenes": [{"title": "Live2D 与她的内心想法", "alt": "Amadeus-L v3.7.1 桌面界面，展示 Live2D 形象、聊天分组、双语对话、展开的她的想法面板与推理摘要", "copy": "还原《命运石之门 0》语感的原生日语台词与 17 种显示语言，搭配 Live2D 形象以及每条回复下展开的她的内心想法（并说明为何愿意让你看到）。"}, {"title": "触摸菜单", "alt": "敞开白大褂的 Live2D 形象、轻触/长按触摸菜单与摸头自然反应界面", "copy": "通过轻触/长按触摸菜单或直接点击她的 Live2D 互动，随着亲密度提升解锁更多细腻反应。"}, {"title": "换装系统与 Live2D 设置", "alt": "设置偏好页面中的模块化 Live2D 模型切换、四套服装、光照、脸红与动画预览选项", "copy": "随时切换不同 Live2D 模型与四套服装（敞开白大褂、系扣白大褂、棕色外套、Holly in Merlot），自定义光照与脸红并直接预览 34+ 组动画。"}, {"title": "信任与心情系统", "alt": "性格与心情设置界面，展示亲密度等级、熟悉度、当前心情与牵挂事项", "copy": "亲密度会随着日常对话自然成长，悄然影响她的语气、即时心情、对你的牵挂以及解锁的互动。"}, {"title": "YouTube 观影与文档理解", "alt": "结合 Watch Memory 与引用来源解读分享的 YouTube 视频与 PDF 文档的界面", "copy": "发给她 YouTube 链接即可直接观看并存入 Watch Memory，也可把图片、PDF、Word 与视频放在她的桌面上一起讨论。"}, {"title": "媒体画廊", "alt": "按月份分组展示照片、视频、文档与贴纸并带有桌面标记的画廊弹窗", "copy": "按月浏览你们共同分享过的每一张照片、视频、PDF 和表情贴纸，支持桌面状态标记与一键跳转原对话。"}, {"title": "跨聊天搜索", "alt": "聊天搜索栏按关键词与语义模式跨所有对话搜索并高亮匹配结果", "copy": "依托定制的本地嵌入流水线，按精确关键词或跨语言语义快速检索全部历史对话中的每一个瞬间。"}, {"title": "本地与云端 AI", "alt": "连接设置页面展示已加载视觉文件与上下文长度设置的内置 Gemma 4、自定义模型与 ChatGPT 登录标签", "copy": "一键离线运行内置 Gemma 4（支持自由设定上下文长度），或接入 Ollama、LM Studio、Basalt、Strata、vLLM、Gemini、Vertex AI、OpenRouter 与 ChatGPT Plus/Pro。"}, {"title": "系统控制与一键更新", "alt": "系统设置页面显示 v3.7.1 服务运行状态、按会话卸载模型按钮与内置更新卡片", "copy": "实时查看所有组件状态，按当前会话灵活加载或卸载语音、记忆、内置模型与判定模型，并支持保护个人修改的一键更新。"}], "modes": {"builtin": {"desc": "安装时选择内置 Gemma 4 模型，Amadeus-L 会通过 llama.cpp 自动匹配你的硬件配置，并可在设置中自由切换自动或自定义上下文长度，无需账号或 API 密钥。", "bullets": ["Windows 与 Linux：6 GB 及以上显存显卡（NVIDIA / AMD / Intel）", "macOS：Apple Silicon（M1 及更新机型，16 GB+ 内存）", "需要释放显存时，可直接在设置中按会话卸载或重新加载"]}, "custom": {"desc": "已经在运行 Ollama、LM Studio、vLLM、Basalt、Strata 或 llama.cpp？填入服务地址即可从实时标签中直接选模。", "bullets": ["自动探测常见本地端口（8888 / 8000）与上下文窗口大小", "每个连接独立保留主模型、辅助模型与上下文上限", "一键测试按钮在保存前发送真实消息验证连通性"]}, "cloud": {"desc": "在云端调用前沿大模型获得高速与深度推理，同时将她的 Live2D、语音与长期记忆完整留在你自己的电脑里。", "bullets": ["Google Gemini 与 Vertex AI（原生 API）、OpenRouter、OpenAI、DeepSeek、Groq", "内置 ChatGPT Plus / Pro 登录并支持推理等级调节", "轻薄笔记本或 Intel Mac 也能流畅体验"]}}, "install": {"title": "一步完成安装。", "sub": "一个安装器自动配好 Live2D 界面、语音引擎、记忆引擎、YouTube 观影所需的 yt-dlp 与可选内置本地 AI。", "copy": "复制", "allReleases": "全部版本", "manual": "手动安装指南", "discord": "Discord 社区支持", "windows": {"note": "双击 <code>Install Amadeus.bat<\/code>，或在 PowerShell 中粘贴运行此命令：", "directLabel": "下载 Install Amadeus.bat"}, "macos": {"note": "打开终端粘贴运行此命令（无需 sudo 密码）：", "directLabel": "前往 Releases 下载"}, "linux": {"note": "适用于 Ubuntu 22.04 / 24.04 与 Debian 12（安装至用户主目录，无需 sudo）：", "directLabel": "前往 Releases 下载"}}}</script>
+  <script src="../script.js"></script>
+  <script data-goatcounter="https://cmh95209.goatcounter.com/count"
+          async src="https://gc.zgo.at/count.js"></script>
+</body>
+</html>

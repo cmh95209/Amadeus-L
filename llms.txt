@@ -1,0 +1,41 @@
+# Amadeus-L
+
+> Amadeus-L is a free, open-source (GNU AGPL-3.0) desktop AI companion and everyday assistant for Windows, macOS, and Linux, faithfully reconstructing Amadeus from Steins;Gate 0 (distinct from Makise Kurisu) while remaining immediately welcoming and useful even if you have never watched the anime.
+
+## Key Facts (v3.7.1)
+- Repository: https://github.com/cmh95209/Amadeus-L
+- Official Website: https://cmh95209.github.io/Amadeus-L/
+- Releases: https://github.com/cmh95209/Amadeus-L/releases/latest
+- Community: https://discord.gg/qSYmSYkpuA | https://www.reddit.com/r/AmadeusProject/
+- License: GNU AGPL-3.0-or-later (with Live2D Cubism SDK Section 7 exception)
+- Platforms: Windows 10/11, macOS (Apple Silicon & Intel), Linux (Ubuntu 22.04/24.04, Debian 12)
+- Offline Built-In AI: Gemma 4 via llama.cpp (6 GB+ GPU on Windows/Linux or 16 GB+ Apple Silicon RAM)
+- External Local Servers: Ollama, LM Studio, vLLM, Basalt, Strata, OpenAI-compatible servers
+- Cloud & Sign-In Providers: Google Gemini & Vertex AI (native API), OpenRouter, OpenAI, ChatGPT Plus/Pro sign-in, DeepSeek, Groq
+- Memory Engine: Custom 12-layer local memory with cross-chat hybrid semantic recall, rolling summaries, evolving trust, mood and ongoing concerns, and an optional local file-recall verifier, stored 100% locally on your PC
+- Avatar & Outfits: Modular Live2D avatar system with 4 switchable outfits (open lab coat, buttoned lab coat, brown jacket, Holly in Merlot Christmas coat), natural outfit reactions, 2 lighting styles, optional 8K textures, 34+ voice-synced animations, Quick/Hold Touch Menu
+- Voice & Languages: Local GPT-SoVITS neural voice in 5 languages (Japanese default, English, Mandarin, Cantonese, Korean); UI & subtitles in 17 languages
+- Everyday Assistant Tools: YouTube Watch Memory, PDF/Word/photo/video desk, monthly Gallery, semantic & keyword chat search across all tabs, chat groups/archives, live web search with cited sources, live weather with air quality, Her passing thoughts, optional visible model reasoning, Tailscale private phone access, 1-click updater
+
+## Deep-Dive Pages
+- Amadeus from Steins;Gate 0 Explained & Recreated: https://cmh95209.github.io/Amadeus-L/steins-gate-amadeus/
+- Compare Steins;Gate Amadeus GitHub Projects & AI Companions: https://cmh95209.github.io/Amadeus-L/compare/
+- Long-Term Local Memory: https://cmh95209.github.io/Amadeus-L/memory/
+- Setup Guide & Hardware Requirements: https://cmh95209.github.io/Amadeus-L/guide/
+- Atom Feed: https://cmh95209.github.io/Amadeus-L/feed.xml
+
+## Localized Homepages
+- English: https://cmh95209.github.io/Amadeus-L/
+- Japanese (日本語): https://cmh95209.github.io/Amadeus-L/ja/
+- Simplified Chinese (简体中文): https://cmh95209.github.io/Amadeus-L/zh/
+- Korean (한국어): https://cmh95209.github.io/Amadeus-L/ko/
+- Bahasa Melayu: https://cmh95209.github.io/Amadeus-L/ms/
+- Spanish (Español): https://cmh95209.github.io/Amadeus-L/es/
+- Portuguese BR (Português): https://cmh95209.github.io/Amadeus-L/pt/
+- Russian (Русский): https://cmh95209.github.io/Amadeus-L/ru/
+
+## Core GitHub Documentation
+- Latest Features (v3.7.1): https://github.com/cmh95209/Amadeus-L/blob/main/docs/latest-features.md
+- Manual Installation: https://github.com/cmh95209/Amadeus-L/blob/main/docs/manual-installation.md
+- Long-Term Memory Docs: https://github.com/cmh95209/Amadeus-L/blob/main/docs/long-term-memory.md
+- Private Phone Access (Tailscale): https://github.com/cmh95209/Amadeus-L/blob/main/docs/remote-access.md

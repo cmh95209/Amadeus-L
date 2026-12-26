@@ -1,0 +1,265 @@
+{
+  "meta": {
+    "title": "Amadeus-L: Teman AI Live2D Steins;Gate 0 Sumber Terbuka Tercanggih",
+    "description": "Amadeus-L ialah teman AI dan pembantu desktop sumber terbuka (AGPL-3.0) yang percuma. Berbual, bekerja, baca dokumen, tonton YouTube atau bersantai bersama perbualan dinamik, sistem kepercayaan berkembang, memori tempatan 12 lapisan, Live2D bermodul, suara neural sebenar, serta AI tempatan atau awan."
+  },
+  "common": {
+    "prev": "Sebelum",
+    "next": "Seterusnya",
+    "close": "Tutup",
+    "copied": "Disalin",
+    "selectText": "Pilih teks"
+  },
+  "nav": {
+    "live2d": "Live2D",
+    "interface": "Antara muka",
+    "memory": "Memori",
+    "features": "Ciri-ciri",
+    "models": "Model",
+    "install": "Pasang",
+    "roadmap": "Peta hala tuju",
+    "faq": "Soalan lazim",
+    "menu": "Menu",
+    "language": "Bahasa"
+  },
+  "hero": {
+    "kicker": "Teman AI & Pembantu Desktop Sumber Terbuka",
+    "title": "Amadeus, kini direalisasikan.",
+    "sub1": "Berbual, bekerja, baca dokumen, tonton YouTube, atau sekadar meluangkan masa bersama teman AI yang pintar dan hidup terus di desktop anda. Dibina untuk mengatasi aplikasi teman dan sembang dengan perbualan dinamik, sistem kepercayaan yang berkembang, memori tempatan 12 lapisan tersuai, avatar Live2D dan pakaian bermodul, suara neural sebenar, serta AI tempatan atau awan.",
+    "sub2": "Dibina semula dengan setia daripada novel visual Steins;Gate 0, tanpa perlu tahu tentang animenya. Bukan pembalut main peranan cetek yang sekadar membungkus semula Makise Kurisu di bawah namanya: inilah Amadeus sendiri, ekspresif, pintar, dan benar-benar berguna setiap hari.",
+    "cta": "Pasang Amadeus-L"
+  },
+  "studio": {
+    "title": "Sistem avatar Live2D & pakaian bermodul.",
+    "lead": "Dibina dengan seni bina avatar Live2D bermodul yang menyokong pelbagai model dan pakaian boleh tukar: kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot (ketik pom-pom topinya!). Tukar pakaiannya dan dia akan menyedari serta memberi reaksi semula jadi terhadap apa yang dipakainya, lengkap dengan dua gaya pencahayaan, pelarasan rona pipi, tekstur 8K pilihan dan lebih 34 animasi segerak suara.",
+    "modeLabel": "Mod pratonton",
+    "modePortrait": "Pakaian & ekspresi",
+    "modeMotion": "Pratonton gerakan",
+    "outfitLabel": "Model & pakaian",
+    "outfitOpen": "Kot makmal terbuka",
+    "outfitButtoned": "Kot makmal berbutang",
+    "outfitJacket": "Jaket coklat",
+    "outfit04": "Model alternatif",
+    "outfitHolly": "Holly in Merlot",
+    "exprLabel": "Ekspresi",
+    "exprStanding": "Berdiri",
+    "exprHappy": "Gembira",
+    "exprWink": "Kenyit mata",
+    "exprBlush": "Malu",
+    "exprSurprised": "Terkejut",
+    "pause": "Jeda gelung",
+    "play": "Main gelung",
+    "motionCaption": "Pratonton gerakan Live2D (senyap)",
+    "outfitNames": {
+      "open": "Kot makmal terbuka",
+      "buttoned": "Kot makmal berbutang",
+      "jacket": "Jaket coklat",
+      "kurisu04": "Model alternatif",
+      "holly": "Holly in Merlot"
+    },
+    "exprNames": {
+      "standing": "Berdiri",
+      "happy": "Gembira",
+      "wink": "Kenyit mata",
+      "blush": "Malu",
+      "surprised": "Terkejut"
+    }
+  },
+  "preview": {
+    "title": "Ciri teras dalam aksi.",
+    "tab0": "Live2D & fikiran",
+    "tab1": "Menu sentuhan",
+    "tab2": "Sistem Pakaian",
+    "tab3": "Sistem kepercayaan",
+    "tab4": "YouTube & dokumen",
+    "tab5": "Galeri",
+    "tab6": "Carian sembang",
+    "tab7": "Tempatan & awan",
+    "tab8": "Sistem & kemas kini",
+    "prev": "← Sebelum",
+    "next": "Seterusnya →",
+    "expand": "Besarkan ↗",
+    "lightboxTitle": "Pratonton antara muka"
+  },
+  "scenes": [
+    {
+      "title": "Live2D & fikiran sepintas lalunya",
+      "alt": "Antara muka desktop Amadeus-L v3.7.1 memaparkan avatar Live2D, kumpulan sembang, dialog dwibahasa, panel fikiran peribadi yang dibuka, dan ringkasan penaakulan",
+      "copy": "Dialog autentik Steins;Gate 0 dalam bahasa Jepun asli serta 17 bahasa paparan, digandingkan dengan avatar Live2D dan panel fikiran sepintas lalu yang memaparkan apa yang terlintas di fikirannya serta sebab dia membenarkan anda membacanya."
+    },
+    {
+      "title": "Menu sentuhan",
+      "alt": "Avatar Live2D berkot makmal terbuka dengan Menu Sentuhan Pantas dan Tahan serta reaksi semula jadi apabila kepalanya diusap",
+      "copy": "Berinteraksi dengan avatar Live2D melalui Menu Sentuhan Pantas/Tahan atau dengan menyentuhnya terus, membuka reaksi lebih mesra apabila keakraban meningkat."
+    },
+    {
+      "title": "Sistem Pakaian & tetapan Live2D",
+      "alt": "Tetapan Keutamaan Amadeus-L memaparkan pemilih avatar Live2D bermodul, empat pakaian boleh tukar, pencahayaan, rona pipi, dan pratonton animasi",
+      "copy": "Tukar antara model Live2D boleh tukar dan empat pakaian (kot makmal terbuka, kot makmal berbutang, jaket coklat, Holly in Merlot), laraskan pencahayaan serta pratonton 34+ animasi terus di dalam aplikasi."
+    },
+    {
+      "title": "Sistem kepercayaan & emosi",
+      "alt": "Tetapan Personaliti dan emosi memaparkan tahap keakraban, kemesraan, perasaan semasa dan perkara yang diingatinya",
+      "copy": "Keakraban terbina secara organik melalui perbualan anda, membentuk nada suaranya, emosi jangka pendek, keprihatinan serta interaksi yang dibuka."
+    },
+    {
+      "title": "Tontonan YouTube & dokumen",
+      "alt": "Amadeus mengulas video YouTube dan dokumen PDF bersama Watch Memory serta pautan sumber",
+      "copy": "Kongsi pautan YouTube untuk ditonton dan diingati melalui Watch Memory, atau letakkan gambar, PDF, Word dan video di atas mejanya bersama rujukan sumber."
+    },
+    {
+      "title": "Galeri",
+      "alt": "Tetingkap Galeri Amadeus-L memaparkan tab Semua, Foto, Video, Dokumen dan GIF & Pelekat mengikut garis masa bulanan",
+      "copy": "Semak semula setiap foto, video, PDF dan pelekat yang anda kongsi bersama, disusun mengikut bulan dengan penanda Meja dan pautan terus ke sembang."
+    },
+    {
+      "title": "Carian sembang",
+      "alt": "Bar carian sembang mencari Kyoto merentas Semua sembang dengan mod Kata kunci dan Mengikut makna",
+      "copy": "Cari semula mana-mana detik lalu merentas semua sembang mengikut kata kunci tepat atau mengikut makna dalam apa jua bahasa melalui saluran pembenam tempatan tersuai."
+    },
+    {
+      "title": "AI tempatan & awan",
+      "alt": "Tetapan Sambungan memaparkan model terbina Gemma 4 dengan fail Penglihatan dan saiz Konteks, Model Tersuai dan tab Log masuk ChatGPT",
+      "copy": "Jalankan Gemma 4 secara luar talian dengan satu klik dan saiz Konteks boleh laras, sambung ke Ollama, LM Studio, Basalt, Strata atau vLLM, atau guna Gemini, Vertex AI, OpenRouter dan ChatGPT Plus/Pro."
+    },
+    {
+      "title": "Sistem & pengemas kini terbina",
+      "alt": "Tab Sistem memaparkan status v3.7.1, kawalan nyahmuat suara, memori, model terbina dan model keputusan, serta kad kemas kini",
+      "copy": "Pantau semua perkhidmatan secara langsung, muat atau nyahmuat suara, memori, model terbina atau model keputusan mengikut sesi, dan kemas kini dengan satu klik."
+    }
+  ],
+  "memory": {
+    "title": "Perasaan manusia ialah memori yang merentasi masa.",
+    "lead": "Enjin memori tempatan 12 lapisan dan pembenam tersuai yang dibina khas untuk perbualan harian jangka panjang, bukan sekadar pembalut RAG biasa. Setiap sembang, foto, dokumen dan video yang ditonton kekal peribadi pada PC anda dan muncul semula secara semula jadi seiring kepercayaan anda.",
+    "quote": "\"Tidak kira pada masa atau dunia mana pun kamu berada, tidak kira apa jua bentuk yang kamu ambil, walaupun aku menjadi kewujudan yang hanya dibentuk oleh memori, aku akan sentiasa berada di sisimu.\"",
+    "cite": "Amadeus Kurisu, Steins;Gate 0",
+    "b1": "Saluran pembenam tempatan tersuai menggerakkan ingatan hibrid kata + semantik merentas semua tab sembang, carian merentas bahasa, carian fail dan isyarat perasaan balasan",
+    "b2": "Ringkasan bergulir di latar belakang, emosi jangka pendek yang memudar secara semula jadi, serta perkara yang dibimbanginya tentang anda dalam susun atur prompt mesra cache",
+    "b3": "Model keputusan tempatan pilihan mengesahkan foto, PDF atau video Watch Memory terdahulu yang anda maksudkan sebelum dimasukkan ke prompt",
+    "b4": "Lapisan kesedaran diri menjejak versinya, perubahan perkhidmatan dan detik penting bersama anda",
+    "b5": "100% disimpan secara tempatan pada PC anda, boleh dicapai secara peribadi dari telefon melalui Tailscale"
+  },
+  "features": {
+    "title": "Dibina untuk mengatasi aplikasi teman dan sembang.",
+    "f1t": "Avatar Live2D bermodul & pakaian",
+    "f1d": "Model Live2D boleh tukar dan empat pakaian (kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot dengan ketikan pom-pom), reaksi pakaian semula jadi, dua pencahayaan, 34+ animasi segerak suara dan Menu Sentuhan.",
+    "f2t": "Fikiran sepintas lalu & penaakulan model",
+    "f2d": "Selepas setiap balasan dia mempunyai fikiran peribadi ringkas yang dia pilih untuk kongsi atau simpan sendiri, serta paparan penaakulan model pilihan.",
+    "f3t": "5 suara neural, 17 bahasa paparan",
+    "f3d": "Suara GPT-SoVITS dalam bahasa Jepun, Inggeris, Mandarin, Kantonis atau Korea bersama teks paparan dalam 17 bahasa termasuk Bahasa Melayu.",
+    "f4t": "Tontonan YouTube, dokumen & Galeri",
+    "f4d": "Kongsi pautan YouTube dengan Watch Memory, letakkan foto, PDF, Word dan video di mejanya, serta semak semuanya dalam Galeri bulanan.",
+    "f5t": "Carian sembang & kumpulan",
+    "f5d": "Susun sembang dalam kumpulan dan arkib, serta cari seluruh sejarah mengikut perkataan tepat atau makna dalam mana-mana bahasa.",
+    "f6t": "Web langsung & cuaca dengan sumber",
+    "f6d": "Menyemak halaman sebenar, berita, cuaca tempatan dan kualiti udara apabila diminta, dengan pautan sumber serta sebab carian.",
+    "f7t": "Memori 12 lapisan & semakan fail",
+    "f7d": "Saluran pembenam tempatan tersuai, ingatan hibrid rentas tab, ringkasan bergulir, kesedaran diri dan model keputusan tempatan pilihan untuk mengesahkan fail lama.",
+    "f8t": "Kemas kini satu klik & kawalan servis",
+    "f8d": "Tersusun dalam satu folder dengan pengemas kini satu klik yang kukuh, tetapan model mengikut sambungan, muat/nyahmuat sesi dan lesen AGPL-3.0."
+  },
+  "models": {
+    "title": "Jalan luar talian, atau guna AI kegemaran anda.",
+    "sub": "Setiap sambungan mengingati model dan had konteksnya sendiri. Tukar bila-bila masa tanpa kehilangan suara, avatar atau memorinya.",
+    "tabBuiltin": "AI tempatan terbina",
+    "tabCustom": "Pelayan anda sendiri",
+    "tabCloud": "Awan & ChatGPT"
+  },
+  "modes": {
+    "builtin": {
+      "desc": "Pilih model Gemma 4 terbina semasa pemasangan dan Amadeus-L akan memadankannya secara automatik dengan komputer anda melalui llama.cpp. Pilih saiz Konteks automatik atau tersuai terus di Tetapan. Tiada akaun atau kunci API diperlukan.",
+      "bullets": [
+        "Windows & Linux: GPU 6 GB+ (NVIDIA, AMD atau Intel)",
+        "macOS: Apple Silicon (M1 ke atas, RAM 16 GB+)",
+        "Nyahmuat atau muat semula modelnya mengikut sesi di Tetapan apabila anda perlukan VRAM"
+      ]
+    },
+    "custom": {
+      "desc": "Sudah menjalankan Ollama, LM Studio, vLLM, Basalt, Strata atau llama.cpp? Halakan Amadeus-L ke pelayan anda dan pilih model terus daripada senarai langsung.",
+      "bullets": [
+        "Mengesan port tempatan biasa (8888 dan 8000) serta saiz konteks secara automatik",
+        "Setiap sambungan menyimpan model utama, model pembantu dan had prompt tersendiri",
+        "Butang Uji satu klik mengesahkan model dengan mesej sebenar sebelum disimpan"
+      ]
+    },
+    "cloud": {
+      "desc": "Gunakan model awan termaju untuk kelajuan dan penaakulan sambil mengekalkan avatar Live2D, suara dan memori jangka panjang sepenuhnya di PC anda.",
+      "bullets": [
+        "Google Gemini & Vertex AI (API asli), OpenRouter, OpenAI, DeepSeek dan Groq",
+        "Log masuk ChatGPT Plus & Pro terbina dengan sokongan tahap Penaakulan",
+        "Berjalan lancar walaupun pada komputer riba ringan atau Intel Mac"
+      ]
+    }
+  },
+  "install": {
+    "title": "Pasang dalam satu langkah.",
+    "sub": "Satu pemasang menyediakan antara muka Live2D, suara, enjin memori, yt-dlp untuk tontonan YouTube, dan AI tempatan pilihan secara automatik.",
+    "copy": "Salin",
+    "allReleases": "Semua keluaran",
+    "manual": "Pemasangan manual",
+    "discord": "Sokongan Discord",
+    "windows": {
+      "note": "Klik dua kali <code>Install Amadeus.bat</code>, atau tampal baris ini di PowerShell:",
+      "directLabel": "Muat turun Install Amadeus.bat"
+    },
+    "macos": {
+      "note": "Buka Terminal dan tampal baris ini (tiada kata laluan sudo diperlukan):",
+      "directLabel": "Muat turun dari Releases"
+    },
+    "linux": {
+      "note": "Untuk Ubuntu 22.04 / 24.04 dan Debian 12 (dipasang ke folder home anda, tanpa sudo):",
+      "directLabel": "Muat turun dari Releases"
+    }
+  },
+  "roadmap": {
+    "title": "Apa yang bakal tiba.",
+    "nowTitle": "Tersedia sekarang (v3.7.1)",
+    "now1": "Sistem avatar Live2D & pakaian bermodul (4 pakaian termasuk Holly in Merlot, reaksi pakaian semula jadi, 34+ animasi) & Menu Sentuhan",
+    "now2": "Fikiran sepintas lalunya & paparan penaakulan model pilihan",
+    "now3": "Tontonan YouTube dengan Watch Memory & lapisan kesedaran diri",
+    "now4": "Enjin memori tempatan 12 lapisan tersuai, pengesah fail pilihan & sistem Kepercayaan",
+    "now5": "5 suara neural (GPT-SoVITS) & 17 bahasa paparan termasuk Bahasa Melayu",
+    "now6": "AI tempatan terbina (dengan saiz Konteks), API Awan, Penaakulan ChatGPT & tetapan mengikut sambungan",
+    "now7": "Galeri, Carian Sembang, Kumpulan, Web/Cuaca, Tailscale & Pengemas Kini 1-klik yang kukuh",
+    "soonTitle": "Akan datang",
+    "soon1": "Diari peribadi & sapaan degupan berkala antara sesi sembang",
+    "soon2": "Gerakan avatar lebih hidup & arah Live2D yang diperluas",
+    "soon3": "Meja Kongsi & kesedaran berbilang sembang yang lebih pintar",
+    "horizonTitle": "Di kaki langit",
+    "horizon1": "Teman desktop terapung & kesedaran skrin",
+    "horizon2": "Aplikasi teman telefon & cermin mata AR Rokid",
+    "horizon3": "Pembaca web lebih mantap & aliran kerja ejen autonomi"
+  },
+  "faq": {
+    "title": "Jawapan ringkas.",
+    "intro": "Ada soalan lagi? Tanya di <a href=\"https://discord.gg/qSYmSYkpuA\" target=\"_blank\" rel=\"noopener\">Discord</a>.",
+    "q1": "Apakah yang membezakan projek Amadeus ini daripada aplikasi AI generik lain?",
+    "a1p1": "Amadeus-L dibangunkan oleh pereka projek berpengalaman dan peminat tegar siri Steins;Gate, dan setiap aspek aplikasi direka berdasarkan lore rasmi demi keaslian. Setiap ciri diuji dengan teliti dan pembangunnya sendiri menggunakan aplikasi ini setiap hari bagi memastikan kualiti.",
+    "a1p2": "Tiada lagi aplikasi yang menggelar diri mereka Amadeus tetapi tidak sedar bahawa Amadeus ialah watak yang berbeza daripada Makise Kurisu.",
+    "q2": "Bolehkah saya berbual dengan Makise Kurisu?",
+    "a2p1": "Tidak pada tahap sekarang. Seperti yang dinyatakan, aplikasi ini direka untuk mencipta semula Amadeus sepenuhnya, bukan Makise Kurisu. Banyak aspek gaya pertuturan, ciri watak dan keseluruhan lore perlu direka semula jika Kurisu sekadar dimasukkan begitu sahaja.",
+    "a2p2": "Sekali lagi, banyak aplikasi di pasaran menggelar diri mereka Amadeus tanpa menyedari bahawa Amadeus ialah watak yang berbeza daripada Makise Kurisu.",
+    "q_newcomer": "Perlukah saya tahu tentang Steins;Gate untuk menggunakan Amadeus-L?",
+    "a_newcomer": "Tidak sama sekali. Dia berfungsi terus dari mula sebagai teman desktop dan pembantu harian yang pintar serta ekspresif: anda boleh berbual melalui suara atau teks, membaca PDF dan dokumen bersama, mencari web langsung dengan sumber, menonton video YouTube bersama, atau sekadar berbual dengan rakan yang tajam fikirannya. Peminat Steins;Gate pula mendapat lapisan perincian novel visual yang asli.",
+    "q3": "Bagaimanakah sistem avatar Live2D bermodul dan pakaian berfungsi?",
+    "a3": "Amadeus-L menggunakan seni bina avatar Live2D bermodul yang menyokong model boleh tukar dan empat pakaian (kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot dengan pom-pom interaktif), dua gaya pencahayaan, pelarasan rona pipi, tekstur 8K pilihan dan 34+ animasi segerak suara. Apabila anda menukar pakaiannya, dia akan menyedari dan memberi komen secara semula jadi.",
+    "q4": "Bolehkah Amadeus-L berjalan sepenuhnya secara luar talian tanpa kunci API?",
+    "a4": "Ya. Pilih model tempatan Gemma 4 terbina semasa pemasangan dan AI, avatar Live2D, suara, enjin memori tempatan 12 lapisan serta model keputusan semakan fail pilihan semuanya berjalan secara tempatan di komputer anda.",
+    "q5": "Apakah spesifikasi PC atau Mac yang saya perlukan?",
+    "a5": "Untuk model tempatan terbina: GPU 6 GB+ pada Windows/Linux, atau Mac Apple Silicon (M1 ke atas, RAM 16 GB+). Pada PC lebih ringan atau Intel Mac, sambungkan mana-mana model awan atau ChatGPT Plus/Pro.",
+    "q6": "Model dan penyedia AI manakah yang disokong?",
+    "a6": "Terbina <code>llama.cpp</code>, Ollama, LM Studio, vLLM, Basalt, Strata, OpenRouter, Google Gemini, Vertex AI, OpenAI, log masuk ChatGPT Plus/Pro, DeepSeek dan Groq.",
+    "q7": "Apakah bahasa yang dia tuturkan dan paparkan?",
+    "a7": "17 bahasa paparan untuk aplikasi dan sari kata (termasuk Bahasa Melayu), serta 5 bahasa suara GPT-SoVITS: Jepun (lalai), Inggeris, Mandarin, Kantonis dan Korea.",
+    "q8": "Di manakah sejarah sembang dan memori saya disimpan?",
+    "a8": "Secara peribadi di dalam komputer anda sendiri dalam pangkalan data SQLite tempatan dan pangkalan data memori serta pembenam tempatan.",
+    "q9": "Adakah Amadeus-L percuma dan sumber terbuka?",
+    "a9": "Ya, percuma digunakan dan dilesenkan di bawah GNU AGPL-3.0-or-later (dengan pengecualian Live2D Cubism SDK). Harta intelek watak Steins;Gate adalah milik MAGES Inc. dan hanya untuk kegunaan peminat peribadi bukan komersial."
+  },
+  "footer": {
+    "license": "Kod sumber terbuka di bawah <a href=\"https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE\" target=\"_blank\" rel=\"noopener\">AGPL-3.0-or-later</a> (<a href=\"https://github.com/cmh95209/Amadeus-L/blob/main/NOTICE\" target=\"_blank\" rel=\"noopener\">NOTICE</a>).",
+    "ip": "Aset watak Amadeus dan Makise Kurisu berasaskan Steins;Gate (MAGES Inc. dan pemegang hak berkaitan) untuk kegunaan peribadi bukan komersial sahaja.",
+    "releases": "Keluaran",
+    "licenseLink": "Lesen"
+  }
+}

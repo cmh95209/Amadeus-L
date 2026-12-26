@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://cmh95209.github.io/Amadeus-L/sitemap.xml

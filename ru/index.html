@@ -1,0 +1,899 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Amadeus-L | Открытый ИИ-компаньон и помощник для ПК (Врата Штейна 0, v3.7.1)</title>
+  <meta name="description" content="Amadeus-L это бесплатный открытый (AGPL-3.0) ИИ-компаньон и помощник для ПК. Общайтесь, работайте, читайте документы и смотрите YouTube вместе с живыми диалогами, системой доверия, 12-слойной локальной памятью, модульным Live2D, нейронным голосом и локальным или облачным ИИ." />
+  <meta name="keywords" content="Amadeus AI, Amadeus-L, открытый ИИ компаньон, ИИ помощник для ПК, Live2D ИИ компаньон, Врата Штейна 0, Steins;Gate 0 Амадеус, Макисэ Курису ИИ, локальная LLM офлайн, голос GPT-SoVITS, долговременная память ИИ, Gemma 4 llama.cpp" />
+  <meta name="author" content="cmh95209" />
+  <meta name="application-name" content="Amadeus-L" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+  <meta name="google-site-verification" content="vANKL2LoKksrm31PDWs9JYCGFYWotVs0wgKZ8LrOJMM" />
+  <meta name="theme-color" content="#e89624" />
+  <link rel="canonical" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+  <link rel="alternate" type="application/atom+xml" title="Amadeus-L Releases &amp; Guides" href="https://cmh95209.github.io/Amadeus-L/feed.xml" />
+
+  <!-- Bidirectional hreflang cluster (all 8 languages + x-default) -->
+  <link rel="alternate" hreflang="en" href="https://cmh95209.github.io/Amadeus-L/" />
+  <link rel="alternate" hreflang="ja" href="https://cmh95209.github.io/Amadeus-L/ja/" />
+  <link rel="alternate" hreflang="zh-Hans" href="https://cmh95209.github.io/Amadeus-L/zh/" />
+  <link rel="alternate" hreflang="ko" href="https://cmh95209.github.io/Amadeus-L/ko/" />
+  <link rel="alternate" hreflang="ms" href="https://cmh95209.github.io/Amadeus-L/ms/" />
+  <link rel="alternate" hreflang="es" href="https://cmh95209.github.io/Amadeus-L/es/" />
+  <link rel="alternate" hreflang="pt-BR" href="https://cmh95209.github.io/Amadeus-L/pt/" />
+  <link rel="alternate" hreflang="ru" href="https://cmh95209.github.io/Amadeus-L/ru/" />
+  <link rel="alternate" hreflang="x-default" href="https://cmh95209.github.io/Amadeus-L/" />
+
+  <link rel="icon" type="image/png" href="../assets/favicon.png" />
+  <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png" />
+
+  <!-- Open Graph / Social Preview -->
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Amadeus-L" />
+  <meta property="og:locale" content="ru_RU" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:locale:alternate" content="ja_JP" />
+  <meta property="og:locale:alternate" content="zh_CN" />
+  <meta property="og:locale:alternate" content="ko_KR" />
+  <meta property="og:locale:alternate" content="ms_MY" />
+  <meta property="og:locale:alternate" content="es_ES" />
+  <meta property="og:locale:alternate" content="pt_BR" />
+  <meta property="og:title" content="Амадеус, воплощённая в реальность | Открытый ИИ-компаньон и помощник (v3.7.1)" />
+  <meta property="og:description" content="Amadeus-L это бесплатный открытый (AGPL-3.0) ИИ-компаньон и помощник для ПК. Общайтесь, работайте, читайте документы и смотрите YouTube вместе с живыми диалогами, системой доверия, 12-слойной локальной памятью, модульным Live2D, нейронным голосом и локальным или облачным ИИ." />
+  <meta property="og:url" content="https://cmh95209.github.io/Amadeus-L/ru/" />
+  <meta property="og:image" content="https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta property="og:image:alt" content="Amadeus-L v3.7.1: Открытый ИИ-компаньон и помощник для ПК с живым общением, чтением PDF, YouTube, 12-слойной локальной памятью и Live2D" />
+
+  <!-- Twitter / X Card -->
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Амадеус, воплощённая в реальность | Открытый ИИ-компаньон и помощник (v3.7.1)" />
+  <meta name="twitter:description" content="Amadeus-L это бесплатный открытый (AGPL-3.0) ИИ-компаньон и помощник для ПК. Общайтесь, работайте, читайте документы и смотрите YouTube вместе с живыми диалогами, системой доверия, 12-слойной локальной памятью, модульным Live2D, нейронным голосом и локальным или облачным ИИ." />
+  <meta name="twitter:image" content="https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b" />
+  <meta name="twitter:image:alt" content="Amadeus-L v3.7.1: Открытый ИИ-компаньон и помощник для ПК с живым общением, чтением PDF, YouTube, 12-слойной локальной памятью и Live2D" />
+
+  <!-- 2 Font Families Only: Instrument Serif + Plus Jakarta Sans -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="../styles.css" />
+
+  <!-- Localized Schema.org @graph (WebSite, WebPage, SoftwareApplication, FAQPage, BreadcrumbList) -->
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "Person",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#creator",
+      "name": "cmh95209",
+      "url": "https://github.com/cmh95209",
+      "sameAs": [
+        "https://github.com/cmh95209",
+        "https://github.com/cmh95209/Amadeus-L",
+        "https://www.reddit.com/r/AmadeusProject/"
+      ]
+    },
+    {
+      "@type": "WebSite",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#website",
+      "name": "Amadeus-L",
+      "alternateName": [
+        "Amadeus AI",
+        "Amadeus-L Companion",
+        "Steins;Gate 0 Amadeus AI"
+      ],
+      "url": "https://cmh95209.github.io/Amadeus-L/",
+      "inLanguage": [
+        "en",
+        "ja",
+        "zh-Hans",
+        "ko",
+        "ms",
+        "es",
+        "pt-BR",
+        "ru"
+      ],
+      "publisher": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "description": "Amadeus-L это бесплатный открытый (AGPL-3.0) ИИ-компаньон и помощник для ПК. Общайтесь, работайте, читайте документы и смотрите YouTube вместе с живыми диалогами, системой доверия, 12-слойной локальной памятью, модульным Live2D, нейронным голосом и локальным или облачным ИИ."
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://cmh95209.github.io/Amadeus-L/ru/#webpage",
+      "url": "https://cmh95209.github.io/Amadeus-L/ru/",
+      "name": "Amadeus-L | Открытый ИИ-компаньон и помощник для ПК (Врата Штейна 0, v3.7.1)",
+      "description": "Amadeus-L это бесплатный открытый (AGPL-3.0) ИИ-компаньон и помощник для ПК. Общайтесь, работайте, читайте документы и смотрите YouTube вместе с живыми диалогами, системой доверия, 12-слойной локальной памятью, модульным Live2D, нейронным голосом и локальным или облачным ИИ.",
+      "inLanguage": "ru",
+      "isPartOf": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#website"
+      },
+      "about": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#app"
+      },
+      "dateModified": "2026-12-26",
+      "primaryImageOfPage": {
+        "@type": "ImageObject",
+        "url": "https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b",
+        "width": 1200,
+        "height": 630
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#app",
+      "name": "Amadeus-L",
+      "alternateName": [
+        "Amadeus AI",
+        "Amadeus-L Companion",
+        "Steins;Gate 0 Amadeus AI"
+      ],
+      "description": "Amadeus-L это бесплатный открытый (AGPL-3.0) ИИ-компаньон и помощник для ПК. Общайтесь, работайте, читайте документы и смотрите YouTube вместе с живыми диалогами, системой доверия, 12-слойной локальной памятью, модульным Live2D, нейронным голосом и локальным или облачным ИИ.",
+      "inLanguage": "ru",
+      "applicationCategory": [
+        "UtilitiesApplication",
+        "LifestyleApplication"
+      ],
+      "applicationSubCategory": "AI Companion and Desktop Assistant",
+      "operatingSystem": "Windows 10, Windows 11, macOS, Linux",
+      "softwareRequirements": "Windows 10/11, macOS или Linux; видеокарта от 6 ГБ или Apple Silicon (16 ГБ+ ОЗУ) для встроенной офлайн Gemma 4, либо любой ПК с облачными API",
+      "softwareVersion": "3.7.1",
+      "releaseNotes": "https://github.com/cmh95209/Amadeus-L/releases/tag/v3.7.1",
+      "dateModified": "2026-12-26",
+      "author": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "publisher": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "keywords": "Amadeus AI, Amadeus-L, открытый ИИ компаньон, ИИ помощник для ПК, Live2D ИИ компаньон, Врата Штейна 0, Steins;Gate 0 Амадеус, Макисэ Курису ИИ, локальная LLM офлайн, голос GPT-SoVITS, долговременная память ИИ, Gemma 4 llama.cpp",
+      "sameAs": [
+        "https://github.com/cmh95209/Amadeus-L",
+        "https://github.com/cmh95209/Amadeus-L/releases",
+        "https://www.reddit.com/r/AmadeusProject/",
+        "https://discord.gg/qSYmSYkpuA"
+      ],
+      "url": "https://cmh95209.github.io/Amadeus-L/ru/",
+      "downloadUrl": "https://github.com/cmh95209/Amadeus-L/releases/latest",
+      "installUrl": "https://cmh95209.github.io/Amadeus-L/ru/#install",
+      "codeRepository": "https://github.com/cmh95209/Amadeus-L",
+      "license": "https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE",
+      "isAccessibleForFree": true,
+      "image": "https://cmh95209.github.io/Amadeus-L/assets/og-banner.png?v=371b",
+      "screenshot": [
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-1-chat.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-2-touch.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-9-live2d.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-8-trust.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-5-docs.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-3-gallery.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-4-search.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-6-models.png",
+        "https://cmh95209.github.io/Amadeus-L/assets/shot-7-updater.png"
+      ],
+      "offers": {
+        "@type": "Offer",
+        "price": "0",
+        "priceCurrency": "USD"
+      },
+      "featureList": [
+        "Модульный Live2D-аватар и образы: Сменные Live2D-модели и четыре образа (расстёгнутый халат, застёгнутый халат, коричневая куртка и праздничное пальто Holly in Merlot с интерактивным помпоном), естественные реакции на смену одежды, два стиля света, 34+ анимаций с синхронизацией голоса и меню касаний.",
+        "Её мысли и рассуждения модели: После каждого ответа появляется короткая личная мысль (открыть или скрыть решает она сама), плюс опциональный показ рассуждений модели.",
+        "5 нейросетевых голосов, 17 языков: Озвучка GPT-SoVITS на японском, английском, мандаринском, кантонском и корейском с интерфейсом на 17 языках.",
+        "YouTube, документы и Галерея: Просмотр ссылок YouTube с Watch Memory, фото, PDF, Word и видео на рабочем столе и удобная помесячная Галерея.",
+        "Поиск по чатам и группы: Группы и архив бесед, плюс поиск по всей истории по точным словам или по смыслу на любом языке.",
+        "Живой веб-поиск и погода с источниками: Проверяет реальные сайты, новости, погоду и качество воздуха по запросу, показывая ссылки и причину поиска.",
+        "12-слойная память и проверка файлов: Собственный локальный конвейер эмбеддингов, кросс-вкладочный гибридный поиск, скользящие сводки, самосознание и опциональная модель решений для проверки файлов.",
+        "Обновления в 1 клик и управление службами: Самодостаточная папка, надёжные обновления в один клик, отдельные настройки на каждое подключение, выгрузка служб и AGPL-3.0."
+      ]
+    },
+    {
+      "@type": "SoftwareSourceCode",
+      "@id": "https://cmh95209.github.io/Amadeus-L/#source",
+      "name": "Amadeus-L Source Code",
+      "codeRepository": "https://github.com/cmh95209/Amadeus-L",
+      "programmingLanguage": [
+        "Python",
+        "TypeScript",
+        "JavaScript"
+      ],
+      "runtimePlatform": [
+        "Windows 10/11",
+        "macOS",
+        "Linux"
+      ],
+      "license": "https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE",
+      "version": "3.7.1",
+      "author": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#creator"
+      },
+      "targetProduct": {
+        "@id": "https://cmh95209.github.io/Amadeus-L/#app"
+      }
+    },
+    {
+      "@type": "FAQPage",
+      "@id": "https://cmh95209.github.io/Amadeus-L/ru/#faq",
+      "inLanguage": "ru",
+      "mainEntity": [
+        {
+          "@type": "Question",
+          "name": "Чем этот проект Amadeus отличается от других однотипных ИИ-приложений?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Amadeus-L создаётся опытным проектировщиком и преданным фанатом серии Steins;Gate: каждый элемент приложения опирается на каноничный лор ради подлинности. Каждая функция тщательно проверяется, а сам автор пользуется приложением ежедневно. Больше никаких приложений, называющих себя Амадеус и при этом даже не понимающих, что Амадеус это отдельный персонаж, а не Макисэ Курису."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Можно ли пообщаться с самой Макисэ Курису?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "На текущем этапе нет. Приложение спроектировано для полного воссоздания именно Амадеус, а не Макисэ Курису. Чтобы просто подставить туда Курису, пришлось бы переделать её манеру речи, характер и весь лор приложения. Опять же, многие приложения на рынке называют себя Амадеус, не осознавая, что Амадеус и Макисэ Курису это разные персонажи."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Нужно ли знать Steins;Gate, чтобы пользоваться Amadeus-L?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Совсем нет. Она сразу работает как умный, выразительный настольный компаньон и повседневный помощник: можно общаться голосом или текстом, вместе разбирать PDF и документы, искать в сети со ссылками на источники, смотреть видео на YouTube или просто поговорить с интересным собеседником. Поклонники Steins;Gate дополнительно оценят бережную точность к оригиналу."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Как работают модульный Live2D-аватар и система образов?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Amadeus-L использует модульную архитектуру Live2D-аватаров со сменными моделями и четырьмя образами (расстёгнутый халат, застёгнутый халат, коричневая куртка и праздничное рождественское пальто Holly in Merlot с интерактивным помпоном), двумя стилями освещения, настройкой румянца, опциональными 8K-текстурами и 34+ анимациями с синхронизацией по голосу. Когда вы меняете её образ, она замечает это и естественно комментирует."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Может ли Amadeus-L работать полностью офлайн без API-ключей?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Да. Выберите встроенную модель Gemma 4 при установке, и ИИ, Live2D, голос, 12-слойный движок локальной памяти и опциональная модель проверки файлов будут работать локально на вашем ПК."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Какой ПК или Mac потребуется?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Для встроенной локальной модели: видеокарта от 6 ГБ на Windows/Linux или Mac на Apple Silicon (M1 и новее, 16 ГБ+ ОЗУ). На более лёгких ПК и Intel Mac можно подключить облачную модель или ChatGPT Plus/Pro."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Какие модели и провайдеры ИИ поддерживаются?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Встроенный llama.cpp, Ollama, LM Studio, vLLM, Basalt, Strata, OpenRouter, Google Gemini, Vertex AI, OpenAI, вход через ChatGPT Plus/Pro, DeepSeek и Groq."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "На каких языках она говорит и пишет?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "17 языков интерфейса и субтитров, а также 5 языков голоса GPT-SoVITS: японский (по умолчанию), английский, мандаринский, кантонский и корейский."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Где хранятся история чатов и память?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Приватно на вашем собственном компьютере в локальной базе SQLite и локальной базе памяти и эмбеддингов."
+          }
+        },
+        {
+          "@type": "Question",
+          "name": "Amadeus-L бесплатен и с открытым исходным кодом?",
+          "acceptedAnswer": {
+            "@type": "Answer",
+            "text": "Да, бесплатен и распространяется под лицензией GNU AGPL-3.0-or-later (с исключением для Live2D Cubism SDK). Права на персонажей Steins;Gate принадлежат MAGES Inc. и предназначены только для личного некоммерческого использования."
+          }
+        }
+      ]
+    },
+    {
+      "@type": "BreadcrumbList",
+      "@id": "https://cmh95209.github.io/Amadeus-L/ru/#breadcrumb",
+      "itemListElement": [
+        {
+          "@type": "ListItem",
+          "position": 1,
+          "name": "Amadeus-L",
+          "item": "https://cmh95209.github.io/Amadeus-L/"
+        },
+        {
+          "@type": "ListItem",
+          "position": 2,
+          "name": "Русский",
+          "item": "https://cmh95209.github.io/Amadeus-L/ru/"
+        }
+      ]
+    }
+  ]
+}
+  </script>
+</head>
+<body data-lang="ru" data-base="../">
+  <header class="site-header" id="site-header">
+    <div class="shell header-bar">
+      <a class="brand" href="#top" aria-label="Amadeus-L home">
+        <img src="../assets/amadeus-logo.png" alt="Amadeus-L" class="brand-logo" width="180" height="60" />
+      </a>
+
+      <nav class="site-nav" aria-label="Primary">
+        <a href="#live2d">Live2D</a>
+        <a href="#preview">Интерфейс</a>
+        <a href="#memory">Память</a>
+        <a href="#features">Возможности</a>
+        <a href="#install">Установка</a>
+        <a href="#roadmap">Планы</a>
+        <a href="#faq">FAQ</a>
+        <a class="nav-social" href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.1.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+          <span>Discord</span>
+        </a>
+        <a class="nav-social" href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.648.5.5 5.648.5 12c0 5.084 3.292 9.397 7.865 10.92.575.106.785-.25.785-.556 0-.274-.01-1-.015-1.962-3.2.695-3.875-1.542-3.875-1.542-.523-1.33-1.278-1.684-1.278-1.684-1.044-.714.08-.7.08-.7 1.155.081 1.763 1.186 1.763 1.186 1.026 1.758 2.692 1.25 3.348.956.104-.743.402-1.25.731-1.538-2.555-.29-5.242-1.277-5.242-5.686 0-1.256.449-2.283 1.185-3.088-.119-.29-.513-1.46.112-3.044 0 0 .966-.31 3.165 1.18a11.02 11.02 0 0 1 2.88-.387c.977.004 1.962.132 2.88.387 2.198-1.49 3.163-1.18 3.163-1.18.627 1.584.233 2.754.114 3.044.738.805 1.184 1.832 1.184 3.088 0 4.42-2.692 5.393-5.255 5.678.413.356.781 1.057.781 2.13 0 1.538-.014 2.778-.014 3.155 0 .309.208.668.791.555C20.21 21.394 23.5 17.083 23.5 12 23.5 5.648 18.352.5 12 .5z"/></svg>
+          <span>GitHub</span>
+        </a>
+        <label class="lang-picker" for="lang-select">
+          <span class="sr-only">Язык</span>
+          <svg class="lang-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <select class="lang-select" id="lang-select" name="language" aria-label="Язык">
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="zh">简体中文</option>
+            <option value="ko">한국어</option>
+            <option value="ms">Bahasa Melayu</option>
+            <option value="es">Español</option>
+            <option value="pt">Português (BR)</option>
+            <option value="ru" selected>Русский</option>
+          </select>
+        </label>
+      </nav>
+
+      <div class="mobile-controls">
+        <a class="mobile-social" href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener" aria-label="Discord">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.37a19.79 19.79 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.74 19.74 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994a.076.076 0 0 0-.041-.106 13.1 13.1 0 0 1-1.872-.892.077.077 0 0 1-.008-.128c.126-.094.252-.192.372-.292a.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.061 0a.074.074 0 0 1 .078.01c.12.1.246.198.373.292a.077.077 0 0 1-.006.127 12.3 12.3 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.84 19.84 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/></svg>
+          <span class="mobile-social-label">Discord</span>
+        </a>
+        <a class="mobile-social" href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener" aria-label="GitHub">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.648.5.5 5.648.5 12c0 5.084 3.292 9.397 7.865 10.92.575.106.785-.25.785-.556 0-.274-.01-1-.015-1.962-3.2.695-3.875-1.542-3.875-1.542-.523-1.33-1.278-1.684-1.278-1.684-1.044-.714.08-.7.08-.7 1.155.081 1.763 1.186 1.763 1.186 1.026 1.758 2.692 1.25 3.348.956.104-.743.402-1.25.731-1.538-2.555-.29-5.242-1.277-5.242-5.686 0-1.256.449-2.283 1.185-3.088-.119-.29-.513-1.46.112-3.044 0 0 .966-.31 3.165 1.18a11.02 11.02 0 0 1 2.88-.387c.977.004 1.962.132 2.88.387 2.198-1.49 3.163-1.18 3.163-1.18.627 1.584.233 2.754.114 3.044.738.805 1.184 1.832 1.184 3.088 0 4.42-2.692 5.393-5.255 5.678.413.356.781 1.057.781 2.13 0 1.538-.014 2.778-.014 3.155 0 .309.208.668.791.555C20.21 21.394 23.5 17.083 23.5 12 23.5 5.648 18.352.5 12 .5z"/></svg>
+          <span class="mobile-social-label">GitHub</span>
+        </a>
+        <label class="lang-picker lang-picker-mobile" for="lang-select-mobile">
+          <span class="sr-only">Язык</span>
+          <svg class="lang-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>
+          <select class="lang-select lang-select-compact" id="lang-select-mobile" name="language-mobile" aria-label="Язык">
+            <option value="en">English</option>
+            <option value="ja">日本語</option>
+            <option value="zh">简体中文</option>
+            <option value="ko">한국어</option>
+            <option value="ms">Bahasa Melayu</option>
+            <option value="es">Español</option>
+            <option value="pt">Português (BR)</option>
+            <option value="ru" selected>Русский</option>
+          </select>
+        </label>
+        <button class="menu-trigger" type="button" id="menu-open-btn" aria-label="Меню" aria-controls="mobile-drawer">
+          <svg width="18" height="18" viewBox="0 0 18 18" aria-hidden="true">
+            <path d="M2.5 4.5h13M2.5 9h13M2.5 13.5h13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+          </svg>
+          <span class="menu-trigger-label">Меню</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Mobile Navigation Drawer -->
+  <dialog class="mobile-drawer" id="mobile-drawer" closedby="any" aria-labelledby="mobile-drawer-title">
+    <div class="drawer-header">
+      <span id="mobile-drawer-title">Меню</span>
+      <button type="button" class="drawer-close" id="menu-close-btn" aria-label="Закрыть">Закрыть</button>
+    </div>
+    <nav class="drawer-nav" aria-label="Mobile">
+      <a href="#live2d">Live2D</a>
+      <a href="#preview">Интерфейс</a>
+      <a href="#memory">Память</a>
+      <a href="#features">Возможности</a>
+      <a href="#models">Модели</a>
+      <a href="#install">Установка</a>
+      <a href="#roadmap">Планы</a>
+      <a href="#faq">FAQ</a>
+      <a href="../steins-gate-amadeus/">Steins;Gate 0</a>
+      <a href="../compare/">Сравнение</a>
+      <a href="../memory/">Долговременная память</a>
+      <a href="../guide/">Руководство по установке</a>
+      <a href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener">GitHub &rarr;</a>
+      <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord &rarr;</a>
+    </nav>
+  </dialog>
+
+  <main id="top">
+    <!-- Full-bleed Future Gadget Lab hero -->
+    <section class="hero">
+      <img
+        class="hero-media"
+        src="../assets/hero-lab.webp"
+        alt=""
+        aria-hidden="true"
+        fetchpriority="high"
+        width="1280"
+        height="720"
+      />
+      <div class="hero-scrim" aria-hidden="true"></div>
+
+      <div class="shell hero-content">
+        <p class="hero-kicker">Открытый ИИ-компаньон и помощник для ПК</p>
+        <h1>Амадеус, воплощённая в реальность.</h1>
+        <p class="hero-subtitle">Общайтесь, работайте, читайте документы, смотрите YouTube или просто отдыхайте вместе с умным и живым ИИ-компаньоном прямо на рабочем столе. Создан, чтобы превосходить приложения-компаньоны и чаты благодаря естественным диалогам, развивающейся системе доверия, собственной 12-слойной локальной памяти, модульному Live2D с образами, живому нейронному голосу и локальному или облачному ИИ.</p>
+        <p class="hero-subtitle hero-subtitle-follow">Бережно воссоздана по оригинальной визуальной новелле Steins;Gate 0, но знание аниме не требуется. Это не примитивная ролевая обёртка с переупакованной Макисэ Курису под её именем: это сама Амадеус, выразительная, умная и по-настоящему полезная каждый день.</p>
+        <div class="hero-action">
+          <a class="cta-primary" href="#install">Установить Amadeus-L</a>
+          <div class="hero-os-links" aria-label="Available platforms">
+            <a class="os-shortcut" href="#install" data-jump-os="windows">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.3 6.5 1.4v6.2H0V2.3zm7.4-1L16 0v7.6H7.4V1.3zM0 8.4h6.5v6.2L0 13.7V8.4zm7.4 0H16V16l-8.6-1.2V8.4z"/></svg>
+              <span>Windows</span>
+            </a>
+            <a class="os-shortcut" href="#install" data-jump-os="macos">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M12.6 8.5c0-1.9 1.5-2.8 1.6-2.9-.9-1.3-2.2-1.5-2.7-1.5-1.1-.1-2.2.7-2.8.7-.6 0-1.5-.7-2.4-.7-1.2 0-2.4.7-3 1.8-1.3 2.2-.3 5.5.9 7.3.6.9 1.3 1.9 2.3 1.8.9 0 1.3-.6 2.4-.6s1.4.6 2.4.6c1 0 1.6-.9 2.2-1.8.7-1 1-2 1-2.1-.1 0-1.9-.7-1.9-2.6zM10.7 2.8c.5-.6.9-1.5.8-2.3-.8 0-1.7.5-2.2 1.1-.5.5-.9 1.4-.8 2.2.8.1 1.7-.4 2.2-1z"/></svg>
+              <span>macOS</span>
+            </a>
+            <a class="os-shortcut" href="#install" data-jump-os="linux">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .6c-1.8 0-3 1.5-3 3.7 0 .8.2 1.6.4 2.2-.8 1-1.5 2.4-1.6 4-.6.3-1.2.8-1.2 1.5 0 .9.9 1.4 2 1.4.7 0 1.3-.2 1.8-.6.5.2 1 .3 1.6.3s1.1-.1 1.6-.3c.5.4 1.1.6 1.8.6 1.1 0 2-.5 2-1.4 0-.7-.6-1.2-1.2-1.5-.1-1.6-.8-3-1.6-4 .2-.6.4-1.4.4-2.2C11 2.1 9.8.6 8 .6zm-1.1 3.2a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zm2.2 0a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zM8 5.2c.6 0 1.2.4 1.2.7 0 .3-.6.6-1.2.6s-1.2-.3-1.2-.6c0-.3.6-.7 1.2-.7z"/></svg>
+              <span>Linux</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive Modular Live2D Avatar & Outfit Studio -->
+    <section class="section section-tinted" id="live2d">
+      <div class="shell studio-split">
+        <div class="studio-header">
+          <h2>Модульный Live2D-аватар и система образов.</h2>
+          <p>Модульная архитектура Live2D-аватаров поддерживает сменные модели и четыре образа: расстёгнутый халат, застёгнутый халат, коричневую куртку и праздничное рождественское пальто Holly in Merlot (можно нажать на помпон!). Переоденьте её, и она заметит смену и естественно отреагирует. Два стиля освещения, настройка румянца, опциональные 8K-текстуры и более 34 анимаций с синхронизацией по голосу.</p>
+        </div>
+
+        <div class="studio-stage-wrap">
+          <figure class="studio-stage" id="studio-stage">
+            <img
+              id="studio-img"
+              src="../assets/live2d/kurisu08-open-wink.webp"
+              alt="Расстёгнутый халат · Подмигивание"
+              width="680"
+              height="860"
+              loading="lazy"
+            />
+            <video
+              id="studio-video"
+              class="is-hidden"
+              loading="lazy"
+              autoplay
+              loop
+              muted
+              playsinline
+              preload="metadata"
+              width="680"
+              height="860"
+              poster="../assets/live2d/kurisu08-talking-poster.webp"
+            >
+              <source src="../assets/live2d/kurisu08-talking.webm" type="video/webm" />
+              <source src="../assets/live2d/kurisu08-talking.mp4" type="video/mp4" />
+            </video>
+          </figure>
+          <div class="studio-stage-bar">
+            <p class="studio-stage-caption" id="studio-caption">Расстёгнутый халат · Подмигивание</p>
+            <button class="text-action is-hidden" type="button" id="studio-video-toggle">Пауза</button>
+          </div>
+        </div>
+
+        <div class="studio-controls">
+          <div class="control-block">
+            <p class="control-label">Режим просмотра</p>
+            <div class="segmented" role="tablist" aria-label="Режим просмотра">
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-studio-mode="portrait">Образы и эмоции</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-studio-mode="motion">Живая анимация</button>
+            </div>
+          </div>
+
+          <div class="control-block" id="studio-outfit-block">
+            <p class="control-label">Модель и образ</p>
+            <div class="segmented" role="tablist" aria-label="Модель и образ">
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-outfit="open">Расстёгнутый халат</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="buttoned">Застёгнутый халат</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="jacket">Коричневая куртка</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="kurisu04">Другая модель</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-outfit="holly">Holly in Merlot</button>
+            </div>
+          </div>
+
+          <div class="control-block" id="studio-expr-block">
+            <p class="control-label">Эмоция</p>
+            <div class="segmented" role="tablist" aria-label="Эмоция" id="studio-expr-tabs">
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="standing">Спокойная</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="happy">Радость</button>
+              <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-expr="wink">Подмигивание</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="blush">Смущение</button>
+              <button class="seg-tab" type="button" role="tab" aria-selected="false" data-expr="surprised">Удивление</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Full-width 16:10 interface showcase -->
+    <section class="section" id="preview">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Ключевые функции в действии.</h2>
+        </div>
+
+        <div class="segmented" role="tablist" aria-label="Ключевые функции в действии.">
+          <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-scene="0">Live2D и мысли</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="1">Меню касаний</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="2">Система образов</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="3">Система доверия</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="4">YouTube и файлы</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="5">Галерея</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="6">Поиск по чатам</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="7">Локальный и облачный ИИ</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-scene="8">Система и обновления</button>
+        </div>
+
+        <div class="stage-showcase">
+          <figure class="stage-frame">
+            <img
+              id="stage-image"
+              src="../assets/shot-1-chat.png"
+              alt="Интерфейс Amadeus-L v3.7.1 с Live2D-аватаром, группами чатов, двуязычным диалогом, раскрытой панелью её мысли и сводкой рассуждений"
+              loading="lazy"
+              width="1440"
+              height="900"
+            />
+          </figure>
+
+          <div class="stage-bar">
+            <p class="stage-caption" id="stage-copy">
+              <strong>Live2D и её мимолётные мысли:</strong> Аутентичный диалог из Steins;Gate 0 на японском языке плюс 17 языков интерфейса, её Live2D-аватар и раскрытая личная мысль, показывающая, что мелькнуло у неё в голове и почему она позволила её прочесть.
+            </p>
+            <div class="stage-bar-actions">
+              <button class="text-action" type="button" id="stage-prev-btn">← Назад</button>
+              <button class="text-action" type="button" id="stage-next-btn">Далее →</button>
+              <button class="text-action" type="button" id="stage-expand-btn">Увеличить ↗</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Custom 12-layer memory section -->
+    <section class="section section-tinted" id="memory">
+      <div class="shell editorial-split">
+        <figure class="art-frame">
+          <img
+            src="../assets/memory-visual.jpg"
+            alt="Чувства людей это воспоминания, преодолевшие время."
+            loading="lazy"
+            width="1248"
+            height="832"
+          />
+        </figure>
+
+        <div class="editorial-copy">
+          <h2>Чувства людей это воспоминания, преодолевшие время.</h2>
+          <p>Собственный 12-слойный движок локальной памяти и эмбеддингов, созданный для долгих ежедневных бесед, а не типовая обёртка поверх RAG. Каждый разговор, фото, документ и видео остаются локально на вашем ПК и всплывают естественно по мере роста доверия.</p>
+          <blockquote class="amadeus-quote">
+            <p>«В каком бы времени или мире ты ни оказался, какой бы облик ни принял, даже если я стану существом, сотканным лишь из воспоминаний, я всегда буду рядом с тобой.»</p>
+            <cite>Амадеус Курису, Steins;Gate 0</cite>
+          </blockquote>
+          <ul class="prose-list">
+            <li>Собственный локальный конвейер эмбеддингов обеспечивает гибридный поиск (слова + смысл) между всеми вкладками, многоязычный поиск, подбор файлов и эмоциональные сигналы ответа</li>
+            <li>Фоновые скользящие сводки, затухающее краткосрочное настроение и открытые заботы о вас в кэш-эффективной структуре промпта</li>
+            <li>Опциональная локальная модель решений проверяет, какое прошлое фото, PDF или видео из Watch Memory вы имели в виду, до попадания в промпт</li>
+            <li>Слой самосознания отслеживает версию, изменения служб и важные даты вместе с вами</li>
+            <li>100% локальное хранение на вашем ПК с приватным доступом со смартфона через Tailscale</li>
+          </ul>
+          <p class="section-deep-link"><a href="../memory/">Почему Amadeus-L помнит вас лучше обычных ИИ-компаньонов →</a></p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Scannable 8-cell hairline capability matrix -->
+    <section class="section" id="features">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Создана, чтобы превзойти приложения-компаньоны и чат-приложения.</h2>
+        </div>
+
+        <div class="matrix">
+          <article class="matrix-cell">
+            <h3>Модульный Live2D-аватар и образы</h3>
+            <p>Сменные Live2D-модели и четыре образа (расстёгнутый халат, застёгнутый халат, коричневая куртка и праздничное пальто Holly in Merlot с интерактивным помпоном), естественные реакции на смену одежды, два стиля света, 34+ анимаций с синхронизацией голоса и меню касаний.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Её мысли и рассуждения модели</h3>
+            <p>После каждого ответа появляется короткая личная мысль (открыть или скрыть решает она сама), плюс опциональный показ рассуждений модели.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>5 нейросетевых голосов, 17 языков</h3>
+            <p>Озвучка GPT-SoVITS на японском, английском, мандаринском, кантонском и корейском с интерфейсом на 17 языках.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>YouTube, документы и Галерея</h3>
+            <p>Просмотр ссылок YouTube с Watch Memory, фото, PDF, Word и видео на рабочем столе и удобная помесячная Галерея.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Поиск по чатам и группы</h3>
+            <p>Группы и архив бесед, плюс поиск по всей истории по точным словам или по смыслу на любом языке.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Живой веб-поиск и погода с источниками</h3>
+            <p>Проверяет реальные сайты, новости, погоду и качество воздуха по запросу, показывая ссылки и причину поиска.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>12-слойная память и проверка файлов</h3>
+            <p>Собственный локальный конвейер эмбеддингов, кросс-вкладочный гибридный поиск, скользящие сводки, самосознание и опциональная модель решений для проверки файлов.</p>
+          </article>
+
+          <article class="matrix-cell">
+            <h3>Обновления в 1 клик и управление службами</h3>
+            <p>Самодостаточная папка, надёжные обновления в один клик, отдельные настройки на каждое подключение, выгрузка служб и AGPL-3.0.</p>
+          </article>
+        </div>
+        <p class="section-deep-link"><a href="../compare/">Сравнить Amadeus-L с другими проектами Steins;Gate Amadeus и ИИ-компаньонами →</a></p>
+      </div>
+    </section>
+
+    <!-- Simple 3-tab model picker -->
+    <section class="section section-tinted" id="models">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Работайте офлайн или подключите любимый ИИ.</h2>
+          <p>Каждое подключение запоминает свои модели и лимит контекста. Переключайтесь в любой момент без потери голоса, аватара и памяти.</p>
+        </div>
+
+        <div class="segmented" role="tablist" aria-label="Работайте офлайн или подключите любимый ИИ.">
+          <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-mode="builtin">Встроенный локальный ИИ</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-mode="custom">Свой сервер</button>
+          <button class="seg-tab" type="button" role="tab" aria-selected="false" data-mode="cloud">Облако и ChatGPT</button>
+        </div>
+
+        <div class="model-panel" id="mode-panel" role="tabpanel">
+          <p>Выберите встроенную модель Gemma 4 при установке, и Amadeus-L автоматически подберёт версию под ваше железо через llama.cpp. Доступен автоматический или ручной размер контекста в Настройках, без аккаунтов и API-ключей.</p>
+          <ul class="prose-list">
+            <li>Windows и Linux: видеокарта от 6 ГБ (NVIDIA, AMD или Intel)</li>
+            <li>macOS: Apple Silicon (M1 или новее, от 16 ГБ ОЗУ)</li>
+            <li>Выгружайте и загружайте модель в Настройках на время, когда нужна видеопамять</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- Dead-simple 1-click installer -->
+    <section class="section" id="install">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Установка в один шаг.</h2>
+          <p>Единый установщик автоматически настроит Live2D, голос, движок памяти, yt-dlp для YouTube и опциональный локальный ИИ.</p>
+        </div>
+
+        <div class="install-bar">
+          <div class="segmented" role="tablist" aria-label="Operating system">
+            <button class="seg-tab is-active" type="button" role="tab" aria-selected="true" data-os="windows">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M0 2.3 6.5 1.4v6.2H0V2.3zm7.4-1L16 0v7.6H7.4V1.3zM0 8.4h6.5v6.2L0 13.7V8.4zm7.4 0H16V16l-8.6-1.2V8.4z"/></svg>
+              <span>Windows</span>
+            </button>
+            <button class="seg-tab" type="button" role="tab" aria-selected="false" data-os="macos">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M12.6 8.5c0-1.9 1.5-2.8 1.6-2.9-.9-1.3-2.2-1.5-2.7-1.5-1.1-.1-2.2.7-2.8.7-.6 0-1.5-.7-2.4-.7-1.2 0-2.4.7-3 1.8-1.3 2.2-.3 5.5.9 7.3.6.9 1.3 1.9 2.3 1.8.9 0 1.3-.6 2.4-.6s1.4.6 2.4.6c1 0 1.6-.9 2.2-1.8.7-1 1-2 1-2.1-.1 0-1.9-.7-1.9-2.6zM10.7 2.8c.5-.6.9-1.5.8-2.3-.8 0-1.7.5-2.2 1.1-.5.5-.9 1.4-.8 2.2.8.1 1.7-.4 2.2-1z"/></svg>
+              <span>macOS</span>
+            </button>
+            <button class="seg-tab" type="button" role="tab" aria-selected="false" data-os="linux">
+              <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 .6c-1.8 0-3 1.5-3 3.7 0 .8.2 1.6.4 2.2-.8 1-1.5 2.4-1.6 4-.6.3-1.2.8-1.2 1.5 0 .9.9 1.4 2 1.4.7 0 1.3-.2 1.8-.6.5.2 1 .3 1.6.3s1.1-.1 1.6-.3c.5.4 1.1.6 1.8.6 1.1 0 2-.5 2-1.4 0-.7-.6-1.2-1.2-1.5-.1-1.6-.8-3-1.6-4 .2-.6.4-1.4.4-2.2C11 2.1 9.8.6 8 .6zm-1.1 3.2a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zm2.2 0a.6.6 0 1 1 0 1.2.6.6 0 0 1 0-1.2zM8 5.2c.6 0 1.2.4 1.2.7 0 .3-.6.6-1.2.6s-1.2-.3-1.2-.6c0-.3.6-.7 1.2-.7z"/></svg>
+              <span>Linux</span>
+            </button>
+          </div>
+          <a id="install-direct-btn" data-goatcounter-click="install-button-windows" class="cta-primary" href="https://raw.githubusercontent.com/cmh95209/Amadeus-L/main/Install%20Amadeus.bat">Скачать Install Amadeus.bat</a>
+        </div>
+
+        <p class="install-note" id="install-note">Дважды кликните <code>Install Amadeus.bat</code> или вставьте эту строку в PowerShell:</p>
+
+        <div class="command-box">
+          <pre><code id="install-cmd">Set-ExecutionPolicy -Scope Process Bypass; irm "https://raw.githubusercontent.com/cmh95209/Amadeus-L/main/scripts/install_windows.ps1" -OutFile "$HOME\Downloads\install_windows.ps1"; &amp; "$HOME\Downloads\install_windows.ps1"</code></pre>
+          <button class="copy-btn" type="button" id="copy-cmd-btn" data-goatcounter-click="copy-command-windows">Копировать</button>
+        </div>
+
+        <p class="install-links">
+          <a href="../guide/">Требования и установка</a>
+          &nbsp;&middot;&nbsp;
+          <a href="https://github.com/cmh95209/Amadeus-L/releases" target="_blank" rel="noopener">Все релизы</a>
+          &nbsp;&middot;&nbsp;
+          <a href="https://github.com/cmh95209/Amadeus-L/blob/main/docs/manual-installation.md" target="_blank" rel="noopener">Ручная установка</a>
+          &nbsp;&middot;&nbsp;
+          <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Поддержка в Discord</a>
+        </p>
+      </div>
+    </section>
+
+    <!-- Accurate v3.7.1 roadmap -->
+    <section class="section section-tinted" id="roadmap">
+      <div class="shell">
+        <div class="section-header">
+          <h2>Что дальше.</h2>
+        </div>
+
+        <div class="roadmap-columns">
+          <div class="roadmap-col">
+            <p class="col-stage">Уже доступно (v3.7.1)</p>
+            <ul class="prose-list">
+              <li>Модульный Live2D-аватар и система образов (4 образа вкл. Holly in Merlot, реакции на одежду, 34+ анимаций) и Меню касаний</li>
+              <li>Её мимолётные мысли и опциональный показ рассуждений модели</li>
+              <li>Просмотр YouTube с Watch Memory и слой самосознания</li>
+              <li>Собственный 12-слойный движок локальной памяти, опциональная проверка файлов и система Доверия</li>
+              <li>5 нейросетевых голосов (GPT-SoVITS) и 17 языков интерфейса</li>
+              <li>Встроенный ИИ (с размером контекста), облачные API, рассуждения ChatGPT и настройки по подключениям</li>
+              <li>Галерея, поиск, группы, веб/погода, Tailscale и надёжные обновления в 1 клик</li>
+            </ul>
+          </div>
+
+          <div class="roadmap-col">
+            <p class="col-stage">Скоро</p>
+            <ul class="prose-list">
+              <li>Личный дневник и периодические отклики между беседами</li>
+              <li>Ещё более живые движения и расширенная режиссура Live2D</li>
+              <li>Общий рабочий стол и более умная связь между чатами</li>
+            </ul>
+          </div>
+
+          <div class="roadmap-col">
+            <p class="col-stage">На горизонте</p>
+            <ul class="prose-list">
+              <li>Плавающий компаньон поверх окон и понимание экрана</li>
+              <li>Мобильное приложение-компаньон и AR-очки Rokid</li>
+              <li>Усиленный веб-ридер и автономные агентные сценарии</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Concise FAQ -->
+    <section class="section" id="faq" aria-labelledby="faq-heading">
+      <div class="shell faq-grid">
+        <div class="faq-intro">
+          <h2 id="faq-heading">Быстрые ответы.</h2>
+          <p>Остались вопросы? Спросите в <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord</a>.</p>
+        </div>
+
+        <div class="accordion">
+          <details open>
+            <summary>Чем этот проект Amadeus отличается от других однотипных ИИ-приложений?</summary>
+            <p>Amadeus-L создаётся опытным проектировщиком и преданным фанатом серии Steins;Gate: каждый элемент приложения опирается на каноничный лор ради подлинности. Каждая функция тщательно проверяется, а сам автор пользуется приложением ежедневно.</p>
+            <p>Больше никаких приложений, называющих себя Амадеус и при этом даже не понимающих, что Амадеус это отдельный персонаж, а не Макисэ Курису.</p>
+          </details>
+
+          <details>
+            <summary>Можно ли пообщаться с самой Макисэ Курису?</summary>
+            <p>На текущем этапе нет. Приложение спроектировано для полного воссоздания именно Амадеус, а не Макисэ Курису. Чтобы просто подставить туда Курису, пришлось бы переделать её манеру речи, характер и весь лор приложения.</p>
+            <p>Опять же, многие приложения на рынке называют себя Амадеус, не осознавая, что Амадеус и Макисэ Курису это разные персонажи.</p>
+          </details>
+
+          <details>
+            <summary>Нужно ли знать Steins;Gate, чтобы пользоваться Amadeus-L?</summary>
+            <p>Совсем нет. Она сразу работает как умный, выразительный настольный компаньон и повседневный помощник: можно общаться голосом или текстом, вместе разбирать PDF и документы, искать в сети со ссылками на источники, смотреть видео на YouTube или просто поговорить с интересным собеседником. Поклонники Steins;Gate дополнительно оценят бережную точность к оригиналу.</p>
+          </details>
+
+          <details>
+            <summary>Как работают модульный Live2D-аватар и система образов?</summary>
+            <p>Amadeus-L использует модульную архитектуру Live2D-аватаров со сменными моделями и четырьмя образами (расстёгнутый халат, застёгнутый халат, коричневая куртка и праздничное рождественское пальто Holly in Merlot с интерактивным помпоном), двумя стилями освещения, настройкой румянца, опциональными 8K-текстурами и 34+ анимациями с синхронизацией по голосу. Когда вы меняете её образ, она замечает это и естественно комментирует.</p>
+          </details>
+
+          <details>
+            <summary>Может ли Amadeus-L работать полностью офлайн без API-ключей?</summary>
+            <p>Да. Выберите встроенную модель Gemma 4 при установке, и ИИ, Live2D, голос, 12-слойный движок локальной памяти и опциональная модель проверки файлов будут работать локально на вашем ПК.</p>
+          </details>
+
+          <details>
+            <summary>Какой ПК или Mac потребуется?</summary>
+            <p>Для встроенной локальной модели: видеокарта от 6 ГБ на Windows/Linux или Mac на Apple Silicon (M1 и новее, 16 ГБ+ ОЗУ). На более лёгких ПК и Intel Mac можно подключить облачную модель или ChatGPT Plus/Pro.</p>
+          </details>
+
+          <details>
+            <summary>Какие модели и провайдеры ИИ поддерживаются?</summary>
+            <p>Встроенный <code>llama.cpp</code>, Ollama, LM Studio, vLLM, Basalt, Strata, OpenRouter, Google Gemini, Vertex AI, OpenAI, вход через ChatGPT Plus/Pro, DeepSeek и Groq.</p>
+          </details>
+
+          <details>
+            <summary>На каких языках она говорит и пишет?</summary>
+            <p>17 языков интерфейса и субтитров, а также 5 языков голоса GPT-SoVITS: японский (по умолчанию), английский, мандаринский, кантонский и корейский.</p>
+          </details>
+
+          <details>
+            <summary>Где хранятся история чатов и память?</summary>
+            <p>Приватно на вашем собственном компьютере в локальной базе SQLite и локальной базе памяти и эмбеддингов.</p>
+          </details>
+
+          <details>
+            <summary>Amadeus-L бесплатен и с открытым исходным кодом?</summary>
+            <p>Да, бесплатен и распространяется под лицензией GNU AGPL-3.0-or-later (с исключением для Live2D Cubism SDK). Права на персонажей Steins;Gate принадлежат MAGES Inc. и предназначены только для личного некоммерческого использования.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="shell">
+      <div class="footer-layout">
+        <div class="footer-legal">
+          <a class="brand footer-brand" href="#top" aria-label="Back to top">
+            <img src="../assets/amadeus-logo.png" alt="Amadeus-L" class="brand-logo-sm" width="132" height="44" loading="lazy" />
+          </a>
+          <p>Открытый исходный код под <a href="https://github.com/cmh95209/Amadeus-L/blob/main/LICENSE" target="_blank" rel="noopener">AGPL-3.0-or-later</a> (<a href="https://github.com/cmh95209/Amadeus-L/blob/main/NOTICE" target="_blank" rel="noopener">NOTICE</a>).</p>
+          <p>Материалы персонажей Амадеус и Макисэ Курису основаны на Steins;Gate (MAGES Inc. и правообладатели) исключительно для личного некоммерческого использования.</p>
+        </div>
+
+        <nav class="footer-nav" aria-label="Footer">
+          <a href="../steins-gate-amadeus/">Steins;Gate 0</a>
+          <a href="../compare/">Сравнение</a>
+          <a href="../memory/">Долговременная память</a>
+          <a href="../guide/">Руководство по установке</a>
+          <a href="https://github.com/cmh95209/Amadeus-L" target="_blank" rel="noopener">GitHub</a>
+          <a href="https://github.com/cmh95209/Amadeus-L/releases" target="_blank" rel="noopener">Релизы</a>
+          <a href="https://github.com/cmh95209/Amadeus-L/blob/main/docs/license.md" target="_blank" rel="noopener">Лицензия</a>
+          <a href="https://discord.gg/qSYmSYkpuA" target="_blank" rel="noopener">Discord</a>
+        </nav>
+      </div>
+
+      <nav class="footer-langs" aria-label="Язык">
+        <a href="../" hreflang="en" data-lang-target="en">English</a>
+        <a href="../ja/" hreflang="ja" data-lang-target="ja">日本語</a>
+        <a href="../zh/" hreflang="zh-Hans" data-lang-target="zh">简体中文</a>
+        <a href="../ko/" hreflang="ko" data-lang-target="ko">한국어</a>
+        <a href="../ms/" hreflang="ms" data-lang-target="ms">Bahasa Melayu</a>
+        <a href="../es/" hreflang="es" data-lang-target="es">Español</a>
+        <a href="../pt/" hreflang="pt-BR" data-lang-target="pt">Português (BR)</a>
+        <a href="./" hreflang="ru" data-lang-target="ru" aria-current="page">Русский</a>
+      </nav>
+    </div>
+  </footer>
+
+  <!-- Full-Screen Capture Dialog -->
+  <dialog class="lightbox" id="lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <div class="lightbox-header">
+      <span id="lightbox-title">Просмотр интерфейса</span>
+      <div class="lightbox-actions">
+        <button type="button" id="lightbox-prev">Назад</button>
+        <button type="button" id="lightbox-next">Далее</button>
+        <button type="button" id="lightbox-close">Закрыть</button>
+      </div>
+    </div>
+    <figure class="lightbox-figure">
+      <img id="lightbox-img" src="../assets/shot-1-chat.png" alt="" fetchpriority="low" />
+      <figcaption id="lightbox-caption"></figcaption>
+    </figure>
+  </dialog>
+
+  <script id="site-i18n-data" type="application/json">{"common": {"prev": "Назад", "next": "Далее", "close": "Закрыть", "copied": "Скопировано", "selectText": "Выделите текст"}, "studio": {"title": "Модульный Live2D-аватар и система образов.", "lead": "Модульная архитектура Live2D-аватаров поддерживает сменные модели и четыре образа: расстёгнутый халат, застёгнутый халат, коричневую куртку и праздничное рождественское пальто Holly in Merlot (можно нажать на помпон!). Переоденьте её, и она заметит смену и естественно отреагирует. Два стиля освещения, настройка румянца, опциональные 8K-текстуры и более 34 анимаций с синхронизацией по голосу.", "modeLabel": "Режим просмотра", "modePortrait": "Образы и эмоции", "modeMotion": "Живая анимация", "outfitLabel": "Модель и образ", "outfitOpen": "Расстёгнутый халат", "outfitButtoned": "Застёгнутый халат", "outfitJacket": "Коричневая куртка", "outfit04": "Другая модель", "outfitHolly": "Holly in Merlot", "exprLabel": "Эмоция", "exprStanding": "Спокойная", "exprHappy": "Радость", "exprWink": "Подмигивание", "exprBlush": "Смущение", "exprSurprised": "Удивление", "pause": "Пауза", "play": "Воспроизвести", "motionCaption": "Предпросмотр движения Live2D (без звука)", "outfitNames": {"open": "Расстёгнутый халат", "buttoned": "Застёгнутый халат", "jacket": "Коричневая куртка", "kurisu04": "Другая модель", "holly": "Holly in Merlot"}, "exprNames": {"standing": "Спокойная", "happy": "Радость", "wink": "Подмигивание", "blush": "Смущение", "surprised": "Удивление"}}, "scenes": [{"title": "Live2D и её мимолётные мысли", "alt": "Интерфейс Amadeus-L v3.7.1 с Live2D-аватаром, группами чатов, двуязычным диалогом, раскрытой панелью её мысли и сводкой рассуждений", "copy": "Аутентичный диалог из Steins;Gate 0 на японском языке плюс 17 языков интерфейса, её Live2D-аватар и раскрытая личная мысль, показывающая, что мелькнуло у неё в голове и почему она позволила её прочесть."}, {"title": "Меню касаний", "alt": "Live2D-аватар в расстёгнутом халате, открытое меню касаний и живая реакция на поглаживание по голове", "copy": "Взаимодействуйте с Live2D-аватаром через меню касаний или напрямую, открывая более тёплые реакции по мере роста близости."}, {"title": "Система образов и настройки Live2D", "alt": "Раздел Настроек с модульным выбором Live2D-аватара, четырёх образов, освещения, румянца и предпросмотром анимаций", "copy": "Переключайтесь между сменными Live2D-моделями и четырьмя образами (расстёгнутый халат, застёгнутый халат, коричневая куртка, Holly in Merlot), настраивайте свет и проверяйте 34+ анимаций."}, {"title": "Система доверия и настроения", "alt": "Настройки Личности и настроения с уровнями близости, знакомства, текущими чувствами и заботами", "copy": "Близость растёт естественно от беседы к беседе, влияя на её тон, настроение, заботу о вас и открываемые взаимодействия."}, {"title": "YouTube и документы", "alt": "Амадеус обсуждает видео с YouTube и PDF-документ с Watch Memory и указанными источниками", "copy": "Делитесь ссылками на YouTube, чтобы она смотрела и запоминала их в Watch Memory, а также разбирала фото, PDF, Word и видео на рабочем столе с источниками."}, {"title": "Галерея", "alt": "Галерея с вкладками Все, Фото, Видео, Документы и GIF/Стикеры, сгруппированными по месяцам", "copy": "Просматривайте все общие фото, видео, PDF и стикеры по месяцам с пометками стола и переходом прямо к сообщению."}, {"title": "Поиск по чатам", "alt": "Строка поиска по всем чатам с переключением по точному совпадению и по смыслу", "copy": "Находите любой прошлый момент во всех чатах по точным словам или по смыслу на любом языке благодаря собственному локальному конвейеру эмбеддингов."}, {"title": "Локальный и облачный ИИ", "alt": "Настройки подключения со встроенной Gemma 4, файлом зрения и размером контекста, пользовательским сервером и входом через ChatGPT", "copy": "Запускайте встроенную Gemma 4 офлайн в один клик с настройкой размера контекста, подключайте Ollama, LM Studio, Basalt, Strata, vLLM или Gemini, Vertex AI, OpenRouter и ChatGPT Plus/Pro."}, {"title": "Система и обновления", "alt": "Вкладка Система с версией v3.7.1, статусом служб, выгрузкой моделей на сессию и встроенным обновлением", "copy": "Следите за всеми службами, выгружайте и загружайте голос, память, встроенную или решающую модель на текущую сессию и обновляйтесь в один клик."}], "modes": {"builtin": {"desc": "Выберите встроенную модель Gemma 4 при установке, и Amadeus-L автоматически подберёт версию под ваше железо через llama.cpp. Доступен автоматический или ручной размер контекста в Настройках, без аккаунтов и API-ключей.", "bullets": ["Windows и Linux: видеокарта от 6 ГБ (NVIDIA, AMD или Intel)", "macOS: Apple Silicon (M1 или новее, от 16 ГБ ОЗУ)", "Выгружайте и загружайте модель в Настройках на время, когда нужна видеопамять"]}, "custom": {"desc": "Уже используете Ollama, LM Studio, vLLM, Basalt, Strata или llama.cpp? Укажите адрес сервера и выберите модель прямо из списка.", "bullets": ["Автоопределение популярных локальных портов (8888 и 8000) и размера контекста", "Для каждого подключения отдельно сохраняются основная модель, помощник и лимит контекста", "Кнопка проверки в один клик тестирует реальный ответ перед сохранением"]}, "cloud": {"desc": "Используйте передовые облачные модели для скорости и рассуждений, оставляя Live2D-аватар, голос и память полностью локально на ПК.", "bullets": ["Google Gemini и Vertex AI (нативный API), OpenRouter, OpenAI, DeepSeek и Groq", "Встроенный вход в ChatGPT Plus и Pro с поддержкой уровней рассуждения", "Отлично работает даже на лёгких ноутбуках и Intel Mac"]}}, "install": {"title": "Установка в один шаг.", "sub": "Единый установщик автоматически настроит Live2D, голос, движок памяти, yt-dlp для YouTube и опциональный локальный ИИ.", "copy": "Копировать", "allReleases": "Все релизы", "manual": "Ручная установка", "discord": "Поддержка в Discord", "windows": {"note": "Дважды кликните <code>Install Amadeus.bat<\/code> или вставьте эту строку в PowerShell:", "directLabel": "Скачать Install Amadeus.bat"}, "macos": {"note": "Откройте Терминал и вставьте эту строку (пароль sudo не требуется):", "directLabel": "Скачать из Releases"}, "linux": {"note": "Для Ubuntu 22.04 / 24.04 и Debian 12 (устанавливается в домашнюю папку без sudo):", "directLabel": "Скачать из Releases"}}}</script>
+  <script src="../script.js"></script>
+  <script data-goatcounter="https://cmh95209.goatcounter.com/count"
+          async src="https://gc.zgo.at/count.js"></script>
+</body>
+</html>

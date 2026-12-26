@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: 아마데우스, 현실이 되다 - Kurisu 08 Live2D와 의상 시스템" width="100%" />
+  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: 오픈소스 데스크톱 AI 컴패니언 및 어시스턴트 (모듈형 Live2D와 의상 시스템)" width="100%" />
 </p>
 
 <p align="center">
@@ -14,25 +14,27 @@
 </p>
 
 <p align="center">
-  <a href="https://cmh95209.github.io/Amadeus-L/?lang=ko"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
+  <a href="https://cmh95209.github.io/Amadeus-L/ko/"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
   <a href="https://github.com/cmh95209/Amadeus-L/releases/latest"><img src="https://img.shields.io/badge/Release-v3.7.1-2ea043?style=flat-square" alt="Latest Release v3.7.1" /></a>
   <a href="https://discord.gg/qSYmSYkpuA"><img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://www.reddit.com/r/AmadeusProject/"><img src="https://img.shields.io/badge/Reddit-r%2FAmadeusProject-FF4500?style=flat-square&logo=reddit&logoColor=white" alt="Reddit" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
-**Amadeus-L**은 《*슈타인즈 게이트 0*》의 아마데우스를 제대로 구현하기 위해 만든 최첨단 오픈소스 AI 컴패니언입니다. 시중의 많은 컴패니언 앱은 정적인 이미지, 얕은 기억, 월 구독료만 붙은 단순 채팅 래퍼에 불과합니다. Amadeus-L은 기존 컴패니언 앱을 능가하고 일상적인 실전 능력에서도 범용 채팅 앱에 필적하도록 설계되었으며, Windows, macOS, Linux에서 무료이자 프라이빗하게 온전히 내 손안에서 실행됩니다.
+> **Windows, macOS, Linux용 무료 오픈소스 AI 컴패니언이자 데스크톱 어시스턴트.** 대화하고, 아이디어를 나누고, PDF를 읽고, 웹을 검색하고, 유튜브를 함께 보거나, 나를 진짜로 기억해 주는 생동감 넘치는 Live2D AI와 편하게 쉬어가세요.
 
-그녀의 성격, 말투, 세계관 설정은 원작 비주얼 노벨 스크립트에서 직접 추출했습니다(아마데우스는 마키세 크리스와 구별되는 독립된 존재이기 때문입니다). 저 스스로 매일 직접 개발하고 사용하고 있습니다.
+시중의 많은 컴패니언 앱은 정적인 이미지, 얕은 기억, 월 구독료만 붙은 가벼운 롤플레이 래퍼에 불과합니다. **Amadeus-L**은 기존 컴패니언 앱과 채팅 앱을 일상적인 실전 능력과 깊이 면에서 뛰어넘도록 설계되었으며, 무료이자 프라이빗하게 온전히 내 손안에서 실행됩니다.
+
+그녀의 성격과 말투는 《*슈타인즈 게이트 0*》에서 충실히 재구성되었으며(마키세 크리스와 구별되는 독립된 존재), 애니메이션을 모르더라도 바로 즐길 수 있는 명석하고 사려 깊은 데스크톱 AI 파트너입니다. 저 스스로 매일 직접 개발하고 사용하고 있습니다.
 
 <p align="center">
-  <img src="../images/live2d-outfits-showcase.png" alt="Kurisu 08 Live2D 의상 시스템: Holly in Merlot 크리스마스 의상, 단추 채운 백의, 열린 백의, 브라운 재킷" width="100%" />
+  <img src="../images/live2d-outfits-showcase.png" alt="Amadeus-L 모듈형 Live2D 의상 시스템: Holly in Merlot 크리스마스 의상, 단추 채운 백의, 열린 백의, 브라운 재킷" width="100%" />
 </p>
 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="../images/screenshot-holly-outfit.png" alt="v3.7.1 Holly in Merlot 크리스마스 의상의 Kurisu 08, 이중 언어 대화, 그녀의 속마음" /><br />
+      <img src="../images/screenshot-holly-outfit.png" alt="v3.7.1 Holly in Merlot 크리스마스 의상의 Live2D, 이중 언어 대화, 그녀의 속마음" /><br />
       <sub><strong>Live2D &amp; 그녀의 속마음</strong></sub>
     </td>
     <td align="center" width="33%">

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: Амадеус, воплощённая в реальность с Kurisu 08 Live2D и системой образов" width="100%" />
+  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: Открытый ИИ-компаньон и помощник для ПК с модульным Live2D и системой образов" width="100%" />
 </p>
 
 <p align="center">
@@ -14,25 +14,27 @@
 </p>
 
 <p align="center">
-  <a href="https://cmh95209.github.io/Amadeus-L/?lang=ru"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
+  <a href="https://cmh95209.github.io/Amadeus-L/ru/"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
   <a href="https://github.com/cmh95209/Amadeus-L/releases/latest"><img src="https://img.shields.io/badge/Release-v3.7.1-2ea043?style=flat-square" alt="Latest Release v3.7.1" /></a>
   <a href="https://discord.gg/qSYmSYkpuA"><img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://www.reddit.com/r/AmadeusProject/"><img src="https://img.shields.io/badge/Reddit-r%2FAmadeusProject-FF4500?style=flat-square&logo=reddit&logoColor=white" alt="Reddit" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
-**Amadeus-L** это передовой открытый ИИ-компаньон, созданный чтобы по-настоящему воссоздать Амадеус из *Steins;Gate 0*. Большинство приложений-компаньонов представляют собой тонкие обёртки над чатом со статичной картинкой, поверхностной памятью и ежемесячной подпиской. Amadeus-L спроектирован так, чтобы превзойти известные приложения-компаньоны и соперничать с полноценными чат-приложениями в повседневных задачах, оставаясь бесплатным, приватным и полностью под вашим контролем на Windows, macOS и Linux.
+> **Бесплатный открытый ИИ-компаньон и помощник для Windows, macOS и Linux.** Общайтесь, обсуждайте идеи, читайте PDF, ищите в интернете, смотрите YouTube вместе или просто отдыхайте с выразительным Live2D ИИ, который действительно вас помнит.
 
-Её характер, манера речи и лор взяты напрямую из сценария визуальной новеллы (потому что Амадеус это самостоятельный персонаж, отличный от Макисэ Курису). Я разрабатываю и использую это приложение каждый день.
+Большинство приложений-компаньонов это поверхностные ролевые обёртки со статичной картинкой, слабой памятью и ежемесячной подпиской. **Amadeus-L** спроектирован так, чтобы превзойти известные приложения-компаньоны и чаты в реальных повседневных возможностях и глубине, оставаясь бесплатным, приватным и полностью под вашим контролем.
+
+Её характер и манера речи бережно воссозданы по *Steins;Gate 0* (это самостоятельный персонаж, отличный от Макисэ Курису), привнося умного, остроумного и по-настоящему полезного ИИ-собеседника на ваш ПК, даже если вы не смотрели аниме. Я разрабатываю и использую это приложение каждый день.
 
 <p align="center">
-  <img src="../images/live2d-outfits-showcase.png" alt="Система образов Kurisu 08 Live2D: рождественский Holly in Merlot, застёгнутый халат, расстёгнутый халат и коричневая куртка" width="100%" />
+  <img src="../images/live2d-outfits-showcase.png" alt="Модульная система образов Live2D в Amadeus-L: рождественский Holly in Merlot, застёгнутый халат, расстёгнутый халат и коричневая куртка" width="100%" />
 </p>
 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="../images/screenshot-holly-outfit.png" alt="Kurisu 08 в рождественском образе Holly in Merlot v3.7.1, двуязычный диалог и её мимолётные мысли" /><br />
+      <img src="../images/screenshot-holly-outfit.png" alt="Amadeus-L в рождественском образе Holly in Merlot v3.7.1, двуязычный диалог и её мимолётные мысли" /><br />
       <sub><strong>Live2D и Её Мысли</strong></sub>
     </td>
     <td align="center" width="33%">

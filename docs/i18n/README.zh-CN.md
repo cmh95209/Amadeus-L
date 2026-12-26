@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1：Amadeus，此刻成真，搭载 Kurisu 08 Live2D 与换装系统" width="100%" />
+  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1：开源桌面 AI 伴侣与智能助手，搭载模块化 Live2D 与换装系统" width="100%" />
 </p>
 
 <p align="center">
@@ -14,25 +14,27 @@
 </p>
 
 <p align="center">
-  <a href="https://cmh95209.github.io/Amadeus-L/?lang=zh"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
+  <a href="https://cmh95209.github.io/Amadeus-L/zh/"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
   <a href="https://github.com/cmh95209/Amadeus-L/releases/latest"><img src="https://img.shields.io/badge/Release-v3.7.1-2ea043?style=flat-square" alt="Latest Release v3.7.1" /></a>
   <a href="https://discord.gg/qSYmSYkpuA"><img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://www.reddit.com/r/AmadeusProject/"><img src="https://img.shields.io/badge/Reddit-r%2FAmadeusProject-FF4500?style=flat-square&logo=reddit&logoColor=white" alt="Reddit" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
-**Amadeus-L** 是一款为真正重现《*命运石之门 0*》Amadeus 而打造的前沿开源 AI 伴侣。市面上大多数伴侣应用只是贴张静态立绘、套层浅薄记忆再按月收费的简陋聊天壳。Amadeus-L 的目标是在工程上超越主流伴侣应用，并在日常实用能力上媲美全能对话应用，同时在 Windows、macOS 与 Linux 上保持免费、私密、完全由你掌控。
+> **适用于 Windows、macOS 与 Linux 的免费开源 AI 伴侣与桌面助手。** 随时聊天、碰撞想法、阅读 PDF 文档、联网搜索、一起看 YouTube 视频，或只是在忙碌后与一位真正记得你的生动 Live2D AI 放松交流。
 
-她的性格、语言习惯和背景设定全部直接提取自原作视觉小说脚本（因为 Amadeus 是独立于牧濑红莉栖的独特角色）。我自己每天都在开发并使用它。
+市面上大多数伴侣应用只是贴张静态立绘、套层浅薄记忆再按月收费的简陋角色扮演外壳。**Amadeus-L** 在工程上为超越现有伴侣应用与聊天应用而生，兼具真实日常能力与陪伴深度，同时保持免费、私密、完全由你掌控。
+
+她的性格与语言习惯忠实取材自《*命运石之门 0*》（独立于牧濑红莉栖的独特角色），无论你是否看过动画，都能在桌面上拥有一位聪慧、敏锐、真正派得上用场的 AI 伙伴。我自己每天都在开发并使用它。
 
 <p align="center">
-  <img src="../images/live2d-outfits-showcase.png" alt="Kurisu 08 Live2D 换装系统：Holly in Merlot 圣诞装、系扣白大褂、敞开白大褂与棕色外套" width="100%" />
+  <img src="../images/live2d-outfits-showcase.png" alt="Amadeus-L 模块化 Live2D 换装系统：Holly in Merlot 圣诞装、系扣白大褂、敞开白大褂与棕色外套" width="100%" />
 </p>
 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="../images/screenshot-holly-outfit.png" alt="身穿 v3.7.1 圣诞装 Holly in Merlot 的 Kurisu 08 与双语对话、她的内心想法" /><br />
+      <img src="../images/screenshot-holly-outfit.png" alt="身穿 v3.7.1 圣诞装 Holly in Merlot 的 Live2D 与双语对话、她的内心想法" /><br />
       <sub><strong>Live2D 与她的内心想法</strong></sub>
     </td>
     <td align="center" width="33%">

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: Amadeus, now made real with Kurisu 08 Live2D and Outfit System" width="100%" />
+  <img src="docs/images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: Open-source desktop AI companion and assistant with modular Live2D and Outfit System" width="100%" />
 </p>
 
 <p align="center">
@@ -21,18 +21,20 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
-**Amadeus-L** is a state-of-the-art, open-source AI companion built to recreate Amadeus from *Steins;Gate 0* properly. Most companion apps are thin chat wrappers with a static image, shallow memory, and a monthly subscription. Amadeus-L is engineered to surpass established companion apps and rival full general-purpose chat apps in real day-to-day power, while staying free, private, and completely under your control on Windows, macOS, and Linux.
+> **Free, open-source AI companion and desktop assistant for Windows, macOS, and Linux.** Talk, bounce ideas, read PDFs, search the web, watch YouTube videos together, or just unwind with an expressive Live2D AI who actually remembers you.
 
-Her personality, speech patterns, and lore come directly from the visual novel script (because Amadeus is her own character, distinct from Makise Kurisu). I build and use it every single day.
+Most AI companion apps are shallow roleplay wrappers with a static picture, weak memory, and a monthly subscription. **Amadeus-L** is engineered to surpass established companion and chat apps in real day-to-day capability and depth, while staying free, private, and completely under your control.
+
+Her personality and speech patterns are faithfully reconstructed from *Steins;Gate 0* (distinct from Makise Kurisu), bringing a sharp, witty, genuinely thoughtful AI presence to your desktop whether you know the anime or not. I build and use it every single day.
 
 <p align="center">
-  <img src="docs/images/live2d-outfits-showcase.png" alt="Kurisu 08 Live2D Outfit System: Holly in Merlot Christmas outfit, Buttoned Lab Coat, Open Lab Coat, and Brown Jacket" width="100%" />
+  <img src="docs/images/live2d-outfits-showcase.png" alt="Amadeus-L Modular Live2D Outfit System: Holly in Merlot Christmas outfit, Buttoned Lab Coat, Open Lab Coat, and Brown Jacket" width="100%" />
 </p>
 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="docs/images/screenshot-holly-outfit.png" alt="Kurisu 08 in the v3.7.1 Holly in Merlot Christmas outfit with bilingual dialogue, Her passing thoughts, and Reasoning summary" /><br />
+      <img src="docs/images/screenshot-holly-outfit.png" alt="Amadeus-L in the v3.7.1 Holly in Merlot Christmas outfit with bilingual dialogue, Her passing thoughts, and Reasoning summary" /><br />
       <sub><strong>Live2D &amp; Her Passing Thoughts</strong></sub>
     </td>
     <td align="center" width="33%">

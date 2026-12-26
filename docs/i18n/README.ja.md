@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1：アマデウス、現実へ。Kurisu 08 Live2D と衣装システム" width="100%" />
+  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1：オープンソース AI コンパニオン＆デスクトップアシスタント（モジュラー式 Live2D・衣装システム）" width="100%" />
 </p>
 
 <p align="center">
@@ -14,25 +14,27 @@
 </p>
 
 <p align="center">
-  <a href="https://cmh95209.github.io/Amadeus-L/?lang=ja"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
+  <a href="https://cmh95209.github.io/Amadeus-L/ja/"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
   <a href="https://github.com/cmh95209/Amadeus-L/releases/latest"><img src="https://img.shields.io/badge/Release-v3.7.1-2ea043?style=flat-square" alt="Latest Release v3.7.1" /></a>
   <a href="https://discord.gg/qSYmSYkpuA"><img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://www.reddit.com/r/AmadeusProject/"><img src="https://img.shields.io/badge/Reddit-r%2FAmadeusProject-FF4500?style=flat-square&logo=reddit&logoColor=white" alt="Reddit" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
-**Amadeus-L** は、『*Steins;Gate 0*』のアマデウスを本格的に再現するために作られた最先端のオープンソース AI コンパニオンです。世の中のコンパニオンアプリの多くは、静止画に浅い記憶と月額課金を付けただけの簡易チャットラッパーにすぎません。Amadeus-L は既存のコンパニオンアプリを大きく超え、日常的な実用性でも汎用チャットアプリに匹敵する水準を目指して設計されており、Windows・macOS・Linux で無料かつ完全にあなたの手元で動きます。
+> **Windows・macOS・Linux 対応の無料オープンソース AI コンパニオン＆デスクトップアシスタント。** 会話や相談、PDF 読解、Web 検索、YouTube の同時視聴から日々の息抜きまで、あなたを本当に覚えている表現豊かな Live2D AI と過ごせます。
 
-性格・口調・背景設定は原作ビジュアルノベルのスクリプトから直接抽出しています（アマデウスは牧瀬紅莉栖とは異なる独立した存在だからです）。開発者自身が毎日使い込みながら改良を続けています。
+世の中のコンパニオンアプリの多くは、静止画に浅い記憶と月額課金を付けただけの簡易ロールプレイラッパーにすぎません。**Amadeus-L** は既存のコンパニオンアプリやチャットアプリを日々の実用性と深みで超えるべく設計されており、無料かつプライベートにあなたの手元で動きます。
+
+性格と口調は『*Steins;Gate 0*』の原作ビジュアルノベルから忠実に再構築（牧瀬紅莉栖とは異なる独立した存在）。アニメを知らなくてもそのまま楽しめる、知的で機転の利くデスクトップ AI です。開発者自身が毎日使い込みながら改良しています。
 
 <p align="center">
-  <img src="../images/live2d-outfits-showcase.png" alt="Kurisu 08 Live2D 衣装システム：Holly in Merlot、前閉じ白衣、前開き白衣、茶色ジャケット" width="100%" />
+  <img src="../images/live2d-outfits-showcase.png" alt="Amadeus-L モジュラー式 Live2D 衣装システム：Holly in Merlot、前閉じ白衣、前開き白衣、茶色ジャケット" width="100%" />
 </p>
 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="../images/screenshot-holly-outfit.png" alt="v3.7.1 クリスマス衣装 Holly in Merlot の Kurisu 08 と日英バイリンガル会話、彼女の本音" /><br />
+      <img src="../images/screenshot-holly-outfit.png" alt="v3.7.1 クリスマス衣装 Holly in Merlot の Live2D と日英バイリンガル会話、彼女の本音" /><br />
       <sub><strong>Live2D と彼女の本音</strong></sub>
     </td>
     <td align="center" width="33%">

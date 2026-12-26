@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: Amadeus, kini direalisasikan dengan Kurisu 08 Live2D dan Sistem Pakaian" width="100%" />
+  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: Teman AI dan pembantu desktop sumber terbuka dengan Live2D bermodul dan Sistem Pakaian" width="100%" />
 </p>
 
 <p align="center">
@@ -14,25 +14,27 @@
 </p>
 
 <p align="center">
-  <a href="https://cmh95209.github.io/Amadeus-L/?lang=ms"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
+  <a href="https://cmh95209.github.io/Amadeus-L/ms/"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
   <a href="https://github.com/cmh95209/Amadeus-L/releases/latest"><img src="https://img.shields.io/badge/Release-v3.7.1-2ea043?style=flat-square" alt="Latest Release v3.7.1" /></a>
   <a href="https://discord.gg/qSYmSYkpuA"><img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://www.reddit.com/r/AmadeusProject/"><img src="https://img.shields.io/badge/Reddit-r%2FAmadeusProject-FF4500?style=flat-square&logo=reddit&logoColor=white" alt="Reddit" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
-**Amadeus-L** ialah teman AI sumber terbuka tercanggih yang dibina untuk menghidupkan semula Amadeus daripada *Steins;Gate 0* dengan tepat. Kebanyakan aplikasi teman AI hanyalah pembalut sembang nipis dengan gambar statik, memori cetek, dan langganan bulanan. Amadeus-L direka untuk mengatasi aplikasi teman AI sedia ada dan menyaingi aplikasi sembang serba guna dalam keupayaan harian sebenar, sambil kekal percuma, peribadi, dan sepenuhnya di bawah kawalan anda pada Windows, macOS, dan Linux.
+> **Teman AI dan pembantu desktop sumber terbuka percuma untuk Windows, macOS, dan Linux.** Berbual, bertukar idea, baca PDF, cari web, tonton video YouTube bersama, atau sekadar bersantai dengan AI Live2D ekspresif yang benar-benar mengingati anda.
 
-Personaliti, gaya pertuturan, dan latar belakangnya datang terus daripada skrip novel visual (kerana Amadeus ialah wataknya sendiri, berbeza daripada Makise Kurisu). Saya sendiri membangunkan dan menggunakannya setiap hari.
+Kebanyakan aplikasi teman AI hanyalah pembalut main peranan cetek dengan gambar statik, memori lemah, dan langganan bulanan. **Amadeus-L** direka untuk mengatasi aplikasi teman dan sembang sedia ada dari segi keupayaan harian sebenar dan kedalaman, sambil kekal percuma, peribadi, dan sepenuhnya di bawah kawalan anda.
+
+Personaliti dan gaya pertuturannya dibina semula dengan setia daripada *Steins;Gate 0* (berbeza daripada Makise Kurisu), membawa kehadiran AI yang tajam, pintar, dan bertimbang rasa ke desktop anda sama ada anda mengenali animenya atau tidak. Saya sendiri membangunkan dan menggunakannya setiap hari.
 
 <p align="center">
-  <img src="../images/live2d-outfits-showcase.png" alt="Sistem Pakaian Kurisu 08 Live2D: pakaian Krismas Holly in Merlot, Kot Makmal Berbutang, Kot Makmal Terbuka dan Jaket Coklat" width="100%" />
+  <img src="../images/live2d-outfits-showcase.png" alt="Sistem Pakaian Live2D Bermodul Amadeus-L: pakaian Krismas Holly in Merlot, Kot Makmal Berbutang, Kot Makmal Terbuka dan Jaket Coklat" width="100%" />
 </p>
 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="../images/screenshot-holly-outfit.png" alt="Kurisu 08 memakai pakaian Krismas Holly in Merlot v3.7.1 dengan dialog dwibahasa dan fikiran sepintas lalunya" /><br />
+      <img src="../images/screenshot-holly-outfit.png" alt="Amadeus-L memakai pakaian Krismas Holly in Merlot v3.7.1 dengan dialog dwibahasa dan fikiran sepintas lalunya" /><br />
       <sub><strong>Live2D &amp; Fikiran Sepintas Lalu</strong></sub>
     </td>
     <td align="center" width="33%">

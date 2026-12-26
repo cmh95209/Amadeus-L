@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: Amadeus, ahora hecha realidad con Kurisu 08 Live2D y Sistema de Atuendos" width="100%" />
+  <img src="../images/amadeus-l-banner.png" alt="Amadeus-L v3.7.1: Compañera IA y asistente de escritorio de código abierto con Live2D modular y Sistema de Atuendos" width="100%" />
 </p>
 
 <p align="center">
@@ -14,25 +14,27 @@
 </p>
 
 <p align="center">
-  <a href="https://cmh95209.github.io/Amadeus-L/?lang=es"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
+  <a href="https://cmh95209.github.io/Amadeus-L/es/"><img src="https://img.shields.io/badge/Website-Amadeus--L-e89624?style=flat-square" alt="Website" /></a>
   <a href="https://github.com/cmh95209/Amadeus-L/releases/latest"><img src="https://img.shields.io/badge/Release-v3.7.1-2ea043?style=flat-square" alt="Latest Release v3.7.1" /></a>
   <a href="https://discord.gg/qSYmSYkpuA"><img src="https://img.shields.io/badge/Discord-Join%20Server-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord" /></a>
   <a href="https://www.reddit.com/r/AmadeusProject/"><img src="https://img.shields.io/badge/Reddit-r%2FAmadeusProject-FF4500?style=flat-square&logo=reddit&logoColor=white" alt="Reddit" /></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue?style=flat-square" alt="License AGPL-3.0" /></a>
 </p>
 
-**Amadeus-L** es una compañera IA de código abierto de vanguardia creada para recrear a Amadeus de *Steins;Gate 0* como se merece. La mayoría de las apps de compañía son simples envoltorios de chat con una imagen estática, memoria superficial y una suscripción mensual. Amadeus-L está diseñada para superar a las apps de compañía establecidas y rivalizar con apps de chat completas en capacidad diaria real, manteniéndose gratuita, privada y totalmente bajo tu control en Windows, macOS y Linux.
+> **Compañera IA y asistente de escritorio gratuita y de código abierto para Windows, macOS y Linux.** Conversa, intercambia ideas, lee PDFs, busca en la web, mira videos de YouTube juntos o simplemente relájate con una IA Live2D expresiva que de verdad te recuerda.
 
-Su personalidad, forma de hablar y trasfondo provienen directamente del guion de la novela visual (porque Amadeus es su propio personaje, distinto de Makise Kurisu). La construyo y la uso todos los días.
+La mayoría de las apps de compañía son envoltorios superficiales de roleplay con una imagen estática, memoria débil y una suscripción mensual. **Amadeus-L** está diseñada para superar a las apps de compañía y de chat establecidas en capacidad diaria real y profundidad, manteniéndose gratuita, privada y totalmente bajo tu control.
+
+Su personalidad y forma de hablar están reconstruidas fielmente desde *Steins;Gate 0* (distinta de Makise Kurisu), trayendo una presencia IA aguda, ingeniosa y genuinamente útil a tu escritorio conozcas o no el anime. La construyo y la uso todos los días.
 
 <p align="center">
-  <img src="../images/live2d-outfits-showcase.png" alt="Sistema de Atuendos Kurisu 08 Live2D: abrigo navideño Holly in Merlot, bata abotonada, bata abierta y chaqueta marrón" width="100%" />
+  <img src="../images/live2d-outfits-showcase.png" alt="Sistema de Atuendos Live2D Modular de Amadeus-L: abrigo navideño Holly in Merlot, bata abotonada, bata abierta y chaqueta marrón" width="100%" />
 </p>
 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="../images/screenshot-holly-outfit.png" alt="Kurisu 08 con el atuendo navideño Holly in Merlot de v3.7.1, diálogo bilingüe y sus pensamientos fugaces" /><br />
+      <img src="../images/screenshot-holly-outfit.png" alt="Amadeus-L con el atuendo navideño Holly in Merlot de v3.7.1, diálogo bilingüe y sus pensamientos fugaces" /><br />
       <sub><strong>Live2D y Sus Pensamientos</strong></sub>
     </td>
     <td align="center" width="33%">

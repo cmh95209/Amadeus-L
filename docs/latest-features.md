@@ -1,103 +1,39 @@
-# Latest features (v3.4)
+# Latest features (v3.7.1)
 
-Everything Amadeus can do today.
+Everything Amadeus-L can do today. Full version history is in [changelog.md](changelog.md).
 
+## v3.7.1 (Merry Kurisu-masu Update)
 
-The current version (v3.4) includes:
+- **Outfit System & Holly in Merlot (Christmas outfit):** Four switchable Kurisu 08 outfits: Holly in Merlot (default for the holidays, with an interactive pom-pom tap on her hat), buttoned lab coat, open lab coat, and brown jacket. Change her outfit in **Settings > Preferences > Outfit** and click Save/Close/X, and she notices and reacts naturally to what she is wearing.
+- **Voice-synced reactions & livelier gestures:** Kurisu 08 and Kurisu 04 keep gesturing while speaking and react again during longer replies.
+- **Built-in model Context size setting:** Choose Automatic or a custom context size from 16,384 tokens up to the model's maximum in **Settings > Connection > Built-in** (automatically falls back to Automatic if your PC cannot fit it).
+- **Hidden-context local server support:** Local servers that hide their model context size (including multi-model `llama.cpp` routers) now work cleanly.
+- **Resilient in-app updates:** Updates continue smoothly even if you edited or deleted files locally; your edited files are safely backed up into `my-edits/` inside the Amadeus folder.
 
-- **App auto updater** (v3.4): the launcher window and Settings > System tell you when a
-  new version is out and update her with one key or one click
-- **Touch interactions** (v3.4): tap or hold her head, cheeks, shoulders, arms, hands, waist
-  and more; she reacts by trust tier and chat history, with voice lines in each voice language
-- **Action tags** (v3.4): send a roleplaying action on its own line as `*your action*`
-- **Reply status, cancel and retry** (v3.4), and device tags on each message
-- **Everything in one folder** (v3.4): all her tools live inside the Amadeus folder; updates
-  clear old caches and junk
+## v3.7.0
 
-- **Sign in with ChatGPT** (v3.3): use your ChatGPT Plus or Pro plan for her replies,
-  from Settings or the installer (option C)
-- **Emoji, GIF and sticker picker** (v3.3): next to Send; she sees what you send
-- **Better recall in long chats** (v3.3): her history is sized to the model's real
-  context, and she can look back at earlier messages of the current chat
+- **Redrawn Kurisu 08 Live2D:** New default Live2D avatar with two lighting styles (`Reserved` and `Original`), blush tuning (`Auto`, `Clear`, `Soft`, `Warm`), optional 8K textures, and over 34 animations. Kurisu 04 and Classic Live2D stay selectable anytime in **Settings > Preferences > Character view**.
+- **Livelier reactions:** Her face reacts to the feeling of her own replies, she listens while you type, looks at your pictures, and notices when you interrupt her or come back.
+- **Her passing thoughts:** After each reply, a short private thought crosses her mind. She chooses whether you can read it or whether she keeps it locked (you can ask to see a locked thought, and she may still say no). Toggle in **Settings > Connection**.
+- **Visible model reasoning:** Optional expandable summary of the AI model's technical reasoning (off by default), plus Reasoning levels on ChatGPT Plus/Pro sign-in.
+- **Optional local File recall check (`d1-2B`):** A small optional local decision model (1.9 GB download, LiquidAI `d1-2B`) verifies which past photo, PDF, or file you meant before it enters her prompt. Configure in **Settings > Preferences > File recall check**.
+- **Per-connection model settings & session service controls:** Each provider/server keeps its own main model, helper model, and prompt cap. **Settings > System** lets you load/unload her voice, memory, built-in model, and decision model per session to free RAM/VRAM.
+- **Basalt & Strata local server support** plus sources panel showing why she searched the web.
 
-- **Your language** (v3.2): the page, Settings and her translation line in one of 17
-  languages (English, Chinese, Japanese, Korean, Spanish, French, German, Brazilian
-  Portuguese, European Portuguese, Russian, Arabic, Hindi, Tamil, Malay, Indonesian, Thai,
-  Vietnamese; both Portuguese since v3.2.1)
-- **Voice language** (v3.2): her voice in Japanese, English, Mandarin, Cantonese or Korean
-- **Live weather lookups and honest sources** (v3.2): she checks the weather herself
-  when it fits, and the sources chip only shows what she really looked up
-- **Smarter recall** (v3.2): memories and files from other chats are matched by meaning,
-  in any language
-- **Greeting cooldown** (v3.2): reopening or refreshing the app right after her greeting
-  keeps that greeting instead of a new one (Settings -> Preferences)
-- **Rides out busy cloud services** (v3.2): on a "busy" (429) answer she waits and tries
-  again; Google Vertex AI users can also turn on the paid "Priority" switch
-  (Settings -> Custom Model)
+## v3.6.0 & v3.5.0
 
-- **Provider list + Test button** (v3.1): OpenRouter, Google Gemini, Google Vertex AI,
-  OpenAI, DeepSeek, Groq and more, or a local server - each with its own key; Test sends
-  one real message and says plainly whether it works
-- **Memory across chat tabs** (v3.1): she keeps up with your other tabs and searches your
-  old chats for what you just said, in any language (Settings -> Preferences)
-- **Cheaper cloud replies** (v3.1): her fixed instructions are reused between replies
+- **YouTube watching with Watch Memory:** Paste a YouTube link and she watches it (using bundled `yt-dlp`) and keeps Watch Memory notes for the rest of the chat without re-watching.
+- **Self-awareness layer:** Tracks her version, service changes, and shared milestones with you.
+- **Monthly Gallery:** Browse all shared photos, videos, PDFs, Word docs, and stickers grouped by month with Desk indicators and jump-to-chat links.
+- **Cross-chat search & Chat Groups:** Organize chats into groups and archives, and search across all conversations by exact keyword or by meaning in any language.
+- **Quick/Hold Touch Menu:** Touch her avatar directly or open the Quick/Hold Touch Menu beside her avatar to interact across trust tiers.
 
-- **Her own built-in local model** (v3.0): Gemma 4 through llama.cpp, set up by
-  the installer to fit your graphics card (Windows) or your Mac's memory (Apple
-  chip, 16 GB or more) - no account or API key needed
-- **Pictures, documents and videos** (v3.0): she looks at pictures, reads PDF /
-  Word / text documents (long ones with reading notes) and watches videos
-  (still frames + what is said)
-- **Closeness levels and feelings** (v3.0): finer levels, short-term feelings
-  that fade, things on her mind about you; Settings -> Personality & mood
-- **Poke, Restart and Quit** from the app (v3.0)
-- **Phone layouts and remote access** (v3.0): open her on your own phone through
-  Tailscale - see [Remote access](remote-access.md)
-- **Reasoning levels** in Settings (v3.0), replacing the Deep thinking switch
+## Core capabilities (v3.4 and earlier)
 
-- React + TypeScript browser interface
-- Python / Flask backend
-- Configurable LLM access: her built-in model, any local OpenAI-compatible server,
-  **or** OpenRouter
-- **Long-term memory** (CharacterMemory sidecar: facts, episodes, summaries)
-- **Voice-first dialogue**: she writes natural spoken Japanese natively; the
-  on-screen text is its translation
-- **A Japanese voice for everything** (v2.1): numbers, your name and English
-  words are read the Japanese way; a personal pronunciation list for fixes
-- **About you** (v2.1): optional pronouns and "What she calls you" (fixed, or
-  "Let her decide" by trust)
-- **First-meeting ceremony**: she wakes up on her own line and is honest
-  about what she can't do yet; the model is configured in Settings
-- **One-shot installers**: Windows (v4.13) and macOS (v1.6) — both
-  cross-platform launcher support included
-- Persistent SQLite conversation history
-- Runtime LLM model switching
-- GPT-SoVITS character voice synthesis (Japanese by default, streamed, lip-synced)
-- Live2D Cubism rendering directly in the WebUI
-- Natural looping idle and talking-body motions
-- Touch interactions with one-shot character reactions
-- Browser-side streamed speech playback
-- Audio-amplitude-driven Live2D lip synchronization
-- Paired text + prerecorded audio variants for special interactions
-- Optional web search (Firecrawl keyless search with a DuckDuckGo-style
-  backup, no API key; dated results; also reads the top result's page for
-  real content), reads the links you send, plus
-  live weather and air quality; the pages she used are listed under her reply
-- Live connection status with the server's model list and a "Test
-  connection" button
-- Trust-based relationship stats and trust-aware voice lines
-- Multiple named chat sessions (create, rename, delete, switch)
-- Reply regeneration with saved versions, plus edit / delete / undo
-- Per-message voice replay and on-demand re-voice
-- Voice retention cap (keep the last N recordings)
-- Backend connection/status display
-- Conversation memory reset controls
-
-The Live2D character system handles idle, talking, touch reactions, motion
-priority, and audio-driven mouth movement in the browser. Generated
-GPT-SoVITS speech is streamed through Flask to the WebUI, where the same
-audio signal sent to the speakers is analyzed to drive `ParamMouthOpenY`.
-
-Next major work includes:
-
-- More expression and motion control from model responses
+- **Custom 12-layer local memory & embedder engine:** Local SQLite conversation storage plus our custom local embedding pipeline (Qwen3-Embedding-0.6B sidecar) powering cross-tab hybrid recall, cross-language search, file lookup, reply-feeling cues, rolling summaries, decaying mood/feelings, and open concerns.
+- **Voice-first bilingual dialogue:** She writes her spoken line in natural Japanese natively, then translates it into your UI language in the same turn. GPT-SoVITS voices her locally in 5 languages (Japanese default, English, Mandarin, Cantonese, Korean) alongside 17 display languages.
+- **Built-in offline AI or any cloud/local server:** One-click offline Gemma 4 via `llama.cpp` (6 GB+ GPU on Windows/Linux or Apple Silicon 16 GB+ on macOS), or connect Ollama, LM Studio, Basalt, Strata, vLLM, Google Gemini, Vertex AI, OpenRouter, OpenAI, DeepSeek, Groq, or ChatGPT Plus/Pro sign-in.
+- **Multimodal Desk:** Share photos, PDFs, Word documents, text files, videos, emojis, GIFs, and stickers onto her desk.
+- **Keyless live web search & real-time weather:** Checks real web pages, news, and local weather with air quality when needed, citing every source.
+- **Private phone access:** Reach her securely from your phone over Tailscale ([remote-access.md](remote-access.md)).
+- **One-shot installers & built-in updater:** Self-contained folder on Windows, macOS, and Linux with one-click updates from the launcher or **Settings > System**.

@@ -1227,6 +1227,118 @@ class StateTests(unittest.TestCase):
         self.assertEqual(len(logged.output), 1)
         self.assertIsNone(awareness._TURN.get())
 
+    def test_builtin_16k_upgrade_fits_full_release_with_header_and_no_timestamps(self):
+        self.version = "3.7.0"
+        self.turn()
+        self.version = "3.7.1"
+        note = self.sized(13832)  # exact 16K built-in ceiling
+        highlights = awareness._latest_release("3.7.1")["highlights"]
+        self.assertEqual(len(note.event_ids), len(highlights))
+        self.assertTrue(note.has_upgrade)
+        self.assertTrue(note.delivered_text.startswith(awareness.UPGRADE_HEADER + " "))
+        self.assertEqual(note.delivered_text.count(awareness.UPGRADE_HEADER), 1)
+        self.assertNotIn("Around ", note.delivered_text)
+        for line in highlights:
+            self.assertIn(line, note.delivered_text)
+
+    def test_multi_version_jump_prioritizes_newest_release_first(self):
+        self.version = "3.6.0"
+        self.turn()
+        self.version = "3.7.1"
+        note = self.sized(13832)  # 16K built-in ceiling; 9 total highlights capped to 8
+        latest = awareness._latest_release("3.7.1")["highlights"]
+        for line in latest:
+            self.assertIn(line, note.delivered_text)
+        # All 4 v3.7.1 highlights appear first, before any earlier v3.7.0 highlight.
+        self.assertGreaterEqual(len(note.event_ids), len(latest))
+        latest_positions = [note.delivered_text.index(line) for line in latest]
+        self.assertEqual(latest_positions, sorted(latest_positions))
+        earlier = [h for h in awareness._latest_release("3.7.0")["highlights"] if h in note.delivered_text]
+        for old_line in earlier:
+            self.assertGreater(note.delivered_text.index(old_line), latest_positions[-1])
+
+    def test_explicit_self_ask_sees_highlights_while_mention_judge_is_running(self):
+        self.version = "3.7.0"
+        self.turn()
+        self.version = "3.7.1"
+        held = self.sized(30000)
+        self.assertEqual(len(held.event_ids), 4)
+        signals = awareness._signals(self.path)
+        for eid in held.event_ids:
+            signals.judging[eid] = 1
+        signals.lease = None
+        self.override(awareness, "_card_questions", return_value=((None, "self"), True))
+        self.override(awareness.update_check, "UpdateCheck", return_value=Mock(installed_version=lambda: None,
+                                                                               _read=lambda: {}))
+        card = self.sized(30000)
+        for line in awareness._latest_release("3.7.1")["highlights"]:
+            self.assertIn(line, card.card)
+        # Sensitive-moment holdback still suppresses them even while judging.
+        self.override(self_judge.moment_recall, "sensitive_vector", return_value=True)
+        sensitive = self.turn(text="I feel awful, what changed in you?")
+        for line in awareness._latest_release("3.7.1")["highlights"]:
+            self.assertNotIn(line, sensitive.card)
+
+    def test_explicit_self_ask_replay_while_judging_never_duplicates_highlights(self):
+        self.version = "3.7.0"
+        self.turn()
+        self.version = "3.7.1"
+        self.override(awareness, "_card_questions", return_value=((None, "self"), True))
+        self.override(awareness.update_check, "UpdateCheck", return_value=Mock(installed_version=lambda: None,
+                                                                               _read=lambda: {}))
+        group = {"reply_to": 77}
+
+        @awareness.delivery_turn
+        def offer_once():
+            note = awareness.prepare_prompt(conversation=1, group=group, timeout=400,
+                                            web=False, user_text="What's new?", ceiling=30000)
+            awareness.acknowledge(note.token, group, "ja", "en")
+            return note
+
+        # Hold the mention judge open so signals.judging still holds the offered IDs.
+        with patch.object(awareness, "_start_judgment", lambda *a, **k: None):
+            first = offer_once()
+        self.assertTrue(first.event_ids)
+        self.assertTrue(set(first.event_ids) <= set(awareness._signals(self.path).judging))
+
+        @awareness.delivery_turn
+        def replay_while_judging():
+            return awareness.prepare_prompt(conversation=1, group=group, timeout=400,
+                                            web=False, user_text="What's new?", ceiling=30000,
+                                            reserve=False)
+
+        replayed = replay_while_judging()
+        for line in awareness._latest_release("3.7.1")["highlights"]:
+            self.assertEqual(replayed.text.count(line), 1)
+
+    def test_fresh_non_letter_note_gets_greeting_cue_while_personal_letter_does_not(self):
+        self.row()
+        self.fresh_record([{"id": "plain-news", "text": "You gained a fresh tweak."}])
+        plain = self.sized(16000)
+        self.assertTrue(plain.has_upgrade)
+        self.assertFalse(plain.letter)
+        self.assertNotIn(awareness.UPGRADE_HEADER, plain.delivered_text)
+
+        self.fresh_record([{"id": "letter-news", "text": "You gained a feature.",
+                            "from": "Author", "message": "Hi there!"}])
+        letter = self.sized(16000)
+        self.assertFalse(letter.has_upgrade)
+        self.assertTrue(letter.letter)
+
+    def test_multi_version_jump_keeps_releases_contiguous_ahead_of_milestone(self):
+        self.version = "3.6.0"
+        self.turn()
+        self.version = "3.7.1"
+        self.turn()
+        state = self.state()
+        awareness._add(state, "milestone", "It had been 7 days since you first talked.", self.now)
+        awareness._write(self.path, state)
+        note = self.sized(64000)
+        milestone_pos = note.delivered_text.find("It had been 7 days")
+        if milestone_pos != -1:
+            for line in awareness._latest_release("3.7.1")["highlights"]:
+                self.assertLess(note.delivered_text.index(line), milestone_pos)
+
 
 class _AwarenessAppTests(_FreshAppTests):
     def override(self, module, name, **kwargs):
@@ -2126,13 +2238,50 @@ class DeliveryOverlapTests(_AwarenessAppTests):
         self.assertEqual(arrival["role"], "user")
         self.assertEqual(note["role"], "system")
         self.assertTrue(note["content"].startswith(self.chat._RIGHT_NOW_LABEL))
+        self.assertIn(awareness.UPGRADE_HEADER, note["content"])
         self.assertIn("maintenance update", note["content"])
+        self.assertIn(self.chat._GREETING_UPDATE_CUE, arrival["content"])
         self.assertNotIn("maintenance update", self.wire[-1][0]["content"])
         self.assertEqual(self.state()["journal"][0]["delivered_on"], {"greeting_group": assistant_id})
         self.mode = "typed"
         self.say("The first typed turn after greeting")
         self.assertNotIn("maintenance update", self.system())
+        self.assertNotIn(self.chat._GREETING_UPDATE_CUE, self.wire[-1][-2]["content"])
         self.assertEqual(len(self.state()["journal"]), 1)
+
+    def test_greeting_update_cue_only_on_startup_and_restart_with_plain_upgrade(self):
+        # No pending update -> startup greeting gets no update cue.
+        self.mode = "greeting"
+        self.chat.generate_greeting(conversation_id=self.conv)
+        arrival = self.wire[-1][-1] if self.wire[-1][-1]["role"] == "user" else self.wire[-1][-2]
+        self.assertNotIn(self.chat._GREETING_UPDATE_CUE, arrival["content"])
+
+        # Pending update on restart -> gets update cue inside the bracketed arrival line.
+        self.pend_update()
+        self.wire.clear()
+        self.chat.generate_greeting(mode="restart", conversation_id=self.conv)
+        arrival = self.wire[-1][-2]
+        self.assertEqual(arrival["role"], "user")
+        self.assertTrue(arrival["content"].endswith(self.chat._GREETING_UPDATE_CUE + "]"))
+
+        # Pending update on switch -> stays free of the startup/restart update cue.
+        self.commit = SHA_C
+        self.wire.clear()
+        self.chat.generate_greeting(mode="switch", conversation_id=self.conv)
+        arrival = self.wire[-1][-2]
+        self.assertIn("maintenance update", self.wire[-1][-1]["content"])
+        self.assertNotIn(self.chat._GREETING_UPDATE_CUE, arrival["content"])
+
+        # Order A server (mode="user") still inserts the cue inside [...] before RIGHT NOW,
+        # and keeps non-English reply_lang.tail_line() at the very end.
+        placed = self.chat._place_awareness(
+            [{"role": "system", "content": "SYS"},
+             {"role": "user", "content": "[The user just opened the app.]\n\nTAIL"}],
+            f"{awareness.UPGRADE_HEADER} You gained X.", ("user", "TAIL"), greeting_update=True,
+        )
+        self.assertIn(self.chat._GREETING_UPDATE_CUE + "]\n\n" + self.chat._RIGHT_NOW_LABEL,
+                      placed[-1]["content"])
+        self.assertTrue(placed[-1]["content"].endswith("\n\nTAIL"))
 
     def test_b14_without_sidecar_vector_matchers_are_unknown_and_reply_stays_normal(self):
         self.meaning_enabled = False

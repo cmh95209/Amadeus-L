@@ -92,7 +92,8 @@ import type { PictureInfo, ReactionChoice, ReactionReply } from "./attachments";
 import { knownLinkKeys } from "./linkText";
 import {
   canRequestGreeting, chatGPTGreetingState, createGreetingRequestQueue, deriveFooter,
-  greetingLine, isCeremonyPending, placeGreeting, waitUntilQuiet,
+  GREETED_STORAGE_KEY, greetingLine, isCeremonyPending, placeGreeting, recordGreetingSession,
+  syncGreetingVersion, waitUntilQuiet,
 } from "./greetingFlow";
 import type { GreetPhase } from "./greetingFlow";
 import { brainSwitchNotice } from "./brainSwitchNotice";
@@ -660,7 +661,7 @@ export default function App() {
   // "was the backend down when it last looked?" must come from the ref.
   const backendDownRef = useRef(false);
   const [greetPhase, setGreetPhase] = useState<GreetPhase>(() =>
-    typeof sessionStorage !== "undefined" && sessionStorage.getItem("amadeusGreeted") === "1"
+    typeof sessionStorage !== "undefined" && sessionStorage.getItem(GREETED_STORAGE_KEY) === "1"
       ? "done" : "idle");
   const greetPhaseRef = useRef<GreetPhase>(greetPhase);
   greetPhaseRef.current = greetPhase;
@@ -832,6 +833,8 @@ export default function App() {
   // is open or a restart is under way).
   const sys = useSystemStatus(settingsOpen && settingsSection === "system");
   const updates = useUpdates(settingsOpen && settingsSection === "system");
+  const appVersionRef = useRef<string | null>(null);
+  appVersionRef.current = updates.status?.app_version ?? null;
   const footer = deriveFooter({
     status: replyBusy ? REPLY_BUSY : status,
     backendDown,
@@ -938,7 +941,7 @@ export default function App() {
   // servable (the "I forgot to start it" case). The backend stores her line,
   // so a later startup can naturally notice repeated restarts.
   const greetedThisSession = useRef<boolean>(
-    typeof sessionStorage !== "undefined" && sessionStorage.getItem("amadeusGreeted") === "1"
+    typeof sessionStorage !== "undefined" && sessionStorage.getItem(GREETED_STORAGE_KEY) === "1"
   );
   const modelWasFound = useRef<boolean | null>(null);
   const [greetingRequests] = useState(createGreetingRequestQueue);
@@ -1953,7 +1956,10 @@ export default function App() {
         // The user spoke while she was writing: the backend dropped the
         // line, and the conversation is already going - no re-fire.
         greetedThisSession.current = true;
-        sessionStorage.setItem("amadeusGreeted", "1");
+        recordGreetingSession(
+          typeof sessionStorage !== "undefined" ? sessionStorage : null,
+          appVersionRef.current,
+        );
         settleGreetPhase("done");
         return;
       }
@@ -1976,7 +1982,10 @@ export default function App() {
       // connect their model.
       if (!line.waiting) {
         greetedThisSession.current = true;
-        sessionStorage.setItem("amadeusGreeted", "1");
+        recordGreetingSession(
+          typeof sessionStorage !== "undefined" ? sessionStorage : null,
+          appVersionRef.current,
+        );
       }
       settleGreetPhase(line.waiting ? "idle" : "done");
       setMessages((current) => placeGreeting(current, { ...line.message, ...thoughtFields(g) }));
@@ -2091,6 +2100,24 @@ export default function App() {
       setBackendDown(true);
     }
   }
+
+  useEffect(() => {
+    const currentVersion = updates.status?.app_version;
+    if (!currentVersion) return;
+    const storage = typeof sessionStorage !== "undefined" ? sessionStorage : null;
+    if (userSpokeSeq.current > 0 || loadingRef.current) {
+      if (greetedThisSession.current) recordGreetingSession(storage, currentVersion);
+      return;
+    }
+    if (syncGreetingVersion(storage, greetedThisSession.current, currentVersion)) {
+      greetedThisSession.current = false;
+      modelWasFound.current = null;
+      settleGreetPhase("idle");
+      void fireGreeting();
+    }
+    // Re-fire once when an existing tab reloads onto a newer installed version.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [updates.status?.app_version]);
 
   useEffect(() => {
     if (chatgptMode && chatGPTGreeting === "ready") void fireGreeting(true);

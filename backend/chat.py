@@ -4469,7 +4469,8 @@ def _ordered_prompt(rules_block, web_block, changing, context, right_now=False,
             messages[0]["_window_awareness"] = (end, request)
         texts = [block["_window_awareness_text"] for block in notes if block.get("_window_awareness_text")]
         if texts:
-            messages = _place_awareness(messages, "\n\n".join(texts), end)
+            greeting_update = any(block.get("_window_awareness_greeting_update") for block in notes)
+            messages = _place_awareness(messages, "\n\n".join(texts), end, greeting_update=greeting_update)
     return messages
 
 
@@ -4481,10 +4482,28 @@ def _optional_context(block):
 # Tokens kept free beyond the note's own count: joining the note to its
 # neighbour can re-split a few pieces at the seam.
 _AWARENESS_TOKEN_MARGIN = 8
+# Added inside the synthetic greeting arrival line only when system-update news
+# actually reached the final startup/restart greeting prompt (measured 2026-12-26
+# on built-in Gemma 4 12B: 0/16 -> 10/10 without affecting normal greetings).
+_GREETING_UPDATE_CUE = (
+    "Your system was just updated — naturally mention what's new for you "
+    "in this greeting, in your own voice, without listing it like a changelog."
+)
+_GREETING_UPDATE_MODES = ("startup", "restart")
 
 
-def _awareness_block(note):
-    return [{"role": "system", "_window_awareness_text": note.text}] if note.text else []
+def _greeting_needs_update_cue(greeting_mode, note):
+    return bool(greeting_mode in _GREETING_UPDATE_MODES and note
+                and getattr(note, "has_upgrade", False) and not getattr(note, "letter", False))
+
+
+def _awareness_block(note, *, greeting_update=False):
+    if not note.text:
+        return []
+    block = {"role": "system", "_window_awareness_text": note.text}
+    if greeting_update:
+        block["_window_awareness_greeting_update"] = True
+    return [block]
 
 
 def _is_awareness_block(block):
@@ -4513,10 +4532,27 @@ def _split_tail(content, tail):
     return content, ""
 
 
-def _place_awareness(messages, text, end):
+def _with_greeting_update_cue(content, tail=""):
+    """Append _GREETING_UPDATE_CUE inside a bracketed synthetic arrival line."""
+    body, rest = _split_tail(content, tail)
+    if _GREETING_UPDATE_CUE in body:
+        return content
+    stripped = body.rstrip()
+    if stripped.endswith("]"):
+        return stripped[:-1] + " " + _GREETING_UPDATE_CUE + "]" + rest
+    return body + "\n\n" + _GREETING_UPDATE_CUE + rest
+
+
+def _place_awareness(messages, text, end, *, greeting_update=False):
     """A copy of `messages` with `text` at the end of the prompt (_note_end)."""
     mode, tail = end
     messages = list(messages)
+    user_index = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
+    if greeting_update and user_index is not None and isinstance(messages[user_index].get("content"), str):
+        messages[user_index] = {
+            **messages[user_index],
+            "content": _with_greeting_update_cue(messages[user_index]["content"], tail),
+        }
     if mode == "right_now":
         index = next((i for i in range(len(messages) - 1, 0, -1)
                       if messages[i].get("role") == "system" and isinstance(messages[i].get("content"), str)
@@ -4526,7 +4562,7 @@ def _place_awareness(messages, text, end):
             messages[index] = {**messages[index], "content": body + "\n\n" + text + rest}
             return messages
         mode = "new"
-    index = next((i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "user"), None)
+    index = user_index
     user = messages[index] if index is not None else None
     labelled = _RIGHT_NOW_LABEL + text
     if mode == "user" and user is not None:
@@ -4547,10 +4583,11 @@ def _place_awareness(messages, text, end):
     return messages
 
 
-def _awareness_cost(text, encoding=None):
+def _awareness_cost(text, encoding=None, *, greeting_update=False):
     """Estimate every placement without sending the note to a tokenizer."""
+    extra = (" " + _GREETING_UPDATE_CUE) if greeting_update else ""
     return (context_window.MESSAGE_FRAMING + _AWARENESS_TOKEN_MARGIN
-            + context_window.count_text(_RIGHT_NOW_LABEL + "\n\n" + text,
+            + context_window.count_text(_RIGHT_NOW_LABEL + "\n\n" + text + extra,
                                         None if isinstance(encoding, context_window._LocalTokenizer) else encoding))
 
 
@@ -4675,15 +4712,19 @@ def _plan_with_awareness(history, messages, owner, ceiling, schema, encoding, bu
 
 def _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin, end, request, recorded):
     original = request.resolve(ceiling)
+    greeting_info = getattr(request, "greeting", None)
+    greeting_mode = greeting_info[0] if isinstance(greeting_info, tuple) and greeting_info else None
     for note in self_awareness.fitting_options(original):
         if original.token and note is not original:
             break
         text = note.text
+        greeting_update = _greeting_needs_update_cue(greeting_mode, note)
         used = set()
         try:
             planned = context_window.plan_history(
                 _with_renderers(messages, _replayer(recorded, used)), owner, ceiling,
-                schema=schema, encoding=encoding, builtin=builtin, extra=_awareness_cost(text, encoding),
+                schema=schema, encoding=encoding, builtin=builtin,
+                extra=_awareness_cost(text, encoding, greeting_update=greeting_update),
                 base=history)
         except context_window.PromptTooLarge:
             continue
@@ -4701,7 +4742,8 @@ def _fit_awareness(history, messages, owner, ceiling, schema, encoding, builtin,
             if release is not None:
                 self_awareness.safe_call(release)
             planned = replace(planned, search_dropped=True)
-        return replace(planned, messages=_place_awareness(planned.messages, text, end))
+        return replace(planned, messages=_place_awareness(
+            planned.messages, text, end, greeting_update=greeting_update))
     if not original.token:
         request.note = self_awareness.PromptNote()
     return history
@@ -7481,7 +7523,10 @@ def generate_greeting(mode: str = "startup",
             unbudgeted_awareness = self_awareness.safe_call(
                 self_awareness.reserve_note, awareness_request.resolve(), reply_timeout,
                 fallback=self_awareness.PromptNote())
-            awareness_block = _awareness_block(unbudgeted_awareness)
+            awareness_block = _awareness_block(
+                unbudgeted_awareness,
+                greeting_update=_greeting_needs_update_cue(mode, unbudgeted_awareness),
+            )
         # Put the reminder in the trailing note when the model uses one.
         use_note = _right_now_note()
         if not _is_local(client) and not use_note:

@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import type { ConnectionStatus, MemoryMessage } from "../src/api";
 import { getGreeting, speakMessage } from "../src/api";
 import {
-  canRequestGreeting, chatGPTGreetingState, createGreetingRequestQueue, deriveFooter,
-  greetingLine, isCeremonyPending, isCeremonyWaitLine, NOT_LISTED_GRACE_MS, placeGreeting, waitUntilQuiet,
+  canRequestGreeting, chatGPTGreetingState, clearGreetingSessionForUpdate,
+  createGreetingRequestQueue, deriveFooter, GREETED_STORAGE_KEY, GREETED_VERSION_STORAGE_KEY,
+  greetingLine, isCeremonyPending, isCeremonyWaitLine, NOT_LISTED_GRACE_MS, placeGreeting,
+  recordGreetingSession, shouldGreetForNewVersion, syncGreetingVersion, waitUntilQuiet,
 } from "../src/greetingFlow";
 import type { GreetPhase } from "../src/greetingFlow";
 
@@ -232,6 +234,61 @@ assert.equal(isCeremonyWaitLine(undefined, undefined), false);
   const busy = () => t < 1_000 || (t >= 1_400 && t < 3_000);   // 400 ms gap
   await waitUntilQuiet(busy, { quietMs: 800, pollMs: 200, sleep: async (ms) => { t += ms; }, now: () => t });
   assert.ok(t >= 3_800, `a 400 ms gap mid-line is not the end (resolved at ${t})`);
+}
+
+// ---- Post-update greeting session reset & version-change recovery ----
+{
+  const makeStorage = (init: Record<string, string> = {}) => {
+    const map = new Map(Object.entries(init));
+    return {
+      getItem: (k: string) => map.get(k) ?? null,
+      setItem: (k: string, v: string) => { map.set(k, v); },
+      removeItem: (k: string) => { map.delete(k); },
+    };
+  };
+
+  // In-app update reload clears greeted flags and any stale restart flag.
+  const s1 = makeStorage({
+    [GREETED_STORAGE_KEY]: "1",
+    [GREETED_VERSION_STORAGE_KEY]: "v3.7.1",
+    amadeusRestartGreet: "1",
+  });
+  clearGreetingSessionForUpdate(s1);
+  assert.equal(s1.getItem(GREETED_STORAGE_KEY), null);
+  assert.equal(s1.getItem(GREETED_VERSION_STORAGE_KEY), null);
+  assert.equal(s1.getItem("amadeusRestartGreet"), null);
+
+  // Recording a greeting stores both greeted flag and current version.
+  const s2 = makeStorage();
+  recordGreetingSession(s2, "v3.7.1");
+  assert.equal(s2.getItem(GREETED_STORAGE_KEY), "1");
+  assert.equal(s2.getItem(GREETED_VERSION_STORAGE_KEY), "v3.7.1");
+
+  // Recording a greeting while version is not yet known clears any stale earlier
+  // version so a subsequent /updates/status response backfills instead of re-greeting.
+  const sStale = makeStorage({ [GREETED_VERSION_STORAGE_KEY]: "v3.7.1" });
+  recordGreetingSession(sStale, null);
+  assert.equal(sStale.getItem(GREETED_STORAGE_KEY), "1");
+  assert.equal(sStale.getItem(GREETED_VERSION_STORAGE_KEY), null);
+  assert.equal(syncGreetingVersion(sStale, true, "v3.7.2"), false);
+  assert.equal(sStale.getItem(GREETED_VERSION_STORAGE_KEY), "v3.7.2");
+
+  // Same-version refresh does not re-greet.
+  assert.equal(shouldGreetForNewVersion(true, "v3.7.1", "v3.7.1"), false);
+  assert.equal(syncGreetingVersion(s2, true, "v3.7.1"), false);
+  assert.equal(s2.getItem(GREETED_STORAGE_KEY), "1");
+
+  // Legacy tab with greeted=1 but no stored version backfills quietly (no false F5 greet).
+  const s3 = makeStorage({ [GREETED_STORAGE_KEY]: "1" });
+  assert.equal(syncGreetingVersion(s3, true, "v3.7.1"), false);
+  assert.equal(s3.getItem(GREETED_STORAGE_KEY), "1");
+  assert.equal(s3.getItem(GREETED_VERSION_STORAGE_KEY), "v3.7.1");
+
+  // Reload onto a new version clears stale greeted state and signals a fresh greeting.
+  assert.equal(shouldGreetForNewVersion(true, "v3.7.1", "v3.7.2"), true);
+  assert.equal(syncGreetingVersion(s3, true, "v3.7.2"), true);
+  assert.equal(s3.getItem(GREETED_STORAGE_KEY), null);
+  assert.equal(s3.getItem(GREETED_VERSION_STORAGE_KEY), null);
 }
 
 console.log("greeting.test.ts: ok");

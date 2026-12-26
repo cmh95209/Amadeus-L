@@ -40,6 +40,12 @@ NOTE_SHARE = 0.01
 CARD_SHARE = 0.03
 MAX_NEWS_ITEMS = 6
 LEGACY_NOTE_TOKENS = 144
+# Plain count_text() overestimates English by ~2x (~2 chars/token), so 1% of a
+# 16K built-in ceiling (138) cuts off half of a 4-item release. A 260-estimated-
+# token floor (~130 real tokens, <1% of 16K) lets a full release fit on 6-15 GB
+# cards while still staying bounded by card_limit and real history planning.
+MIN_UPGRADE_NOTE_TOKENS = 260
+UPGRADE_HEADER = "Your recent updates:"
 DEV_MAINTENANCE_DAYS = 3
 STARTUP_GRACE_S = 60
 SIDECAR_FAILURES = 2
@@ -185,6 +191,7 @@ class PromptNote:
     base_card: str = ""
     explicit: bool = False
     letters: frozenset = frozenset()   # event ids that carry a personal message
+    has_upgrade: bool = False          # True when this note carries non-letter system update news
 
     @property
     def letter(self):
@@ -466,6 +473,7 @@ def _valid_event(item, *, delivered=False):
             or not isinstance(item.get("urgent"), bool)
             or not _optional_text(item["expires"])
             or not isinstance(item.get("release_highlight", False), bool)
+            or not _valid_version(item.get("release"))
             or item["scope"] is not None and not isinstance(item["scope"], dict)):
         return False
     offers = item.get("offers", [])
@@ -634,12 +642,16 @@ def _seed(version, commit, vitals):
             "pending_deltas": [], "journal": []}
 
 
-def _add(state, kind, text, when, *, urgent=False, expires=None, scope=None, release_highlight=False):
-    state["pending_deltas"].append({
+def _add(state, kind, text, when, *, urgent=False, expires=None, scope=None,
+         release_highlight=False, release=None):
+    item = {
         "id": uuid4().hex, "kind": kind, "text": text, "at": when.isoformat(),
         "urgent": urgent, "expires": expires.isoformat() if expires else None, "scope": scope,
         "release_highlight": release_highlight,
-    })
+    }
+    if release:
+        item["release"] = release
+    state["pending_deltas"].append(item)
     return state["pending_deltas"][-1]
 
 
@@ -671,16 +683,17 @@ def _updates(state, version, commit, now):
                 and (seen_key is None or key > seen_key)] if current_key is not None else []
     if releases:
         state["seen_release"] = releases[-1]["version"]
-    highlights = [highlight for release in releases for highlight in release["highlights"]]
-    curated = bool(highlights)
-    if not highlights and new_commit and not forward:
-        highlights = [f"You gained the ability to {cap.summary[0].lower() + cap.summary[1:]}"
-                      for cap in CAPABILITIES if cap.id not in state["capabilities"]
-                      and cap.status_check != "planned"]
+    curated_items = [(release["version"], highlight)
+                     for release in releases for highlight in release["highlights"]]
+    curated = bool(curated_items)
+    if not curated_items and new_commit and not forward:
+        curated_items = [(None, f"You gained the ability to {cap.summary[0].lower() + cap.summary[1:]}")
+                         for cap in CAPABILITIES if cap.id not in state["capabilities"]
+                         and cap.status_check != "planned"]
     known = set(state["capabilities"])
     state["capabilities"] += [cap.id for cap in CAPABILITIES
                               if cap.id not in known and cap.status_check != "planned"]
-    if not highlights:
+    if not curated_items:
         if not (forward or new_commit):
             return
         last_dev = _stamp(state.get("last_dev_maintenance"))
@@ -688,9 +701,9 @@ def _updates(state, version, commit, now):
             if last_dev and now - last_dev < timedelta(days=DEV_MAINTENANCE_DAYS):
                 return
             state["last_dev_maintenance"] = now.isoformat()
-        highlights = [_MAINTENANCE]
-    for highlight in highlights:
-        _add(state, "upgrade", highlight, now, release_highlight=curated)
+        curated_items = [(None, _MAINTENANCE)]
+    for rel_ver, highlight in curated_items:
+        _add(state, "upgrade", highlight, now, release_highlight=curated, release=rel_ver)
 
 
 def _transition_text(channel, before, after, was_reported):
@@ -897,8 +910,9 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
         # No (valid) version file: health and milestones only, no upgrade news.
         if not silent_seed and had_user and version is not None:
             highlights = release["highlights"] if release else []
+            rel_ver = release["version"] if (release and highlights) else None
             for highlight in highlights or (_MAINTENANCE,):
-                _add(state, "upgrade", highlight, now, release_highlight=bool(highlights))
+                _add(state, "upgrade", highlight, now, release_highlight=bool(highlights), release=rel_ver)
             _cap_pending(state, ())
         return state
     lease = _live_lease(signals)
@@ -956,15 +970,47 @@ def _refresh(state, signals, now, conversation, group, greeting, web, *, silent_
     return state
 
 
-def _note_text(events):
-    def wording(item):
-        if "wording" in item:
-            return item["wording"]
-        stamp = _stamp(item["at"])
-        rough_time = f"On {stamp:%d %b}" if item["kind"] == "milestone" else f"Around {stamp:%d %b at %H:%M}"
-        return f"{rough_time}, {item['text'][0].lower()}{item['text'][1:]}"
+def _is_plain_upgrade(item):
+    return item.get("kind") == "upgrade" and "wording" not in item
 
-    return " ".join(wording(item) for item in events)
+
+def _is_cue_upgrade(item):
+    # Plain public upgrades AND non-letter Fresh dev notes get the greeting
+    # update cue; personal Fresh letters already carry their own answer cue.
+    return item.get("kind") == "upgrade" and not item.get("letter")
+
+
+def _event_wording(item):
+    if "wording" in item:
+        return item["wording"]
+    if item["kind"] == "upgrade":
+        # Upgrade highlights omit the redundant per-item clock timestamp; they
+        # are introduced once under UPGRADE_HEADER so smaller local models read
+        # them as her own system update rather than background chatter.
+        return item["text"]
+    stamp = _stamp(item["at"])
+    rough_time = f"On {stamp:%d %b}" if item["kind"] == "milestone" else f"Around {stamp:%d %b at %H:%M}"
+    return f"{rough_time}, {item['text'][0].lower()}{item['text'][1:]}"
+
+
+def _render_parts(parts):
+    """Join selected note parts, adding UPGRADE_HEADER once before the first
+    plain upgrade highlight so all upgrades stay framed as her system update."""
+    rendered = []
+    headed = False
+    for part in parts:
+        text, plain_upgrade = part[1], part[2]
+        if plain_upgrade and not headed:
+            rendered.append(f"{UPGRADE_HEADER} {text}")
+            headed = True
+        else:
+            rendered.append(text)
+    return " ".join(rendered)
+
+
+def _note_text(events):
+    return _render_parts([(None, _event_wording(item), _is_plain_upgrade(item), _is_cue_upgrade(item))
+                          for item in events])
 
 
 def _budget(ceiling, share):
@@ -974,14 +1020,29 @@ def _budget(ceiling, share):
 
 
 def _choose(events, limit=LEGACY_NOTE_TOKENS, *, explicit=False):
+    versions = sorted(
+        {item["release"] for item in events
+         if item.get("release") and update_check.version_key(item["release"]) is not None},
+        key=lambda ver: update_check.version_key(ver) or (), reverse=True,
+    )
+    release_rank = {ver: rank for rank, ver in enumerate(versions)}
+    non_release_rank = len(versions)
+
+    def order_key(item):
+        # Urgent items always go first. Among non-urgent items, newest release
+        # highlights take priority contiguously over older skipped releases and
+        # non-release events, while keeping non-release items in FIFO order.
+        rel = item.get("release")
+        return (not item["urgent"], release_rank.get(rel, non_release_rank))
+
     chosen = []
-    for event in sorted(events, key=lambda item: not item["urgent"]):
-        cost = context_window.count_text(_note_text([event]) + (" " if chosen else ""))
+    for event in sorted(events, key=order_key):
+        candidate = chosen + [event]
+        cost = context_window.count_text(_note_text(candidate))
         if chosen and cost > limit:
             continue
         chosen.append(event)
-        limit -= cost
-        if limit <= 0 or (not explicit and len(chosen) == MAX_NEWS_ITEMS):
+        if cost >= limit or (not explicit and len(chosen) == MAX_NEWS_ITEMS):
             break
     return chosen
 
@@ -1127,12 +1188,13 @@ def _live_lease(signals):
 
 
 def _bundle(parts, card, explicit, replay=False, letters=frozenset()):
-    news = " ".join(text for _, text in parts)
-    ids = tuple(ident for ident, _ in parts if ident)
+    news = _render_parts(parts)
+    ids = tuple(part[0] for part in parts if part[0])
+    has_upgrade = any(part[3] for part in parts)
     text = "\n\n".join(filter(None, (card, news) if explicit else (news, card)))
     return PromptNote(text, delivered_text=news, card=text if explicit else card,
                       event_ids=ids, replay=replay, parts=parts, base_card=card, explicit=explicit,
-                      letters=letters)
+                      letters=letters, has_upgrade=has_upgrade)
 
 
 def _without_news(note):
@@ -1250,15 +1312,25 @@ def prepare_prompt(*, conversation, group, timeout, web, user_text="", vector=No
         if explicit:
             version_line = _version_line(state["snapshot"]["version"], record)
             budget = card_limit - context_window.count_text(version_line + "\n\n")
+        elif ceiling is not None and any(_is_plain_upgrade(item) for item in candidates):
+            budget = min(card_limit, max(budget, MIN_UPGRADE_NOTE_TOKENS))
         chosen = _choose(candidates, budget, explicit=explicit)
         if explicit and chosen:
             card_limit -= context_window.count_text(_note_text(chosen) + "\n\n")
-        # A pending highlight can only enter through selection, even when
-        # another tab owns it or the judge is still checking the last offer.
-        exclude = {item["text"] for item in active + prior if item["kind"] == "upgrade"}
+        # A pending highlight enters through selection (avoiding duplicates in
+        # the card and keeping sensitive-moment holdbacks quiet). If the user
+        # explicitly asks what is new while the background mention judge is
+        # still checking an earlier offer, still let the card answer them -
+        # unless that item is already selected into `chosen` (e.g. replay).
+        chosen_ids = {item["id"] for item in chosen}
+        exclude = {item["text"] for item in active + prior
+                   if item["kind"] == "upgrade"
+                   and (item["id"] in chosen_ids
+                        or not (explicit and not sensitive and item["id"] in signals.judging))}
         card = _card(state, questions, now, record=record, limit=card_limit, exclude=exclude)
         card = _unjudged_line(state, card, judged, record)
-        parts = tuple((None if "delivered_on" in item else item["id"], _note_text([item]))
+        parts = tuple((None if "delivered_on" in item else item["id"],
+                       _event_wording(item), _is_plain_upgrade(item), _is_cue_upgrade(item))
                       for item in chosen)
         letters = frozenset(item["id"] for item in chosen if item.get("letter"))
         note = _bundle(parts, card, explicit, replay, letters)

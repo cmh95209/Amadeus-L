@@ -205,3 +205,76 @@ export function placeGreeting(
   if (index === -1) return [...messages, greeting];
   return [...messages.slice(0, index), greeting, ...messages.slice(index)];
 }
+
+export const GREETED_STORAGE_KEY = "amadeusGreeted";
+export const GREETED_VERSION_STORAGE_KEY = "amadeusGreetedVersion";
+
+type SessionStorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+
+/** Clear tab-local greeting state before reloading after an in-app update so
+ *  her post-update greeting actually runs in the reloaded tab. */
+export function clearGreetingSessionForUpdate(
+  storage: Pick<Storage, "removeItem"> | null | undefined,
+  restartKey = "amadeusRestartGreet",
+): void {
+  if (!storage) return;
+  try {
+    storage.removeItem(GREETED_STORAGE_KEY);
+    storage.removeItem(GREETED_VERSION_STORAGE_KEY);
+    storage.removeItem(restartKey);
+  } catch {
+    // Storage unavailable: the reload still proceeds cleanly.
+  }
+}
+
+/** Remember that this tab has greeted for `version` (clearing any stale
+ *  earlier version when `version` is not yet known so a later status fetch
+ *  backfills cleanly instead of firing a second greeting). */
+export function recordGreetingSession(
+  storage: Pick<Storage, "setItem" | "removeItem"> | null | undefined,
+  version: string | null | undefined,
+): void {
+  if (!storage) return;
+  try {
+    storage.setItem(GREETED_STORAGE_KEY, "1");
+    if (version) storage.setItem(GREETED_VERSION_STORAGE_KEY, version);
+    else storage.removeItem(GREETED_VERSION_STORAGE_KEY);
+  } catch {
+    // Storage unavailable: in-memory ref still prevents duplicate greets.
+  }
+}
+
+/** True when this tab already greeted on an OLDER version (e.g. reloaded from
+ *  an older build's tab after an in-app update) and should greet once for the
+ *  new version. Missing stored version returns false so ordinary page refreshes
+ *  never re-greet. */
+export function shouldGreetForNewVersion(
+  greeted: boolean,
+  greetedVersion: string | null | undefined,
+  currentVersion: string | null | undefined,
+): boolean {
+  return Boolean(greeted && greetedVersion && currentVersion && greetedVersion !== currentVersion);
+}
+
+/** Reconcile tab greeting storage once the running app version is known.
+ *  Returns true when a version change cleared the stale greeted flag so the
+ *  caller should trigger a fresh post-update greeting. */
+export function syncGreetingVersion(
+  storage: SessionStorageLike | null | undefined,
+  greeted: boolean,
+  currentVersion: string | null | undefined,
+): boolean {
+  if (!storage || !greeted || !currentVersion) return false;
+  try {
+    const saved = storage.getItem(GREETED_VERSION_STORAGE_KEY);
+    if (shouldGreetForNewVersion(true, saved, currentVersion)) {
+      storage.removeItem(GREETED_STORAGE_KEY);
+      storage.removeItem(GREETED_VERSION_STORAGE_KEY);
+      return true;
+    }
+    if (!saved) storage.setItem(GREETED_VERSION_STORAGE_KEY, currentVersion);
+  } catch {
+    return false;
+  }
+  return false;
+}

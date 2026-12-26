@@ -4,6 +4,7 @@ import {
   getSystemStatus, requestRestart, type SystemStatus,
 } from "./api";
 import { RESTART_GIVE_UP_MS, restartFinished, modelRoles, type ModelRoles } from "./systemStatus";
+import { GREETED_STORAGE_KEY, GREETED_VERSION_STORAGE_KEY } from "./greetingFlow";
 
 /** Restart from Settings, page side (2026-11-01). Lives in App (always
  *  mounted), so closing Settings mid-restart still ends in the reload.
@@ -91,7 +92,8 @@ export function useSystemStatus(active: boolean) {
           reloading.current = true;
           writePending(null);
           try {
-            sessionStorage.removeItem("amadeusGreeted");
+            sessionStorage.removeItem(GREETED_STORAGE_KEY);
+            sessionStorage.removeItem(GREETED_VERSION_STORAGE_KEY);
             sessionStorage.setItem(RESTART_GREET_KEY, "1");
           } catch {
             // no storage: she simply does not greet

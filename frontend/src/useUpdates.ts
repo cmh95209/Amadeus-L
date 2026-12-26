@@ -3,6 +3,8 @@ import {
   checkForUpdates, getUpdateStatus, markUpdateSeen, setCheckAtStart, startUpdate,
   type UpdateStatus,
 } from "./api";
+import { clearGreetingSessionForUpdate } from "./greetingFlow";
+import { RESTART_GREET_KEY } from "./useSystemStatus";
 
 // ---- TUNABLES ----
 const CACHE_POLL_MS = 30_000;
@@ -74,6 +76,10 @@ export function useUpdates(viewingSystem: boolean) {
         if (cancelled) return;
         if (next.update_session && next.update_session !== pending && !next.update_restarting) {
           writePendingUpdate(null);
+          clearGreetingSessionForUpdate(
+            typeof sessionStorage !== "undefined" ? sessionStorage : null,
+            RESTART_GREET_KEY,
+          );
           window.location.reload();
           return;
         }

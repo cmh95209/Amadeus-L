@@ -267,7 +267,9 @@ class RecallTests(RecallBase):
     def test_one_new_file_no_longer_cancels_the_check(self):
         """MH 2026-12-22 23:35: one picture sent before -> the check gave up."""
         self.judge_on(pick={"file_1": 0.9})
-        row, mode = self.pick_other()
+        # Keep the new description cold until foreground preparation.
+        with patch.object(meaning, "warm_descriptions", return_value=False):
+            row, mode = self.pick_other()
         self.assertEqual((row["id"], mode), (self.cat["id"], "note"))
         self.assertEqual(self.last()["reason"], "")
         self.assertIn(([attachments.describe(self.cat)], False), self.sidecar.calls)
@@ -318,9 +320,13 @@ class RecallTests(RecallBase):
             seen.append(timeout)
             return False
         self.judge_on(pick={"file_1": 0.9})
-        with patch.object(meaning, "prepare_now", prepare):
+        # A background warm can legitimately finish before the budget check.
+        # Hold the description missing so this always exercises the wait.
+        with patch.object(meaning, "warm_descriptions", return_value=False), \
+                patch.object(meaning, "prepare_now", prepare):
             recall_judge.decide(1, self.user(), TEXT)
         self.assertEqual(len(seen), 1)
+        self.assertGreater(seen[0], 0)
         self.assertLessEqual(seen[0], recall_judge.TURN_BUDGET_CARD_S - recall_judge.JUDGE_RESERVE_CARD_S)
 
     def timed(self, missing, query_s=0.47, file_s=0.6):

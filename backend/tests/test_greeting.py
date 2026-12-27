@@ -123,6 +123,9 @@ class GreetingGenerationTests(unittest.TestCase):
     def test_prompt_carries_personality_instruction_and_no_web(self):
         fake, _result, exc, _rows, _reset, _db = self._run()
         self.assertIsNone(exc)
+        # NInfer regression: greetings use the same required-to-auto retry path as replies.
+        self.assertEqual(fake.last_tool_names, ["AmadeusPack"])
+        self.assertEqual(fake.last_tool_choice, "required")
         messages = fake.last_messages
         self.assertIsNotNone(messages)
         # All leading system blocks are merged into ONE system message.
@@ -152,15 +155,6 @@ class GreetingGenerationTests(unittest.TestCase):
         self.assertIsNone(exc)
         last = fake.last_messages[-1]["content"]
         self.assertNotIn("running version", last)
-
-    def test_forced_call_offers_only_amadeuspack_tool(self):
-        # Regression anchor for the 2026-09-21 NInfer fix: the greeting must
-        # go through the same forced-call ladder as a normal reply (which is
-        # what carries the tool_choice="required" -> "auto" auto-retry).
-        fake, _result, exc, _rows, _reset, _db = self._run()
-        self.assertIsNone(exc)
-        self.assertEqual(fake.last_tool_names, ["AmadeusPack"])
-        self.assertEqual(fake.last_tool_choice, "required")
 
     def test_bounded_retry_after_first_failure(self):
         first_failure = RuntimeError("simulated dropped connection")

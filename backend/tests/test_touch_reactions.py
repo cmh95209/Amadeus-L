@@ -365,12 +365,13 @@ class TouchReactionTests(_Base):
     def test_delete_during_a_retry_cancels_the_retry_then_removes_the_bubble(self):
         marker = self.failed_touch()
         before = self.rows()
-        dispatched, release = Event(), Event()
+        dispatched, release, returned = Event(), Event(), Event()
         pack = self.chat.AmadeusPack(assistant_reply_JPS="ちょっとね。", assistant_reply_ENG="Hey now.")
 
         def generate(*_args):
             dispatched.set()
-            self.assertTrue(release.wait(5))
+            if release.wait(10):
+                returned.set()
             return pack, "event"
 
         url = f"/conversations/{self.tab_a}/touch-outcomes/{marker['id']}"
@@ -382,11 +383,14 @@ class TouchReactionTests(_Base):
                     self.assertTrue(dispatched.wait(3))
                     self.assertEqual(self.touch_jobs()[0]["retry_id"], marker["id"])
                     self.assertEqual(self.client.delete(url).status_code, 200)
+                    # Let the cancelled call return a real late answer.
+                    release.set()
                     events = [self.stream_event(frames) for _ in range(2)]
                     self.assertIn("cancelled", [e["phase"] for e in events])
             finally:
                 release.set()
             self.touch._generation.shutdown(wait=True)
+        self.assertTrue(returned.is_set(), "the generator timed out before deletion")
         self.assertEqual(self.rows(), before)
         self.assertEqual(self.live_history()["touch_outcomes"], [])
         self.assertEqual(self.touch_jobs(), [])

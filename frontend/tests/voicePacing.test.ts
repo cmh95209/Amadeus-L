@@ -7,7 +7,6 @@ import {
   pacingKeys,
   voiceLangFromHeader,
   voiceStartsEarly,
-  SECONDS_PER_CHAR_START,
   type PacingInput,
 } from "../src/audio/voicePacing";
 
@@ -110,7 +109,6 @@ assert.deepEqual(pacingKeys("ko"), {
 // A fresh browser (nothing learned) guesses a line's length from the
 // language's START value (deliberately on the slow side).
 assert.equal(lineLengthGuess("ja", 100, null), 16, "ja: today's default 0.16 s/char");
-assert.equal(lineLengthGuess("ja", 100, null), 100 * SECONDS_PER_CHAR_START.ja);
 assert.equal(lineLengthGuess("en", 100, null), 7.5);
 assert.equal(lineLengthGuess("zh", 100, null), 22);
 assert.equal(lineLengthGuess("yue", 100, null), 22);

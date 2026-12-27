@@ -3,7 +3,6 @@ import { MESSAGE_WINDOW, firstShownIndex } from "../src/messageWindow";
 import { FRAME_MS, nextDrawAt } from "../src/live2d/frameRate";
 
 // B: only the newest messages are drawn at first.
-assert.equal(MESSAGE_WINDOW, 150);
 assert.equal(firstShownIndex(34, MESSAGE_WINDOW), 0, "a short chat shows everything");
 assert.equal(firstShownIndex(560, MESSAGE_WINDOW), 410, "a long chat starts with its newest 150");
 assert.equal(firstShownIndex(560, MESSAGE_WINDOW * 2), 260, "each 'Show earlier' adds 150");

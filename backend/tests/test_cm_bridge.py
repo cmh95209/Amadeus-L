@@ -97,7 +97,7 @@ def _start_stub_server(payload) -> HTTPServer:
     _StubHandler.context_payload = payload
     _StubHandler.posts = []
     server = HTTPServer(("127.0.0.1", 0), _StubHandler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
     return server
 
 
@@ -390,7 +390,7 @@ class Round1BridgeTests(unittest.TestCase):
         _PostContextStubHandler.get_payload = get_payload if get_payload is not None else {"context_text": ""}
         _PostContextStubHandler.requests_log = []
         self.server = HTTPServer(("127.0.0.1", 0), _PostContextStubHandler)
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         cm_bridge.CM_SIDECAR_URL = f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def test_section_label_reflects_earlier_same_tab_memories(self):

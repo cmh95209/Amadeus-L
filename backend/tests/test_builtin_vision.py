@@ -185,7 +185,7 @@ class RetryTests(_ServerBase):
         self.addCleanup(p.stop)
         return seen
 
-    def test_runs_with_pictures(self):
+    def test_load_and_unload_update_picture_support(self):
         (self.models / QAT_VISION).write_bytes(b"x")
         seen = self.use_vision_fake(die_with_vision=False)
         self.s.load()
@@ -194,6 +194,11 @@ class RetryTests(_ServerBase):
         self.assertEqual(st["pictures_where"], "card")
         self.assertEqual(st["pictures_note"], "")
         self.assertEqual(seen, [(False, True, True)])
+
+        with patch("attachments.reset_capabilities") as reset:
+            st = self.s.unload()
+        self.assertFalse(st["pictures"])
+        reset.assert_called_once()
 
     def test_card_too_full_at_start_moves_pictures_to_the_processor(self):
         (self.models / QAT_VISION).write_bytes(b"x")
@@ -225,16 +230,6 @@ class RetryTests(_ServerBase):
         self.assertFalse(st["pictures"])
         self.assertIn("no vision file", st["pictures_note"])
         self.assertEqual(seen, [(False, True, False)])        # (nothing to place)
-
-    def test_unload_forgets_pictures(self):
-        (self.models / QAT_VISION).write_bytes(b"x")
-        self.use_vision_fake(die_with_vision=False)
-        self.s.load()
-        self.wait_for("loaded")
-        with patch("attachments.reset_capabilities") as reset:
-            st = self.s.unload()
-        self.assertFalse(st["pictures"])
-        reset.assert_called_once()
 
     def test_crash_after_loading_is_still_noticed(self):
         self.use_vision_fake(die_with_vision=False)

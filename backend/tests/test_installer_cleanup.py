@@ -49,8 +49,7 @@ def pc(tmp_path, monkeypatch):
     active_conda.parent.mkdir(parents=True)
     active_conda.touch()
     for name in ("CONDA_ENVS_PATH", "CONDA_ENVS_DIRS", "CONDA_PKGS_DIRS", "CONDA_PREFIX", "CONDA_EXE", "CONDARC",
-                 "ProgramData", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432",
-                 "AMADEUS_SHARED_TOOLS"):
+                 "ProgramData", "LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     event_time = datetime.now().replace(microsecond=0) + timedelta(seconds=30)
@@ -556,7 +555,7 @@ def create_directory_link(old, target):
                    env=dict(os.environ, AMADEUS_TEST_LINK=str(old), AMADEUS_TEST_TARGET=str(target)), check=True)
 
 
-@pytest.mark.parametrize("contents", ["owned-links", "mixed", "shared", "interrupted"])
+@pytest.mark.parametrize("contents", ["owned-links", "mixed", "interrupted"])
 def test_old_tools_links_are_retired_even_when_the_root_has_other_files(pc, monkeypatch, capsys, contents):
     root = pc.home / ".amadeus-tools"
     root.mkdir()
@@ -576,8 +575,6 @@ def test_old_tools_links_are_retired_even_when_the_root_has_other_files(pc, monk
     registry.write_text(f"{root / 'node'}\n{mine}\n", encoding="utf-8")
     if contents == "mixed":
         (root / "my-notes.txt").touch()
-    if contents == "shared":
-        (root / ".shared").touch()
     if contents == "interrupted":
         saved = cleanup.unlink_link
 

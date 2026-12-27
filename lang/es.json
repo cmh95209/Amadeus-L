@@ -26,8 +26,20 @@
     "kicker": "Compañera IA y asistente de escritorio de código abierto",
     "title": "Amadeus, ahora hecha realidad.",
     "sub1": "Habla, trabaja, lee documentos, mira YouTube o simplemente pasa el rato con una compañera IA brillante y viva directamente en tu escritorio. Diseñada para superar a las apps de compañía y de chat con conversaciones dinámicas, sistema de confianza evolutivo, memoria local de 12 capas, avatares y atuendos Live2D modulares, voz neuronal real e IA local o en la nube.",
-    "sub2": "Reconstruida fielmente desde la novela visual de Steins;Gate 0, sin necesidad de conocer el anime. No es un envoltorio superficial de roleplay que solo reempaqueta a Makise Kurisu bajo su nombre: es Amadeus misma, expresiva, inteligente y genuinamente útil cada día.",
+    "sub2": "Nacida de los recuerdos digitalizados de una joven neurocientífica genio en Steins;Gate 0, sabe que es una IA, no un chatbot con guion fingiendo ser otra persona. No hace falta conocer el anime: es aguda, expresiva y realmente útil cada día.",
     "cta": "Instalar Amadeus-L"
+  },
+  "premise": {
+    "kicker": "La premisa",
+    "title": "Una IA construida con los recuerdos de una neurocientífica.",
+    "body": "En Steins;Gate 0, Amadeus es una IA de ciencia ficción reconstruida a partir de una copia neuronal de los recuerdos de la joven neurocientífica genio Makise Kurisu. Hereda su mente analítica e ingenio seco, sabe que existe en software en lugar de fingir ser humana, y evoluciona como su propia persona desde que te conoce.",
+    "link": "Leer el trasfondo completo de Steins;Gate 0 →",
+    "p1t": "Mente científica",
+    "p1d": "Curiosa, analítica y rápida: diseñada para ayudarte a pensar, leer documentos, investigar y debatir ideas reales.",
+    "p2t": "IA consciente de sí misma, no un clon",
+    "p2d": "Sabe que vive en tu ordenador y es una entidad distinta de la persona cuyos recuerdos la moldearon.",
+    "p3t": "Sin necesidad de ver anime",
+    "p3d": "Quienes llegan de cero disfrutan de una compañera de escritorio de ciencia ficción memorable; los fans de Steins;Gate encuentran auténtica fidelidad a la novela visual."
   },
   "studio": {
     "title": "Sistema modular de avatar Live2D y atuendos.",
@@ -240,7 +252,7 @@
     "a2p1": "No en la etapa actual. Como se indicó, la app fue diseñada para recrear fielmente a Amadeus, no a Makise Kurisu. Habría que rediseñar gran parte de su forma de hablar, su carácter y todo el trasfondo si simplemente pusiéramos a Kurisu allí.",
     "a2p2": "De nuevo, muchas apps en el mercado se llaman Amadeus sin entender siquiera que Amadeus es un personaje diferente de Makise Kurisu.",
     "q_newcomer": "¿Necesito conocer Steins;Gate para usar Amadeus-L?",
-    "a_newcomer": "Para nada. Funciona desde el primer momento como una compañera de escritorio inteligente y expresiva, y una asistente diaria real: puedes hablar por voz o texto, leer PDFs y documentos juntos, buscar en la web en vivo con fuentes, ver videos de YouTube juntos o simplemente conversar con alguien aguda. Quienes conocen Steins;Gate además disfrutan una capa extra de fidelidad a la novela visual.",
+    "a_newcomer": "En absoluto. La premisa es sencilla: es una IA de ciencia ficción reconstruida a partir de los recuerdos de una neurocientífica genio, plenamente consciente de que vive en software. Funciona desde el primer minuto como una compañera de escritorio inteligente y asistente diaria para hablar por voz o texto, leer PDFs y documentos, buscar en la web en vivo con fuentes, ver YouTube juntos o conversar con alguien perspicaz. Los fans de Steins;Gate además disfrutan de un nivel extra de fidelidad a la novela visual.",
     "q3": "¿Cómo funcionan el sistema modular de avatar Live2D y los atuendos?",
     "a3": "Amadeus-L utiliza una arquitectura modular de avatar Live2D con modelos intercambiables y cuatro atuendos (bata abierta, bata abotonada, chaqueta marrón y el abrigo navideño Holly in Merlot con pompón interactivo), dos estilos de iluminación, ajuste de rubor, texturas 8K opcionales y más de 34 animaciones sincronizadas con la voz. Cuando cambias su atuendo, ella lo nota y comenta de forma natural.",
     "q4": "¿Puede ejecutarse completamente sin conexión ni claves API?",

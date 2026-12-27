@@ -576,6 +576,7 @@ html:lang(ru) .hero-content h1 {
 }
 
 .section-header h2,
+.premise-lead h2,
 .studio-header h2,
 .editorial-copy h2,
 .faq-intro h2 {
@@ -604,6 +605,113 @@ html:lang(ru) h2 {
   font-size: var(--text-body);
   color: var(--text-muted);
   max-width: 60ch;
+}
+
+/* Compact sci-fi premise bridge below hero */
+.premise-strip {
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+  padding-block: var(--s-48);
+  scroll-margin-top: 84px;
+}
+
+.premise-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: var(--s-48);
+  align-items: start;
+}
+
+.premise-kicker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-8);
+  margin: 0 0 var(--s-16);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--accent);
+}
+
+.premise-kicker::before {
+  content: "";
+  width: 24px;
+  height: 1px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+html:lang(ja) .premise-kicker,
+html:lang(zh) .premise-kicker,
+html:lang(ko) .premise-kicker {
+  letter-spacing: 0.08em;
+  text-transform: none;
+}
+
+.premise-body {
+  margin: 0 0 var(--s-16);
+  font-size: var(--text-body);
+  color: var(--text-muted);
+  max-width: 58ch;
+}
+
+.premise-link {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+
+.premise-link a {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-8);
+  color: var(--accent);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+  padding-bottom: 2px;
+}
+
+.premise-link a:hover {
+  color: var(--accent-hover);
+  border-bottom-color: var(--accent-hover);
+}
+
+.premise-points {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+
+.premise-points li {
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr);
+  gap: var(--s-16);
+  align-items: baseline;
+  padding-block: var(--s-16);
+  border-bottom: 1px solid var(--line);
+}
+
+.premise-index {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+}
+
+.premise-points h3 {
+  margin: 0 0 var(--s-4);
+  font-family: var(--font-sans);
+  font-size: var(--text-body);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.premise-points p {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--text-muted);
 }
 
 /* Interactive Modular Live2D Studio Section */
@@ -1626,6 +1734,7 @@ html:lang(ko) .amadeus-quote p {
     width: min(1160px, calc(100% - var(--s-24)));
   }
 
+  .premise-grid,
   .editorial-split,
   .matrix,
   .model-panel,
@@ -1634,6 +1743,10 @@ html:lang(ko) .amadeus-quote p {
   .article-split,
   .doc-nav-grid {
     grid-template-columns: 1fr;
+  }
+
+  .premise-grid {
+    gap: var(--s-24);
   }
 
   .subpage-hero {

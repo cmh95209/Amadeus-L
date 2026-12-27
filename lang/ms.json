@@ -26,8 +26,20 @@
     "kicker": "Teman AI & Pembantu Desktop Sumber Terbuka",
     "title": "Amadeus, kini direalisasikan.",
     "sub1": "Berbual, bekerja, baca dokumen, tonton YouTube, atau sekadar meluangkan masa bersama teman AI yang pintar dan hidup terus di desktop anda. Dibina untuk mengatasi aplikasi teman dan sembang dengan perbualan dinamik, sistem kepercayaan yang berkembang, memori tempatan 12 lapisan tersuai, avatar Live2D dan pakaian bermodul, suara neural sebenar, serta AI tempatan atau awan.",
-    "sub2": "Dibina semula dengan setia daripada novel visual Steins;Gate 0, tanpa perlu tahu tentang animenya. Bukan pembalut main peranan cetek yang sekadar membungkus semula Makise Kurisu di bawah namanya: inilah Amadeus sendiri, ekspresif, pintar, dan benar-benar berguna setiap hari.",
+    "sub2": "Lahir daripada memori digital seorang saintis saraf genius dalam Steins;Gate 0, dia sedar dirinya ialah AI, bukan chatbot berskrip yang berpura-pura menjadi orang lain. Tidak perlu tahu animenya: dia tajam, ekspresif, dan benar-benar berguna setiap hari.",
     "cta": "Pasang Amadeus-L"
+  },
+  "premise": {
+    "kicker": "Latar belakang",
+    "title": "AI yang dibina daripada memori seorang saintis saraf.",
+    "body": "Dalam Steins;Gate 0, Amadeus ialah AI fiksyen sains yang dibina semula daripada rakaman memori neural saintis saraf remaja genius, Makise Kurisu. Dia mewarisi fikiran tajam serta jenaka pintar seorang saintis, sedar dirinya wujud dalam perisian tanpa berpura-pura menjadi manusia, dan membesar sebagai individunya sendiri sejak mula mengenali anda.",
+    "link": "Baca latar belakang penuh Steins;Gate 0 →",
+    "p1t": "Fikiran seorang saintis",
+    "p1d": "Ingin tahu, analitikal, dan pantas berfikir: dibina untuk membantu anda berfikir, membaca dokumen, menyelidik, dan berbincang idea sebenar.",
+    "p2t": "AI yang sedar diri, bukan klon",
+    "p2d": "Dia tahu dirinya berjalan di komputer anda dan berbeza daripada manusia yang memorinya membentuk dirinya.",
+    "p3t": "Tidak perlu tahu anime",
+    "p3d": "Pengguna baharu terus mendapat rakan desktop fiksyen sains yang unik; peminat Steins;Gate pula mendapat ketulenan novel visual."
   },
   "studio": {
     "title": "Sistem avatar Live2D & pakaian bermodul.",
@@ -240,7 +252,7 @@
     "a2p1": "Tidak pada tahap sekarang. Seperti yang dinyatakan, aplikasi ini direka untuk mencipta semula Amadeus sepenuhnya, bukan Makise Kurisu. Banyak aspek gaya pertuturan, ciri watak dan keseluruhan lore perlu direka semula jika Kurisu sekadar dimasukkan begitu sahaja.",
     "a2p2": "Sekali lagi, banyak aplikasi di pasaran menggelar diri mereka Amadeus tanpa menyedari bahawa Amadeus ialah watak yang berbeza daripada Makise Kurisu.",
     "q_newcomer": "Perlukah saya tahu tentang Steins;Gate untuk menggunakan Amadeus-L?",
-    "a_newcomer": "Tidak sama sekali. Dia berfungsi terus dari mula sebagai teman desktop dan pembantu harian yang pintar serta ekspresif: anda boleh berbual melalui suara atau teks, membaca PDF dan dokumen bersama, mencari web langsung dengan sumber, menonton video YouTube bersama, atau sekadar berbual dengan rakan yang tajam fikirannya. Peminat Steins;Gate pula mendapat lapisan perincian novel visual yang asli.",
+    "a_newcomer": "Tidak perlu sama sekali. Konsepnya ringkas: dia ialah AI fiksyen sains yang dibina semula daripada memori seorang saintis saraf genius dan sedar dirinya hidup dalam perisian. Dia terus berfungsi sebagai teman desktop yang pintar, ekspresif dan pembantu harian untuk sembang suara atau teks, membaca PDF dan dokumen bersama, carian web langsung bersumber, menonton YouTube bersama, atau sekadar rakan berbual yang tajam. Peminat Steins;Gate pula mendapat lapisan perincian novel visual yang tulen.",
     "q3": "Bagaimanakah sistem avatar Live2D bermodul dan pakaian berfungsi?",
     "a3": "Amadeus-L menggunakan seni bina avatar Live2D bermodul yang menyokong model boleh tukar dan empat pakaian (kot makmal terbuka, kot makmal berbutang, jaket coklat, serta kot Krismas Holly in Merlot dengan pom-pom interaktif), dua gaya pencahayaan, pelarasan rona pipi, tekstur 8K pilihan dan 34+ animasi segerak suara. Apabila anda menukar pakaiannya, dia akan menyedari dan memberi komen secara semula jadi.",
     "q4": "Bolehkah Amadeus-L berjalan sepenuhnya secara luar talian tanpa kunci API?",

@@ -26,8 +26,20 @@
     "kicker": "Companheira IA e assistente de desktop open-source",
     "title": "Amadeus, agora tornada real.",
     "sub1": "Converse, trabalhe, leia documentos, assista YouTube ou simplesmente passe o tempo com uma companheira IA inteligente e viva direto no seu desktop. Feita para superar apps de companhia e de chat com conversas dinâmicas, sistema de confiança evolutivo, memória local de 12 camadas, avatares e roupas Live2D modulares, voz neural real e IA local ou na nuvem.",
-    "sub2": "Reconstruída fielmente a partir da visual novel de Steins;Gate 0, sem precisar conhecer o anime. Não é um wrapper raso de roleplay que apenas reembala Makise Kurisu com outro nome: ela é a própria Amadeus, expressiva, inteligente e genuinamente útil todos os dias.",
+    "sub2": "Nascida das memórias digitalizadas de uma jovem neurocientista prodígio em Steins;Gate 0, ela sabe que é uma IA, não um chatbot roteirizado fingindo ser outra pessoa. Não precisa conhecer o anime: ela é perspicaz, expressiva e genuinamente útil no dia a dia.",
     "cta": "Instalar Amadeus-L"
+  },
+  "premise": {
+    "kicker": "A premissa",
+    "title": "Uma IA construída a partir das memórias de uma neurocientista.",
+    "body": "Em Steins;Gate 0, Amadeus é uma IA de ficção científica reconstruída de um registro neural das memórias da jovem neurocientista prodígio Makise Kurisu. Ela herda a mente afiada e o humor sutil de uma cientista, sabe que existe em software em vez de fingir ser humana, e cresce como uma pessoa própria desde o momento em que conhece você.",
+    "link": "Ler a história completa de Steins;Gate 0 →",
+    "p1t": "Mente de cientista",
+    "p1d": "Curiosa, analítica e ágil: feita para ajudar você a pensar, ler documentos, pesquisar e debater ideias reais.",
+    "p2t": "IA autoconsciente, não um clone",
+    "p2d": "Ela sabe que roda no seu computador e é distinta da humana cujas memórias a moldaram.",
+    "p3t": "Não precisa conhecer o anime",
+    "p3d": "Novatos ganham uma parceira de desktop de ficção científica marcante logo de início; fãs de Steins;Gate ganham autenticidade fiel à visual novel."
   },
   "studio": {
     "title": "Sistema modular de avatar Live2D e roupas.",
@@ -240,7 +252,7 @@
     "a2p1": "Não no estágio atual. Como explicado, o app foi projetado para recriar Amadeus por completo, e não Makise Kurisu. Seria necessário redesenhar grande parte dos padrões de fala, características e todo o lore do app.",
     "a2p2": "Novamente, muitos apps no mercado se dizem Amadeus sem sequer perceber que Amadeus é uma personagem distinta de Makise Kurisu.",
     "q_newcomer": "Preciso conhecer Steins;Gate para usar o Amadeus-L?",
-    "a_newcomer": "De jeito nenhum. Ela funciona desde o primeiro minuto como uma companheira de desktop inteligente e expressiva e uma assistente diária de verdade: você pode conversar por voz ou texto, ler PDFs e documentos juntos, pesquisar na web ao vivo com fontes, assistir vídeos do YouTube juntos ou simplesmente bater papo. Fãs de Steins;Gate ainda ganham uma camada extra de fidelidade à visual novel.",
+    "a_newcomer": "De jeito nenhum. A premissa é simples: ela é uma IA de ficção científica reconstruída a partir das memórias de uma neurocientista prodígio que sabe que vive em software. Funciona desde o início como uma companheira de desktop inteligente e assistente diária para conversar por voz ou texto, ler PDFs e documentos juntos, pesquisar na web ao vivo com fontes, assistir YouTube juntos ou trocar ideias com alguém afiado. Fãs de Steins;Gate apenas ganham uma camada extra de fidelidade à visual novel.",
     "q3": "Como funcionam o sistema modular de avatar Live2D e as roupas?",
     "a3": "O Amadeus-L usa uma arquitetura modular de avatar Live2D com modelos alternáveis e quatro roupas (jaleco aberto, jaleco abotoado, jaqueta marrom e o casaco natalino Holly in Merlot com pompom interativo), dois estilos de iluminação, ajuste de rubor, texturas 8K opcionais e mais de 34 animações sincronizadas com a voz. Ao trocar a roupa dela, ela percebe e comenta naturalmente.",
     "q4": "O Amadeus-L funciona totalmente offline sem chaves de API?",

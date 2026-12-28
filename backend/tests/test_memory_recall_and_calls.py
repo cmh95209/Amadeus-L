@@ -348,7 +348,7 @@ class TrackBSidecarFusionAndRankingTests(unittest.TestCase):
                 pass
 
         server = HTTPServer(("127.0.0.1", 0), Handler)
-        t = threading.Thread(target=server.serve_forever, daemon=True)
+        t = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         t.start()
         try:
             with patch.object(cm_bridge, "CM_SIDECAR_URL", f"http://127.0.0.1:{server.server_port}"):

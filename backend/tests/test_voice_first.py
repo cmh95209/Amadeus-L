@@ -270,6 +270,7 @@ class VoiceFirstTests(unittest.TestCase):
         fake = _FakeLLM()
         fake, _pack, exc, _rows = self._run(fake, call="response")
         self.assertIsNone(exc)
+        self.assertIs(fake.last_structured_schema, AmadeusReply)
         messages = fake.last_structured_messages
         system_msgs = [m for m in messages if m["role"] == "system"]
         # All leading system blocks merge into ONE system message.
@@ -280,12 +281,6 @@ class VoiceFirstTests(unittest.TestCase):
         self.assertIn("NO English field", merged)          # JA-only pack rules
         self.assertIn("WEB ACCESS IS CURRENTLY OFF", merged)  # NO_WEB_BLOCK
         self.assertNotIn("THEN write assistant_reply_ENG", merged)
-
-    def test_call1_schema_offered_is_amadeus_reply(self):
-        fake = _FakeLLM()
-        fake, _pack, exc, _rows = self._run(fake, call="response")
-        self.assertIsNone(exc)
-        self.assertIs(fake.last_structured_schema, AmadeusReply)
 
     # -- failure ladder -----------------------------------------------------
 

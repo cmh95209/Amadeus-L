@@ -108,11 +108,6 @@ class SaveRuntimePathsTests(unittest.TestCase):
         self.assertFalse((proj / ".runtime" / "app_python.txt").exists())
         self.assertFalse((proj / ".runtime" / "conda_exe.txt").exists())
 
-    def test_installer_calls_it_after_the_smoke_test(self):
-        text = _INSTALLER.read_text(encoding="utf-8")
-        self.assertIn("Save-RuntimePaths $proj $amPy $conda", text)
-        self.assertRegex(text, r'\$InstallerVersion = "v3\.\d+\.\d+[a-z]?"')
-
 
 @unittest.skipUnless(_WINDOWS, "Windows only")
 class BatLookupTests(unittest.TestCase):

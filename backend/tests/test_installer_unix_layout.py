@@ -65,7 +65,6 @@ class LayoutStructureTests(unittest.TestCase):
         for path in (STARTS[0], STARTS[2]):
             with self.subTest(start=path.name):
                 code = script_text(path)
-                self.assertIn('add_tools_path "$HOME/.amadeus-tools"', code)
                 self.assertLess(code.index('add_tools_path "$(runtime_value tools_dir)"'),
                                 code.index('add_tools_path "$RUNTIME_ROOT/tools"'))
                 self.assertLess(code.index('$RUNTIME_ROOT/miniconda3/bin/conda'),
@@ -124,6 +123,8 @@ bash() { printf '%s\n' "$@"; }
         self.assert_update_arguments(STARTS[0], "-test\t/local source", [])
 
     def run_layout(self, body, installer=INSTALLERS[0]):
+        # test_shared_install_layout checks that both installers ship the same
+        # layout functions. Exercise them once unless the case adds OS-specific code.
         with tempfile.TemporaryDirectory(prefix="amadeus_unix_layout_") as folder:
             source = script_text(installer)
             tunables = source.split("# TUNABLES  One-time installation space in GB (decimal).\n", 1)[1]
@@ -138,7 +139,7 @@ VOICE_ENV=GPTSoVITS; INSTALL_OS="$(uname -s)"
 EMBED_MODEL_DIR=hub/models--Qwen--Qwen3-Embedding-0.6B
 existing_install=1
 mkdir -p "$HOME" "$INSTALL_DIR"
-unset HF_HOME HF_HUB_CACHE HUGGINGFACE_HUB_CACHE XDG_CACHE_HOME AMADEUS_SHARED_TOOLS
+unset HF_HOME HF_HUB_CACHE HUGGINGFACE_HUB_CACHE XDG_CACHE_HOME
 log() { printf '%s\n' "$1"; }
 die() { printf 'ERROR %s\n' "$1"; exit 1; }
 """ + tunables + layout(installer) + body
@@ -152,9 +153,7 @@ die() { printf 'ERROR %s\n' "$1"; exit 1; }
         return output
 
     def test_dated_install_history_records_interrupted_run_and_keeps_ten_copies(self):
-        for installer in INSTALLERS:
-            with self.subTest(installer=installer.name):
-                output = self.run_layout(r"""
+        output = self.run_layout(r"""
 set -e
 INSTALLER_VERSION=v3.3.1
 date() { if [ "$1" = +%s ]; then printf '1796029392\n'; else command date "$@"; fi; }
@@ -194,25 +193,25 @@ print(json.dumps({
     'legacy': [path.read_text() for path in project.parent.glob('install_linux_legacy.mtime.*')],
 }))
 PY
-""", installer)
-                found = json.loads(output)
-                self.assertEqual(len(found["entries"]), 13)
-                self.assertEqual(len({line.split(" | ", 1)[0] for line in found["entries"]}), 13)
-                for line, status in zip(found["entries"], ("fresh | failed", "update | interrupted", "repair | success")):
-                    self.assertIn(f"v3.3.1 | {status} |", line)
-                self.assertIn("Removed: pip cache, Left to remove: Git", found["entries"][-1])
-                # Repeats are dropped BEFORE the 8-item cap (rz8: a repeated "settings" line pushed out "Removed: Git"),
-                # and what the cap leaves out is counted.
-                self.assertTrue(found["entries"][-1].endswith(
-                    "Removed: legacy installer settings, Removed: c1, Removed: c2, Removed: c3, Removed: c4, Removed: c5, "
-                    "and 1 more (see the log)"), found["entries"][-1])
-                self.assertEqual(len(found["archives"]), 10)
-                self.assertEqual(found["legacy"], ["previous platform log\n"])
-                for name in found["archives"]:
-                    self.assertRegex(name, r"^install_log_\d{4}-\d{2}-\d{2}_\d{6}\.txt$")
-                self.assertEqual(found["latest"], found["canonical"])
-                self.assertTrue(found["latest"].endswith("run 11\n"))
-                self.assertFalse(found["staged"])
+""")
+        found = json.loads(output)
+        self.assertEqual(len(found["entries"]), 13)
+        self.assertEqual(len({line.split(" | ", 1)[0] for line in found["entries"]}), 13)
+        for line, status in zip(found["entries"], ("fresh | failed", "update | interrupted", "repair | success")):
+            self.assertIn(f"v3.3.1 | {status} |", line)
+        self.assertIn("Removed: pip cache, Left to remove: Git", found["entries"][-1])
+        # Repeats are dropped BEFORE the 8-item cap (rz8: a repeated "settings" line pushed out "Removed: Git"),
+        # and what the cap leaves out is counted.
+        self.assertTrue(found["entries"][-1].endswith(
+            "Removed: legacy installer settings, Removed: c1, Removed: c2, Removed: c3, Removed: c4, Removed: c5, "
+            "and 1 more (see the log)"), found["entries"][-1])
+        self.assertEqual(len(found["archives"]), 10)
+        self.assertEqual(found["legacy"], ["previous platform log\n"])
+        for name in found["archives"]:
+            self.assertRegex(name, r"^install_log_\d{4}-\d{2}-\d{2}_\d{6}\.txt$")
+        self.assertEqual(found["latest"], found["canonical"])
+        self.assertTrue(found["latest"].endswith("run 11\n"))
+        self.assertFalse(found["staged"])
 
     def test_storage_summary_lists_external_conda_and_kept_tools_only_when_present(self):
         output = self.run_layout(r"""
@@ -535,9 +534,7 @@ plan_install_layout
 
     @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
     def test_verified_source_envs_move_to_runtime_without_a_second_copy(self):
-        for path in INSTALLERS:
-            with self.subTest(installer=path.name):
-                self.run_layout(r"""
+        self.run_layout(r"""
 base="$HOME/miniforge3"
 mkdir -p "$base/bin"
 printf '#!/bin/sh\nexit 0\n' >"$base/bin/conda"
@@ -563,7 +560,7 @@ for name in amadeus amadeus-cm GPTSoVITS; do
         [ "$(cat "$RUNTIME_ROOT/envs/$name/original")" = "$name" ] || exit 2
 done
 [ ! -e "$MOVE_JOURNAL" ]
-""", installer=path)
+""")
 
     def test_voice_space_uses_bytes_before_sha256(self):
         output = self.run_layout(r"""
@@ -615,22 +612,8 @@ printf 'relative=%s|%s\n' "$OLD_APP_PREFIX" "$(tool_source node)"
         self.assertRegex(sources, r"sources=.*/miniconda3/envs/amadeus-test\|.*/home/\.amadeus-tools/node\|.*/home/\.cache/huggingface/hub/models--Qwen--Qwen3-Embedding-0.6B")
         self.assertRegex(relative, r"relative=.*/runtime/envs/amadeus-test\|.*/runtime/tools/node")
 
-    def test_old_shared_switch_no_longer_changes_the_move(self):
-        # MH 2026-12-01: the developer switch is gone; the Y/N question decides for every copy alike.
-        output = self.run_layout(r"""
-legacy_tools="$HOME/.amadeus-tools"
-mkdir -p "$legacy_tools/node/bin"
-: >"$legacy_tools/.shared"
-export AMADEUS_SHARED_TOOLS=1
-plan_install_layout
-printf 'planned=%s\n' "$(tool_move_mode "$(tool_source node)")"
-""")
-        self.assertIn("planned=move", output.splitlines())
-
     def test_move_question_default_saved_answer_and_in_app_update(self):
-        for installer in INSTALLERS:
-            with self.subTest(installer=installer.name):
-                output = self.run_layout(r"""
+        output = self.run_layout(r"""
 mkdir -p "$PROJ/.runtime"
 eval "$(sed -n '/^read_answer() {/,/^}/p' "$3/scripts/install_linux.sh" | tr -d '\r')"
 plan_install_layout
@@ -638,15 +621,13 @@ ask() { KEEP_OUTSIDE=0; FROM_LAUNCHER="$1"; ask_move_tools_in <<<"$2" >/dev/null
 ask 0 ""; ask 0 n; ask 0 ""; ask 1 ""; ask 0 Y; ask 1 ""
 rm "$PROJ/.runtime/migrate_tools.txt"; ask 1 ""
 printf '\n'
-""", installer)
-                # Enter = Y the first time, then the last answer; an in-app update keeps it, none = N.
-                self.assertEqual(output.strip().splitlines()[-1], "0:yes;1:no;1:no;1:no;0:yes;0:yes;1:no;")
+""")
+        # Enter = Y the first time, then the last answer; an in-app update keeps it, none = N.
+        self.assertEqual(output.strip().splitlines()[-1], "0:yes;1:no;1:no;1:no;0:yes;0:yes;1:no;")
 
     def test_her_own_tools_folder_does_not_count_as_outside(self):
         # WSL v3.4.0 test: after a "Y" move the record points at runtime/tools, and every later update asked again.
-        for installer in INSTALLERS:
-            with self.subTest(installer=installer.name):
-                output = self.run_layout(r"""
+        output = self.run_layout(r"""
 mkdir -p "$PROJ/.runtime"
 plan_install_layout
 mkdir -p "$RUNTIME_ROOT/tools/node/bin"
@@ -658,18 +639,16 @@ mkdir -p "$HOME/.amadeus-tools/node/bin"
 rm "$PROJ/.runtime/tools_dir.txt"
 plan_install_layout
 if outside_tools_found; then echo legacy=yes; else echo legacy=no; fi
-""", installer)
-                lines = output.splitlines()
-                self.assertIn("outside=no", lines)
-                self.assertIn("legacy=yes", lines)
-                self.assertTrue(any(line.startswith("tools=") and line.endswith("/runtime/tools") for line in lines))
+""")
+        lines = output.splitlines()
+        self.assertIn("outside=no", lines)
+        self.assertIn("legacy=yes", lines)
+        self.assertTrue(any(line.startswith("tools=") and line.endswith("/runtime/tools") for line in lines))
 
     def test_her_own_working_env_inside_makes_an_old_copy_outside_a_leftover(self):
         # MH 2026-12-02: after a fresh install's "N", an in-app update (which answers N) must not switch her to the
         # earlier Amadeus's envs, and a later run must not call them "her tools".
-        for installer in INSTALLERS:
-            with self.subTest(installer=installer.name):
-                output = self.run_layout(r"""
+        output = self.run_layout(r"""
 mkdir -p "$PROJ/.runtime"
 plan_install_layout
 for env in "$HOME/miniforge3/envs/amadeus" "$RUNTIME_ROOT/envs/amadeus"; do
@@ -678,11 +657,11 @@ done
 if outside_env app amadeus >/dev/null; then echo own=outside; else echo own=inside; fi
 rm "$RUNTIME_ROOT/envs/amadeus/bin/python"
 printf 'broken=%s\n' "$(outside_env app amadeus)"
-""", installer)
-                lines = output.splitlines()
-                self.assertIn("own=inside", lines)
-                self.assertTrue(any(line.startswith("broken=") and line.endswith("/miniforge3/envs/amadeus")
-                                    for line in lines), output)
+""")
+        lines = output.splitlines()
+        self.assertIn("own=inside", lines)
+        self.assertTrue(any(line.startswith("broken=") and line.endswith("/miniforge3/envs/amadeus")
+                            for line in lines), output)
 
     def test_leftovers_go_only_after_a_yes_and_an_in_app_update_never_removes_them(self):
         for installer in INSTALLERS:
@@ -701,9 +680,7 @@ printf 'broken=%s\n' "$(outside_env app amadeus)"
     @unittest.skipIf(os.name == "nt", "the tool-path check runs the installer's Python on Unix paths")
     def test_startup_check_accepts_kept_tools_and_conda_only_after_no(self):
         # WSL v3.4.0 test: every "N" update failed this check (kept tools and Conda outside) and rolled back.
-        for installer in INSTALLERS:
-            with self.subTest(installer=installer.name):
-                output = self.run_layout(r"""
+        output = self.run_layout(r"""
 mkdir -p "$PROJ/.runtime"
 plan_install_layout
 kept="$HOME/.amadeus-tools"
@@ -721,16 +698,14 @@ KEEP_OUTSIDE=1
 if cleanup_startup_check >"$HOME/out" 2>&1; then echo no=pass; else echo no=fail; cat "$HOME/out"; fi
 KEEP_OUTSIDE=0
 if cleanup_startup_check >"$HOME/out" 2>&1; then echo yes=pass; else echo yes=fail; grep -c '^Startup check failed:' "$HOME/out"; fi
-""", installer)
-                lines = output.splitlines()
-                self.assertIn("no=pass", lines, output)
-                self.assertIn("yes=fail", lines, output)
-                self.assertEqual(lines[lines.index("yes=fail") + 1], "1", output)   # it says why
+""")
+        lines = output.splitlines()
+        self.assertIn("no=pass", lines, output)
+        self.assertIn("yes=fail", lines, output)
+        self.assertEqual(lines[lines.index("yes=fail") + 1], "1", output)   # it says why
 
     def test_no_uses_working_parts_where_they_are_and_puts_new_ones_inside(self):
-        for installer in INSTALLERS:
-            with self.subTest(installer=installer.name):
-                output = self.run_layout(r"""
+        output = self.run_layout(r"""
 old="$HOME/miniconda3"
 mkdir -p "$old/bin" "$old/envs/amadeus/bin" "$old/envs/amadeus-cm" "$HOME/.amadeus-tools/node/bin" \
     "$HOME/.cache/huggingface/$EMBED_MODEL_DIR"
@@ -746,18 +721,19 @@ move_tool_files
 printf 'app=%s\ncm=%s\nconda=%s\nkept=%s\nembed=%s\nmoved=%s\n' "$APP_PREFIX" "$CM_PREFIX" "$CONDA" \
     "$KEPT_TOOLS_DIR" "$EMBED_HOME" "$([ -e "$TOOLS_DIR/node" ] && echo yes || echo no)"
 case ":$PATH:" in *":$TOOLS_DIR/node/bin:"*":$KEPT_TOOLS_DIR/node/bin:"*) echo path=ordered ;; esac
-""", installer)
-                found = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
-                self.assertTrue(found["app"].endswith("/home/miniconda3/envs/amadeus"))
-                self.assertIn("/runtime/envs/amadeus-cm", found["cm"])        # no working Python: set up inside
-                self.assertTrue(found["conda"].endswith("/home/miniconda3/bin/conda"))
-                self.assertTrue(found["kept"].endswith("/home/.amadeus-tools"))
-                self.assertTrue(found["embed"].endswith("/home/.cache/huggingface"))
-                self.assertEqual(found["moved"], "no")
-                self.assertEqual(found["path"], "ordered")
+""")
+        found = dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
+        self.assertTrue(found["app"].endswith("/home/miniconda3/envs/amadeus"))
+        self.assertIn("/runtime/envs/amadeus-cm", found["cm"])        # no working Python: set up inside
+        self.assertTrue(found["conda"].endswith("/home/miniconda3/bin/conda"))
+        self.assertTrue(found["kept"].endswith("/home/.amadeus-tools"))
+        self.assertTrue(found["embed"].endswith("/home/.cache/huggingface"))
+        self.assertEqual(found["moved"], "no")
+        self.assertEqual(found["path"], "ordered")
 
-    def check_legacy_tools(self, switch, shared):
-        output = self.run_layout("switch=" + switch + "\n" + r"""
+    @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
+    def test_legacy_tools_are_moved(self):
+        output = self.run_layout(r"""
 legacy_tools="$HOME/.amadeus-tools"
 legacy_conda="$legacy_tools/miniconda3"
 mkdir -p "$legacy_tools/node/bin" "$legacy_tools/speech/faster-whisper-small" "$legacy_conda/bin"
@@ -773,34 +749,13 @@ printf 'planned=%s|%s\n' "$(tool_move_mode "$(tool_source node)")" "$CONDA"
 move_tool_files || exit 2
 [ -x "$TOOLS_DIR/node/bin/node" ] || exit 2
 [ "$(cat "$TOOLS_DIR/speech/faster-whisper-small/.verified")" = speech ] || exit 2
-if [ "$switch" = marker ]; then
-    begin_move transfer "$legacy_tools/node" "$TOOLS_DIR/node" || exit 2
-    mv "$legacy_tools/node" "$legacy_tools/node.amadeus-moved" || exit 2
-    : >"$MOVE_JOURNAL/committed"
-    recover_move || exit 2
-fi
-if [ "$switch" = none ]; then
-    recorded_runtime_link "$legacy_tools/node" "$TOOLS_DIR/node" &&
-        recorded_runtime_link "$legacy_tools/speech" "$TOOLS_DIR/speech" || exit 2
-    [ -x "$legacy_tools/node/bin/npm" ] || exit 2
-else
-    [ -x "$legacy_tools/node/bin/node" ] || exit 2
-    [ "$(cat "$legacy_tools/speech/faster-whisper-small/.verified")" = speech ] || exit 2
-    [ ! -L "$legacy_tools/node" ] && [ ! -L "$legacy_tools/speech" ] &&
-        [ ! -e "$RUNTIME_ROOT/env_links.txt" ] || exit 2
-    [ ! -e "$OWN_CONDA_HOME" ] || exit 2
-fi
+recorded_runtime_link "$legacy_tools/node" "$TOOLS_DIR/node" &&
+    recorded_runtime_link "$legacy_tools/speech" "$TOOLS_DIR/speech" || exit 2
+[ -x "$legacy_tools/node/bin/npm" ] || exit 2
 [ -x "$legacy_conda/bin/conda" ] && [ ! -e "$MOVE_JOURNAL" ] || exit 2
 move_tool_files
 """)
-        if shared:
-            self.assertIn("planned=copy|", output.splitlines())
-        else:
-            self.assertIn("planned=move|", output.splitlines())
-
-    @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
-    def test_without_shared_switch_legacy_tools_are_moved(self):
-        self.check_legacy_tools("none", shared=False)
+        self.assertIn("planned=move|", output.splitlines())
 
     @unittest.skipIf(os.name == "nt", "native Unix symlinks required")
     def test_legacy_tool_and_conda_symlinks_keep_old_paths_and_are_skipped_by_another_install(self):

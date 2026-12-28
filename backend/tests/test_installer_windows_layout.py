@@ -319,7 +319,6 @@ $otherPrefix = Get-LegacyInstallEvidence $proj
         self.assertLess(run.index("Ensure-Clone $ForkUrl $proj"), run.index("if (Invoke-RuntimeMove $move)"))
         found = self.run_helpers(r"""
 $proj = Join-Path $InstallDir 'Amadeus-Project'
-$env:AMADEUS_SHARED_TOOLS = ''
 $preferOwnDevTools = $false
 $ExcludedToolRoots = @($Layout.LegacyTools)
 $legacyGit = Join-Path $Layout.LegacyTools 'git\cmd\git.exe'
@@ -494,7 +493,9 @@ try { Remove-MoveDirectory $old } catch { $recursiveRefused = $true }
         gate = source.index("if (-not (Test-ProjectUpdateBeforeMigration $proj $updateRevision -AllowRepair))")
         self.assertLess(gate, source.index("\n    Repair-MoveJournal"))
         self.assertLess(gate, source.index("\n    $moves = @()"))
-        self.assertLess(gate, source.index("\n    Save-RuntimePaths $proj $amPy"))
+        smoke = source.index("(Test-AppSmoke $amPy $proj)")
+        self.assertLess(gate, smoke)
+        self.assertLess(smoke, source.index("\n    Save-RuntimePaths $proj $amPy $conda"))
         committed = source.index("Invoke-InstallState @('commit', $InstallDir)")
         self.assertLess(source.index("if (-not (Test-CleanupStartup))"), committed)
         self.assertLess(committed, source.index("\n    Invoke-OutsideCleanup\n"))
@@ -651,9 +652,8 @@ function git {
                 self.assertEqual("Updated to the latest version." in output, ok)
                 self.assertEqual("The update did not apply" in output, not ok)
 
-    def check_legacy_tools(self, switch, shared):
-        found = self.run_helpers("$scenario = '" + switch + "'\n" + r"""
-$env:AMADEUS_SHARED_TOOLS = ''
+    def test_legacy_tools_are_moved(self):
+        found = self.run_helpers(r"""
 $ToolMarkers = [ordered]@{ node = 'node.exe' }
 function Test-ToolPart($base, $part) {
     return (Test-Path -LiteralPath (Join-Path $base "$part\node.exe"))
@@ -667,8 +667,6 @@ $condaScripts = Join-Path $LegacyCondaDir 'Scripts'
 New-Item -ItemType Directory -Force -Path $Layout.Runtime, $source, $condaScripts | Out-Null
 [IO.File]::WriteAllText((Join-Path $source 'node.exe'), 'original')
 [IO.File]::WriteAllText((Join-Path $condaScripts 'conda.exe'), '')
-if ($scenario -eq 'marker') { New-Item -ItemType File -Path (Join-Path $Layout.LegacyTools '.shared') | Out-Null }
-if ($scenario -eq 'env') { $env:AMADEUS_SHARED_TOOLS = '1' }
 $move = Get-ToolMoves $null
 $space = Get-MoveSpace $move
 $ok = Invoke-RuntimeMove $move
@@ -686,26 +684,16 @@ $condaMove = Get-CondaMove
     ConvertTo-Json -Compress
 """)
         self.assertTrue(found["Ok"])
-        self.assertEqual(found["Mode"], "shared" if shared else "rename")
+        self.assertEqual(found["Mode"], "rename")
         self.assertTrue(found["Old"])
-        self.assertEqual(found["Linked"], not shared)
+        self.assertTrue(found["Linked"])
         self.assertEqual(found["OldContent"], "original")
         self.assertEqual(found["New"], "original")
-        self.assertEqual(found["CopyBytes"], len("original") if shared else 0)
-        self.assertEqual(found["CondaMove"], not shared)
+        self.assertEqual(found["CopyBytes"], 0)
+        self.assertTrue(found["CondaMove"])
         self.assertTrue(found["CondaExists"])
         self.assertEqual(found["Again"], 0)
         self.assertFalse(found["Journal"])
-
-    def test_old_shared_marker_no_longer_changes_the_move(self):
-        # The developer switch is gone (MH 2026-12-01): the Y/N question decides, for every copy alike.
-        self.check_legacy_tools("marker", shared=False)
-
-    def test_old_shared_env_var_no_longer_changes_the_move(self):
-        self.check_legacy_tools("env", shared=False)
-
-    def test_without_shared_switch_legacy_tools_are_moved(self):
-        self.check_legacy_tools("none", shared=False)
 
     def test_dated_legacy_tool_is_not_a_move_source(self):
         found = self.run_helpers(r"""
@@ -720,7 +708,6 @@ $legacyProtectedTools = @($source)
 
     def test_legacy_tool_and_conda_junctions_keep_old_paths_and_are_skipped_by_another_install(self):
         found = self.run_helpers(r"""
-$env:AMADEUS_SHARED_TOOLS = ''
 $ToolMarkers = [ordered]@{ node = 'fixture'; git = 'fixture'; 'git-lfs' = 'fixture'; ffmpeg = 'fixture'; speech = 'fixture' }
 function Test-ToolPart($base, $part) { Test-Path -LiteralPath (Join-Path $base "$part\fixture") }
 function Test-MovedPart($move, $repairMemory) { return ($move.Part -ne 'git' -or $gitReady) }
@@ -772,7 +759,6 @@ foreach ($link in $links) { [IO.Directory]::Delete($link.From, $false) }
 
     def test_conda_base_with_foreign_env_is_kept(self):
         found = self.run_helpers(r"""
-$env:AMADEUS_SHARED_TOOLS = ''
 function Get-CondaVersion($exe) {}
 $condaScripts = Join-Path $LegacyCondaDir 'Scripts'
 $foreignEnv = Join-Path $LegacyCondaDir 'envs\GPTSoVits-other'
@@ -793,7 +779,6 @@ $foreign = Get-CondaMove
 
     def test_user_profile_conda_is_preserved_even_when_the_log_names_it(self):
         found = self.run_helpers(r"""
-$env:AMADEUS_SHARED_TOOLS = ''
 function Get-CondaVersion($exe) {}
 $legacyEvidence.CondaRoots = @($DefaultCondaDir)
 $conda = Join-Path $DefaultCondaDir 'Scripts\conda.exe'

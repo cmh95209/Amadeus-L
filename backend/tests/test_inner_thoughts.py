@@ -64,6 +64,7 @@ class _Server(ThreadingHTTPServer):
         self.answer = "YES\n" + YES_LINE
         self.status = {}
         self.delay = {}
+        self.hold_thought = None
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -92,6 +93,8 @@ class _Handler(BaseHTTPRequestHandler):
         else:
             job, text = "reply", JA
         server.bodies[job].append(raw)
+        if job == "thought" and server.hold_thought is not None:
+            server.hold_thought.wait(10)
         time.sleep(server.delay.get(job, 0))
         status = server.status.get(job, 200)
         if status != 200:
@@ -138,7 +141,7 @@ class _Home(unittest.TestCase):
         self.addCleanup(self._dir.cleanup)
         home = Path(self._dir.name)
         self.server = _Server()
-        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True).start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1"
@@ -363,26 +366,38 @@ class ReplyTests(_Home):
         self.assertIsNone(self.entry(turn.assistant_id))
 
     def test_her_text_never_waits_and_the_page_fetches_it_later(self):
-        self.server.delay["thought"] = 2
+        # Release the fake answer only when the page actually asks for it.
+        # A busy runner cannot let the thought beat the pending-state checks.
+        gate = self.server.hold_thought = threading.Event()
+        self.addCleanup(gate.set)
+        wait = inner.wait
+
+        def page_waits(message_id, seconds):
+            gate.set()
+            return wait(message_id, seconds)
+
         for own_server in (True, False):
             with self.subTest(own_server=own_server), \
                     patch.object(inner, "_main_is_local", return_value=own_server):
                 self.server.thought = ("猫の声、かわいかったな。" if own_server else THOUGHT) + "\nSHARE"
-                started = time.monotonic()
+                gate.clear()
                 turn = chat.getOutputPackedVoiceFirst("ただいま", conversation_id=self.conv)
-                self.assertTrue(turn._en_event.wait(20))
-                self.assertLess(time.monotonic() - started, 1.9)
+                self.assertTrue(turn._en_event.wait(5))
                 her = turn.assistant_id
                 self.assertEqual(api._thoughts_field(her), {"inner_thought_pending": True})
                 self.assertTrue(store.load_memory_raw(self.conv)[-1]["inner_thought_pending"])
-                got = self.client.get(f"/messages/{her}/inner_thought").get_json()
+                with patch.object(inner, "wait", page_waits):
+                    got = self.client.get(f"/messages/{her}/inner_thought").get_json()
+                self.assertTrue(gate.is_set())
                 self.assertFalse(got["inner_thought"]["locked"])
                 self.assertNotIn("inner_thought_pending", got)
+        gate.clear()
         with patch.object(inner, "PAGE_WAIT_S", 0.05):
             turn = chat.getOutputPackedVoiceFirst("疲れたよ", conversation_id=self.conv)
             self.assertTrue(turn._en_event.wait(20))
             got = self.client.get(f"/messages/{turn.assistant_id}/inner_thought").get_json()
             self.assertEqual(got, {"assistant_id": turn.assistant_id, "inner_thought_pending": True})
+        gate.set()
         self.settle(turn.assistant_id)
 
     def test_a_hung_cloud_request_is_sent_once_more(self):
